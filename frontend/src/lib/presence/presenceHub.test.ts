@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { ApiClient } from "../api/client";
-import { IDLE_MS, LEASE_MS, PresenceHub, remainingSeconds, shouldSend } from "./presenceHub";
+import {
+  IDLE_MS,
+  LEASE_MS,
+  PresenceHub,
+  REQUEST_TIMEOUT_MS,
+  remainingSeconds,
+  shouldSend,
+} from "./presenceHub";
 
 describe("presence timing", () => {
   const now = Date.parse("2026-12-29T00:00:00Z");
@@ -32,38 +39,90 @@ describe("presence timing", () => {
 
 type Options = { method?: string; body?: Record<string, unknown>; signal?: AbortSignal };
 
+const LEADER = "zoo:presence:me";
+
 /** A Web Locks stand-in: one holder per name, waiting requests leave on abort. */
 class FakeLocks {
-  held = false;
-  waiting: { grant: () => void; signal?: AbortSignal }[] = [];
-  request(_name: string, options: { signal?: AbortSignal }, callback: () => Promise<void>) {
-    return new Promise<void>((resolve, reject) => {
+  private names = new Map<string, { held: boolean; waiting: { grant: () => void }[] }>();
+  private lock(name: string) {
+    let lock = this.names.get(name);
+    if (!lock) this.names.set(name, (lock = { held: false, waiting: [] }));
+    return lock;
+  }
+  /** The sender role. */
+  get held() {
+    return this.lock(LEADER).held;
+  }
+  get waiting() {
+    return this.lock(LEADER).waiting;
+  }
+  request<T>(name: string, options: { signal?: AbortSignal }, callback: () => Promise<T>) {
+    const lock = this.lock(name);
+    return new Promise<T>((resolve, reject) => {
       const grant = () => {
-        this.held = true;
-        void callback().then(() => {
-          this.held = false;
-          resolve();
-          this.waiting.shift()?.grant();
-        });
+        lock.held = true;
+        const done = () => {
+          lock.held = false;
+          lock.waiting.shift()?.grant();
+        };
+        void callback().then(
+          (value) => {
+            done();
+            resolve(value);
+          },
+          (error) => {
+            done();
+            reject(error);
+          },
+        );
       };
-      if (!this.held) return grant();
-      const entry = { grant, signal: options.signal };
-      this.waiting.push(entry);
+      if (!lock.held) return grant();
+      const entry = { grant };
+      lock.waiting.push(entry);
       options.signal?.addEventListener("abort", () => {
-        this.waiting = this.waiting.filter((e) => e !== entry);
+        lock.waiting = lock.waiting.filter((e) => e !== entry);
         reject(new DOMException("aborted", "AbortError"));
       });
     });
   }
   /** Someone else (another tab) holds the lock until the returned function is called. */
-  occupy() {
+  occupy(name = LEADER) {
     let release!: () => void;
-    void this.request("x", {}, () => new Promise<void>((resolve) => (release = resolve)));
+    void this.request(name, {}, () => new Promise<void>((resolve) => (release = resolve)));
     return () => release();
   }
 }
 
-function setup({ locks, storage = true }: { locks?: FakeLocks; storage?: boolean } = {}) {
+/** BroadcastChannel between the hubs of one test; messages wait for `flush`. */
+function fakeChannels() {
+  const queue: (() => void)[] = [];
+  const members = new Set<FakeChannel>();
+  class FakeChannel {
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    constructor(readonly name: string) {
+      members.add(this);
+    }
+    postMessage(data: unknown) {
+      for (const member of members)
+        if (member !== this && member.name === this.name)
+          queue.push(() => member.onmessage?.({ data } as MessageEvent));
+    }
+    close() {
+      members.delete(this);
+    }
+  }
+  return { FakeChannel, flush: () => queue.splice(0).forEach((deliver) => deliver()) };
+}
+
+function setup({
+  locks,
+  storage = true,
+  channels,
+}: {
+  locks?: FakeLocks;
+  storage?: boolean;
+  channels?: ReturnType<typeof fakeChannels>;
+} = {}) {
   const win = new EventTarget();
   const doc = Object.assign(new EventTarget(), { hidden: false });
   const store = new Map<string, string>();
@@ -78,7 +137,7 @@ function setup({ locks, storage = true }: { locks?: FakeLocks; storage?: boolean
   );
   vi.stubGlobal("document", doc);
   vi.stubGlobal("navigator", { onLine: true, locks });
-  vi.stubGlobal("BroadcastChannel", undefined);
+  vi.stubGlobal("BroadcastChannel", channels?.FakeChannel);
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => {
       if (!storage) throw new Error("denied");
@@ -95,7 +154,18 @@ function setup({ locks, storage = true }: { locks?: FakeLocks; storage?: boolean
     failBeat: false,
     profile: { presence: "active", presence_override: "auto" } as Record<string, unknown>,
     profileDelay: Promise.resolve() as Promise<unknown>,
+    /** Holds answers after the server handled the request; aborting the request ends it. */
+    beatDelay: Promise.resolve() as Promise<unknown>,
+    queryDelay: Promise.resolve() as Promise<unknown>,
+    leftChannels: [] as string[],
   };
+  const held = (delay: Promise<unknown>, signal?: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason));
+      void delay.then(() => resolve());
+    });
+  let inFlightBeats = 0;
+  let maxInFlightBeats = 0;
   const calls: [string, Options | undefined][] = [];
   const client = {
     get: vi.fn(async () => {
@@ -107,16 +177,25 @@ function setup({ locks, storage = true }: { locks?: FakeLocks; storage?: boolean
       calls.push([path, options]);
       if (path === "/api/presence/heartbeat") {
         if (server.failBeat) throw new Error("offline");
-        return { presence: server.profile.presence_override === "away" ? "away" : "active" };
+        const presence = server.profile.presence_override === "away" ? "away" : "active";
+        maxInFlightBeats = Math.max(maxInFlightBeats, ++inFlightBeats);
+        try {
+          await held(server.beatDelay, options?.signal);
+        } finally {
+          inFlightBeats -= 1;
+        }
+        return { presence };
       }
       if (path === "/api/presence/query") {
         if (server.failQuery) throw new Error("offline");
-        const users = (options?.body?.users ?? []) as { user_id: string }[];
-        return {
-          users: users
-            .filter((u) => server.others[u.user_id])
-            .map((u) => ({ user_id: u.user_id, presence: server.others[u.user_id] })),
-        };
+        const users = (options?.body?.users ?? []) as { user_id: string; channel_id?: string }[];
+        // Guests share a channel with the reader only through the channels still in common.
+        const answer = users
+          .filter((u) => server.others[u.user_id])
+          .filter((u) => !u.channel_id || !server.leftChannels.includes(u.channel_id))
+          .map((u) => ({ user_id: u.user_id, presence: server.others[u.user_id] }));
+        await held(server.queryDelay, options?.signal);
+        return { users: answer };
       }
       if (path === "/api/users/me/profile") {
         const presence = options?.body?.presence;
@@ -138,10 +217,12 @@ function setup({ locks, storage = true }: { locks?: FakeLocks; storage?: boolean
   const queried = () =>
     (calls.filter(([p]) => p === "/api/presence/query").at(-1)?.[1]?.body?.users ?? []) as {
       user_id: string;
+      channel_id?: string;
     }[];
   const fire = (target: EventTarget, type: string, props: Record<string, unknown> = {}) =>
     target.dispatchEvent(Object.assign(new Event(type), props));
-  return { win, doc, server, calls, open, hubs, count, queried, fire, store };
+  const maxBeats = () => maxInFlightBeats;
+  return { win, doc, server, calls, open, hubs, count, queried, fire, store, maxBeats };
 }
 
 describe("PresenceHub", () => {
@@ -399,5 +480,151 @@ describe("PresenceHub", () => {
     await hub.setManualAway(true);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(hub.getOwn().presence).toBe("away");
+  });
+  it("does not count scrolling by new messages as an operation", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 1_000);
+    expect(hub.getOwn().presence).toBe("active");
+    // New messages keep scrolling the open conversation for a minute.
+    for (let i = 0; i < 10; i++) {
+      env.fire(env.win, "scroll");
+      await vi.advanceTimersByTimeAsync(6_000);
+    }
+    expect(hub.getOwn().presence).toBeUndefined();
+  });
+
+  it("keeps manual away saved in this tab over another tab's older heartbeat answer", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    const sender = env.open();
+    const tab = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    // The sender's next heartbeat is handled before the save but answers after it.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await tab.setManualAway(true);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    // The sender shows its answer until the save reaches it.
+    expect(sender.getOwn().override).toBe("auto");
+    channels.flush();
+    expect(tab.getOwn()).toMatchObject({ override: "away", presence: "away" });
+    expect(sender.getOwn()).toMatchObject({ override: "away", presence: "away" });
+  });
+
+  it("sends 'set active' from another tab only after the sender's request in flight", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    env.open();
+    const tab = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    await tab.setManualAway(true);
+    channels.flush();
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(30_000);
+    const before = env.count("/api/presence/heartbeat");
+    const reported = tab.setManualAway(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(before);
+    answer();
+    await expect(reported).resolves.toBe(true);
+    expect(env.count("/api/presence/heartbeat")).toBe(before + 1);
+    expect(env.maxBeats()).toBe(1);
+    expect(tab.getOwn()).toMatchObject({ override: "auto", presence: "active" });
+  });
+
+  it("asks about a guest through a channel still shown, and drops answers through one that left", async () => {
+    env = setup();
+    env.server.others.guest = "active";
+    const hub = env.open();
+    hub.retain("guest", "dm");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "dm" }]);
+    const releaseTalk = hub.retain("guest", "talk");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "talk" }]);
+    // Leaving the conversation while the DM stays on screen.
+    env.server.leftChannels.push("talk");
+    releaseTalk();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "dm" }]);
+    expect(hub.presenceOf("guest")).toBe("active");
+
+    // A conversation shown and left again while its query is in flight.
+    const releaseOther = hub.retain("guest", "other");
+    let answer!: () => void;
+    env.server.queryDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "other" }]);
+    releaseOther();
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.presenceOf("guest")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "dm" }]);
+    expect(hub.presenceOf("guest")).toBe("active");
+  });
+
+  it("gives up a query on going offline or hidden and reads again when back", async () => {
+    env = setup();
+    env.server.others.peer = "active";
+    const hub = env.open();
+    // The connection drops while the query waits for its answer.
+    env.server.queryDelay = new Promise(() => {});
+    hub.retain("peer");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(env.count("/api/presence/query")).toBe(1);
+    const nav = navigator as { onLine: boolean };
+    nav.onLine = false;
+    env.fire(env.win, "offline");
+    env.server.queryDelay = Promise.resolve();
+    nav.onLine = true;
+    env.fire(env.win, "online");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.count("/api/presence/query")).toBe(2);
+    expect(hub.presenceOf("peer")).toBe("active");
+
+    // An answer read before the page was hidden is not shown when it comes back.
+    let answer!: () => void;
+    env.server.queryDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/query")).toBe(3);
+    env.server.others.peer = "away";
+    env.doc.hidden = true;
+    env.fire(env.doc, "visibilitychange");
+    answer();
+    env.server.queryDelay = Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.presenceOf("peer")).toBe("active");
+    env.doc.hidden = false;
+    env.fire(env.doc, "visibilitychange");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.count("/api/presence/query")).toBe(4);
+    expect(hub.presenceOf("peer")).toBe("away");
+  });
+
+  it("gives up a query that does not answer within the time limit", async () => {
+    env = setup();
+    env.server.others.peer = "active";
+    const hub = env.open();
+    env.server.queryDelay = new Promise(() => {});
+    hub.retain("peer");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(env.count("/api/presence/query")).toBe(1);
+    env.server.queryDelay = Promise.resolve();
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    // Counted as a failure: read again after the backoff.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/query")).toBe(2);
+    expect(hub.presenceOf("peer")).toBe("active");
   });
 });
