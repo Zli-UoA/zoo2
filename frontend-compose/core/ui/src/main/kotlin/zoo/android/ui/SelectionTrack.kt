@@ -2,6 +2,8 @@ package zoo.android.ui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -13,7 +15,12 @@ import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -24,7 +31,43 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+
+private class Arrival(val identity: Any?, val progress: Animatable<Float, AnimationVector1D>)
+
+// 同じ領域に新しい内容をすぐ表示し、描画だけを馴染ませる。前の内容や操作は残さない。
+@Composable
+fun Modifier.contentArrival(
+    identity: Any?, distance: Dp = 0.dp, enabled: Boolean = !LocalReducedMotion.current, animateFirst: Boolean = false,
+): Modifier {
+    val previous = remember { mutableStateOf<Arrival?>(null) }
+    val arrival = remember(identity, enabled) {
+        val prior = previous.value
+        val start = when {
+            !enabled || identity == null -> 1f
+            prior == null -> if (animateFirst) 0f else 1f
+            prior.identity == null || prior.identity == identity -> 1f
+            else -> prior.progress.value.takeIf { it < 1f } ?: 0f
+        }
+        Arrival(identity, Animatable(start))
+    }
+    SideEffect { previous.value = arrival }
+    val motion = arrival.progress
+    LaunchedEffect(motion) {
+        if (motion.value < 1f) {
+            motion.animateTo(1f, tween(SelectionTrackDesign.motionMillis, easing = LinearOutSlowInEasing))
+        }
+    }
+    val moving by remember(motion) { derivedStateOf { motion.value < 1f } }
+    if (!moving) return this
+    return graphicsLayer {
+        val remaining = 1f - motion.value
+        alpha = 1f - SelectionTrackDesign.arrivalDim * remaining
+        translationY = distance.toPx() * remaining
+    }
+}
 
 // 一つの表示面で内容を交換する。前のフィードや WebView を裏で動かさない。
 @Composable

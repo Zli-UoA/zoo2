@@ -45,6 +45,7 @@ fun NotificationPage(
     scroll: LazyListState = rememberLazyListState(),
     sessionActions: (@Composable () -> Unit)? = null,
 ) {
+    val reduced = LocalReducedMotion.current || !LocalPageActive.current
     TopPageHeader(androidLabel("notifications.title", "通知"), colors, paintBackground = false)
     sessionActions?.invoke()
     if (loadFailed) {
@@ -53,6 +54,7 @@ fun NotificationPage(
             TextAction(androidLabel("offline.retry", "再試行"), colors, icon = UiIcon.Refresh, style = TextActionStyle.Plain, click = retry)
         }
     }
+    val listMotion = Modifier.contentArrival(items.isEmpty() to loadFailed, enabled = !reduced)
     if (items.isEmpty()) return
     val visible by remember(scroll) {
         derivedStateOf {
@@ -70,7 +72,7 @@ fun NotificationPage(
         if (foreground && !appendFailed && lastVisible != null && nextCursor != null) nextPage()
     }
     val viewed by rememberUpdatedState(onViewed)
-    LazyColumn(state = scroll, modifier = Modifier.fillMaxSize()) {
+    LazyColumn(state = scroll, modifier = listMotion.fillMaxSize()) {
         items(items, key = { it.id }) { item ->
             val shouldRead = foreground && item.unread && item.id in visible
             LaunchedEffect(item.id, shouldRead, item.unreadIds) {
@@ -86,7 +88,7 @@ fun NotificationPage(
             }
             val target = item.target
             Row(
-                Modifier.fillMaxWidth().clip(InboxDesign.rowShape)
+                selectionPlacement(reduced).fillMaxWidth().clip(InboxDesign.rowShape)
                     .selectionBackground(item.unread, colors.suggestionSelected.copy(alpha = .5f))
                     .then(if (target != null) Modifier.clickable(role = Role.Button) { viewed(item.id); onOpen(target) } else Modifier)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -102,8 +104,10 @@ fun NotificationPage(
                         contentAlignment = Alignment.Center,
                     ) {
                         val reaction = item.reactions.firstOrNull()
-                        if (reaction != null) InboxReaction(reaction, colors, loadAvatar)
-                        else UiGlyph(item.kind.activityIcon(), colors.foreground, iconSize = 12.dp)
+                        Box(Modifier.contentArrival(reaction?.emoji ?: item.kind, enabled = !reduced)) {
+                            if (reaction != null) InboxReaction(reaction, colors, loadAvatar)
+                            else UiGlyph(item.kind.activityIcon(), colors.foreground, iconSize = 12.dp)
+                        }
                     }
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -138,13 +142,18 @@ fun NotificationPage(
                             Text(it, color = colors.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    item.followResponse?.let { Text(androidLabel(it.key, it.fallback), color = colors.secondary, fontSize = 13.sp) }
                     val actor = item.followActor
                     val activity = item.followActivity
-                    if (actor != null && activity != null && item.followResponse.canRespond) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextAction(androidLabel("home.approve", "承認"), colors, icon = UiIcon.Check) { respond(actor, activity, true) }
-                            TextAction(androidLabel("home.reject", "拒否"), colors, icon = UiIcon.Close, style = TextActionStyle.Neutral) { respond(actor, activity, false) }
+                    if (actor != null && activity != null || item.followResponse != null) {
+                        Column(Modifier.contentArrival(item.followResponse?.name ?: "pending", enabled = !reduced)
+                            .selectionSize()) {
+                            item.followResponse?.let { Text(androidLabel(it.key, it.fallback), color = colors.secondary, fontSize = 13.sp) }
+                            if (actor != null && activity != null && item.followResponse.canRespond) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextAction(androidLabel("home.approve", "承認"), colors, icon = UiIcon.Check) { respond(actor, activity, true) }
+                                    TextAction(androidLabel("home.reject", "拒否"), colors, icon = UiIcon.Close, style = TextActionStyle.Neutral) { respond(actor, activity, false) }
+                                }
+                            }
                         }
                     }
                 }

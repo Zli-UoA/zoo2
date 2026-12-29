@@ -412,7 +412,9 @@ fun ConversationInput(
                     }
                 },
                 {
-                    if (!waiting) Column(Modifier.fillMaxWidth().padding(bottom = AndroidControlSize.inputEdgeInset)) {
+                    if (!waiting) Column(Modifier.fillMaxWidth()
+                        .contentArrival(toolbarVisible, enabled = !reducedMotion)
+                        .padding(bottom = AndroidControlSize.inputEdgeInset)) {
                         CharacterCount(state.text, state.characterLimit, colors)
                         if (state.files.isNotEmpty()) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)

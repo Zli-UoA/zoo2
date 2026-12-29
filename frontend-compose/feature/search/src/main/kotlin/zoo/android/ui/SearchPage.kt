@@ -18,7 +18,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -70,6 +73,15 @@ fun ColumnScope.SearchPage(
     }
     val ready = state.text.trim() == state.query
     val problem = state.problem
+    val resultsMode = when {
+        state.awaitingSession || state.text.isBlank() -> "recent"
+        state.directory != null -> if (state.candidates.isEmpty()) "directory-empty" else "directory"
+        !ready || state.loading -> "loading"
+        problem != null || state.error && !state.loaded -> "error"
+        state.results.isEmpty() && state.candidates.isEmpty() -> "empty"
+        else -> "results"
+    }
+    val reducePlacement = LocalReducedMotion.current || !LocalPageActive.current
     // A refresh may briefly remove every hit. It must not clamp the saved position to its spinner.
     val displayedScroll = if (state.directory == null && (!ready || state.loading)) remember { LazyListState() } else scroll
     Column(
@@ -82,7 +94,7 @@ fun ColumnScope.SearchPage(
         }
         sessionActions?.invoke()
         LazyColumn(
-            Modifier.fillMaxSize().testTag("global-search-results"),
+            Modifier.fillMaxSize().contentArrival(resultsMode, enabled = !reducePlacement).testTag("global-search-results"),
             displayedScroll,
             contentPadding = PaddingValues(bottom = SearchDesign.sectionGap),
         ) {
@@ -111,9 +123,11 @@ fun ColumnScope.SearchPage(
                     }
                     items(state.recent, key = { "recent:${it.text}" }) { recent ->
                         val scope = recent.directory?.let { directoryLabel(it) } ?: searchTypeLabel(recent.type)
-                        SearchChoice(recent.text, scope, UiIcon.Refresh, colors) {
-                            focus.clearFocus()
-                            dispatch(AndroidUiAction.RepeatSearch(recent))
+                        Box(selectionPlacement(reducePlacement)) {
+                            SearchChoice(recent.text, scope, UiIcon.Refresh, colors) {
+                                focus.clearFocus()
+                                dispatch(AndroidUiAction.RepeatSearch(recent))
+                            }
                         }
                     }
                 }
@@ -135,9 +149,11 @@ fun ColumnScope.SearchPage(
                             candidate.privateChannel -> UiIcon.ChannelLock
                             else -> UiIcon.ChannelHash
                         }
-                        SearchChoice(candidate.title, listOfNotNull(kind, candidate.detail).joinToString(" · "), icon, colors) {
-                            focus.clearFocus()
-                            dispatch(AndroidUiAction.OpenSearchCandidate(candidate.directory, candidate.id))
+                        Box(selectionPlacement(reducePlacement)) {
+                            SearchChoice(candidate.title, listOfNotNull(kind, candidate.detail).joinToString(" · "), icon, colors) {
+                                focus.clearFocus()
+                                dispatch(AndroidUiAction.OpenSearchCandidate(candidate.directory, candidate.id))
+                            }
                         }
                     }
                 }
@@ -161,12 +177,14 @@ fun ColumnScope.SearchPage(
                             SearchHeading(androidLabel("android.search.contentResults", "メッセージとファイル"), colors)
                         }
                         items(state.results, key = { it.key }) { item ->
-                            SearchResult(item, colors, highlight,
-                                open = {
-                                    focus.clearFocus()
-                                    dispatch(AndroidUiAction.OpenSearchResult(item.key))
-                                },
-                                openMedia = { dispatch(AndroidUiAction.OpenSearchMedia(item.key, revealedSensitive = item.media?.sensitive == true)) })
+                            Box(selectionPlacement(reducePlacement)) {
+                                SearchResult(item, colors, highlight,
+                                    open = {
+                                        focus.clearFocus()
+                                        dispatch(AndroidUiAction.OpenSearchResult(item.key))
+                                    },
+                                    openMedia = { dispatch(AndroidUiAction.OpenSearchMedia(item.key, revealedSensitive = item.media?.sensitive == true)) })
+                            }
                         }
                         if (state.results.isEmpty() && !state.canLoadOlder && !state.error && state.candidates.isEmpty()) {
                             item("search-empty") { SearchMessage(androidLabel("globalSearch.empty", "見つかりませんでした。"), colors) }
@@ -276,9 +294,10 @@ private fun SearchChoice(title: String, detail: String?, icon: UiIcon, colors: A
 private fun SearchField(text: String, colors: AndroidColors, submit: () -> Unit, change: (String) -> Unit) {
     val focus = remember { FocusRequester() }
     // Returning from an opened result keeps the words and should not reopen the keyboard.
-    val focusOnOpen = remember { text.isEmpty() }
+    var focusOnOpen by remember { mutableStateOf(text.isEmpty()) }
     if (focusOnOpen && LocalPageInteractive.current) LaunchedEffect(Unit) {
-        runCatching { focus.requestFocus() }
+        focusOnOpen = false
+        if (text.isEmpty()) runCatching { focus.requestFocus() }
     }
     val placeholder = androidLabel("android.search.workspaceHint", "ワークスペースを検索")
     SearchInput(text, change, placeholder, colors, Modifier.focusRequester(focus).testTag("global-search-field"), submit, global = true)

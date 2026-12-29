@@ -197,6 +197,11 @@ fun AndroidScreens(
         // 退出中の画面に新しいコールバックを配り直さず、操作時に有効な経路と処理を参照する。
         val currentDispatch by rememberUpdatedState(dispatch)
         val currentMotionRoute = screen.motionRouteKey()
+        val topArrival = Modifier.contentArrival(
+            currentMotionRoute.takeIf { screen.isTopLevel() },
+            SelectionTrackDesign.arrivalDistance,
+            enabled = !interaction.reducedMotion && (backGesture?.releasedProgress ?: 0f) == 0f,
+        )
         val destination = if (!interaction.reducedMotion && backGesture?.active == true) {
             backPreview()?.takeIf { it.motionRouteKey() != currentMotionRoute }
         } else null
@@ -261,7 +266,8 @@ fun AndroidScreens(
                                 is AndroidScreen.Settings, is AndroidScreen.SettingsDetail, is AndroidScreen.ChannelSettings ->
                                     settingsPositions.getOrPut(id) { SettingsPosition() }
                                 else -> null
-                            }, notificationScroll, sessionActions = sessionActions.takeIf { active })
+                            }, notificationScroll, sessionActions = sessionActions.takeIf { active },
+                            bodyMotion = if (active && visibleScreen.isTopLevel()) topArrival else Modifier)
                     }
                 }
             }
@@ -360,7 +366,7 @@ fun AndroidScreens(
             }
             transition.AnimatedContent(
                 modifier = if (pagePreview) Modifier else previewMotion,
-                // タブの選択は即時。ジェスチャーで戻るときだけ、退出するタブを残す。
+                // タブは選んだ側だけを描画する。ジェスチャーで戻るときだけ、退出するタブを残す。
                 contentKey = { it.value.motionRouteKey() },
                 transitionSpec = {
                     val source = initialState.value
@@ -531,6 +537,7 @@ private fun RenderAndroidScreen(
     settingsPosition: SettingsPosition?,
     notificationScroll: LazyListState,
     sessionActions: (@Composable (AndroidColors) -> Unit)? = null,
+    bodyMotion: Modifier = Modifier,
 ) {
     val top = when (screen) {
         is AndroidScreen.Home -> TopPage.Home
@@ -558,7 +565,7 @@ private fun RenderAndroidScreen(
         is AndroidScreen.EditEntry -> screen.parent
         else -> null
     }
-    val body: @Composable ColumnScope.(AndroidColors) -> Unit = { colors ->
+    val content: @Composable ColumnScope.(AndroidColors) -> Unit = { colors ->
         sessionActions?.invoke(colors)
         when (screen) {
             is AndroidScreen.Home -> HomePage(if (foreground) screen else screen.copy(noticeReads = null, onCachedMediaDrawn = null), colors, dispatch,
@@ -685,6 +692,9 @@ private fun RenderAndroidScreen(
             is AndroidScreen.Call -> CallPage(screen, colors, foreground && !interaction.reducedMotion,
                 remoteAudioLevel, dispatch)
         }
+    }
+    val body: @Composable ColumnScope.(AndroidColors) -> Unit = { colors ->
+        Column(Modifier.fillMaxSize().then(bodyMotion)) { content(colors) }
     }
     if (detailColors != null) {
         val colors = detailColors.colors

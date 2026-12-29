@@ -45,11 +45,14 @@ class ScreenTransitionTest {
     )
 
     @Test
-    fun tabsShowTheFinalFrameImmediatelyAndRetainTheFilter() {
+    fun tabsShowNewContentImmediatelyAndKeepNavigationStationaryDuringMotion() {
         val channels = AndroidScreen.Channels(emptyList())
         val home = AndroidScreen.Home(listOf(TimelineItem("post", "Alice", "Hello", "12:00")), timeline = "home")
         var screen by mutableStateOf<AndroidScreen>(channels)
-        ui.setContent { AndroidScreens(screen, false, true, {}) { _, _ -> } }
+        ui.setContent {
+            AndroidScreens(screen, false, true, {},
+                interaction = AndroidInteractionSettings(reducedMotion = windowReducedMotion())) { _, _ -> }
+        }
         ui.onNodeWithTag("channel-unread-only").performClick()
         ui.waitForIdle()
         val view = ui.activity.findViewById<View>(android.R.id.content)
@@ -58,17 +61,27 @@ class ScreenTransitionTest {
         }
         ui.mainClock.autoAdvance = false
         try {
-            for (target in listOf(home, channels)) {
-                ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target } }
-                ui.mainClock.advanceTimeByFrame()
-                val first = snapshot()
+            val tab = ui.onNode(hasContentDescription("ホーム") and isSelectable())
+            val navPosition = tab.getUnclippedBoundsInRoot()
+            for (reduced in listOf(false, true)) {
+                ui.runOnIdle { durationScale = if (reduced) 0f else 1f }
                 ui.mainClock.advanceTimeBy(300)
-                val settled = snapshot()
-                try {
-                    assertTrue("タブ切替の最初のフレーム: ${target::class.simpleName}", first.sameAs(settled))
-                } finally {
-                    first.recycle()
-                    settled.recycle()
+                for ((target, visible) in listOf(home to hasText("Hello"), channels to hasTestTag("channel-unread-only"))) {
+                    ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target } }
+                    ui.mainClock.advanceTimeBy(32)
+                    ui.onNode(visible).assertIsDisplayed()
+                    if (target == home) ui.onNodeWithTag("channel-unread-only").assertDoesNotExist()
+                    else ui.onNodeWithText("Hello").assertDoesNotExist()
+                    assertEquals(navPosition, tab.getUnclippedBoundsInRoot())
+                    val first = snapshot()
+                    ui.mainClock.advanceTimeBy(300)
+                    val settled = snapshot()
+                    try {
+                        assertEquals("タブ切替と端末の倍率: ${target::class.simpleName}", reduced, first.sameAs(settled))
+                    } finally {
+                        first.recycle()
+                        settled.recycle()
+                    }
                 }
             }
             ui.onNodeWithTag("channel-unread-only").assertIsSelected()

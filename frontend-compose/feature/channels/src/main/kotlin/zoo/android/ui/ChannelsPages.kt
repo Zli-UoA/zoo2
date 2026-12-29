@@ -147,7 +147,9 @@ fun ColumnScope.ChannelPage(
             }
         }
     }
-    LazyColumn(Modifier.weight(1f).then(filterSwipe).testTag("channel-list"), state = visibleScroll, contentPadding = PaddingValues(
+    LazyColumn(Modifier.weight(1f).then(filterSwipe)
+        .contentArrival(filter, enabled = !reducedMotion && LocalPageActive.current).testTag("channel-list"),
+        state = visibleScroll, contentPadding = PaddingValues(
         horizontal = ChannelListDesign.inset, vertical = ChannelListDesign.gap,
     )) {
         if (filteringUnread && sections.isEmpty()) item(key = "channels:unread-empty") {

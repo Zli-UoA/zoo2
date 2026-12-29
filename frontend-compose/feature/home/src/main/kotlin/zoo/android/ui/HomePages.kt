@@ -177,14 +177,16 @@ fun ColumnScope.BubblePage(
     sessionActions: (@Composable () -> Unit)? = null,
 ) {
     TopPageHeader(androidLabel("bubbleChat.title", "Bubble"), colors) {
-        if (screen.participants.isNotEmpty()) UiIconButton(UiIcon.Bubble, androidLabel("bubbleChat.participants", "参加者"), colors.foreground,
-            { dispatch(AndroidUiAction.OpenSetting("bubble-participants")) })
+        Box(Modifier.contentArrival(screen.participants.isNotEmpty())) {
+            if (screen.participants.isNotEmpty()) UiIconButton(UiIcon.Bubble, androidLabel("bubbleChat.participants", "参加者"), colors.foreground,
+                { dispatch(AndroidUiAction.OpenSetting("bubble-participants")) })
+        }
     }
     sessionActions?.invoke()
     Text(androidLabel("android.bubble.description", "入力中の内容がリアルタイムに表示されます"), Modifier.padding(16.dp),
         color = colors.secondary, fontSize = 13.sp)
     // 入力途中の URL は展開しない。#チャンネル は同期済みの一覧だけで解決する。
     CompositionLocalProvider(LocalChannelLinks provides null) {
-        TimelineWithInput(screen.entries, screen.input, colors, dispatch)
+        TimelineWithInput(screen.entries, screen.input, colors, dispatch, animateRowPlacement = true)
     }
 }

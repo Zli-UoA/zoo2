@@ -29,11 +29,15 @@ fun DirectoryPage(
     submit: String?, canSubmit: Boolean, encryption: Boolean?, encryptionLocked: Boolean, onSubmit: () -> Unit, onEncryption: () -> Unit,
 ) {
     PageHeader(title, colors, onBack = back)
+    val reduced = LocalReducedMotion.current || !LocalPageActive.current
     Column(Modifier.fillMaxSize().padding(vertical = 16.dp)) {
         SearchInput(query, search, androidLabel("search.action", "検索"), colors, Modifier.padding(horizontal = 16.dp))
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
+        LazyColumn(Modifier.weight(1f).contentArrival(results.isEmpty(), enabled = !reduced),
+            contentPadding = PaddingValues(vertical = 8.dp)) {
             items(results, key = { it.id }) { item ->
-                LabeledRow(item.title, item.detail, colors, Modifier.clickable(enabled = item.unavailable == null, role = Role.Button) { select(item.id) },
+                LabeledRow(item.title, item.detail, colors,
+                    selectionPlacement(reduced).selectionBackground(item.selected == true, colors.headerLight)
+                        .clickable(enabled = item.unavailable == null, role = Role.Button) { select(item.id) },
                     titleWeight = if (item.isUserName) AndroidWeights.userName else AndroidWeights.body) {
                     val selected = item.selected
                     val unavailable = item.unavailable

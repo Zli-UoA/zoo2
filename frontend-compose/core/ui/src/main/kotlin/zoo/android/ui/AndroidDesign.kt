@@ -54,6 +54,8 @@ object SelectionTrackDesign {
     val backEdge = 24.dp
     const val motionMillis = 180
     const val travelFraction = 0.14f
+    val arrivalDistance = 4.dp
+    const val arrivalDim = 0.12f
 }
 
 object ChannelListDesign {

@@ -309,6 +309,7 @@ fun ColumnScope.TimelineWithInput(
     threadParentId: String? = null,
     composerHint: String? = null,
     awaitingViewport: Boolean = false,
+    animateRowPlacement: Boolean = false,
 ) {
     val previewPosition = LocalPreviewPosition.current
     val scroll = rememberLazyListState()
@@ -681,7 +682,7 @@ fun ColumnScope.TimelineWithInput(
                             viewport = top to (top + it.size.height)
                         }, dispatch, posts = posts,
                         swipeReply = swipeReply, allowThreads = allowThreads, scroll = scroll, topContentPadding = topContentPadding,
-                        conversationPreviews = conversationPreviews,
+                        conversationPreviews = conversationPreviews, animateRowPlacement = animateRowPlacement,
                         // A thread without a jump starts at its parent without a positioning request.
                         noticeReads = noticeReads.takeIf { historyReady && !focusPending && (positioned || !allowThreads) && !restorePending &&
                             !unreadPositionPending && !seekUnread },
@@ -930,6 +931,7 @@ fun Timeline(
     conversationPreviews: Boolean = false,
     homeForeground: Boolean? = null,
     onVisibleHomePosts: ((List<TimelineItem>) -> Unit)? = null,
+    animateRowPlacement: Boolean = false,
 ) {
     if (entries.isEmpty() && header == null) return
     var menuTarget by remember { mutableStateOf<TimelineMenuTarget?>(null) }
@@ -1018,6 +1020,7 @@ fun Timeline(
     }
     // 会話の既読判定は上の NoticeTimer が担当する。前面に出入りするたびに行を作り直さない。
     val postNoticeReads = noticeReads.takeIf { showReplyContext }
+    val moveRows = (animateRowPlacement || homeForeground == true) && !LocalReducedMotion.current && LocalPageActive.current
     WithHeaderBringIntoView(headerOverlayHeight) { inheritedBringIntoView ->
         val viewportModifier = if (homeForeground == null) modifier else modifier.onGloballyPositioned { coordinates ->
             val origin = coordinates.positionInRoot()
@@ -1080,7 +1083,8 @@ fun Timeline(
                     entry.dateDivider?.let { ConversationDivider(it, colors) }
                     entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
                     Column(
-                        Modifier.fillMaxWidth().testTag("timeline-entry-${entry.id}")
+                        (if (moveRows) selectionPlacement(false) else Modifier)
+                            .fillMaxWidth().testTag("timeline-entry-${entry.id}")
                             .then(if (showReplyContext) postNoticeModifier(entry, postNoticeReads, scroll,
                                 headerOverlayHeight + noticeTopInset, menuTarget != null, parent, homeViewport) else Modifier)
                             .then(if (replyLabel != null) Modifier.semantics { stateDescription = replyLabel } else Modifier)
