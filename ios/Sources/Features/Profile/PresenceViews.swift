@@ -70,78 +70,103 @@ struct OwnPresenceSection: View {
     private var store: PresenceStore { workspace.presence }
 
     var body: some View {
-        let own = store.own
-        let notifications = own.notifications
-        let pausedUntil = notifications.pausedUntil
+        let own: OwnPresence = store.own
         Section {
-            Button {
-                guard let away = own.manualAway else { return }
-                message = nil
-                Task {
-                    switch await store.setManualAway(!away) {
-                    case .saved: break
-                    case .savedWithoutReport: message = "自動判定に戻しましたが、在席を更新できませんでした。操作すると、もう一度送ります。"
-                    case .conflict: message = ProfileConflict.message
-                    case .failed: message = "ログイン状態を変更できませんでした。もう一度お試しください。"
-                    }
-                }
-            } label: {
-                HStack {
-                    if own.manualAway == true {
-                        Text("**アクティブ**に変更")
-                    } else {
-                        Text("ログイン状態を**離席中**に変更")
-                    }
-                    Spacer()
-                    if store.saving { ProgressView() }
-                }
-            }
-            .disabled(!own.profileKnown || store.saving)
-            .accessibilityIdentifier("presence-toggle")
-            // 開いたときに本人の設定を読めていなければ、読み直す（取得中なら、その取得を待つ）。
-            .task { if !store.own.profileKnown { await workspace.loadOwnProfile() } }
-            Menu {
-                Section("次の期間、通知を一時停止") {
-                    ForEach(NotificationPause.allCases) { pause in
-                        Button(pause.label) { change(pause) }
-                            .accessibilityIdentifier("notifications-pause-\(pause.rawValue)")
-                    }
-                }
-                if pausedUntil != nil {
-                    Button("通知を再開", systemImage: "bell") { change(nil) }
-                        .accessibilityIdentifier("notifications-resume")
-                }
-            } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("通知").foregroundStyle(.primary)
-                        if let pausedUntil {
-                            Text(UserStatusFormat.until(pausedUntil, now: .now)).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                    // 本人のプロフィールを受け取るまでは、ほかの端末で止めているかもしれないので「不明」と示す。
-                    Text(notificationValue(notifications)).foregroundStyle(.secondary)
-                    Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                }
-                .contentShape(Rectangle())
-            }
-            .disabled(!own.profileKnown || store.saving)
-            .accessibilityLabel("通知")
-            .accessibilityValue(notifications.label(now: .now))
-            .accessibilityIdentifier("presence-notifications")
+            awayToggle(own)
+            notificationsMenu(own)
             if let message {
                 Text(message).font(.footnote).foregroundStyle(.red).accessibilityIdentifier("presence-error")
             }
             if !own.profileKnown, workspace.ownProfileFailed {
-                Button("再読み込み") { Task { await workspace.loadOwnProfile() } }
+                Button("再読み込み") { reload() }
                     .accessibilityIdentifier("presence-reload")
             }
         } header: {
             Text("ログイン状態と通知")
         } footer: {
             Text("離席中にすると、アクティブに戻すまですべての端末で離席中と表示されます。通知を一時停止しても、ログイン状態とステータスは変わりません。")
+        }
+    }
+
+    /// 手動の離席と「アクティブに変更」の切替。
+    private func awayToggle(_ own: OwnPresence) -> some View {
+        Button { toggleAway(own.manualAway) } label: {
+            HStack {
+                if own.manualAway == true {
+                    Text("**アクティブ**に変更")
+                } else {
+                    Text("ログイン状態を**離席中**に変更")
+                }
+                Spacer()
+                if store.saving { ProgressView() }
+            }
+        }
+        .disabled(!own.profileKnown || store.saving)
+        .accessibilityIdentifier("presence-toggle")
+        // 開いたときに本人の設定を読めていなければ、読み直す（取得中なら、その取得を待つ）。
+        .task { await loadIfUnknown() }
+    }
+
+    /// 通知の一時停止の期間と再開を選ぶメニュー。
+    private func notificationsMenu(_ own: OwnPresence) -> some View {
+        let notifications: NotificationState = own.notifications
+        let pausedUntil: Date? = notifications.pausedUntil
+        return Menu {
+            Section("次の期間、通知を一時停止") {
+                ForEach(NotificationPause.allCases) { (pause: NotificationPause) in
+                    Button(pause.label) { change(pause) }
+                        .accessibilityIdentifier("notifications-pause-\(pause.rawValue)")
+                }
+            }
+            if pausedUntil != nil {
+                Button("通知を再開", systemImage: "bell") { change(nil) }
+                    .accessibilityIdentifier("notifications-resume")
+            }
+        } label: {
+            notificationsLabel(notifications, pausedUntil: pausedUntil)
+        }
+        .disabled(!own.profileKnown || store.saving)
+        .accessibilityLabel("通知")
+        .accessibilityValue(notifications.label(now: .now))
+        .accessibilityIdentifier("presence-notifications")
+    }
+
+    private func notificationsLabel(_ notifications: NotificationState, pausedUntil: Date?) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("通知").foregroundStyle(.primary)
+                if let pausedUntil {
+                    Text(UserStatusFormat.until(pausedUntil, now: .now)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            // 本人のプロフィールを受け取るまでは、ほかの端末で止めているかもしれないので「不明」と示す。
+            Text(notificationValue(notifications)).foregroundStyle(.secondary)
+            Image(systemName: "chevron.up.chevron.down").font(.footnote).foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func loadIfUnknown() async {
+        if !store.own.profileKnown { await workspace.loadOwnProfile() }
+    }
+
+    private func reload() {
+        Task { await workspace.loadOwnProfile() }
+    }
+
+    private func toggleAway(_ manualAway: Bool?) {
+        guard let away = manualAway else { return }
+        message = nil
+        Task {
+            let result: PresenceStore.SaveResult = await store.setManualAway(!away)
+            switch result {
+            case .saved: break
+            case .savedWithoutReport: message = "自動判定に戻しましたが、在席を更新できませんでした。操作すると、もう一度送ります。"
+            case .conflict: message = ProfileConflict.message
+            case .failed: message = "ログイン状態を変更できませんでした。もう一度お試しください。"
+            }
         }
     }
 

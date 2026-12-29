@@ -191,29 +191,8 @@ struct WorkspaceView: View {
             if phase == .active { workspace.appSurfaces.resume() } else { workspace.appSurfaces.suspend() }
             // 停止中に切れたステータスを、復帰した時点で隠す。
             if phase == .active { workspace.refreshStatusClock() }
-            // 相手の在席の照会は前面にいる間だけ続ける。起動後とバックグラウンドからの復帰だけを操作として在席を送る。
-            workspace.presence.sceneChanged(active: phase == .active, background: phase == .background)
         }
-        // 回線のない間は在席の送信と照会を止め、戻ったら読み直す。
-        .task {
-            for await online in ConnectionMonitor.updates() { workspace.presence.connectionChanged(online: online) }
-        }
-        // 本人のプロフィール（在席・手動の離席・通知の一時停止）は、セッションの開始時に 1 回だけ読む。
-        .task { await workspace.loadOwnProfile() }
-        // 画面に触れた操作と文字の入力を、在席の最終操作として記録する（入力の内容は送らない）。
-        .background { PresenceActivityProbe(presence: workspace.presence).allowsHitTesting(false) }
-        .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidChangeNotification)) { _ in
-            workspace.presence.recordActivity()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidChangeNotification)) { _ in
-            workspace.presence.recordActivity()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { notification in
-            // ほかのウィンドウ（シーン）が残っていれば送信を続け、最後のシーンが切れたときだけ止める。
-            let disconnected = notification.object as? UIScene
-            let remaining = UIApplication.shared.connectedScenes.contains { $0 !== disconnected && $0 is UIWindowScene }
-            if !remaining { workspace.presence.sceneDisconnected() }
-        }
+        .modifier(PresenceLifecycle(workspace: workspace))
     }
 
     /// iPhone のタブ。Android と同じく ホーム・チャンネル（DM を含む）・検索・通知 の順に並べ、
@@ -269,6 +248,60 @@ struct WorkspaceView: View {
 
     private func profileEntry(_ tab: WorkspaceTab) -> CompactProfileEntry {
         CompactProfileEntry(workspace: workspace, session: session, tab: tab)
+    }
+}
+
+/// 在席の送信・照会と本人の設定の読み込みを、シーンの状態・回線・操作に合わせる。
+/// 本体の長い修飾子の連なりから分け、型の推論を小さく保つ。
+private struct PresenceLifecycle: ViewModifier {
+    let workspace: WorkspaceStore
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var presence: PresenceStore { workspace.presence }
+
+    func body(content: Content) -> some View {
+        content
+            // 相手の在席の照会は前面にいる間だけ続ける。起動後とバックグラウンドからの復帰だけを操作として在席を送る。
+            .onChange(of: scenePhase, initial: true) { (_: ScenePhase, phase: ScenePhase) in
+                sceneChanged(phase)
+            }
+            // 回線のない間は在席の送信と照会を止め、戻ったら読み直す。
+            .task { await watchConnection() }
+            // 本人のプロフィール（在席・手動の離席・通知の一時停止）は、セッションの開始時に 1 回だけ読む。
+            .task { await workspace.loadOwnProfile() }
+            // 画面に触れた操作と文字の入力を、在席の最終操作として記録する（入力の内容は送らない）。
+            .background { PresenceActivityProbe(presence: presence).allowsHitTesting(false) }
+            .onReceive(NotificationCenter.default.publisher(for: UITextField.textDidChangeNotification)) { (_: Notification) in
+                presence.recordActivity()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidChangeNotification)) { (_: Notification) in
+                presence.recordActivity()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { (notification: Notification) in
+                sceneDisconnected(notification)
+            }
+    }
+
+    private func sceneChanged(_ phase: ScenePhase) {
+        let active: Bool = phase == .active
+        let background: Bool = phase == .background
+        presence.sceneChanged(active: active, background: background)
+    }
+
+    private func watchConnection() async {
+        for await online in ConnectionMonitor.updates() { presence.connectionChanged(online: online) }
+    }
+
+    /// ほかのウィンドウ（シーン）が残っていれば送信を続け、最後のシーンが切れたときだけ止める。
+    private func sceneDisconnected(_ notification: Notification) {
+        let disconnected: UIScene? = notification.object as? UIScene
+        let scenes: Set<UIScene> = UIApplication.shared.connectedScenes
+        var remaining = false
+        for scene in scenes where scene !== disconnected && scene is UIWindowScene {
+            remaining = true
+            break
+        }
+        if !remaining { presence.sceneDisconnected() }
     }
 }
 
