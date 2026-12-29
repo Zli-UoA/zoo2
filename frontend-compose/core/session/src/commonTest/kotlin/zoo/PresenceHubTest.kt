@@ -1325,6 +1325,33 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aReadStartedBeforeFailedHeartbeatsLetTheLeaseLapseDoesNotBringBackItsActive() = runTest {
+        val server = Server(this)
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(Presence.Active, hub.own.value.presence)
+        // 0 秒の送信の後、heartbeat が失敗し続ける（切断中も同じく、リースが切れたら不明にする）。
+        server.failBeats = true
+        advanceTimeBy(110 * second)
+        runCurrent()
+        assertEquals(Presence.Active, hub.own.value.presence, "リースの間はランプを残す")
+        // 110 秒に始めた読み込みはアクティブを読んだが、応答の前の 120 秒にリースが切れたと分かった。
+        server.profileGate = CompletableDeferred()
+        val read = async { hub.loadOwn(fresh = true) }
+        runCurrent()
+        advanceTimeBy(10 * second)
+        runCurrent()
+        assertNull(hub.own.value.presence)
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        read.await()
+        assertTrue(hub.own.value.loaded)
+        assertNull(hub.own.value.presence, "リースが切れる前に読んだアクティブで戻さない")
+    }
+
+    @Test
     fun anAutomaticAwayReadBeforeTheHeartbeatAnswerLeavesTheLampActive() = runTest {
         val server = Server(this)
         // 自動の離席から始まる。GET は離席（自動）を返し、並行する heartbeat の応答は effective_presence でアクティブ。
