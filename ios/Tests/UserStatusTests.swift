@@ -220,33 +220,41 @@ struct UserStatusTests {
         func row(_ value: String, _ rev: Int64?) -> UserStatusRow { UserStatusRow(OwnProfile(status: text(value), rev: rev)) }
         var tracker = OwnStatusTracker()
         #expect(!tracker.known && tracker.shown == nil && tracker.rev == nil)
-        #expect(tracker.receive(row("A", 1)))
+        let accepted1 = tracker.receive(row("A", 1))
+        #expect(accepted1)
         tracker.saved(OwnProfile(status: text("B"), rev: 2))
         tracker.saved(OwnProfile(status: text("C"), rev: 3))
         #expect(tracker.shown == row("C", 3) && tracker.rev == 3)
         // 保存前の行が届いても、保存した値を重ね続ける。
-        #expect(tracker.receive(row("A", 1)))
+        let accepted2 = tracker.receive(row("A", 1))
+        #expect(accepted2)
         #expect(tracker.pending.map(\.rev) == [2, 3])
         // 先の保存（B）が届いても、後の保存（C）を重ね続ける。
-        #expect(tracker.receive(row("B", 2)))
+        let accepted3 = tracker.receive(row("B", 2))
+        #expect(accepted3)
         #expect(tracker.pending.map(\.rev) == [3] && tracker.shown == row("C", 3))
         // B の後に、遅れて保存前の行が届いても使わない。
-        #expect(!tracker.receive(row("A", 1)))
+        let accepted4 = tracker.receive(row("A", 1))
+        #expect(!accepted4)
         #expect(tracker.server == row("B", 2) && tracker.shown == row("C", 3))
         // 最後の保存（C）が届いたら、重ねるのをやめる。
-        #expect(tracker.receive(row("C", 3)))
+        let accepted5 = tracker.receive(row("C", 3))
+        #expect(accepted5)
         #expect(tracker.pending.isEmpty && tracker.shown == row("C", 3))
         // 期限切れの片付けは版を進めないので、同じ版の行も受け取る。
-        #expect(tracker.receive(row("", 3)))
+        let accepted6 = tracker.receive(row("", 3))
+        #expect(accepted6)
         #expect(tracker.shown == row("", 3))
         // 別の端末の変更（D）は版が進んでいるので受け取る。
-        #expect(tracker.receive(row("D", 4)))
+        let accepted7 = tracker.receive(row("D", 4))
+        #expect(accepted7)
         #expect(tracker.shown == row("D", 4))
         // 保存の応答より先に、同じか新しい版の行が届いていたら、保存した値を重ねない。
         tracker.saved(OwnProfile(status: text("E"), rev: 4))
         #expect(tracker.pending.isEmpty && tracker.shown == row("D", 4))
         // 版のある行の後に、版のない行（旧サーバー・古い保存済みの名簿）が届いても使わない。
-        #expect(!tracker.receive(row("F", nil)))
+        let accepted8 = tracker.receive(row("F", nil))
+        #expect(!accepted8)
         #expect(tracker.shown == row("D", 4))
     }
 
@@ -605,12 +613,13 @@ struct UserStatusTests {
         let client = PreviewChatClient()
         let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
         workspace.openStatusEditor(current: nil)
-        #expect(workspace.presentedSheet == nil)
+        let closed = workspace.presentedSheet == nil
+        #expect(closed)
         await workspace.refresh()
         try await waitUntil { workspace.ownStatusLoad == .known }
         let current = workspace.selfPerson.status(at: .now)
         workspace.openStatusEditor(current: current)
-        guard case .userStatus(let opened, let baseRev) = workspace.presentedSheet else {
+        guard case .userStatus(let opened, let baseRev)? = workspace.presentedSheet else {
             Issue.record("編集が開きませんでした")
             return
         }
