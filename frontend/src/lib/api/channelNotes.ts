@@ -1,5 +1,7 @@
+import { getAuthSessionGeneration } from "../auth";
+import type { CurrentUserStore } from "../currentUser";
 import { parseUtcTimestamp } from "../timestamps";
-import type { ApiClient } from "./client";
+import { ApiError, type ApiClient } from "./client";
 import { apiPath } from "./path";
 
 export const NOTE_TITLE_MAX_CHARS = 200;
@@ -21,6 +23,7 @@ export interface NoteSummary {
 }
 
 export interface NoteDetail {
+  zeee?: { page_id: string; failed: boolean } | null;
   id: string;
   channel_id: string;
   title: string;
@@ -70,7 +73,30 @@ export interface NoteRequestOptions {
   signal?: AbortSignal;
 }
 
+export interface ZeeeCatalogue {
+  pages: { id: string; title: string; author: string; linked: boolean }[];
+  cursor: string | null;
+}
+
+interface ZeeeDisconnectResult {
+  revocation_confirmed: boolean;
+  already_disconnected?: boolean;
+  showRevocationWarning?: boolean;
+  reconnected?: boolean;
+  statusUnknown?: boolean;
+}
+
 export interface ChannelNotesApi {
+  startZeeeOAuth(channelId: string, signal: AbortSignal): Promise<{ authorize_url: string }>;
+  disconnectZeee(): Promise<ZeeeDisconnectResult>;
+  listZeee(
+    channelId: string,
+    query: string,
+    cursor: string | undefined,
+    signal: AbortSignal,
+  ): Promise<ZeeeCatalogue>;
+  linkZeee(channelId: string, pageId: string, options?: NoteRequestOptions): Promise<NoteDetail>;
+  unlinkZeee(channelId: string, noteId: string, version: number): Promise<NoteDetail>;
   listNotes(channelId: string, options?: ListNotesOptions): Promise<NoteSummary[]>;
   getNote(channelId: string, noteId: string, options?: NoteRequestOptions): Promise<NoteDetail>;
   createNote(
@@ -181,8 +207,130 @@ function expectObject<T>(value: unknown): T {
   return value as T;
 }
 
-export function createChannelNotesApi(client: ApiClient): ChannelNotesApi {
+export function createChannelNotesApi(
+  client: ApiClient,
+  store?: Pick<
+    CurrentUserStore,
+    "getState" | "recheckZeeeConnection" | "beginZeeeDisconnect" | "markZeeeDisconnected"
+  >,
+): ChannelNotesApi {
   return {
+    startZeeeOAuth: (channelId, signal) =>
+      client.request<{ authorize_url: string }>(apiPath`/api/channels/${channelId}/zeee-oauth`, {
+        method: "POST",
+        signal,
+      }),
+    disconnectZeee: async () => {
+      const generation = getAuthSessionGeneration();
+      const initialRevision = store?.getState().me?.zeee_revision;
+      // Another tab may have reauthorized since this screen loaded.
+      const viewer = await client.get<{
+        id: string;
+        zeee_connected?: boolean;
+        zeee_revision?: string;
+      }>("/api/users/me", {
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (
+        generation !== getAuthSessionGeneration() ||
+        (store && (!viewer?.id || viewer.id !== store.getState().me?.id))
+      ) {
+        throw new Error("Zeee disconnect session changed");
+      }
+      // A new grant can appear between this read and an unconditional DELETE.
+      if (viewer.zeee_connected === false) {
+        const displayed = store?.getState().me;
+        if (store && displayed?.zeee_connected && displayed.zeee_revision !== initialRevision) {
+          // A focus refresh may have already observed a newer authorization.
+          const outcome = await store.recheckZeeeConnection();
+          if (outcome === "connected" || outcome === "unknown") {
+            return {
+              already_disconnected: true,
+              revocation_confirmed: false,
+              reconnected: outcome === "connected",
+              statusUnknown: outcome === "unknown",
+              showRevocationWarning: !!store.getState().me?.zeeeRevocationUnknown,
+            };
+          }
+        }
+        return {
+          already_disconnected: true,
+          revocation_confirmed: false,
+          showRevocationWarning: store?.markZeeeDisconnected(undefined) ?? true,
+        };
+      }
+      const revision = viewer.zeee_revision;
+      const attempt = store?.beginZeeeDisconnect(revision ?? "");
+      const path = revision
+        ? "/api/zeee/oauth?expected_revision=" + encodeURIComponent(revision)
+        : "/api/zeee/oauth";
+      // Navigation may destroy this document before the fetch promise settles.
+      const interrupted = () => attempt?.failed(false);
+      if (attempt) window.addEventListener("pagehide", interrupted, { once: true });
+      let result: ZeeeDisconnectResult;
+      try {
+        result = await client.request<ZeeeDisconnectResult>(path, {
+          method: "DELETE",
+        });
+      } catch (error) {
+        if (generation === getAuthSessionGeneration()) {
+          attempt?.failed(
+            error instanceof ApiError &&
+              error.status >= 400 &&
+              error.status < 500 &&
+              error.status !== 408,
+          );
+        }
+        throw error;
+      } finally {
+        if (attempt) window.removeEventListener("pagehide", interrupted);
+      }
+      const confirmed = result.already_disconnected
+        ? undefined
+        : result.revocation_confirmed === true;
+      const outcome =
+        generation === getAuthSessionGeneration() && attempt
+          ? await attempt.complete(confirmed)
+          : confirmed !== true;
+      return {
+        ...result,
+        showRevocationWarning:
+          outcome === "unknown" ? !!store?.getState().me?.zeeeRevocationUnknown : outcome === true,
+        statusUnknown: outcome === "unknown",
+        reconnected: outcome === "connected",
+      };
+    },
+    listZeee: async (channelId, query, cursor, signal) => {
+      const params = new URLSearchParams({ query });
+      if (cursor) params.set("cursor", cursor);
+      const { data } = await client.requestWithTx<ZeeeCatalogue>(
+        apiPath`/api/channels/${channelId}/zeee-notes` + "?" + params,
+        { method: "GET", signal },
+      );
+      return data;
+    },
+    linkZeee: async (channelId, pageId, options) => {
+      const { data } = await client.requestWithTx<NoteDetail>(
+        apiPath`/api/channels/${channelId}/zeee-notes`,
+        { method: "POST", body: { page_id: pageId }, signal: options?.signal },
+      );
+      if (
+        typeof data?.id !== "string" ||
+        !data.id.trim() ||
+        data.channel_id !== channelId ||
+        data.zeee?.page_id !== pageId
+      ) {
+        throw new Error("Unexpected Zeee import response");
+      }
+      return data;
+    },
+    unlinkZeee: async (channelId, noteId, version) => {
+      const { data } = await client.requestWithTx<NoteDetail>(
+        apiPath`/api/channels/${channelId}/notes/${noteId}/zeee`,
+        { method: "DELETE", body: { version } },
+      );
+      return data;
+    },
     listNotes: async (channelId, options) => {
       const { data } = await client.requestWithTx<unknown>(
         listPath(apiPath`/api/channels/${channelId}/notes`, options),
