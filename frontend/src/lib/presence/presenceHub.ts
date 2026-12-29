@@ -1,0 +1,1043 @@
+import { ApiError, type ApiClient } from "../api/client";
+
+export type Presence = "active" | "away";
+export type OwnPresence = {
+  /** Effective presence. Unknown until the first heartbeat or own profile. */
+  presence?: Presence;
+  /** Manual away lasts across devices until set back to auto. */
+  override?: "auto" | "away";
+  /** Notifications are paused until this time. */
+  dndUntil: number | null;
+  /** `dndUntil` comes from the own profile (a read, a save or another tab), not the default. */
+  dndKnown?: boolean;
+  /** Status columns from the own profile, for accounts absent from the users Shape. */
+  status?: {
+    status_text?: string;
+    status_emoji?: string;
+    status_expires_at?: string | null;
+    profile_rev?: number;
+  };
+  /**
+   * The newest `profile_rev` of the own profile known here (read, saved, or from another tab).
+   * Unknown with an older server.
+   */
+  rev?: number;
+  /** The last read of the own profile failed and nothing has supplied it since. */
+  profileFailed?: boolean;
+  /**
+   * The own time zone setting; `name` null is unset. Unknown until the own profile is read, and
+   * with an older server that does not have time zones. Not ordered by `rev`: saving it does not
+   * move the revision (docs/user-status.md).
+   */
+  zone?: OwnZone;
+};
+
+export type OwnZone = { name: string | null; automatic: boolean };
+
+/** No operation in zoo for this long makes the user away. */
+export const IDLE_MS = 60 * 60_000;
+/** One heartbeat keeps the user active for at most this long on the server. */
+export const LEASE_MS = 90_000;
+export const HEARTBEAT_MS = 30_000;
+export const QUERY_MS = 30_000;
+/** Extra queries for a changed set of targets wait at least this long after the previous one. */
+export const MIN_QUERY_GAP_MS = 5_000;
+export const MAX_TARGETS = 100;
+const MAX_BACKOFF_MS = 5 * 60_000;
+const ACTIVITY_WRITE_MS = 15_000;
+/** A heartbeat or query that has not answered by then is given up (and counts as failed). */
+export const REQUEST_TIMEOUT_MS = 15_000;
+/** Why a query was given up without counting as a failure. */
+const CANCELLED = "cancelled";
+
+/** Seconds left until the idle limit, or 0 when already idle. */
+export function remainingSeconds(now: number, lastActivity: number | null): number {
+  if (lastActivity === null) return 0;
+  const left = Math.ceil((lastActivity + IDLE_MS - now) / 1000);
+  return Math.max(0, Math.min(3600, left));
+}
+
+/**
+ * Whether a heartbeat may be sent now. After the lease ran out (sleep, a frozen page or a
+ * long network gap) only an operation made after the lease ended resumes sending, so waking a
+ * device alone does not show the user as active, even when the last operation came shortly
+ * before the sleep.
+ */
+export function shouldSend(now: number, lastActivity: number | null, lastSent: number | null) {
+  if (remainingSeconds(now, lastActivity) <= 0) return false;
+  if (lastSent === null || now - lastSent <= LEASE_MS) return true;
+  return lastActivity !== null && lastActivity > lastSent + LEASE_MS;
+}
+
+function parseTime(value: unknown): number | null {
+  if (typeof value !== "string" || !value) return null;
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? null : at;
+}
+
+/**
+ * A shown user. `channels` has one entry per registration made with a channel (a guest's shared
+ * channel), latest last; the query sends the latest one still registered.
+ */
+type Target = { channels: string[]; refs: number; at: number };
+type Listener = () => void;
+export type OwnProfile = {
+  id?: string;
+  profile_rev?: number;
+  presence?: string;
+  presence_override?: string;
+  dnd_until?: string | null;
+  status_text?: string;
+  status_emoji?: string;
+  status_expires_at?: string | null;
+  /** The own IANA time zone; null is unset. Absent from older servers. */
+  time_zone?: string | null;
+  time_zone_automatic?: boolean;
+};
+
+function ownZone(profile: OwnProfile): OwnZone | undefined {
+  if (typeof profile.time_zone_automatic !== "boolean") return undefined;
+  return { name: profile.time_zone ?? null, automatic: profile.time_zone_automatic };
+}
+/** Shared between the tabs of one account so every tab shows the same own state. */
+type OwnMessage =
+  /** `savedAt`: when the save answered; an older save does not overwrite a newer one. */
+  | { kind: "profile"; profile: OwnProfile; savedAt?: number }
+  /**
+   * `presence` null is unknown, absent keeps it. `sentAt` is when a heartbeat the server
+   * accepted was sent; its answer predates any save that answered before that.
+   */
+  | {
+      kind: "presence";
+      /**
+       * As in the heartbeat's answer: away only while away is set by hand (older tabs read it
+       * so). Null is unknown, absent keeps it.
+       */
+      presence?: Presence | null;
+      /** The lamp, from the same heartbeat (absent from older tabs: then `presence`). */
+      effective_presence?: Presence;
+      /**
+       * Sent only by tabs of b3612db0, whose `presence` was the lamp: the manual setting. When
+       * present it decides manual away, and `presence` is the lamp.
+       */
+      override?: "auto" | "away";
+      sentAt?: number;
+    }
+  /** A save's outcome is unknown (no answer in time): read the own profile again. */
+  | { kind: "reload" };
+
+/**
+ * A save met a newer own profile (409 `profile_conflict`): nothing was written. `profile` is the
+ * current one, already adopted by the hub.
+ */
+export class ProfileConflictError extends Error {
+  constructor(readonly profile: OwnProfile) {
+    super("profile_conflict");
+  }
+}
+
+/** The current own profile sent with a 409 `profile_conflict`, or null. */
+export function conflictProfile(error: unknown): OwnProfile | null {
+  if (error instanceof ProfileConflictError) return error.profile;
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const body = error.body as { error?: unknown; profile?: OwnProfile } | null;
+  return body?.error === "profile_conflict" && body.profile ? body.profile : null;
+}
+
+/** Aborts when any of the signals aborts. */
+function anySignal(...signals: AbortSignal[]): AbortSignal {
+  if (typeof AbortSignal.any === "function") return AbortSignal.any(signals);
+  const controller = new AbortController();
+  for (const signal of signals) {
+    if (signal.aborted) controller.abort(signal.reason);
+    else signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
+}
+
+/**
+ * Runs `run` with a signal that also aborts after REQUEST_TIMEOUT_MS, and settles as soon as
+ * that signal aborts, even if the request itself does not stop (a hanging token refresh).
+ */
+function limited<T>(signal: AbortSignal, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const timeout = new AbortController();
+  const timer = window.setTimeout(
+    () => timeout.abort(new DOMException("timed out", "TimeoutError")),
+    REQUEST_TIMEOUT_MS,
+  );
+  const combined = anySignal(signal, timeout.signal);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(combined.reason);
+    if (combined.aborted) return onAbort();
+    combined.addEventListener("abort", onAbort, { once: true });
+    run(combined).then(resolve, reject);
+  }).finally(() => window.clearTimeout(timer));
+}
+
+/**
+ * `presence` is away only while away is set by hand; `effective_presence` is what readers see
+ * once the heartbeat is written (absent from older servers).
+ */
+type HeartbeatAnswer = { presence?: string; effective_presence?: string };
+
+function isPresence(value: unknown): value is Presence {
+  return value === "active" || value === "away";
+}
+
+/**
+ * One per signed-in account and page. Sends heartbeats for the account (one tab at a time),
+ * and reads the presence of the users on screen with one shared query.
+ */
+export class PresenceHub {
+  private own: OwnPresence = { dndUntil: null };
+  private others = new Map<string, Presence>();
+  private targets = new Map<string, Target>();
+  private listeners = new Set<Listener>();
+  private abort = new AbortController();
+  private stopped = false;
+  /** Stopped (signed out or switched account): its saves were aborted, not refused. */
+  get isStopped() {
+    return this.stopped;
+  }
+  /** Between pagehide/freeze and pageshow/resume, and before start. */
+  private suspended = true;
+  private leader = false;
+  private releaseLeader: (() => void) | null = null;
+  /** The pending Web Lock request of the current resume, aborted on suspend. */
+  private lockRequest: AbortController | null = null;
+  private channel: BroadcastChannel | null = null;
+  /** Heartbeats waiting for the send lock; dropped when the page pauses. */
+  private sendWaits = new Set<AbortController>();
+  /** The heartbeat in flight; at most one at a time per tab. */
+  private inflight: Promise<void> | null = null;
+  /** Only the latest heartbeat's answer is shown. */
+  private beatSeq = 0;
+  /** Advances with each saved own profile; older answers do not overwrite it. */
+  private ownGen = 0;
+  /**
+   * Moves with each time zone answer from a save (here or in another tab). A read started before
+   * one does not bring back the zone it replaced: saving a zone keeps the same revision.
+   */
+  private zoneGen = 0;
+  /** Advances with each accepted heartbeat; an older profile read keeps its presence. */
+  private beatsAccepted = 0;
+  /** When the latest known save of the own profile answered (here or in another tab). */
+  private lastSavedAt = 0;
+  private lastSent: number | null = null;
+  private lastActivityWrite = 0;
+  private memoryActivity: number | null = null;
+  private hiddenToTray = false;
+  private heartbeatTimer: number | undefined;
+  private queryTimer: number | undefined;
+  private queryAt = 0;
+  /** The query in flight; aborted when going offline, hidden, to the tray or suspended. */
+  private queryAbort: AbortController | null = null;
+  private querying = false;
+  private dirty = false;
+  private dirtyWake = false;
+  private lastQuery = 0;
+  private backoff = 0;
+  private cleanups: (() => void)[] = [];
+
+  constructor(
+    private client: ApiClient,
+    readonly userId: string,
+  ) {}
+
+  private get activityKey() {
+    return `zoo:presence:activity:${this.userId}`;
+  }
+
+  subscribe = (listener: Listener) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+  getOwn = () => this.own;
+  presenceOf = (userId: string): Presence | undefined =>
+    userId === this.userId ? this.own.presence : this.others.get(userId);
+
+  private emit() {
+    for (const listener of this.listeners) listener();
+  }
+  private setOwn(next: Partial<OwnPresence>) {
+    this.own = { ...this.own, ...next };
+    if (this.own.override === "away") this.own.presence = "away";
+    this.emit();
+  }
+  /**
+   * Adopt `profile` unless its revision is older than one already known (a read or another
+   * tab's message that crossed a later save). Values are never compared. `keepPresence`: a
+   * heartbeat answered after this profile was read. Returns whether it was adopted.
+   */
+  private applyProfile(profile: OwnProfile, keepPresence = false): boolean {
+    const rev = typeof profile.profile_rev === "number" ? profile.profile_rev : undefined;
+    if (rev !== undefined && this.own.rev !== undefined && rev < this.own.rev) return false;
+    const presence = isPresence(profile.presence) ? profile.presence : undefined;
+    // A heartbeat answered after this read also settled the manual setting (its `presence` is
+    // away only while away is set by hand, on any device), so both stay as the heartbeat left them.
+    this.setOwn({
+      ...(keepPresence
+        ? {}
+        : { presence, override: profile.presence_override === "away" ? "away" : "auto" }),
+      dndUntil: parseTime(profile.dnd_until),
+      dndKnown: true,
+      status: {
+        status_text: profile.status_text,
+        status_emoji: profile.status_emoji,
+        status_expires_at: profile.status_expires_at,
+        profile_rev: rev,
+      },
+      rev: rev ?? this.own.rev,
+    });
+    return true;
+  }
+  /**
+   * A heartbeat's answer: `override` from its `presence` (away only while away is set by hand,
+   * on any device), the lamp from `effective_presence` (also away when the lease ran out while
+   * the heartbeat waited, which is not manual away).
+   */
+  /** The time zone of a saved profile, which is newer than any read in flight. */
+  private applyZone(profile: OwnProfile) {
+    const zone = ownZone(profile);
+    if (!zone) return;
+    this.zoneGen += 1;
+    this.setOwn({ zone });
+  }
+  private applyHeartbeat(presence: Presence, override: "auto" | "away") {
+    this.setOwn({ presence, override });
+  }
+  private post(message: OwnMessage) {
+    try {
+      this.channel?.postMessage(message);
+    } catch {
+      // Other tabs catch up from their own heartbeat or profile.
+    }
+  }
+  private receive(message: OwnMessage) {
+    if (this.stopped) return;
+    if (message.kind === "profile") {
+      // Saves from two tabs crossed: the higher revision wins in both. Without revisions (an
+      // older server) the save that answered later wins.
+      if (message.profile.profile_rev === undefined && message.savedAt !== undefined) {
+        if (message.savedAt < this.lastSavedAt) return;
+      }
+      // Zone saves keep the revision, so the answer time orders them: a save that answered
+      // before one this tab already has does not bring its zone back.
+      const older = message.savedAt !== undefined && message.savedAt < this.lastSavedAt;
+      if (message.savedAt !== undefined)
+        this.lastSavedAt = Math.max(this.lastSavedAt, message.savedAt);
+      const applied = this.applyProfile(message.profile);
+      if (applied) this.ownGen += 1;
+      if (message.savedAt !== undefined ? !older : applied) this.applyZone(message.profile);
+    } else if (message.kind === "reload") {
+      void this.loadOwn();
+    } else {
+      // The lease is per account, so every tab judges a lapse from the latest accepted send.
+      if (message.sentAt !== undefined)
+        this.lastSent = Math.max(this.lastSent ?? 0, message.sentAt);
+      if (message.presence === null) this.setOwn({ presence: undefined });
+      // A heartbeat sent before a save answered may predate it (manual away saved here while
+      // another tab's heartbeat was in flight): keep the saved setting.
+      else if (
+        message.presence &&
+        !(message.sentAt !== undefined && message.sentAt <= this.lastSavedAt)
+      )
+        this.applyHeartbeat(
+          message.effective_presence ?? message.presence,
+          message.override ?? (message.presence === "away" ? "away" : "auto"),
+        );
+    }
+  }
+  /**
+   * This device stopped reporting (idle, lease over or closed to the tray). Another device
+   * may still be active, so the own lamp shows unknown rather than a stale value.
+   */
+  private forgetOwnPresence() {
+    if (this.own.override === "away" || this.own.presence === undefined) return;
+    this.setOwn({ presence: undefined });
+    this.post({ kind: "presence", presence: null });
+  }
+
+  /** Failing to report past the lease (or before any report) leaves the own state unknown. */
+  private forgetIfLapsed(now: number) {
+    if (this.lastSent === null || now - this.lastSent > LEASE_MS) this.forgetOwnPresence();
+  }
+
+  start() {
+    const listen = <K extends keyof WindowEventMap>(
+      type: K,
+      handler: (event: WindowEventMap[K]) => void,
+      options?: AddEventListenerOptions,
+    ) => {
+      window.addEventListener(type, handler, options);
+      this.cleanups.push(() => window.removeEventListener(type, handler, options));
+    };
+    const onDocument = (type: string, handler: () => void) => {
+      document.addEventListener(type, handler);
+      this.cleanups.push(() => document.removeEventListener(type, handler));
+    };
+    if (typeof BroadcastChannel !== "undefined") {
+      const channel = new BroadcastChannel(`zoo:presence:own:${this.userId}`);
+      channel.onmessage = (event: MessageEvent<OwnMessage>) => this.receive(event.data);
+      this.channel = channel;
+      this.cleanups.push(() => {
+        channel.close();
+        this.channel = null;
+      });
+    }
+    // Scrolling by hand comes as wheel, touch or keys; `scroll` itself also fires when new
+    // messages scroll the list, which is not an operation.
+    for (const type of ["keydown", "pointerdown", "wheel", "touchstart"] as const)
+      listen(type, () => this.recordActivity(), { passive: true, capture: true });
+    // The first operation in another tab after going idle resumes the sender at once.
+    listen("storage", (event) => {
+      if (event.key !== this.activityKey) return;
+      const old = Number(event.oldValue);
+      const previous = Math.max(Number.isFinite(old) ? old : 0, this.memoryActivity ?? 0);
+      if (!shouldSend(Date.now(), previous || null, this.lastSent))
+        void this.heartbeat("immediate");
+    });
+    listen("online", () => {
+      void this.heartbeat();
+      this.scheduleQuery(0, true);
+    });
+    // An answer read before going offline or hidden is not shown afterwards; offline, the
+    // others' lamps go unknown until the query after coming back online.
+    listen("offline", () => this.cancelQuery(true));
+    listen("pagehide", () => this.suspend());
+    listen("pageshow", () => this.resume());
+    onDocument("freeze", () => this.suspend());
+    onDocument("resume", () => this.resume());
+    onDocument("visibilitychange", () => {
+      if (document.hidden) this.cancelQuery(false);
+      else this.scheduleQuery(0, true);
+    });
+    this.resume();
+    // Opening zoo counts as an operation.
+    this.recordActivity(true);
+    void this.loadOwn();
+  }
+
+  stop() {
+    this.suspend();
+    this.stopped = true;
+    this.abort.abort();
+    for (const cleanup of this.cleanups.splice(0)) cleanup();
+    this.listeners.clear();
+  }
+
+  /** Desktop: a window closed to the tray counts as closed; showing it again is an operation. */
+  setHiddenToTray(hidden: boolean) {
+    const wasHidden = this.hiddenToTray;
+    this.hiddenToTray = hidden;
+    if (hidden) {
+      this.forgetOwnPresence();
+      // Nothing is on screen: stop reading others until the window is shown again.
+      window.clearTimeout(this.queryTimer);
+      this.queryTimer = undefined;
+      this.cancelQuery(false);
+    } else if (wasHidden) {
+      this.recordActivity(true);
+      this.scheduleQuery(0, true);
+    }
+  }
+
+  private get sentKey() {
+    return `zoo:presence:sent:${this.userId}`;
+  }
+  /** Adopts the latest accepted send of any tab, recorded under the send lock. */
+  private readSent() {
+    try {
+      const value = Number(localStorage.getItem(this.sentKey));
+      if (Number.isFinite(value) && value > 0) this.lastSent = Math.max(this.lastSent ?? 0, value);
+    } catch {
+      // Without storage the tabs still share sends by message.
+    }
+  }
+  private writeSent(sentAt: number) {
+    try {
+      const value = Number(localStorage.getItem(this.sentKey));
+      if (!(Number.isFinite(value) && value >= sentAt))
+        localStorage.setItem(this.sentKey, String(sentAt));
+    } catch {
+      // As above.
+    }
+  }
+
+  private readActivity(): number | null {
+    try {
+      const value = Number(localStorage.getItem(this.activityKey));
+      return Number.isFinite(value) && value > 0 ? value : null;
+    } catch {
+      return null;
+    }
+  }
+  private lastActivity() {
+    const stored = this.readActivity();
+    return stored === null ? this.memoryActivity : Math.max(stored, this.memoryActivity ?? 0);
+  }
+  private writeActivity(now: number) {
+    this.lastActivityWrite = now;
+    this.memoryActivity = now;
+    try {
+      localStorage.setItem(this.activityKey, String(now));
+    } catch {
+      // Private mode without storage: this tab still tracks its own operations.
+    }
+  }
+
+  /**
+   * Records an operation. Sends at once when `immediate` (opening zoo) or when it is the first
+   * operation after going idle or after the lease ran out; otherwise the 30-second tick sends.
+   */
+  private recordActivity(immediate = false) {
+    const now = Date.now();
+    if (!immediate && now - this.lastActivityWrite < ACTIVITY_WRITE_MS) return;
+    const resumed = !shouldSend(now, this.lastActivity(), this.lastSent);
+    this.writeActivity(now);
+    if (immediate || resumed) void this.heartbeat("immediate");
+  }
+
+  private armHeartbeat() {
+    window.clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = window.setInterval(() => void this.heartbeat(), HEARTBEAT_MS);
+  }
+
+  private resume() {
+    if (this.stopped || !this.suspended) return;
+    this.suspended = false;
+    this.armHeartbeat();
+    const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+    if (!locks) {
+      // Without Web Locks every tab sends; the server keeps the latest deadline.
+      this.leader = true;
+    } else {
+      const request = new AbortController();
+      this.lockRequest = request;
+      void locks
+        .request(`zoo:presence:${this.userId}`, { signal: request.signal }, () => {
+          // Granted after this page was suspended or stopped: hand it on at once.
+          if (this.stopped || request.signal.aborted) return Promise.resolve();
+          return new Promise<void>((resolve) => {
+            this.leader = true;
+            this.releaseLeader = () => {
+              this.leader = false;
+              this.releaseLeader = null;
+              resolve();
+            };
+            void this.heartbeat();
+          });
+        })
+        .catch(() => {});
+    }
+    this.scheduleQuery(0, true);
+  }
+
+  private suspend() {
+    if (this.suspended) return;
+    this.suspended = true;
+    window.clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = undefined;
+    window.clearTimeout(this.queryTimer);
+    this.queryTimer = undefined;
+    this.cancelQuery(false);
+    // A heartbeat still waiting for the send lock would report from before the pause.
+    for (const wait of this.sendWaits) wait.abort();
+    this.sendWaits.clear();
+    // Drop a waiting lock request and hand the sender role to another open tab.
+    this.lockRequest?.abort();
+    this.lockRequest = null;
+    this.releaseLeader?.();
+    this.leader = false;
+  }
+
+  /**
+   * Runs `run` under the account's send lock, so the tabs of one account have at most one
+   * heartbeat in flight: a forced send waits for the sender tab's request. `signal` drops the
+   * wait (and the run, if not yet started).
+   */
+  private withSendLock<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
+    const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+    if (!locks) return run();
+    return locks.request(`zoo:presence:send:${this.userId}`, { signal }, () =>
+      signal.aborted ? Promise.reject(signal.reason) : run(),
+    ) as Promise<T>;
+  }
+
+  /**
+   * Whether a heartbeat may leave now. Checked when it is planned and again once the send lock
+   * is held, since waiting may span a pause, the loss of the sender role, an idle limit, a
+   * lapse or another tab's accepted send. `since` is when the send was planned.
+   */
+  private due(mode: "periodic" | "immediate" | "force", now: number, since: number) {
+    if (this.stopped) return "skip";
+    this.readSent();
+    if (mode === "force") return "send";
+    if (this.hiddenToTray || !shouldSend(now, this.lastActivity(), this.lastSent)) return "stop";
+    if (this.suspended || !this.leader) return "skip";
+    // At most one periodic heartbeat per interval; resuming from idle, a lapse or the tray
+    // reports at once, unless another tab reported while this one waited.
+    if (this.lastSent === null) return "send";
+    if (mode === "periodic" && now - this.lastSent < HEARTBEAT_MS) return "skip";
+    if (mode === "immediate" && this.lastSent > since) return "skip";
+    return "send";
+  }
+
+  /**
+   * Sends one heartbeat when due. `force` sends from this tab now, whoever holds the sender
+   * role, after any heartbeat in flight in any tab ("set active"). Resolves whether it was
+   * accepted while its lease still ran.
+   */
+  private async heartbeat(mode: "periodic" | "immediate" | "force" = "periodic"): Promise<boolean> {
+    const force = mode === "force";
+    if (force) {
+      // Its answer predates this operation; send a new one after it.
+      while (this.inflight) await this.inflight;
+    } else if (this.inflight) {
+      if (this.due(mode, Date.now(), Date.now()) === "stop") this.forgetOwnPresence();
+      return false;
+    }
+    const planned = Date.now();
+    const verdict = this.due(mode, planned, planned);
+    if (verdict === "stop") this.forgetOwnPresence();
+    if (verdict !== "send") return false;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      this.forgetIfLapsed(planned);
+      return false;
+    }
+    const seq = ++this.beatSeq;
+    const gen = this.ownGen;
+    // The next periodic send counts from this one.
+    if (this.heartbeatTimer !== undefined) this.armHeartbeat();
+    // Pausing the page drops a send still waiting for the lock.
+    const wait = new AbortController();
+    this.sendWaits.add(wait);
+    let sentAt = planned;
+    const request = this.withSendLock(anySignal(this.abort.signal, wait.signal), async () => {
+      sentAt = Date.now();
+      // Decided again as of now, after another tab's request.
+      const again = this.due(mode, sentAt, planned);
+      if (again !== "send") return { skipped: again };
+      if (typeof navigator !== "undefined" && navigator.onLine === false)
+        return { skipped: "offline" as const };
+      const remaining = remainingSeconds(sentAt, this.lastActivity());
+      // Cancelled only before it leaves; a request on the wire finishes under the lock.
+      this.sendWaits.delete(wait);
+      const result = await limited(this.abort.signal, (signal) =>
+        this.client.request<HeartbeatAnswer>("/api/presence/heartbeat", {
+          method: "POST",
+          body: { remaining_seconds: remaining },
+          signal,
+        }),
+      );
+      // Recorded before the lock is released: the next tab decides from it under the lock,
+      // even before this tab's message reaches it.
+      this.writeSent(sentAt);
+      return { result, remaining };
+    });
+    const settled = request.then(
+      () => {},
+      () => {},
+    );
+    this.inflight = settled;
+    try {
+      const outcome = await request;
+      if (this.stopped) return false;
+      if ("skipped" in outcome) {
+        if (outcome.skipped === "stop") this.forgetOwnPresence();
+        else if (outcome.skipped === "offline") this.forgetIfLapsed(Date.now());
+        return false;
+      }
+      this.lastSent = Math.max(this.lastSent ?? 0, sentAt);
+      // Answered after its lease ran out (a sleep while in flight): the server has already
+      // let it lapse, so it does not show the user as active.
+      if (Date.now() - sentAt > LEASE_MS) {
+        // Unknown is newer than an own profile read before the lapse that answers after this
+        // (a sleep with both in flight): that read keeps the lamp unknown, not its old active.
+        // An answer ignored only because its short extension passed does not count (below).
+        this.beatsAccepted += 1;
+        this.forgetOwnPresence();
+        return false;
+      }
+      // Closed to the tray while it was in flight: the own lamp stays unknown (the send still
+      // counts for the lease). Answered after the extension it asked for (the time left before
+      // the idle limit, at most the lease) ran out: an own profile read meanwhile may already
+      // show the automatic away, which this answer must not undo.
+      const answer = outcome.result;
+      const inTime = Date.now() - sentAt <= Math.min(outcome.remaining * 1000, LEASE_MS);
+      // Only an answer that may be shown is newer than an own profile read meanwhile; a late one
+      // must not make that read drop the away it found.
+      if (inTime) this.beatsAccepted += 1;
+      const current = seq === this.beatSeq && gen === this.ownGen && !this.hiddenToTray && inTime;
+      // `presence` keeps its meaning (manual away); an older server answers only that.
+      const manual = current && isPresence(answer.presence) ? answer.presence : undefined;
+      const shown = isPresence(answer.effective_presence) ? answer.effective_presence : manual;
+      if (manual && shown) this.applyHeartbeat(shown, manual === "away" ? "away" : "auto");
+      // Other tabs get both, in the answer's meanings, so an older tab still reads `presence`
+      // as manual away and never takes an automatic away for it.
+      this.post({
+        kind: "presence",
+        presence: manual,
+        ...(manual && shown !== manual && { effective_presence: shown }),
+        sentAt,
+      });
+      return true;
+    } catch {
+      if (this.stopped || wait.signal.aborted) return false;
+      // The server lease expires on its own; the next tick retries.
+      this.forgetIfLapsed(Date.now());
+      return false;
+    } finally {
+      this.sendWaits.delete(wait);
+      if (this.inflight === settled) this.inflight = null;
+    }
+  }
+
+  /**
+   * A revision of the own profile seen elsewhere (the users Shape). The Shape carries the
+   * public status but not the private settings (manual away, the notification pause), so a
+   * newer revision saved on another device is read once through the own profile.
+   */
+  noteRevision(rev: number) {
+    if (this.stopped) return;
+    this.seenRev = Math.max(this.seenRev ?? rev, rev);
+    // While the first read is in flight, it decides after its answer (see `loadOwn`).
+    if (this.own.rev === undefined) return;
+    if (this.needsRead()) void this.loadOwn();
+  }
+  /** The highest own revision the Shape showed, and the last one a read was started for. */
+  private seenRev: number | undefined;
+  private askedRev: number | undefined;
+  /** Whether the Shape showed a newer revision than known, not yet read for. */
+  private needsRead() {
+    const seen = this.seenRev;
+    if (seen === undefined || this.own.rev === undefined || !(seen > this.own.rev)) return false;
+    if (this.askedRev !== undefined && seen <= this.askedRev) return false;
+    this.askedRev = seen;
+    return true;
+  }
+  /** The read of the own profile in flight; a request meanwhile reads once more after it. */
+  private ownRead: Promise<void> | null = null;
+  private readAgain = false;
+
+  loadOwn(): Promise<void> {
+    if (this.ownRead) {
+      this.readAgain = true;
+      return this.ownRead;
+    }
+    const run = async () => {
+      do {
+        this.readAgain = false;
+        await this.readOwn();
+        // A newer revision the Shape showed during the read (also before the first answer).
+        if (!this.stopped && this.needsRead()) this.readAgain = true;
+      } while (this.readAgain && !this.stopped);
+    };
+    this.ownRead = run().finally(() => {
+      this.ownRead = null;
+    });
+    return this.ownRead;
+  }
+
+  private async readOwn() {
+    const gen = this.ownGen;
+    const zoneGen = this.zoneGen;
+    const beats = this.beatsAccepted;
+    if (this.own.profileFailed) this.setOwn({ profileFailed: false });
+    try {
+      // Given up after the time limit like other requests, so a read asked for meanwhile (a
+      // newer revision, a save whose outcome is unknown) goes ahead.
+      const profile = await limited(this.abort.signal, (signal) =>
+        this.client.get<OwnProfile>("/api/users/me/profile", { signal }),
+      );
+      // A save that answered meanwhile has a higher revision (or, without revisions, moved the
+      // generation). A heartbeat accepted meanwhile is newer than the presence read here.
+      const current = profile.profile_rev !== undefined || gen === this.ownGen;
+      if (!this.stopped && current) this.applyProfile(profile, beats !== this.beatsAccepted);
+      const zone = ownZone(profile);
+      if (!this.stopped && zone && zoneGen === this.zoneGen) this.setOwn({ zone });
+    } catch {
+      // Keep the last known values; a missing own status can be retried.
+      if (!this.stopped && !this.own.status) this.setOwn({ profileFailed: true });
+    }
+  }
+
+  /**
+   * Save fields of the own profile and adopt the saved result in every tab. `signal` lets the
+   * caller give up (a time limit); stopping the hub aborts it too.
+   */
+  /**
+   * The answer time of a save, after every earlier save of the account (saves are serialized
+   * across tabs, and storage carries the previous one even before its message arrives).
+   */
+  private nextSavedAt() {
+    const key = `zoo:profile:saved:${this.userId}`;
+    let previous = this.lastSavedAt;
+    try {
+      const stored = Number(localStorage.getItem(key));
+      if (Number.isFinite(stored)) previous = Math.max(previous, stored);
+    } catch {
+      // Without storage, the messages between tabs still order most saves.
+    }
+    const savedAt = Math.max(Date.now(), previous + 1);
+    try {
+      localStorage.setItem(key, String(savedAt));
+    } catch {
+      // As above.
+    }
+    return savedAt;
+  }
+
+  async patchOwn(body: Record<string, unknown>, signal?: AbortSignal): Promise<OwnProfile> {
+    const abort = signal ? anySignal(this.abort.signal, signal) : this.abort.signal;
+    let saved: OwnProfile | undefined;
+    const adopt = (profile: OwnProfile) => {
+      if (this.stopped) return;
+      const savedAt = this.nextSavedAt();
+      this.lastSavedAt = savedAt;
+      if (this.applyProfile(profile)) this.ownGen += 1;
+      this.applyZone(profile);
+      // Posted before the lock is released, so the next save (in any tab) answers later.
+      this.post({ kind: "profile", profile, savedAt });
+    };
+    const save = async () => {
+      // A save that does not answer within the limit releases the lock for the other tabs.
+      try {
+        saved = await limited(abort, (limit) =>
+          this.client.request<OwnProfile>("/api/users/me/profile", {
+            method: "PATCH",
+            body,
+            signal: limit,
+          }),
+        );
+      } catch (error) {
+        // Another save landed after `base_rev`: nothing was written. Every tab shows the
+        // current profile the server sent.
+        const current = conflictProfile(error);
+        if (!current) throw error;
+        adopt(current);
+        throw new ProfileConflictError(current);
+      }
+      adopt(saved);
+    };
+    // One save at a time across the tabs of the account: the server applies them in the order
+    // they answer, so the latest answer is the saved value everywhere (and in the desktop app).
+    const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+    try {
+      if (!locks) await save();
+      else await locks.request(`zoo:profile:save:${this.userId}`, { signal: abort }, save);
+    } catch (error) {
+      if (error instanceof ProfileConflictError) throw error;
+      // The save may have landed or not (no answer in time, a lost connection): show what the
+      // server has, here and in the other tabs, so every menu and the next change start from
+      // the saved value.
+      if (!this.stopped) {
+        void this.loadOwn();
+        this.post({ kind: "reload" });
+      }
+      throw error;
+    }
+    return saved!;
+  }
+
+  /**
+   * Saves start from a read own profile, so they carry its revision as `base_rev` (an older
+   * server without revisions sends none). Without it, a save given up after the time limit that
+   * landed later could be overwritten by the next one. Reads it first when unknown.
+   */
+  private async knowOwn() {
+    if (!this.own.dndKnown) await this.loadOwn();
+    if (!this.own.dndKnown) throw new Error("The own profile could not be read");
+  }
+
+  /** The `base_rev` of a change made from what this tab shows (omitted while unknown). */
+  private baseRev() {
+    return this.own.rev === undefined ? {} : { base_rev: this.own.rev };
+  }
+
+  /**
+   * Manual away, or back to automatic detection counted from this operation. Going back to
+   * auto reports activity from this tab at once; resolves false when that report failed
+   * (auto is saved either way).
+   */
+  async setManualAway(away: boolean): Promise<boolean> {
+    await this.knowOwn();
+    await this.patchOwn({ presence: away ? "away" : "auto", ...this.baseRev() });
+    if (away) return true;
+    this.writeActivity(Date.now());
+    return this.heartbeat("force");
+  }
+
+  /**
+   * Save the own time zone. `automatic` switches the mode together with `name` (manual keeps
+   * `name` until switched back); without it, `name` is a detection the server applies only in
+   * automatic mode. Not ordered by revision, so no `base_rev`.
+   */
+  saveZone(name: string, automatic?: boolean, signal?: AbortSignal) {
+    return this.patchOwn(
+      automatic === undefined
+        ? { time_zone: name }
+        : { time_zone: name, time_zone_automatic: automatic },
+      signal,
+    );
+  }
+
+  /** Pause notifications until `until`, or resume them with null. */
+  async pauseNotifications(until: number | null) {
+    await this.knowOwn();
+    await this.patchOwn({
+      dnd_until: until === null ? null : new Date(until).toISOString(),
+      ...this.baseRev(),
+    });
+  }
+
+  /** Keep `userId`'s presence fresh while the caller is mounted. */
+  retain(userId: string, channelId?: string) {
+    if (userId === this.userId) return () => {};
+    const target = this.targets.get(userId);
+    if (target) {
+      target.refs += 1;
+      target.at = Date.now();
+      if (channelId) {
+        const before = target.channels.at(-1);
+        target.channels.push(channelId);
+        // A newly shown shared channel: ask through it soon.
+        if (channelId !== before) this.scheduleQuery(300);
+      }
+    } else {
+      this.targets.set(userId, { channels: channelId ? [channelId] : [], refs: 1, at: Date.now() });
+      this.scheduleQuery(300);
+    }
+    let released = false;
+    return () => {
+      const current = this.targets.get(userId);
+      if (released || !current) return;
+      released = true;
+      current.refs -= 1;
+      if (current.refs <= 0) {
+        this.targets.delete(userId);
+        this.others.delete(userId);
+        return;
+      }
+      if (!channelId) return;
+      const before = current.channels.at(-1);
+      const index = current.channels.lastIndexOf(channelId);
+      if (index >= 0) current.channels.splice(index, 1);
+      // The query was asking through the channel that left: ask again through the one left.
+      if (current.channels.at(-1) !== before) {
+        this.others.delete(userId);
+        this.emit();
+        this.scheduleQuery(300);
+      }
+    };
+  }
+
+  /**
+   * Plans a query `delay` ms from now (and at least MIN_QUERY_GAP_MS after the previous one),
+   * moving an already planned later query earlier. `wake` (shown again, back online) may cut a
+   * failure backoff short; new targets wait for it.
+   */
+  private scheduleQuery(delay: number, wake = false) {
+    if (this.stopped || this.suspended) return;
+    if (this.querying) {
+      // One more query after the slow one, for all changes meanwhile.
+      this.dirty = true;
+      this.dirtyWake ||= wake;
+      return;
+    }
+    if (!wake && this.backoff > 0 && this.queryTimer !== undefined) return;
+    const now = Date.now();
+    const at = Math.max(now + delay, this.lastQuery + MIN_QUERY_GAP_MS);
+    if (this.queryTimer !== undefined) {
+      if (this.queryAt <= at) return;
+      window.clearTimeout(this.queryTimer);
+    }
+    this.queryAt = at;
+    this.queryTimer = window.setTimeout(() => {
+      this.queryTimer = undefined;
+      void this.query();
+    }, at - now);
+  }
+
+  /**
+   * Gives up the query in flight without counting a failure: its answer is not shown. The
+   * event that ends the pause (online, shown, resumed) queries again. `forget`: going offline
+   * leaves every other user unknown, not only those of a query in flight: no lamp stays lit
+   * from before the connection dropped, and coming back online reads them again.
+   */
+  private cancelQuery(forget: boolean) {
+    const controller = this.queryAbort;
+    if (forget && this.others.size) {
+      this.others.clear();
+      this.emit();
+    }
+    if (!controller) return;
+    this.queryAbort = null;
+    this.querying = false;
+    controller.abort(CANCELLED);
+  }
+
+  private async query() {
+    if (this.stopped) return;
+    // Only the visible page reads others. Hidden pages keep sending heartbeats.
+    if (document.hidden || this.hiddenToTray || this.targets.size === 0) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    const sorted = [...this.targets.entries()].sort((a, b) => b[1].at - a[1].at);
+    const chosen = sorted
+      .slice(0, MAX_TARGETS)
+      .map(([id, target]) => [id, target.channels.at(-1)] as const);
+    // Targets beyond the limit stay unknown instead of growing the request.
+    for (const [id] of sorted.slice(MAX_TARGETS)) this.others.delete(id);
+    const controller = new AbortController();
+    this.queryAbort = controller;
+    this.querying = true;
+    this.dirty = false;
+    this.dirtyWake = false;
+    this.lastQuery = Date.now();
+    let next = QUERY_MS;
+    try {
+      const result = await limited(anySignal(this.abort.signal, controller.signal), (signal) =>
+        this.client.request<{ users: { user_id: string; presence: string }[] }>(
+          "/api/presence/query",
+          {
+            method: "POST",
+            body: {
+              users: chosen.map(([user_id, channel_id]) =>
+                channel_id ? { user_id, channel_id } : { user_id },
+              ),
+            },
+            signal,
+          },
+        ),
+      );
+      if (this.stopped || this.queryAbort !== controller) return;
+      const seen = new Map(result.users.map((u) => [u.user_id, u.presence]));
+      for (const [id, channelId] of chosen) {
+        const presence = seen.get(id);
+        const target = this.targets.get(id);
+        // Released while the query was in flight, or asked through a channel that has left
+        // since (another query asks through the channel left): keep it unknown.
+        const current = target && (channelId === undefined || target.channels.includes(channelId));
+        if (isPresence(presence) && current) this.others.set(id, presence);
+        else this.others.delete(id);
+      }
+      this.backoff = 0;
+    } catch {
+      if (this.stopped || this.queryAbort !== controller) return;
+      // Unknown is better than stale after a failure (including the time limit).
+      for (const [id] of chosen) this.others.delete(id);
+      this.backoff = Math.min(MAX_BACKOFF_MS, this.backoff ? this.backoff * 2 : QUERY_MS);
+      next = this.backoff;
+    } finally {
+      if (this.queryAbort === controller) {
+        this.queryAbort = null;
+        this.querying = false;
+      }
+    }
+    this.emit();
+    const again = this.dirty && (this.backoff === 0 || this.dirtyWake);
+    this.scheduleQuery(again ? 0 : next, this.dirtyWake);
+  }
+}

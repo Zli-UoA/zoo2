@@ -8,9 +8,11 @@ import {
   desktopDownloadBegin,
   desktopDownloadSettings,
   desktopDetectionFailure,
+  desktopMainWindowVisible,
   desktopNotificationSettings,
   desktopPickDownloadDirectory,
   desktopSetBadge,
+  desktopSetDnd,
   desktopSetDownloadSettings,
   desktopSetNotifications,
   detectDesktop,
@@ -284,6 +286,56 @@ describe("desktopSetBadge", () => {
     await vi.waitFor(() => expect(internals.invoke).toHaveBeenCalledTimes(2));
     expect(internals.invoke).toHaveBeenLastCalledWith("zoo_set_badge", { count: 0 });
     releases[1]?.();
+  });
+});
+
+describe("desktopSetDnd", () => {
+  it("passes the saved pause to the app one call at a time, and ignores an old app", async () => {
+    const releases: Array<(fail: boolean) => void> = [];
+    const internals = install((cmd) =>
+      cmd === "zoo_session"
+        ? session(DESKTOP_PROTOCOL_VERSION, "remote")
+        : new Promise<void>((resolve, reject) => {
+            releases.push((fail) => (fail ? reject(new Error("unknown command")) : resolve()));
+          }),
+    );
+    await detectDesktop();
+    internals.invoke.mockClear();
+    desktopSetDnd("me", "2026-12-29T01:00:00.000Z");
+    desktopSetDnd("me", "2026-12-29T02:00:00.000Z");
+    desktopSetDnd("me", null, 7);
+    expect(internals.invoke).toHaveBeenCalledTimes(1);
+    expect(internals.invoke).toHaveBeenLastCalledWith("zoo_set_dnd", {
+      dnd: { user_id: "me", dnd_until: "2026-12-29T01:00:00.000Z" },
+    });
+    // An app without the command fails; the latest value is still sent next.
+    releases[0]?.(true);
+    await vi.waitFor(() => expect(internals.invoke).toHaveBeenCalledTimes(2));
+    expect(internals.invoke).toHaveBeenLastCalledWith("zoo_set_dnd", {
+      dnd: { user_id: "me", dnd_until: null, profile_rev: 7 },
+    });
+    releases[1]?.(false);
+  });
+});
+
+describe("desktopMainWindowVisible", () => {
+  it("reads whether the window is shown, and counts an old app or the web as shown", async () => {
+    expect(await desktopMainWindowVisible()).toBe(true);
+    let visible: unknown = false;
+    install((cmd) => {
+      if (cmd === "zoo_session") return session(DESKTOP_PROTOCOL_VERSION, "remote");
+      if (cmd === "zoo_main_window_visible") {
+        if (visible instanceof Error) throw visible;
+        return visible;
+      }
+      throw new Error(`unexpected ${cmd}`);
+    });
+    await detectDesktop();
+    expect(await desktopMainWindowVisible()).toBe(false);
+    visible = true;
+    expect(await desktopMainWindowVisible()).toBe(true);
+    visible = new Error("unknown command");
+    expect(await desktopMainWindowVisible()).toBe(true);
   });
 });
 

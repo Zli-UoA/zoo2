@@ -229,9 +229,21 @@ pub struct MyProfile {
     /// timestamptz の JSON 文字列。期限なしなら None。
     #[serde(default)]
     pub status_expires_at: Option<String>,
+    /// 実効の在席（`active` / `away`）。手動の離席中は `away`（docs/user-status.md）。
+    #[serde(default)]
+    pub presence: Option<String>,
+    /// 手動の設定（`auto` / `away`）。
+    #[serde(default)]
+    pub presence_override: Option<String>,
     /// 本人のプロフィールの版（docs/user-status.md）。保存のたびに増える。旧サーバーでは None。
     #[serde(default)]
     pub profile_rev: Option<i64>,
+    /// IANA のタイムゾーン（docs/user-status.md）。全員に公開する。未設定なら None。
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    /// 本人だけに返る、タイムゾーンを自動で設定するか。旧サーバーでは None（タイムゾーンを送らない）。
+    #[serde(default)]
+    pub time_zone_automatic: Option<bool>,
 }
 
 /// `PATCH /api/users/me/profile` の 409 `profile_conflict`。`base_rev` より後に別の保存が確定して
@@ -241,6 +253,42 @@ pub struct MyProfile {
 pub struct ProfileConflict {
     pub profile: MyProfile,
 }
+
+/// `POST /api/presence/heartbeat` の応答。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct HeartbeatReply {
+    /// 手動の離席中（他の端末で設定した場合も）だけ `away`、ほかは `active`。
+    #[serde(default)]
+    pub presence: Option<String>,
+    /// 書き込んだ時点の実効の在席。行ロックを待つ間に期限が切れていれば、手動でなくても
+    /// `away`（自動の離席）。旧サーバーは返さない。
+    #[serde(default)]
+    pub effective_presence: Option<String>,
+}
+
+/// `POST /api/presence/query` の対象。ゲストは相手と共有するチャンネルを添える。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct PresenceTarget {
+    pub user_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+}
+
+/// `POST /api/presence/query` の結果の 1 件。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PresenceRow {
+    pub user_id: String,
+    pub presence: String,
+}
+
+#[derive(Deserialize)]
+struct PresenceRows {
+    #[serde(default)]
+    users: Vec<PresenceRow>,
+}
+
+/// 在席の照会・更新の要求の期限。遅い応答で次の要求を止め続けない。
+const PRESENCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// 書き込み API の `{data, txid}`。`txid` が null のときは何も変わっていない。
 #[derive(Debug, Deserialize)]
@@ -724,6 +772,27 @@ impl ApiClient {
             "status_expires_at": expires_at,
             "base_rev": base_rev,
         });
+        self.patch_profile(body).await
+    }
+
+    /// 自分のタイムゾーン（IANA 名）を保存する（docs/user-status.md）。`automatic` を付けると自動と
+    /// 手動を名前と一緒に切り替える。付けなければ端末が検出した値で、サーバーは自動のときだけ
+    /// 反映する（手動の値を遅れて届いた検出で上書きしない）。未知の名前と固定オフセットは 400。
+    /// タイムゾーンは版の対象ではないので `base_rev` は送らない。
+    pub async fn update_time_zone(
+        &self,
+        time_zone: &str,
+        automatic: Option<bool>,
+    ) -> Result<MyProfile> {
+        let mut body = json!({ "time_zone": time_zone });
+        if let Some(automatic) = automatic {
+            body["time_zone_automatic"] = json!(automatic);
+        }
+        self.patch_profile(body).await
+    }
+
+    /// `PATCH /api/users/me/profile`。409 `profile_conflict` は [`ProfileConflict`] にする。
+    async fn patch_profile(&self, body: Value) -> Result<MyProfile> {
         match self
             .send_coded(Method::PATCH, "/api/users/me/profile", Some(body))
             .await
@@ -743,6 +812,66 @@ impl ApiClient {
                 }
             }
         }
+    }
+
+    /// `POST /api/presence/heartbeat`。`remaining_seconds` は無操作 60 分までの残り（1..=3600）。
+    pub async fn presence_heartbeat(&self, remaining_seconds: u32) -> Result<HeartbeatReply> {
+        let body = json!({ "remaining_seconds": remaining_seconds });
+        Ok(self
+            .send_with_timeout(
+                Method::POST,
+                "/api/presence/heartbeat",
+                Some(body),
+                Some(PRESENCE_TIMEOUT),
+            )
+            .await?
+            .json()
+            .await?)
+    }
+
+    /// `POST /api/presence/query`。最大 100 件。存在しない相手と閲覧できない相手は結果に含まれない。
+    pub async fn query_presence(&self, targets: &[PresenceTarget]) -> Result<Vec<PresenceRow>> {
+        let body = json!({ "users": targets });
+        let rows: PresenceRows = self
+            .send_with_timeout(
+                Method::POST,
+                "/api/presence/query",
+                Some(body),
+                Some(PRESENCE_TIMEOUT),
+            )
+            .await?
+            .json()
+            .await?;
+        Ok(rows.users)
+    }
+
+    /// 手動の離席（`away`）と自動判定への復帰（`auto`）。保存後の本人の設定を返す。
+    /// `base_rev` は表示していた設定の `profile_rev`（分からなければ None で送らない）。その後に
+    /// 別の保存が確定していれば [`ProfileConflict`] になる。
+    pub async fn set_presence_override(
+        &self,
+        presence: &str,
+        base_rev: Option<i64>,
+    ) -> Result<MyProfile> {
+        let mut body = json!({ "presence": presence });
+        if let Some(rev) = base_rev {
+            body["base_rev"] = json!(rev);
+        }
+        self.patch_profile(body).await
+    }
+
+    /// 通知の一時停止。`until` は RFC 3339、None で再開する。保存後の本人の設定を返す。
+    /// `base_rev` は [`Self::set_presence_override`] と同じ。
+    pub async fn set_dnd_until(
+        &self,
+        until: Option<String>,
+        base_rev: Option<i64>,
+    ) -> Result<MyProfile> {
+        let mut body = json!({ "dnd_until": until });
+        if let Some(rev) = base_rev {
+            body["base_rev"] = json!(rev);
+        }
+        self.patch_profile(body).await
     }
 
     /// `id` はクライアントで採番する (frontend と同じく、送信直後の行と突き合わせるため)。
@@ -1300,6 +1429,91 @@ mod tests {
         let conflict = err.downcast_ref::<ProfileConflict>().unwrap();
         assert_eq!(conflict.profile.status_text.as_deref(), Some("他の端末"));
         assert_eq!(conflict.profile.profile_rev, Some(6));
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn presence_requests_send_the_documented_bodies() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/presence/heartbeat"))
+            .and(body_json(json!({"remaining_seconds": 3570})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"presence": "away"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/presence/query"))
+            .and(body_json(json!({"users": [
+                {"user_id": "u2", "channel_id": "d1"},
+                {"user_id": "u3"},
+            ]})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"users": [{"user_id": "u2", "presence": "active"}]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(body_json(json!({"presence": "away", "base_rev": 3})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "u1", "presence": "away", "presence_override": "away", "dnd_until": null,
+                "profile_rev": 4,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(body_json(json!({"dnd_until": null})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "u1"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        // 版が古ければ、サーバーは何も書かずに今の設定を返す。
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(body_json(json!({"dnd_until": null, "base_rev": 2})))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                "error": "profile_conflict",
+                "profile": {"id": "u1", "presence_override": "auto", "profile_rev": 5},
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let api = client(&server);
+        let reply = api.presence_heartbeat(3570).await.unwrap();
+        assert_eq!(reply.presence.as_deref(), Some("away"));
+        let rows = api
+            .query_presence(&[
+                PresenceTarget {
+                    user_id: "u2".into(),
+                    channel_id: Some("d1".into()),
+                },
+                PresenceTarget {
+                    user_id: "u3".into(),
+                    channel_id: None,
+                },
+            ])
+            .await
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![PresenceRow {
+                user_id: "u2".into(),
+                presence: "active".into()
+            }]
+        );
+        let profile = api.set_presence_override("away", Some(3)).await.unwrap();
+        assert_eq!(profile.presence_override.as_deref(), Some("away"));
+        assert_eq!(profile.profile_rev, Some(4));
+        // 版が分からなければ `base_rev` を送らない。
+        api.set_dnd_until(None, None).await.unwrap();
+        let err = api.set_dnd_until(None, Some(2)).await.unwrap_err();
+        let conflict = err.downcast_ref::<ProfileConflict>().expect("409 は競合");
+        assert_eq!(conflict.profile.profile_rev, Some(5));
         server.verify().await;
     }
 

@@ -46,6 +46,7 @@ export function ThreadParticipantsDialog({
   action,
   membershipError = false,
   onMembershipRetry,
+  channelId,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -60,6 +61,8 @@ export function ThreadParticipantsDialog({
   /** 参加・退出に失敗した。ダイアログが開いているあいだは、背面のペインの表示が見えず、読み上げられない。 */
   membershipError?: boolean;
   onMembershipRetry?: () => void;
+  /** The thread's channel; guests need it to read the presence of other participants. */
+  channelId?: string;
 }) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
@@ -125,6 +128,7 @@ export function ThreadParticipantsDialog({
                 avatarUrl={participant.avatar_url}
                 creatorTag={participant.id === creatorId ? t("threads.threadStarter") : undefined}
                 isMe={participant.id === currentUserId}
+                channelId={channelId}
               />
             ))}
           </ul>

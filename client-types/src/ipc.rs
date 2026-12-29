@@ -44,6 +44,15 @@ pub mod command {
     /// `{ count: i64 }`。Dock やランチャーのアイコンに出す未読数。`0` 以下で消す。
     /// 古い版のアプリにはないので、呼べなかったら何もしない (`PROTOCOL_VERSION` は上げない)。
     pub const SET_BADGE: &str = "zoo_set_badge";
+    /// `{ dnd: DndState }`。本人メニューで保存した通知の一時停止の期限を、OS の通知の抑止へ
+    /// すぐに渡す（次のプロフィールの取得を待たない）。今のセッションの利用者でなければ捨てる。
+    /// 古い版のアプリにはないので、呼べなかったら何もしない (`PROTOCOL_VERSION` は上げない)。
+    pub const SET_DND: &str = "zoo_set_dnd";
+    /// 引数なし。`bool`。メイン画面が表示されていれば true、トレイだけに残っていれば false。
+    /// [`super::event::MAIN_WINDOW`] は変わったときだけ届くので、画面を開いた（読み込んだ）
+    /// ときに今の値をここで読む。古い版のアプリにはないので、呼べなかったら表示中とみなす
+    /// (`PROTOCOL_VERSION` は上げない)。
+    pub const MAIN_WINDOW_VISIBLE: &str = "zoo_main_window_visible";
     /// 引数なし。[`super::NotificationSettings`] を返す。アプリが OS の通知を出すかどうか。
     /// 古い版のアプリにはないので、呼べなかったら設定を出さない (`PROTOCOL_VERSION` は上げない)。
     pub const NOTIFICATION_SETTINGS: &str = "zoo_notification_settings";
@@ -109,6 +118,9 @@ pub mod event {
     /// 中身なし。着信のトーストの「応答」が押された。`zoo_take_call_accept` で印を取りに来る合図で、
     /// このイベントだけでは応答しない。
     pub const CALL_ACCEPT: &str = "zoo://call-accept";
+    /// `bool`。メイン画面を表示したら true、閉じてトレイだけに残したら false。
+    /// 在席の送信は、トレイだけの状態を zoo を閉じたものとして止める（最小化は開いたまま）。
+    pub const MAIN_WINDOW: &str = "zoo://main-window";
 }
 
 /// どちらの画面で動いているか。
@@ -278,6 +290,19 @@ pub enum DownloadStart {
     },
     /// 利用者が保存ダイアログをキャンセルした。
     Cancelled,
+}
+
+/// 保存済みの通知の一時停止（`zoo_set_dnd`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DndState {
+    /// 保存した利用者。今のセッションの利用者と違えば使わない。
+    pub user_id: String,
+    /// RFC3339 の期限。再開したら `None`。
+    pub dnd_until: Option<String>,
+    /// この値の本人のプロフィールの版（`profile_rev`）。アプリが知っている版より古ければ使わない。
+    /// 分からなければ `None`（受け取った順に使う）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_rev: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

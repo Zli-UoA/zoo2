@@ -32,27 +32,30 @@ const loadProfile = async () => ({
   status_text: "出張で福岡にいます",
   status_emoji: "🚄",
   status_expires_at: new Date(now + 3 * 3600000).toISOString(),
+  // 45-minute offset.
+  time_zone: "Asia/Kathmandu",
 });
 function Preview({
   manual = false,
   page = "channel",
-  statusOnly = false,
   conflict = false,
+  zoneFails = false,
   actor = "user-bob",
 }: {
   /** The profile shown on the profile page. */
   actor?: string;
   manual?: boolean;
   page?: "channel" | "profile" | "settings";
-  /** Only the parts the product ships today: status display and editing. */
-  statusOnly?: boolean;
+  /** Saving the time zone fails (the settings keep the previous value). */
+  zoneFails?: boolean;
   /** The first save meets a status saved first on another device (409 `profile_conflict`). */
   conflict?: boolean;
 }) {
   const [conflicted, setConflicted] = useState(false);
   const [pausedUntil, onPause] = useState<number | null>(null);
   const [manualZone, setManualZone] = useState<string | null>(null);
-  const zone = useDeviceZone(manualZone);
+  const detected = useDeviceZone(manualZone === null);
+  const zone = manualZone ?? detected;
   const [members, setMembers] = useState<StatusMember[]>(() =>
     storyUsers.map((user, index) => ({
       id: user.id,
@@ -67,24 +70,24 @@ function Preview({
       expiresAt: index === 0 ? now + 45 * 60000 : null,
     })),
   );
-  const shown = statusOnly
-    ? members.map(({ presence: _presence, timeZone: _zone, ...m }) => m)
-    : members.map((m, i) => (i === 0 ? { ...m, timeZone: zone } : m));
+  const shown = members.map((m, i) => (i === 0 ? { ...m, timeZone: zone } : m));
   return (
     <UserStatusProvider
       members={shown}
       selfId={members[0]!.id}
-      zone={
-        statusOnly
-          ? undefined
-          : { value: zone, manual: manualZone !== null, onChange: setManualZone }
-      }
+      zone={{
+        value: zone,
+        manual: manualZone !== null,
+        onChange: (next) => {
+          if (!zoneFails) setManualZone(next);
+        },
+      }}
       now={now}
       clock={() => now}
       profileUrl="https://account.example/settings/profile"
       loadProfile={loadProfile}
       pausedUntil={pausedUntil}
-      onPause={statusOnly ? undefined : onPause}
+      onPause={onPause}
       onSave={async (next) => {
         if (conflict && !conflicted) {
           setConflicted(true);
@@ -96,15 +99,10 @@ function Preview({
         }
         setMembers((current) => current.map((m) => (m.id === next.id ? { ...m, ...next } : m)));
       }}
-      onManualAway={
-        statusOnly
-          ? undefined
-          : (value) =>
-              setMembers((current) =>
-                current.map((m, i) =>
-                  i === 0 ? { ...m, presence: value ? "away" : "active" } : m,
-                ),
-              )
+      onManualAway={(value) =>
+        setMembers((current) =>
+          current.map((m, i) => (i === 0 ? { ...m, presence: value ? "away" : "active" } : m)),
+        )
       }
     >
       <AppShell>
@@ -170,6 +168,8 @@ export const OutsideProfile: Story = {
   },
   play: async () => {
     await screen.findByText("出張で福岡にいます");
+    // Public to everyone, also without a shared channel, read with the profile.
+    await screen.findByText(/Asia\/Kathmandu、UTC\+05:45/);
   },
 };
 export const Members: Story = {
@@ -268,23 +268,8 @@ export const Update: Story = {
   },
 };
 
-/** What the product shows before presence and time zones ship. */
-export const StatusOnlyChannel: Story = {
+export const SavedEdit: Story = {
   tags: ["capture"],
-  args: { statusOnly: true },
-};
-export const StatusOnlyMenu: Story = {
-  tags: ["capture"],
-  args: { statusOnly: true },
-  play: async ({ canvasElement }) => {
-    await openMenu(canvasElement);
-    await expect(screen.queryByRole("menuitem", { name: /ログイン状態を/ })).toBeNull();
-    await expect(screen.queryByRole("menuitem", { name: /通知/ })).toBeNull();
-  },
-};
-export const StatusOnlyEdit: Story = {
-  tags: ["capture"],
-  args: { statusOnly: true },
   play: async ({ canvasElement }) => {
     const dialog = await editStatus(canvasElement);
     const field = dialog.getByRole("textbox", { name: "ステータス" });
@@ -297,9 +282,9 @@ export const StatusOnlyEdit: Story = {
   },
 };
 /** Another device saved first: the kept input, the status saved now, and copying it in. */
-export const StatusOnlyConflict: Story = {
+export const Conflict: Story = {
   tags: ["capture"],
-  args: { statusOnly: true, conflict: true },
+  args: { conflict: true },
   play: async ({ canvasElement }) => {
     const dialog = await editStatus(canvasElement);
     const field = dialog.getByRole("textbox", { name: "ステータス" });
@@ -311,22 +296,34 @@ export const StatusOnlyConflict: Story = {
     await expect(field).toHaveValue("会議中");
   },
 };
-export const StatusOnlyConflictCopied: Story = {
-  args: { statusOnly: true, conflict: true },
+export const ConflictCopied: Story = {
+  args: { conflict: true },
   play: async (context) => {
-    await StatusOnlyConflict.play!(context);
+    await Conflict.play!(context);
     const dialog = within(screen.getByRole("dialog", { name: "ステータスを編集" }));
     await userEvent.click(dialog.getByRole("button", { name: "この内容を編集する" }));
     await expect(dialog.getByRole("textbox", { name: "ステータス" })).toHaveValue("移動中");
     await expect(dialog.getByRole("combobox", { name: "ステータスの解除" })).toHaveValue("keep");
   },
 };
-export const StatusOnlySettings: Story = {
-  tags: ["capture"],
-  args: { statusOnly: true, page: "settings" },
-  parameters: { router: { initialEntries: ["/settings?tab=account"] } },
+/** Back to automatic after choosing by hand applies the device zone at once. */
+export const BackToAutomaticZone: Story = {
+  ...Settings,
+  play: async (context) => {
+    await ManualZone.play!(context);
+    const toggle = screen.getByRole("switch", { name: "自動で設定する" });
+    await userEvent.click(toggle);
+    await expect(toggle).toBeChecked();
+    await expect(screen.queryByRole("combobox", { name: "タイムゾーン" })).toBeNull();
+  },
+};
+/** A save that fails keeps the setting as it was. */
+export const ZoneSaveFails: Story = {
+  ...Settings,
+  args: { ...Settings.args, zoneFails: true },
   play: async () => {
-    await screen.findByRole("heading", { name: /アカウント/ });
-    await expect(screen.queryByRole("switch", { name: "自動で設定する" })).toBeNull();
+    const toggle = await screen.findByRole("switch", { name: "自動で設定する" });
+    await userEvent.click(toggle);
+    await expect(toggle).toBeChecked();
   },
 };

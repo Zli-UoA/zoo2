@@ -186,6 +186,52 @@ export function desktopSetBadge(count: number): void {
   })();
 }
 
+let dndInFlight = false;
+/**
+ * メイン画面が表示されているか（トレイだけなら false）。`zoo://main-window` は変わったときだけ
+ * 届くので、画面を開いたときに今の値を読む。デスクトップ版でないときと、古い版のアプリ
+ * （コマンドがない）では true。
+ */
+export async function desktopMainWindowVisible(): Promise<boolean> {
+  if (!isDesktop) return true;
+  try {
+    return (await invoke<boolean>("zoo_main_window_visible")) !== false;
+  } catch {
+    return true;
+  }
+}
+
+let dndPending: { user_id: string; dnd_until: string | null; profile_rev?: number } | null = null;
+
+/**
+ * 保存済みの通知の一時停止の期限（再開は null）を、アプリの OS 通知の抑止へすぐに渡す。
+ * アプリは 5 分ごとにも取り直すが、それを待たずにメニューの表示とそろえる。今のセッションの
+ * 利用者と違えばアプリ側が捨てる。`profileRev` はその値の本人のプロフィールの版で、アプリは
+ * 自分の取得より古い版の値を使わない（分からなければ送らない）。送り方は `desktopSetBadge` と
+ * 同じく、前の呼び出しの完了を待ってから最後の値だけ送る。古い版のアプリでは何も起きない。
+ */
+export function desktopSetDnd(userId: string, dndUntil: string | null, profileRev?: number): void {
+  dndPending = {
+    user_id: userId,
+    dnd_until: dndUntil,
+    ...(profileRev !== undefined && { profile_rev: profileRev }),
+  };
+  if (dndInFlight) return;
+  dndInFlight = true;
+  void (async () => {
+    while (dndPending !== null) {
+      const next = dndPending;
+      dndPending = null;
+      try {
+        await invoke("zoo_set_dnd", { dnd: next });
+      } catch {
+        // 古い版のアプリにはこのコマンドがない。5 分ごとの取得で追いつく。
+      }
+    }
+    dndInFlight = false;
+  })();
+}
+
 /** アプリが OS の通知を出すかどうか。 */
 export type DesktopNotificationSettings = { enabled: boolean };
 
@@ -453,6 +499,8 @@ export function resetDesktopForTest(): void {
   desktopUserId = null;
   badgeInFlight = false;
   badgePending = null;
+  dndInFlight = false;
+  dndPending = null;
   detected = null;
   detectFailure = null;
   isDesktop = false;

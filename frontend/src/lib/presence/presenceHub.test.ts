@@ -1,0 +1,1126 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { ApiClient } from "../api/client";
+import {
+  IDLE_MS,
+  LEASE_MS,
+  PresenceHub,
+  REQUEST_TIMEOUT_MS,
+  remainingSeconds,
+  shouldSend,
+} from "./presenceHub";
+
+describe("presence timing", () => {
+  const now = Date.parse("2026-12-29T00:00:00Z");
+
+  it("counts down the idle limit and caps it at one hour", () => {
+    expect(remainingSeconds(now, now)).toBe(3600);
+    expect(remainingSeconds(now, now - (IDLE_MS - 30_000))).toBe(30);
+    expect(remainingSeconds(now, now - IDLE_MS)).toBe(0);
+    expect(remainingSeconds(now, null)).toBe(0);
+  });
+
+  it("sends while operations are recent and the lease is alive", () => {
+    expect(shouldSend(now, now - 1000, null)).toBe(true);
+    expect(shouldSend(now, now - 1000, now - 30_000)).toBe(true);
+    // Idle for 60 minutes: stop until the next operation.
+    expect(shouldSend(now, now - IDLE_MS, now - 30_000)).toBe(false);
+  });
+
+  it("does not resume after the lease ran out until a new operation", () => {
+    const lastSent = now - LEASE_MS - 5_000;
+    // Waking from sleep with an operation from before the sleep.
+    expect(shouldSend(now, lastSent - 10_000, lastSent)).toBe(false);
+    // The first operation after waking resumes at once.
+    expect(shouldSend(now, now - 100, lastSent)).toBe(true);
+    // An operation after the last send but before the sleep does not resume it either.
+    expect(shouldSend(now, lastSent + 20_000, lastSent)).toBe(false);
+  });
+});
+
+type Options = { method?: string; body?: Record<string, unknown>; signal?: AbortSignal };
+
+const LEADER = "zoo:presence:me";
+
+/** A Web Locks stand-in: one holder per name, waiting requests leave on abort. */
+class FakeLocks {
+  private names = new Map<string, { held: boolean; waiting: { grant: () => void }[] }>();
+  private lock(name: string) {
+    let lock = this.names.get(name);
+    if (!lock) this.names.set(name, (lock = { held: false, waiting: [] }));
+    return lock;
+  }
+  /** The sender role. */
+  get held() {
+    return this.lock(LEADER).held;
+  }
+  get waiting() {
+    return this.lock(LEADER).waiting;
+  }
+  request<T>(name: string, options: { signal?: AbortSignal }, callback: () => Promise<T>) {
+    const lock = this.lock(name);
+    return new Promise<T>((resolve, reject) => {
+      const grant = () => {
+        lock.held = true;
+        const done = () => {
+          lock.held = false;
+          lock.waiting.shift()?.grant();
+        };
+        void callback().then(
+          (value) => {
+            done();
+            resolve(value);
+          },
+          (error) => {
+            done();
+            reject(error);
+          },
+        );
+      };
+      if (!lock.held) return grant();
+      const entry = { grant };
+      lock.waiting.push(entry);
+      options.signal?.addEventListener("abort", () => {
+        lock.waiting = lock.waiting.filter((e) => e !== entry);
+        reject(new DOMException("aborted", "AbortError"));
+      });
+    });
+  }
+  /** Someone else (another tab) holds the lock until the returned function is called. */
+  occupy(name = LEADER) {
+    let release!: () => void;
+    void this.request(name, {}, () => new Promise<void>((resolve) => (release = resolve)));
+    return () => release();
+  }
+}
+
+/** BroadcastChannel between the hubs of one test; messages wait for `flush`. */
+function fakeChannels() {
+  const queue: (() => void)[] = [];
+  const members = new Set<FakeChannel>();
+  class FakeChannel {
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    constructor(readonly name: string) {
+      members.add(this);
+    }
+    postMessage(data: unknown) {
+      for (const member of members)
+        if (member !== this && member.name === this.name)
+          queue.push(() => member.onmessage?.({ data } as MessageEvent));
+    }
+    close() {
+      members.delete(this);
+    }
+  }
+  return { FakeChannel, flush: () => queue.splice(0).forEach((deliver) => deliver()) };
+}
+
+function setup({
+  locks,
+  storage = true,
+  channels,
+}: {
+  locks?: FakeLocks;
+  storage?: boolean;
+  channels?: ReturnType<typeof fakeChannels>;
+} = {}) {
+  const win = new EventTarget();
+  const doc = Object.assign(new EventTarget(), { hidden: false });
+  const store = new Map<string, string>();
+  vi.stubGlobal(
+    "window",
+    Object.assign(win, {
+      setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
+      clearTimeout: (id: number) => clearTimeout(id),
+      setInterval: (fn: () => void, ms: number) => setInterval(fn, ms),
+      clearInterval: (id: number) => clearInterval(id),
+    }),
+  );
+  vi.stubGlobal("document", doc);
+  vi.stubGlobal("navigator", { onLine: true, locks });
+  vi.stubGlobal("BroadcastChannel", channels?.FakeChannel);
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => {
+      if (!storage) throw new Error("denied");
+      return store.get(key) ?? null;
+    },
+    setItem: (key: string, value: string) => {
+      if (!storage) throw new Error("denied");
+      store.set(key, value);
+    },
+  });
+  const server = {
+    others: {} as Record<string, string>,
+    failQuery: false,
+    failBeat: false,
+    /** The heartbeat waited for the row past its lease: automatic away (absent: older server). */
+    beatEffective: undefined as string | undefined,
+    profile: { presence: "active", presence_override: "auto" } as Record<string, unknown>,
+    profileDelay: Promise.resolve() as Promise<unknown>,
+    /** Holds answers after the server handled the request; aborting the request ends it. */
+    beatDelay: Promise.resolve() as Promise<unknown>,
+    queryDelay: Promise.resolve() as Promise<unknown>,
+    patchDelay: Promise.resolve() as Promise<unknown>,
+    leftChannels: [] as string[],
+  };
+  const held = (delay: Promise<unknown>, signal?: AbortSignal) =>
+    new Promise<void>((resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason));
+      void delay.then(() => resolve());
+    });
+  let inFlightBeats = 0;
+  let maxInFlightBeats = 0;
+  const calls: [string, Options | undefined][] = [];
+  const client = {
+    get: vi.fn(async () => {
+      const profile = server.profile;
+      await server.profileDelay;
+      return profile;
+    }),
+    request: vi.fn(async (path: string, options?: Options) => {
+      calls.push([path, options]);
+      if (path === "/api/presence/heartbeat") {
+        if (server.failBeat) throw new Error("offline");
+        const presence = server.profile.presence_override === "away" ? "away" : "active";
+        maxInFlightBeats = Math.max(maxInFlightBeats, ++inFlightBeats);
+        try {
+          await held(server.beatDelay, options?.signal);
+        } finally {
+          inFlightBeats -= 1;
+        }
+        return server.beatEffective === undefined
+          ? { presence }
+          : { presence, effective_presence: server.beatEffective };
+      }
+      if (path === "/api/presence/query") {
+        if (server.failQuery) throw new Error("offline");
+        const users = (options?.body?.users ?? []) as { user_id: string; channel_id?: string }[];
+        // Guests share a channel with the reader only through the channels still in common.
+        const answer = users
+          .filter((u) => server.others[u.user_id])
+          .filter((u) => !u.channel_id || !server.leftChannels.includes(u.channel_id))
+          .map((u) => ({ user_id: u.user_id, presence: server.others[u.user_id] }));
+        await held(server.queryDelay, options?.signal);
+        return { users: answer };
+      }
+      if (path === "/api/users/me/profile") {
+        await held(server.patchDelay, options?.signal);
+        if (options?.body?.dnd_until !== undefined)
+          server.profile = { ...server.profile, dnd_until: options.body.dnd_until };
+        const presence = options?.body?.presence;
+        // An expired lease reads as away until the next heartbeat.
+        if (presence) server.profile = { presence: "away", presence_override: presence };
+        return server.profile;
+      }
+      throw new Error(`unexpected ${path}`);
+    }),
+  };
+  const hubs: PresenceHub[] = [];
+  const open = (userId = "me") => {
+    const hub = new PresenceHub(client as unknown as ApiClient, userId);
+    hub.start();
+    hubs.push(hub);
+    return hub;
+  };
+  const count = (path: string) => calls.filter(([p]) => p === path).length;
+  const queried = () =>
+    (calls.filter(([p]) => p === "/api/presence/query").at(-1)?.[1]?.body?.users ?? []) as {
+      user_id: string;
+      channel_id?: string;
+    }[];
+  const fire = (target: EventTarget, type: string, props: Record<string, unknown> = {}) =>
+    target.dispatchEvent(Object.assign(new Event(type), props));
+  const maxBeats = () => maxInFlightBeats;
+  return { win, doc, server, calls, open, hubs, count, queried, fire, store, maxBeats, client };
+}
+
+describe("PresenceHub", () => {
+  let env: ReturnType<typeof setup>;
+  beforeEach(() => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-29T00:00:00Z") });
+  });
+  afterEach(() => {
+    for (const hub of env?.hubs ?? []) hub.stop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("queries new targets soon after the 30-second schedule was set, but not during backoff", async () => {
+    env = setup();
+    const hub = env.open();
+    hub.retain("a");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(env.count("/api/presence/query")).toBe(1);
+    // A member list opens: the planned query 30 s later moves up to the 5-second gap.
+    hub.retain("b");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.count("/api/presence/query")).toBe(2);
+    expect(env.queried().map((u) => u.user_id)).toEqual(["b", "a"]);
+
+    env.server.failQuery = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/query")).toBe(3);
+    // While backing off, new targets wait; coming back to the page does not.
+    hub.retain("c");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(env.count("/api/presence/query")).toBe(3);
+    env.server.failQuery = false;
+    env.fire(env.doc, "visibilitychange");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/query")).toBe(4);
+  });
+
+  it("queries the 100 most recently shown users and forgets the rest", async () => {
+    env = setup();
+    const hub = env.open();
+    for (let i = 0; i < 100; i++) {
+      env.server.others[`u${i}`] = "active";
+      hub.retain(`u${i}`);
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(hub.presenceOf("u1")).toBe("active");
+    // u0 is shown again, then a 101st user: u1 is now the oldest.
+    hub.retain("u0");
+    await vi.advanceTimersByTimeAsync(1);
+    env.server.others.u100 = "away";
+    hub.retain("u100");
+    await vi.advanceTimersByTimeAsync(5_000);
+    const asked = env.queried().map((u) => u.user_id);
+    expect(asked).toHaveLength(100);
+    expect(asked.slice(0, 2)).toEqual(["u100", "u0"]);
+    expect(asked).not.toContain("u1");
+    expect(hub.presenceOf("u1")).toBeUndefined();
+    expect(hub.presenceOf("u100")).toBe("away");
+  });
+
+  it("sends at most one heartbeat per 30 seconds, also without storage", async () => {
+    env = setup({ storage: false });
+    env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    for (let t = 0; t < 4; t++) {
+      await vi.advanceTimersByTimeAsync(15_000);
+      env.fire(env.win, "keydown");
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    // Opening at 0 s, then the ticks at 30 s and 60 s.
+    expect(env.count("/api/presence/heartbeat")).toBe(3);
+  });
+
+  it("does not send for another tab's operation unless the lease ran out", async () => {
+    env = setup();
+    env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    const key = "zoo:presence:activity:me";
+    const operate = () => {
+      const oldValue = env.store.get(key) ?? null;
+      env.store.set(key, String(Date.now()));
+      env.fire(env.win, "storage", { key, oldValue });
+    };
+    operate();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    // The PC slept past the lease: the first operation in another tab resumes at once.
+    vi.setSystemTime(Date.now() + 200_000);
+    operate();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(3);
+  });
+
+  it("stays stopped after a sleep that followed an operation, until the next operation", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(20_000);
+    env.fire(env.win, "keydown");
+    // The PC sleeps 20 s after the last send, past the lease; timers run late on waking.
+    vi.setSystemTime(Date.now() + 200_000);
+    const before = env.count("/api/presence/heartbeat");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(before);
+    expect(hub.getOwn().presence).toBeUndefined();
+    // The first operation in another tab resumes at once.
+    const key = "zoo:presence:activity:me";
+    const oldValue = env.store.get(key) ?? null;
+    env.store.set(key, String(Date.now()));
+    env.fire(env.win, "storage", { key, oldValue });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(before + 1);
+  });
+
+  it("shows the own presence as unknown when reports keep failing past the lease", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBe("active");
+    env.server.failBeat = true;
+    for (let t = 0; t < 6; t++) {
+      await vi.advanceTimersByTimeAsync(15_000);
+      env.fire(env.win, "keydown");
+    }
+    // Failures within the lease keep the lamp; past it the lamp goes.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(hub.getOwn().presence).toBeUndefined();
+  });
+
+  it("switches back to auto from a tab that does not send, and reports a failed send", async () => {
+    const locks = new FakeLocks();
+    const releaseOther = locks.occupy();
+    env = setup({ locks });
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(0);
+    await hub.setManualAway(true);
+    expect(hub.getOwn().presence).toBe("away");
+    await expect(hub.setManualAway(false)).resolves.toBe(true);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    expect(hub.getOwn()).toMatchObject({ override: "auto", presence: "active" });
+
+    await hub.setManualAway(true);
+    env.server.failBeat = true;
+    await expect(hub.setManualAway(false)).resolves.toBe(false);
+    expect(hub.getOwn().override).toBe("auto");
+    releaseOther();
+  });
+
+  it("drops its waiting lock request while suspended", async () => {
+    const locks = new FakeLocks();
+    const releaseOther = locks.occupy();
+    env = setup({ locks });
+    env.open();
+    expect(locks.waiting).toHaveLength(1);
+    env.fire(env.win, "pagehide");
+    expect(locks.waiting).toHaveLength(0);
+    // The sender closes while this page is suspended: the lock stays free.
+    releaseOther();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(locks.held).toBe(false);
+    env.fire(env.win, "pageshow");
+    env.fire(env.win, "pagehide");
+    env.fire(env.win, "pageshow");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(locks.held).toBe(true);
+    expect(locks.waiting).toHaveLength(0);
+  });
+
+  it("resumes at once when the desktop window is shown from the tray", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBe("active");
+    hub.setHiddenToTray(true);
+    expect(hub.getOwn().presence).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    hub.setHiddenToTray(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    expect(hub.getOwn().presence).toBe("active");
+  });
+
+  it("does not show the own lamp from an answer that arrives after closing to the tray", async () => {
+    env = setup();
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    hub.setHiddenToTray(true);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBeUndefined();
+  });
+
+  it("reports at once when shown from the tray within 30 seconds of the last send", async () => {
+    env = setup();
+    env.server.others.peer = "active";
+    const hub = env.open();
+    hub.retain("peer");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    hub.setHiddenToTray(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    hub.setHiddenToTray(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    expect(hub.getOwn().presence).toBe("active");
+    // Closed to the tray: no reading of others either.
+    const queries = env.count("/api/presence/query");
+    hub.setHiddenToTray(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(env.count("/api/presence/query")).toBe(queries);
+    hub.setHiddenToTray(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/query")).toBe(queries + 1);
+  });
+
+  it("reports the first operation after an hour idle even right after a send", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(20_000);
+    env.fire(env.win, "keydown");
+    // The tick at 60:00 sends with 20 s left; the user returns 25 s later.
+    await vi.advanceTimersByTimeAsync(3_580_000);
+    const before = env.count("/api/presence/heartbeat");
+    expect(env.calls.at(-1)?.[1]?.body).toEqual({ remaining_seconds: 20 });
+    await vi.advanceTimersByTimeAsync(25_000);
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(before + 1);
+    expect(env.calls.at(-1)?.[1]?.body).toEqual({ remaining_seconds: 3600 });
+    expect(hub.getOwn().presence).toBe("active");
+  });
+
+  it("follows manual away set on another device and keeps a newer heartbeat over an older read", async () => {
+    let finishRead!: () => void;
+    env = setup();
+    env.server.profile = { presence: "away", presence_override: "auto" };
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBe("active");
+    // The profile read before the heartbeat arrives later.
+    finishRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto" });
+    env.server.profile = { presence: "away", presence_override: "away" };
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
+  });
+
+  it("reads again after the first read when the Shape showed a newer revision meanwhile", async () => {
+    env = setup();
+    let finishRead!: () => void;
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    const hub = env.open();
+    // Another device saved revision 2 while the first read (of revision 1) was on its way.
+    hub.noteRevision(2);
+    env.server.profileDelay = Promise.resolve();
+    env.server.profile = {
+      presence: "active",
+      presence_override: "auto",
+      dnd_until: "2099-01-01T00:00:00Z",
+      profile_rev: 2,
+    };
+    finishRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    expect(hub.getOwn()).toMatchObject({ rev: 2, dndUntil: Date.parse("2099-01-01T00:00:00Z") });
+    // Seen and read: nothing more.
+    hub.noteRevision(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives up a hanging own profile read after the time limit and goes on to the next one", async () => {
+    env = setup();
+    env.server.profileDelay = new Promise(() => {});
+    const hub = env.open();
+    // A read asked for while the first hangs (a save whose outcome is unknown, say).
+    const asked = hub.loadOwn();
+    env.server.profileDelay = Promise.resolve();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 4 };
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    await asked;
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    expect(hub.getOwn()).toMatchObject({ rev: 4, dndKnown: true });
+  });
+
+  it("shows a lease that ran out while the heartbeat waited as away, not as manual away", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    env.server.beatEffective = "away";
+    // A tab of an older version reads only `presence`, as manual away.
+    const older: { presence?: string | null; effective_presence?: string }[] = [];
+    const oldTab = new channels.FakeChannel("zoo:presence:own:me");
+    oldTab.onmessage = (event) => {
+      if (event.data.kind === "presence") older.push(event.data);
+    };
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    for (const hub of [a, b])
+      expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
+    expect(older).toEqual([
+      expect.objectContaining({ presence: "active", effective_presence: "away" }),
+    ]);
+    // Manual away still comes from `presence`.
+    env.server.beatEffective = undefined;
+    env.server.profile = { presence: "away", presence_override: "away" };
+    await vi.advanceTimersByTimeAsync(30_000);
+    channels.flush();
+    for (const hub of [a, b])
+      expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
+  });
+
+  it("reads the lamp and the manual setting from a tab that sends the effective presence", async () => {
+    const locks = new FakeLocks();
+    const releaseOther = locks.occupy();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    // A tab of b3612db0 sent `presence` as the lamp and `override` as the manual setting: its
+    // heartbeat ran out while it waited for the row lock (automatic away).
+    const olderTab = new channels.FakeChannel("zoo:presence:own:me");
+    olderTab.postMessage({
+      kind: "presence",
+      presence: "away",
+      override: "auto",
+      sentAt: Date.now(),
+    });
+    channels.flush();
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
+    olderTab.postMessage({
+      kind: "presence",
+      presence: "away",
+      override: "away",
+      sentAt: Date.now(),
+    });
+    channels.flush();
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
+    releaseOther();
+  });
+
+  it("reads the own profile before a change, so the change carries its revision", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 3 };
+    let failRead = true;
+    env.client.get.mockImplementation(async () => {
+      if (failRead) throw new Error("offline");
+      return env.server.profile;
+    });
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().dndKnown).toBeFalsy();
+    // Still unreadable: the change is not sent without a revision.
+    await expect(hub.pauseNotifications(null)).rejects.toThrow();
+    expect(env.count("/api/users/me/profile")).toBe(0);
+    failRead = false;
+    await hub.pauseNotifications(null);
+    const patch = env.calls.find(([path]) => path === "/api/users/me/profile");
+    expect(patch?.[1]?.body).toMatchObject({ dnd_until: null, base_rev: 3 });
+  });
+
+  it("keeps the manual setting a newer heartbeat confirmed over an older read", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    // A read while manually away answers late; another device switched back to auto meanwhile
+    // and the next heartbeat answered active.
+    let finishRead!: () => void;
+    env.server.profile = { presence: "away", presence_override: "away" };
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    void hub.loadOwn();
+    env.server.profile = { presence: "active", presence_override: "auto" };
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto" });
+    finishRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto" });
+  });
+
+  it("reads the own profile again for a newer revision saved elsewhere, once per revision", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(1);
+    // The same or an older revision (this tab's own save) reads nothing.
+    hub.noteRevision(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(1);
+    // Another device pauses notifications: the Shape shows revision 2.
+    let finishRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    env.server.profile = {
+      presence: "active",
+      presence_override: "auto",
+      dnd_until: "2099-01-01T00:00:00Z",
+      profile_rev: 2,
+    };
+    hub.noteRevision(2);
+    hub.noteRevision(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    finishRead();
+    await vi.advanceTimersByTimeAsync(0);
+    // The same revision noted again while reading is read only once.
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    expect(hub.getOwn()).toMatchObject({ rev: 2, dndUntil: Date.parse("2099-01-01T00:00:00Z") });
+  });
+
+  it("shows the own presence as unknown after an hour without operation, unless manually away", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 1_000);
+    expect(hub.getOwn().presence).toBe("active");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(hub.getOwn().presence).toBeUndefined();
+    await hub.setManualAway(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(hub.getOwn().presence).toBe("away");
+  });
+  it("does not let an answer after its short extension undo an automatic away read meanwhile", async () => {
+    env = setup();
+    const hub = env.open();
+    const beats = () => env.calls.filter(([path]) => path === "/api/presence/heartbeat");
+    // The last operation is 35 seconds in (operations are written at most every 15 seconds), so
+    // the heartbeat 30 seconds after the hour asks for the 5 seconds left.
+    await vi.advanceTimersByTimeAsync(35_000);
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 6_000);
+    // That heartbeat answers 8 seconds after it was sent.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    const before = beats().length;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(beats()).toHaveLength(before + 1);
+    expect(beats().at(-1)?.[1]?.body).toEqual({ remaining_seconds: 5 });
+    // The user acts right after; the 5 seconds run out on the server, and a read of the own
+    // profile shows the automatic away.
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(6_000);
+    env.server.profile = { presence: "away", presence_override: "auto" };
+    await hub.loadOwn();
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
+  });
+
+  it("keeps the lamp unknown when a read from before a lapsed lease answers after it", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBe("active");
+    // A heartbeat and a read of the own profile (active) are both in flight when the device
+    // sleeps past the lease; on waking the heartbeat's answer comes first, then the read's.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(30_000);
+    let finishRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    const read = hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.setSystemTime(Date.now() + LEASE_MS + 5_000);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBeUndefined();
+    finishRead();
+    await read;
+    expect(hub.getOwn().presence).toBeUndefined();
+  });
+
+  it("does not let a late heartbeat answer make a read in flight drop the away it found", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(35_000);
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 6_000);
+    // The heartbeat asking for the last 5 seconds answers 8 seconds after it was sent.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(1_000);
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(6_000);
+    // A read of the own profile starts after the 5 seconds and finds the automatic away, but
+    // its answer comes after the heartbeat's.
+    let finishRead!: () => void;
+    env.server.profile = { presence: "away", presence_override: "auto" };
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    const read = hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(2_000);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    finishRead();
+    await read;
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
+  });
+
+  it("does not count scrolling by new messages as an operation", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 1_000);
+    expect(hub.getOwn().presence).toBe("active");
+    // New messages keep scrolling the open conversation for a minute.
+    for (let i = 0; i < 10; i++) {
+      env.fire(env.win, "scroll");
+      await vi.advanceTimersByTimeAsync(6_000);
+    }
+    expect(hub.getOwn().presence).toBeUndefined();
+  });
+
+  it("keeps manual away saved in this tab over another tab's older heartbeat answer", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    const sender = env.open();
+    const tab = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    // The sender's next heartbeat is handled before the save but answers after it.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await tab.setManualAway(true);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    // The sender shows its answer until the save reaches it.
+    expect(sender.getOwn().override).toBe("auto");
+    channels.flush();
+    expect(tab.getOwn()).toMatchObject({ override: "away", presence: "away" });
+    expect(sender.getOwn()).toMatchObject({ override: "away", presence: "away" });
+  });
+
+  it("sends 'set active' from another tab only after the sender's request in flight", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    env.open();
+    const tab = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    await tab.setManualAway(true);
+    channels.flush();
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(30_000);
+    const before = env.count("/api/presence/heartbeat");
+    const reported = tab.setManualAway(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(before);
+    answer();
+    await expect(reported).resolves.toBe(true);
+    expect(env.count("/api/presence/heartbeat")).toBe(before + 1);
+    expect(env.maxBeats()).toBe(1);
+    expect(tab.getOwn()).toMatchObject({ override: "auto", presence: "active" });
+  });
+
+  it("asks about a guest through a channel still shown, and drops answers through one that left", async () => {
+    env = setup();
+    env.server.others.guest = "active";
+    const hub = env.open();
+    hub.retain("guest", "dm");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "dm" }]);
+    const releaseTalk = hub.retain("guest", "talk");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "talk" }]);
+    // Leaving the conversation while the DM stays on screen.
+    env.server.leftChannels.push("talk");
+    releaseTalk();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "dm" }]);
+    expect(hub.presenceOf("guest")).toBe("active");
+
+    // A conversation shown and left again while its query is in flight.
+    const releaseOther = hub.retain("guest", "other");
+    let answer!: () => void;
+    env.server.queryDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "other" }]);
+    releaseOther();
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.presenceOf("guest")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "dm" }]);
+    expect(hub.presenceOf("guest")).toBe("active");
+  });
+
+  it("gives up a query on going offline or hidden and reads again when back", async () => {
+    env = setup();
+    env.server.others.peer = "active";
+    const hub = env.open();
+    // The connection drops while the query waits for its answer.
+    env.server.queryDelay = new Promise(() => {});
+    hub.retain("peer");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(env.count("/api/presence/query")).toBe(1);
+    const nav = navigator as { onLine: boolean };
+    nav.onLine = false;
+    env.fire(env.win, "offline");
+    env.server.queryDelay = Promise.resolve();
+    nav.onLine = true;
+    env.fire(env.win, "online");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.count("/api/presence/query")).toBe(2);
+    expect(hub.presenceOf("peer")).toBe("active");
+
+    // An answer read before the page was hidden is not shown when it comes back.
+    let answer!: () => void;
+    env.server.queryDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/query")).toBe(3);
+    env.server.others.peer = "away";
+    env.doc.hidden = true;
+    env.fire(env.doc, "visibilitychange");
+    answer();
+    env.server.queryDelay = Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.presenceOf("peer")).toBe("active");
+    env.doc.hidden = false;
+    env.fire(env.doc, "visibilitychange");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.count("/api/presence/query")).toBe(4);
+    expect(hub.presenceOf("peer")).toBe("away");
+  });
+
+  it("forgets the others' presence on going offline between queries and reads it when back", async () => {
+    env = setup();
+    env.server.others.peer = "active";
+    const hub = env.open();
+    hub.retain("peer");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(hub.presenceOf("peer")).toBe("active");
+    // No query is in flight when the connection drops: the lamp still goes.
+    const nav = navigator as { onLine: boolean };
+    nav.onLine = false;
+    env.fire(env.win, "offline");
+    expect(hub.presenceOf("peer")).toBeUndefined();
+    // Nothing is asked while offline, even when the interval comes round.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/query")).toBe(1);
+    expect(hub.presenceOf("peer")).toBeUndefined();
+    env.server.others.peer = "away";
+    nav.onLine = true;
+    env.fire(env.win, "online");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.count("/api/presence/query")).toBe(2);
+    expect(hub.presenceOf("peer")).toBe("away");
+  });
+
+  it("gives up a query that does not answer within the time limit", async () => {
+    env = setup();
+    env.server.others.peer = "active";
+    const hub = env.open();
+    env.server.queryDelay = new Promise(() => {});
+    hub.retain("peer");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(env.count("/api/presence/query")).toBe(1);
+    env.server.queryDelay = Promise.resolve();
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    // Counted as a failure: read again after the backoff.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/query")).toBe(2);
+    expect(hub.presenceOf("peer")).toBe("active");
+  });
+  it("drops a heartbeat waiting for another tab's send when the page pauses", async () => {
+    const locks = new FakeLocks();
+    env = setup({ locks });
+    env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    // Another tab's "set active" is in flight when the periodic send comes due.
+    const releaseSend = locks.occupy("zoo:presence:send:me");
+    await vi.advanceTimersByTimeAsync(30_000);
+    env.fire(env.win, "pagehide");
+    releaseSend();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+  });
+
+  it("does not send again within 30 seconds of a send another tab made while it waited", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    const other = new channels.FakeChannel("zoo:presence:own:me");
+    const releaseSend = locks.occupy("zoo:presence:send:me");
+    await vi.advanceTimersByTimeAsync(30_000);
+    // The other tab's request is accepted while the periodic send waits for the lock.
+    other.postMessage({ kind: "presence", presence: "active", sentAt: Date.now() });
+    channels.flush();
+    releaseSend();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+  });
+
+  it("does not show active from a success answered after the lease ran out", async () => {
+    env = setup();
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    // The PC sleeps with the request in flight; the success comes after waking.
+    vi.setSystemTime(Date.now() + 200_000);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBeUndefined();
+    // Sending waits for the next operation.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+  });
+  it("saves the own profile one tab at a time, so every tab ends on the last save", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    let answer!: () => void;
+    env.server.patchDelay = new Promise<void>((resolve) => (answer = resolve));
+    const first = a.pauseNotifications(Date.now() + 30 * 60_000);
+    await vi.advanceTimersByTimeAsync(0);
+    const second = b.pauseNotifications(Date.now() + 120 * 60_000);
+    await vi.advanceTimersByTimeAsync(0);
+    // The second tab waits for the first save to answer.
+    expect(env.count("/api/users/me/profile")).toBe(1);
+    env.server.patchDelay = Promise.resolve();
+    answer();
+    await first;
+    channels.flush();
+    await second;
+    channels.flush();
+    expect(env.count("/api/users/me/profile")).toBe(2);
+    const until = Date.parse(env.server.profile.dnd_until as string);
+    expect(a.getOwn().dndUntil).toBe(until);
+    expect(b.getOwn().dndUntil).toBe(until);
+    expect(until - Date.now()).toBe(120 * 60_000);
+  });
+  it("does not send right after another tab's send whose message has not arrived yet", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    const sender = env.open();
+    const tab = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    expect(sender).toBeDefined();
+    await tab.setManualAway(true);
+    channels.flush();
+    await vi.advanceTimersByTimeAsync(29_000);
+    // "Set active" in the other tab is in flight when the periodic send comes due and waits.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    const reported = tab.setManualAway(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const before = env.count("/api/presence/heartbeat");
+    // The lock is released before the other tab's message is delivered.
+    answer();
+    await expect(reported).resolves.toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(before);
+    channels.flush();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(before + 1);
+  });
+
+  it("tells the other tabs to read the own profile again when a save's outcome is unknown", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    expect(b.getOwn().dndUntil).toBeNull();
+    // The server applies the pause, but the answer never comes back.
+    const until = Date.now() + 30 * 60_000;
+    env.server.patchDelay = new Promise(() => {});
+    const stuck = a.pauseNotifications(until);
+    const failed = expect(stuck).rejects.toBeDefined();
+    env.server.profile = { ...env.server.profile, dnd_until: new Date(until).toISOString() };
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    await failed;
+    channels.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    // The other tab, which saved nothing, shows the value the server has.
+    expect(b.getOwn().dndUntil).toBe(until);
+    expect(a.getOwn().dndUntil).toBe(until);
+  });
+
+  it("orders the own profile between tabs by revision, not by arrival", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const other = new channels.FakeChannel("zoo:presence:own:me");
+    const until = Date.now() + 60 * 60_000;
+    other.postMessage({
+      kind: "profile",
+      profile: {
+        presence_override: "auto",
+        dnd_until: new Date(until).toISOString(),
+        profile_rev: 7,
+      },
+    });
+    // An older save's message arrives later; it does not bring back the earlier value.
+    other.postMessage({
+      kind: "profile",
+      profile: { presence_override: "auto", dnd_until: null, profile_rev: 6 },
+      savedAt: Date.now() + 1,
+    });
+    channels.flush();
+    expect(a.getOwn().dndUntil).toBe(until);
+    expect(a.getOwn().rev).toBe(7);
+    // The next change is sent from that revision.
+    await a.pauseNotifications(null);
+    expect(env.calls.at(-1)?.[1]?.body).toEqual({ dnd_until: null, base_rev: 7 });
+  });
+
+  it("keeps the zone of the later save when an earlier save's message arrives after it", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const other = new channels.FakeChannel("zoo:presence:own:me");
+    const profile = { presence_override: "auto", dnd_until: null, profile_rev: 3 } as const;
+    // Zone saves keep the revision, so only the answer time orders them.
+    other.postMessage({
+      kind: "profile",
+      profile: { ...profile, time_zone: "Europe/Paris", time_zone_automatic: false },
+      savedAt: Date.now() + 2,
+    });
+    other.postMessage({
+      kind: "profile",
+      profile: { ...profile, time_zone: "Asia/Tokyo", time_zone_automatic: true },
+      savedAt: Date.now() + 1,
+    });
+    channels.flush();
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
+  });
+
+  it("gives up a save without an answer so other tabs can save, and reads back the saved value", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    const reads = env.client.get.mock.calls.length;
+    env.server.patchDelay = new Promise(() => {});
+    const stuck = a.pauseNotifications(Date.now() + 30 * 60_000);
+    const failed = expect(stuck).rejects.toBeDefined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    env.server.patchDelay = Promise.resolve();
+    const next = b.pauseNotifications(null);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(env.count("/api/users/me/profile")).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await failed;
+    await next;
+    expect(env.count("/api/users/me/profile")).toBe(2);
+    // The tab whose save was left unknown shows the server's value again.
+    expect(env.client.get.mock.calls.length).toBeGreaterThan(reads);
+  });
+});

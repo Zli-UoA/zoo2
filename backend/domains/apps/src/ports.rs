@@ -127,6 +127,9 @@ pub trait Rbac: Send + Sync {
 
 #[async_trait::async_trait]
 pub trait Maintenance: Send + Sync {
+    /// One batch of at most `limit` expired presences, pauses and statuses each. True while a
+    /// kind filled its batch (more may be due).
+    async fn expire_due(&self, tx: &mut Transaction<'_>, limit: u32) -> Result<bool, AppError>;
     async fn maintain_accounts(&self, tx: &mut Transaction<'_>) -> Result<(), AppError>;
 }
 
@@ -446,6 +449,7 @@ pub trait Host: Rbac {
         &self,
         tx: &mut Transaction<'_>,
         user_id: &str,
+        seconds: u32,
     ) -> Result<Option<Value>, AppError>;
     async fn set_guest_kind(
         &self,
@@ -465,6 +469,14 @@ pub trait Host: Rbac {
         user_id: &str,
         patch: &str,
     ) -> Result<Option<Value>, AppError>;
+    /// Save the own time zone; `automatic` None is an automatic detection (see core).
+    async fn update_time_zone(
+        &self,
+        tx: &mut Transaction<'_>,
+        user_id: &str,
+        time_zone: &str,
+        automatic: Option<bool>,
+    ) -> Result<bool, AppError>;
     async fn create_group(
         &self,
         tx: &mut Transaction<'_>,

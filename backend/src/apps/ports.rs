@@ -81,8 +81,14 @@ impl Rbac for AppState {
 
 #[async_trait::async_trait]
 impl Maintenance for BackendPorts {
+    async fn expire_due(&self, tx: &mut Transaction<'_>, limit: u32) -> Result<bool, AppError> {
+        Ok(
+            citadel_core::user_profiles::expire_presence_and_status(tx, limit)
+                .await
+                .map_err(crate::error::AppError::from)?,
+        )
+    }
     async fn maintain_accounts(&self, tx: &mut Transaction<'_>) -> Result<(), AppError> {
-        citadel_core::user_profiles::expire_presence_and_status(tx).await?;
         citadel_core::reminders::fire_due(tx).await?;
         Ok(())
     }
@@ -740,10 +746,13 @@ impl Host for AppState {
         &self,
         tx: &mut Transaction<'_>,
         user_id: &str,
+        seconds: u32,
     ) -> Result<Option<Value>, AppError> {
-        Ok(citadel_core::user_profiles::record_activity(tx, user_id)
-            .await
-            .map_err(crate::error::AppError::from)?)
+        Ok(
+            citadel_core::user_profiles::record_activity(tx, user_id, seconds)
+                .await
+                .map_err(crate::error::AppError::from)?,
+        )
     }
     async fn set_guest_kind(
         &self,
@@ -777,6 +786,19 @@ impl Host for AppState {
     ) -> Result<Option<Value>, AppError> {
         Ok(
             citadel_core::user_profiles::update_profile(tx, user_id, patch)
+                .await
+                .map_err(crate::error::AppError::from)?,
+        )
+    }
+    async fn update_time_zone(
+        &self,
+        tx: &mut Transaction<'_>,
+        user_id: &str,
+        time_zone: &str,
+        automatic: Option<bool>,
+    ) -> Result<bool, AppError> {
+        Ok(
+            citadel_core::user_profiles::update_time_zone(tx, user_id, time_zone, automatic)
                 .await
                 .map_err(crate::error::AppError::from)?,
         )

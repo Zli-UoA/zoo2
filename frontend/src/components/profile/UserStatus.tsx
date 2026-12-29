@@ -24,6 +24,8 @@ import {
 } from "../ui/dropdown-menu";
 import { BellOff, Clock3, Globe2, Smile, UserPen, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { localTimeParts, untilNextMinute } from "./localTime";
+import { readDeviceZone, watchDeviceZone } from "../../lib/presence/deviceZone";
 import { Trans, useTranslation } from "react-i18next";
 import { useKitchenCatalog } from "../../hooks/useKitchenCatalog";
 import { kitchenParts } from "../../lib/emoji/kitchen";
@@ -47,8 +49,11 @@ export type StatusMember = {
   emoji: string;
   text: string;
   expiresAt: number | null;
-  /** Unset time zones omit the local time row. */
-  timeZone?: string;
+  /**
+   * The user's IANA time zone. Null (unset) omits the local time row; undefined is not known
+   * from the roster, so the profile reads it when opened.
+   */
+  timeZone?: string | null;
   /** The own profile revision this value comes from; saves send it as `base_rev`. */
   rev?: number;
 };
@@ -94,16 +99,20 @@ function RowEmoji({ row, now, clock }: { row: StatusRow; now: number; clock: () 
   return emoji ? <InlineGlyph emoji={emoji} /> : null;
 }
 
-function Lamp({ member }: { member: StatusMember }) {
+/** Presence lamp on an avatar. Unknown presence shows nothing. */
+export function PresenceBadge({ presence }: { presence?: "active" | "away" }) {
   const { t } = useTranslation();
-  if (!member.presence) return null;
+  if (!presence) return null;
   return (
-    <AvatarBadge presence={member.presence}>
+    <AvatarBadge presence={presence}>
       <span className="sr-only">
-        {member.presence === "active" ? t("userStatus.active") : t("userStatus.away")}
+        {presence === "active" ? t("userStatus.active") : t("userStatus.away")}
       </span>
     </AvatarBadge>
   );
+}
+function Lamp({ member }: { member: StatusMember }) {
+  return <PresenceBadge presence={member.presence} />;
 }
 function StatusAvatar({ member, large = false }: { member: StatusMember; large?: boolean }) {
   return (
@@ -133,6 +142,7 @@ export function StatusMenu({
   clock,
   onEdit,
   onManualAway,
+  manualAway,
   pausedUntil,
   onPause,
   profileUrl,
@@ -145,14 +155,24 @@ export function StatusMenu({
   /** The AuthZ page for the name and icon. The rail's avatar opened it before this menu. */
   profileUrl?: string | null;
   onManualAway?: (away: boolean) => void;
+  /** Whether away is set by hand. Defaults to the shown presence (Storybook). */
+  manualAway?: boolean;
   pausedUntil?: number | null;
   onPause?: (until: number | null) => void;
 }) {
   const { t } = useTranslation();
-  const active = member.presence === "active";
-  const paused = pausedUntil != null && pausedUntil > now;
+  // The toggle follows the manual setting; an unknown lamp still offers going away.
+  const live = {
+    active: !(manualAway ?? member.presence === "away"),
+    paused: pausedUntil != null && pausedUntil > now,
+  };
+  // While open, the items stay as they were when the menu opened, so a change from another
+  // device (or a pause running out) does not swap the item under the pointer or the keyboard
+  // highlight for another action. What they send is then at most a repeat of the current value.
+  const [opened, setOpened] = useState<typeof live | null>(null);
+  const { active, paused } = opened ?? live;
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => setOpened(open ? live : null)}>
       <DropdownMenuTrigger
         render={<Button variant="ghost" size="icon-touch" />}
         aria-label={t("userStatus.menu", { name: member.name })}
@@ -241,9 +261,8 @@ export function StatusMenu({
   );
 }
 
-function localTime(timestamp: number, locale: string, timeZone?: string) {
+function localTime(timestamp: number, locale: string) {
   return new Intl.DateTimeFormat(locale, {
-    timeZone,
     month: "short",
     day: "numeric",
     hour: "2-digit",
@@ -549,7 +568,7 @@ function SavedElsewhere({
   );
 }
 
-function ProfileStatus({ member, now }: { member: StatusMember; now: number }) {
+function ProfileStatus({ member, clock }: { member: StatusMember; clock: () => number }) {
   const { t, i18n } = useTranslation();
   return (
     <div className="space-y-3 text-sm">
@@ -570,36 +589,70 @@ function ProfileStatus({ member, now }: { member: StatusMember; now: number }) {
           </p>
         )}
       </div>
-      {member.timeZone && (
-        <div className="flex items-center gap-3">
-          <Globe2 className="size-5 text-muted-foreground" />
-          <div className="min-w-0 wrap-anywhere">
-            <h3 className="text-xs text-muted-foreground">
-              {t("userStatus.local")} · {member.timeZone}
-            </h3>
-            <p className="mt-1 font-medium tabular-nums">
-              {localTime(now, i18n.language, member.timeZone)}
-            </p>
-          </div>
-        </div>
-      )}
+      {member.timeZone && <LocalTime zone={member.timeZone} clock={clock} />}
     </div>
   );
 }
 
 /**
- * The status of a user outside the shared roster (no shared channel). Read once when the profile
- * is shown, through the profile API that checks who may see it. Until the answer it shows that it
- * is loading, not "unset"; a failure offers a retry.
+ * The current time of `clock`, moved at each minute boundary while shown and on returning to
+ * the page. A fixed clock (stories) keeps its value, so the timer fires once and stops.
  */
-function OutsideProfileStatus({
+function useMinuteClock(clock: () => number) {
+  const [now, setNow] = useState(clock);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setNow(clock()), untilNextMinute(now) + 50);
+    return () => window.clearTimeout(timer);
+  }, [now, clock]);
+  useEffect(() => {
+    const wake = () => {
+      if (!document.hidden) setNow(clock());
+    };
+    document.addEventListener("visibilitychange", wake);
+    return () => document.removeEventListener("visibilitychange", wake);
+  }, [clock]);
+  return now;
+}
+
+/** Another user's local time: 「日本時間 14:05（Asia/Tokyo、UTC+09:00）」. */
+export function LocalTime({ zone, clock = Date.now }: { zone: string; clock?: () => number }) {
+  const { t, i18n } = useTranslation();
+  const now = useMinuteClock(clock);
+  const parts = localTimeParts(now, zone, i18n.language);
+  return (
+    <div className="flex items-center gap-3">
+      <Globe2 className="size-5 shrink-0 text-muted-foreground" />
+      <div className="min-w-0 wrap-anywhere">
+        <h3 className="text-xs text-muted-foreground">{t("userStatus.local")}</h3>
+        <p className="mt-1 font-medium tabular-nums">
+          {parts ? t("userStatus.localTime", { ...parts, zone }) : zone}
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/** A user profile as `GET /api/users/{id}/profile` answers it. */
+export type ProfileRow = StatusRow & { time_zone?: string | null };
+
+/**
+ * A profile read once when shown, through the profile API that checks who may see it. A user
+ * in the shared roster (`member`) shows the roster's status at once and only takes the time
+ * zone, which the roster does not carry, from the answer. A user outside it (no shared channel)
+ * shows that it is loading, not "unset", and a failure offers a retry.
+ */
+function LoadedProfileStatus({
   userId,
+  member,
   load,
+  clock,
 }: {
   userId: string;
-  load: (userId: string, signal: AbortSignal) => Promise<StatusRow>;
+  member?: StatusMember;
+  load: (userId: string, signal: AbortSignal) => Promise<ProfileRow>;
+  clock: () => number;
 }) {
-  const [row, setRow] = useState<StatusRow | "loading" | "failed">("loading");
+  const [row, setRow] = useState<ProfileRow | "loading" | "failed">("loading");
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     setRow("loading");
@@ -615,12 +668,28 @@ function OutsideProfileStatus({
     return () => controller.abort();
   }, [userId, load, attempt]);
   const loaded = typeof row === "object" ? row : null;
-  const now = useExpiryClock([parseInstant(loaded?.status_expires_at)]);
+  const now = useExpiryClock(
+    [member ? null : parseInstant(loaded?.status_expires_at)],
+    undefined,
+    clock,
+  );
+  if (member) {
+    // The time zone row appears once read; it is left out while unknown, like an unset one.
+    return (
+      <ProfileStatus member={{ ...member, timeZone: loaded?.time_zone ?? null }} clock={clock} />
+    );
+  }
   if (loaded) {
     return (
       <ProfileStatus
-        member={{ id: userId, name: "", handle: "", ...liveStatus(loaded, now) }}
-        now={now}
+        member={{
+          id: userId,
+          name: "",
+          handle: "",
+          ...liveStatus(loaded, now),
+          timeZone: loaded.time_zone ?? null,
+        }}
+        clock={clock}
       />
     );
   }
@@ -655,48 +724,46 @@ function PendingProfileStatus({ retry }: { retry?: () => void }) {
   );
 }
 
-function readDeviceZone() {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+function readZone() {
+  return readDeviceZone() ?? "";
 }
-
-function observeDeviceZone(refresh: () => void) {
-  // Browsers have no common timezonechange event. Check locally while visible.
-  const check = () => {
-    if (!document.hidden) refresh();
-  };
-  const timer = window.setInterval(check, 60000);
-  window.addEventListener("focus", check);
-  window.addEventListener("pageshow", check);
-  document.addEventListener("visibilitychange", check);
-  return () => {
-    window.clearInterval(timer);
-    window.removeEventListener("focus", check);
-    window.removeEventListener("pageshow", check);
-    document.removeEventListener("visibilitychange", check);
-  };
-}
-function manualOnly() {
+function noWatch() {
   return () => {};
 }
 
-/** The device time zone, re-read locally while automatic mode is on. */
-export function useDeviceZone(manualZone: string | null) {
-  return useSyncExternalStore(
-    manualZone === null ? observeDeviceZone : manualOnly,
-    manualZone === null ? readDeviceZone : () => manualZone,
-  );
+/** The device time zone (empty when unknown), re-read locally while `watch` is on. */
+export function useDeviceZone(watch = true) {
+  return useSyncExternalStore(watch ? watchDeviceZone : noWatch, readZone) || null;
 }
 
-function ZoneSettings({
-  zone,
-  manual,
-  onChange,
-}: {
-  zone: string;
+let zoneNames: string[] | null = null;
+function supportedZones() {
+  zoneNames ??= (() => {
+    try {
+      return Intl.supportedValuesOf("timeZone");
+    } catch {
+      return [];
+    }
+  })();
+  return zoneNames;
+}
+
+/** The own time zone setting, given to the settings screen. */
+export type ZoneSetting = {
+  /** The saved zone; null is unset. */
+  value: string | null;
   manual: boolean;
+  /** A change is being saved; the controls wait for its answer. */
+  saving?: boolean;
+  /** Null switches to automatic (with the device zone); a name chooses it by hand. */
   onChange: (zone: string | null) => void;
-}) {
+};
+
+function ZoneSettings({ zone }: { zone: ZoneSetting }) {
   const { t } = useTranslation();
+  const detected = useDeviceZone(!zone.manual);
+  // Automatic shows what this device detects; manual starts the list at the current value.
+  const current = zone.value ?? detected ?? "UTC";
   return (
     <SettingRow icon={<Globe2 />} label={t("userStatus.zone")} description={t("userStatus.public")}>
       <div className="flex flex-col items-end gap-2 text-sm">
@@ -704,24 +771,26 @@ function ZoneSettings({
           {t("userStatus.auto")}
           <Switch
             aria-label={t("userStatus.auto")}
-            checked={!manual}
-            onCheckedChange={(checked) => onChange(checked ? null : zone)}
+            checked={!zone.manual}
+            disabled={zone.saving}
+            onCheckedChange={(checked) => zone.onChange(checked ? null : current)}
           />
         </label>
-        {manual ? (
+        {zone.manual ? (
           <Select
             aria-label={t("userStatus.zone")}
-            value={zone}
-            onChange={(e) => onChange(e.target.value)}
+            value={current}
+            disabled={zone.saving}
+            onChange={(e) => zone.onChange(e.target.value)}
           >
-            {Array.from(new Set([zone, "UTC", ...Intl.supportedValuesOf("timeZone")])).map(
-              (value) => (
-                <option key={value}>{value}</option>
-              ),
-            )}
+            {Array.from(new Set([current, "UTC", ...supportedZones()])).map((value) => (
+              <option key={value}>{value}</option>
+            ))}
           </Select>
         ) : (
-          <span className="text-muted-foreground">{zone}</span>
+          <span className="text-muted-foreground">
+            {detected ?? zone.value ?? t("userStatus.unset")}
+          </span>
         )}
       </div>
     </SettingRow>
@@ -736,9 +805,11 @@ export function UserStatusProvider({
   children,
   onSave,
   onManualAway,
+  manualAway,
   onPause,
   pausedUntil,
   zone,
+  renderBadge,
   selfLoad,
   profileUrl,
   loadProfile,
@@ -752,7 +823,7 @@ export function UserStatusProvider({
    * Reads the status of a user outside `members` when their profile is opened. Only once the
    * roster has synced (`rosterSynced`): before that, a co-member's row may simply not have arrived.
    */
-  loadProfile?: (userId: string, signal: AbortSignal) => Promise<StatusRow>;
+  loadProfile?: (userId: string, signal: AbortSignal) => Promise<ProfileRow>;
   /** The roster (`members`) has finished its first network sync. Defaults to true. */
   rosterSynced?: boolean;
   /** The own status is not known yet; the editor opens once it is. */
@@ -764,10 +835,14 @@ export function UserStatusProvider({
   /** Rejects when saving fails; the editor stays open with the input. */
   onSave: (member: StatusMember) => Promise<void>;
   onManualAway?: (away: boolean) => void;
+  /** Whether away is set by hand; without it the own presence decides the toggle. */
+  manualAway?: boolean;
   onPause?: (until: number | null) => void;
   pausedUntil?: number | null;
   /** Time zone setting shown only in Settings. */
-  zone?: { value: string; manual: boolean; onChange: (zone: string | null) => void };
+  zone?: ZoneSetting;
+  /** Live lamps that read presence themselves instead of from `members`. */
+  renderBadge?: (userId: string, channelId?: string) => ReactNode;
 }) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
@@ -806,15 +881,15 @@ export function UserStatusProvider({
               setEditing(true);
             }}
             onManualAway={onManualAway}
+            manualAway={manualAway}
             pausedUntil={pausedUntil}
             onPause={onPause}
             profileUrl={profileUrl}
           />
         ),
-        settings: zone && (
-          <ZoneSettings zone={zone.value} manual={zone.manual} onChange={zone.onChange} />
-        ),
-        badge: (id) => {
+        settings: zone && <ZoneSettings zone={zone} />,
+        badge: (id, channelId) => {
+          if (renderBadge && id !== selfId) return renderBadge(id, channelId);
           const member = byId.get(id);
           return member && <Lamp member={member} />;
         },
@@ -825,11 +900,22 @@ export function UserStatusProvider({
         },
         profile: (id) => {
           const member = byId.get(id);
-          if (member) return <ProfileStatus member={member} now={now} />;
+          // The own zone and fixed data come with the member; the roster has no time zones.
+          // The own profile is never read here: its zone comes from the own profile only.
+          if (member && (id === selfId || member.timeZone !== undefined || !loadProfile))
+            return <ProfileStatus member={member} clock={clock} />;
           if (!loadProfile) return null;
           // Wait for the roster first, so a co-member's row arriving late is not fetched again.
-          if (!rosterSynced) return <PendingProfileStatus />;
-          return <OutsideProfileStatus key={id} userId={id} load={loadProfile} />;
+          if (!member && !rosterSynced) return <PendingProfileStatus />;
+          return (
+            <LoadedProfileStatus
+              key={id}
+              userId={id}
+              member={member}
+              load={loadProfile}
+              clock={clock}
+            />
+          );
         },
       }}
     >

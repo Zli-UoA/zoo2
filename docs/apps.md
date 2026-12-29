@@ -362,10 +362,11 @@ APIの失敗はHTTPステータスと `error` を返します。Appルートは 
 
 | 操作 | API | 主な入力 |
 | --- | --- | --- |
-| 自分のプロフィール・状態・設定 | `GET/PATCH /api/users/me/profile` | `display_name`, `status_text`, `status_emoji`, `status_expires_at`, `fields`, `preferences`, `presence: auto/away`, `dnd_until`, `base_rev`（任意）。設定だけの変更では `users` を書き換えない。GET は `profile_rev`（`users` の本人の列を書き換える保存ごとに1増える版）を含む。`base_rev` が今の `profile_rev` と違えば何も保存せず、409 `{"error":"profile_conflict","code":"profile_conflict","profile":{…今の自分のプロフィール…}}` を返す（省略時は従来どおり）。`base_rev` を送るには GET と同じ `users:read` が必要で、409 の `profile` も GET と同じく `preferences:read` がなければ `preferences`・`presence_override`・`dnd_until` を含まない。人の操作の PATCH は保存後の自分のプロフィール（GET と同じ形）を返し、過去の `status_expires_at` を400で拒否する。App の PATCH の応答と期限の扱いは従来どおり |
-| 公開プロフィール | `GET /api/users/{id}/profile` | 私的な設定や DND 終了時刻は返さない |
+| 自分のプロフィール・状態・設定 | `GET/PATCH /api/users/me/profile` | `display_name`, `status_text`, `status_emoji`, `status_expires_at`, `fields`, `preferences`, `presence: auto/away`, `dnd_until`, `base_rev`（任意）。`time_zone`・`time_zone_automatic` は人の操作だけが送れ、App の資格情報では403。GET・PATCH・409 の応答にも App には含めない（[ステータスの設計](user-status.md)）。設定だけの変更では `users` の本人の列を書き換えない（`presence`・`dnd_until` を含むときだけ、`users.profile_rev` を進める）。GET は `profile_rev`（`users` の本人の列を書き換える保存と、`presence`・`dnd_until` を含む保存ごとに1増える版。両方を含む保存でも1回）を含む。`base_rev` が今の `profile_rev` と違えば何も保存せず、409 `{"error":"profile_conflict","code":"profile_conflict","profile":{…今の自分のプロフィール…}}` を返す（省略時は従来どおり）。`base_rev` を送るには GET と同じ `users:read` が必要で、409 の `profile` も GET と同じく `preferences:read` がなければ `preferences`・`presence_override`・`dnd_until`・`dnd_resumed_at` を含まない。`dnd_resumed_at` は、最新の通知の一時停止を PATCH で早めに終えた時刻（行ロックを取った後のサーバーの時刻。それ以外は null）。GET と人の操作の PATCH の成功応答（保存後の自分のプロフィール）に入る。App の PATCH の成功応答は従来の形のままで含まない。409 の `profile` には、GET と同じく `preferences:read` があるときだけ入る。人の操作の PATCH は保存後の自分のプロフィール（GET と同じ形）を返し、過去の `status_expires_at` を400で拒否する。App の PATCH の応答と期限の扱いは従来どおり |
+| 公開プロフィール | `GET /api/users/{id}/profile` | 私的な設定や DND 終了時刻は返さない。人の操作には全員に同じ `time_zone` を返すが、App の資格情報には返さない |
 | ゲスト・利用停止 | `PATCH /api/users/{id}/guest` | 管理者のみ。`kind: none/single/multi/deactivated` |
-| 在席の更新 | `POST /api/presence/heartbeat` | 可視のクライアントが30秒ごとに更新、90秒で away |
+| 在席の更新 | `POST /api/presence/heartbeat` | 任意の `remaining_seconds`（1〜3600。無操作60分までの残り秒数）。延長は残り秒数と90秒の短い方で、別の端末のより遅い期限は縮めない。省略・空の本文は従来どおり90秒。手動離席中は away のまま。応答の `presence` は従来どおり手動の離席中だけ away（ほかは active）。`effective_presence` は書き込んだ時点の実効値で、行ロックを待つ間に短い延長が切れていれば away（自動の離席。期限は延ばさない）。クライアントは手動の離席を `presence`、点を `effective_presence`（ない旧サーバーでは `presence`）で判定する |
+| 表示中の相手の在席 | `POST /api/presence/query` | 人のセッション専用（App は Socket の `presence_query`）。`users: [{user_id, channel_id?}]` を最大100件。ゲストは共有する未削除チャンネルを対象ごとに渡す。存在しない相手と閲覧不可の相手は省き、`{users:[{user_id,presence}]}` を返す。読み取りで在席を延長しない |
 | トピック・説明・投稿制限 | `GET/PATCH /api/channels/{channel}/settings` | `topic`, `purpose`, `posting_policy: members/managers` |
 | 会話の表示・非表示 | `POST /api/channels/{channel}/view` | `open: boolean`。所属の追加・削除とは別 |
 | 履歴の一括削除 | `DELETE /api/channels/{channel}/history` | チャンネル管理者のみ、メッセージを論理削除 |
@@ -393,7 +394,7 @@ APIの失敗はHTTPステータスと `error` を返します。Appルートは 
 | ファイルの公開リンク | `POST /api/apps/v1/files/{id}/public-link` | `public: boolean`。作成時だけ無作為な URL を返し、DB はハッシュだけ保存 |
 | App の削除 | `POST /api/apps/{id}/actions/delete` | 開発者・管理者のみ（コラボレーターは不可）。失効・チャンネル退出と論理削除。過去の投稿は保持 |
 
-自分と他のユーザーのプロフィールの GET は、人の操作でも App トークン（`/api/apps/v1/users/...` を含むすべての経路）でも、`status_expires_at` を過ぎたステータスを清掃処理を待たずに空文字と `null` で返します。以前は App にも清掃前の古い値が返っていました。一方、App トークンの PATCH は従来どおりで、過去の期限も受け付け、`id`・`status_text`・`status_emoji`・`fields` だけを返します。users Shape の行は清掃まで古い値が残るため、クライアントも `status_expires_at` で表示を判定します（[ステータスの設計](user-status.md)）。
+在席はどの読み取り（プロフィール、`POST /api/presence/query`、Socket の `presence_query`）でも、`active_until` を過ぎていれば清掃前でも away とします。本人の `dnd_until` も過ぎていれば `null` で返します。自分と他のユーザーのプロフィールの GET は、人の操作でも App トークン（`/api/apps/v1/users/...` を含むすべての経路）でも、`status_expires_at` を過ぎたステータスを清掃処理を待たずに空文字と `null` で返します。以前は App にも清掃前の古い値が返っていました。一方、App トークンの PATCH は従来どおりで、過去の期限も受け付け、`id`・`status_text`・`status_emoji`・`fields` だけを返します。users Shape の行は清掃まで古い値が残るため、クライアントも `status_expires_at` で表示を判定します（[ステータスの設計](user-status.md)）。
 
 招待申請の承認は Zoo の管理記録です。外部 IdP でのアカウント発行は IdP 側で行います。カスタム絵文字の配信元は既存の App 画像と同様に CSP 設定が必要です。DND はプッシュ送信を抑止し、通知一覧には記録を残します。期限切れ状態とリマインダーはバックエンドのワーカーで処理します。ゲストは未参加の公開チャンネルも閲覧できず、single ゲストは通常チャンネル1件に制限されます。利用停止はキャッシュ済みの認証情報でも拒否します。
 
