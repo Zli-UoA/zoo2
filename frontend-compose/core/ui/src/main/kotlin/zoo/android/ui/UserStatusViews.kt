@@ -151,7 +151,7 @@ class UserStatusEditorState(current: UserStatus, baseRev: Long? = null) {
     var expiry by mutableStateOf(initial.expiry)
     var saving by mutableStateOf(false)
     var failed by mutableStateOf(false)
-    /** 別の変更が先に保存されていたため、保存しなかった（409）。 */
+    /** 編集中に保存済みのプロフィールが更新されていたため、保存しなかった（409）。原因（別の端末か、応答を待てなかった自分の保存か）は断定しない。 */
     var conflict by mutableStateOf(false)
     /** 409 で返った、保存されている今のステータス（期限は表示する時点で判定する）。入力に写すまで示す。 */
     var savedNow by mutableStateOf<UserStatus?>(null)
@@ -159,7 +159,7 @@ class UserStatusEditorState(current: UserStatus, baseRev: Long? = null) {
     val draft: StatusDraft get() = StatusDraft(emoji, text, expiry)
 
     /**
-     * 先に保存されていた値と版を受け取る。入力はそのまま残し、次の保存はこの版を基準にする。
+     * 409 で返った、今保存されている値と版を受け取る。入力はそのまま残し、次の保存はこの版を基準にする。
      * 「現在の期限を維持」は編集を始めたときの期限のまま変えない。
      */
     fun adopt(status: UserStatus, rev: Long?) {
@@ -291,7 +291,7 @@ fun UserStatusEditorSheet(
             Text(androidLabel("userStatus.visibility", "ステータスは zoo のメンバーと、読み取りを許可した App に表示されます。"),
                 color = colors.secondary, fontSize = UserStatusDesign.noteSize)
             if (state.conflict) Text(
-                androidLabel("userStatus.conflict", "別の変更が先に保存されていました。現在の値を確かめて、もう一度保存してください。"),
+                androidLabel("userStatus.conflict", "編集中に保存済みのプロフィールが更新されました。現在の値を確かめて、もう一度保存してください。"),
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = 14.sp)
             else if (state.failed) Text(androidLabel("userStatus.saveFailed", "保存できませんでした。もう一度お試しください。"),
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = 14.sp)

@@ -252,7 +252,7 @@ class UserStatusSamplesTest {
             editor.text = "会議中"
             editor.adopt(UserStatus("🚃", "移動中", now + 2 * hour), 5)
         }
-        ui.onNodeWithText("別の変更が先に保存されていました。現在の値を確かめて、もう一度保存してください。").assertExists()
+        ui.onNodeWithText("編集中に保存済みのプロフィールが更新されました。現在の値を確かめて、もう一度保存してください。").assertExists()
         ui.onNodeWithTag("user-status-saved-now").performScrollTo()
         ui.onNodeWithText("保存されている今のステータス").assertIsDisplayed()
         ui.onNodeWithText("移動中").assertIsDisplayed()
@@ -365,6 +365,25 @@ class UserStatusSamplesTest {
         ui.onNodeWithContentDescription(":party:").assertExists()
         ui.onNodeWithText(":party:").assertDoesNotExist()
         ui.runOnIdle { assertEquals(2, loads) }
+    }
+
+    @Test
+    fun aConflictAfterATimedOutSaveShowsTheSameMessage() {
+        val editor = UserStatusEditorState(UserStatus("🍱", "昼休み"), baseRev = 1)
+        ui.setContent {
+            UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                now = { now }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) {}
+        }
+        // 最初の保存は応答がなく（15 秒）失敗した。
+        ui.runOnIdle { editor.failed = true }
+        ui.onNodeWithText("保存できませんでした。もう一度お試しください。").assertExists()
+        // 保存し直すと 409 になった（最初の保存が確定していた）。原因を断定せず、同じ競合の案内を出す。
+        ui.runOnIdle {
+            editor.failed = false
+            editor.adopt(UserStatus("🍱", "会議中"), 2)
+        }
+        ui.onNodeWithText("編集中に保存済みのプロフィールが更新されました。現在の値を確かめて、もう一度保存してください。").assertExists()
+        ui.onNodeWithText("保存できませんでした。もう一度お試しください。").assertDoesNotExist()
     }
 
     @Test

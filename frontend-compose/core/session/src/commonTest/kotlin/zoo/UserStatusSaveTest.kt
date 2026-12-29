@@ -119,4 +119,31 @@ class UserStatusSaveTest {
         assertIs<HttpRequestTimeoutException>(save.await().exceptionOrNull())
         assertFalse(session.ownUserStatus.value.saving)
     }
+
+    @Test
+    fun aConflictAfterATimedOutSaveIsReportedAsAConflict() = runTest {
+        // 最初の保存はサーバーで確定したが、応答が 15 秒以内に届かなかった。同じ版で保存し直すと 409 になる。
+        // 自分の保存か別の端末の保存かは区別できないので、どちらも同じ競合として扱う。
+        val bodies = mutableListOf<kotlinx.serialization.json.JsonObject>()
+        val http = HttpClient(MockEngine) {
+            install(HttpTimeout) { requestTimeoutMillis = 120_000 }
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    bodies += kotlinx.serialization.json.Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                    if (bodies.size == 1) awaitCancellation()
+                    respond("""{"error":"profile_conflict","profile":{"status_text":"会議中","status_emoji":"","status_expires_at":null,"profile_rev":2}}""",
+                        HttpStatusCode.Conflict, headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+        }
+        val session = session(backgroundScope, http)
+        val first = async { runCatching { session.saveUserStatus(UserStatus("", "会議中"), 1) } }
+        advanceTimeBy(USER_STATUS_SAVE_TIMEOUT_MS + 1)
+        runCurrent()
+        assertIs<HttpRequestTimeoutException>(first.await().exceptionOrNull())
+        val conflict = assertFailsWith<UserStatusConflict> { session.saveUserStatus(UserStatus("", "会議中"), 1) }
+        assertEquals(listOf(JsonPrimitive(1), JsonPrimitive(1)), bodies.map { it["base_rev"] })
+        assertEquals(OwnUserStatus(UserStatus("", "会議中"), 2), conflict.current)
+    }
 }
