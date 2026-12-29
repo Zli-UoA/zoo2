@@ -405,6 +405,41 @@ struct UserStatusTests {
         #expect(client.previewManualAway)
     }
 
+    @Test("名簿（Shape）で版だけが進んでも、通知の一時停止の保存は表示している設定の版を送り、古い表示からの保存は 409 になる")
+    func presenceSaveUsesShownSettingsRev() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        let shownRev = try #require(workspace.presence.settingsRev)
+        #expect(workspace.presence.own.dndUntil == nil)
+        // 別の端末が通知を止めた。名簿には新しい版だけが届き、通知の設定は届かない。
+        let farFuture = Date(timeIntervalSince1970: 4_070_928_600)
+        client.previewDndUntil = farFuture
+        client.previewRev += 1
+        try await sync(workspace)
+        #expect(workspace.ownStatusRev == client.previewRev)
+        #expect(workspace.presence.settingsRev == shownRev)
+        #expect(workspace.presence.own.dndUntil == nil)
+        // 古い表示（通知はオン）から止め直すと、上書きせずに 409 になり、今の値（2099 年までの停止）を表示する。
+        let result = await workspace.presence.pauseNotifications(.hour1)
+        #expect(result == .conflict)
+        #expect(client.previewDndUntil == farFuture)
+        #expect(workspace.presence.own.dndUntil == farFuture)
+        #expect(workspace.presence.settingsRev == client.previewRev)
+    }
+
+    @Test("この端末でステータスを保存した後も、通知の一時停止は保存の応答の版から保存でき、409 にならない")
+    func presenceSaveAfterOwnStatusSave() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        try await save(text("B"), client, workspace)
+        #expect(workspace.presence.settingsRev == client.previewRev)
+        let result = await workspace.presence.pauseNotifications(.hour1)
+        #expect(result == .saved)
+        #expect(client.previewDndUntil != nil)
+    }
+
     @Test("在席の保存の応答の版は、分かっている版だけを進め、表示するステータスは変えない")
     func advancesRevWithoutStatus() {
         var tracker = OwnStatusTracker()

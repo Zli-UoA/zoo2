@@ -418,7 +418,8 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "me") == .away)
 
         #expect(await store.setManualAway(false) == .saved)
-        #expect(client.patches.last == ["presence": .string("auto")])
+        // 前の保存の応答で表示した設定の版（2）を base_rev に送る。
+        #expect(client.patches.last == ["presence": .string("auto"), "base_rev": .number(2)])
         #expect(client.heartbeats.count == 2)
         #expect(store.own == OwnPresence(presence: .active, manualAway: false, dndUntil: nil, profileKnown: true))
 
@@ -438,7 +439,7 @@ struct PresenceStoreTests {
         #expect(client.patches == [["dnd_until": .string("2026-12-23T05:26:40Z")]])
         #expect(store.own.dndUntil == at(3600))
         #expect(await store.pauseNotifications(nil) == .saved)
-        #expect(client.patches.last == ["dnd_until": .null])
+        #expect(client.patches.last == ["dnd_until": .null, "base_rev": .number(2)])
         #expect(store.own.dndUntil == nil)
         #expect(client.patches.allSatisfy { $0["presence"] == nil })
     }
@@ -634,38 +635,66 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "me") == .away)
     }
 
-    @Test("本人の設定の保存は最新の版を base_rev に送り、409 ならサーバーの今の値を表示して版を渡す（#1295 の版を進める API）")
+    @Test("本人の設定の保存は表示している設定の版を base_rev に送り、409 ならサーバーの今の値と版を表示する（#1295 の版を進める API）")
     func savesWithBaseRev() async throws {
         let client = PresenceStub()
         client.rev = 5
         client.manualAway = true
         let store = PresenceStore(client: client, userID: "me")
         defer { store.shutdown() }
-        var known: Int64? = 3
         var saved: [OwnProfile] = []
         var conflicts: [OwnProfile] = []
-        store.profileRev = { known }
         store.onProfileSaved = { saved.append($0) }
         store.onProfileConflict = { conflicts.append($0) }
+        // 画面は版 3 で読んだ設定（手動の離席・通知はオン）を表示している。
+        store.receive(OwnProfile(status: .empty, rev: 3, manualAway: true), from: store.beginProfileRead())
+        #expect(store.settingsRev == 3)
 
-        // ほかの端末の変更（版 5）を知らないまま保存すると、上書きせずにサーバーの値を表示する。
-        #expect(await store.pauseNotifications(.hour1) == .conflict)
+        // ほかの端末の変更（版 5）を知らないまま保存すると、上書きせずにサーバーの値と版を表示する。
+        let paused = await store.pauseNotifications(.hour1)
+        #expect(paused == .conflict)
         #expect(client.patches.last?["base_rev"] == .number(3))
         #expect(client.rev == 5)
         #expect(conflicts.map(\.rev) == [5])
         #expect(store.own.manualAway == true)
         #expect(store.own.dndUntil == nil)
+        #expect(store.settingsRev == 5)
         #expect(saved.isEmpty)
 
-        known = 5
-        #expect(await store.setManualAway(true) == .saved)
+        // 409 で表示した設定の版から保存し直すと保存できる。
+        let away = await store.setManualAway(true)
+        #expect(away == .saved)
         #expect(client.patches.last?["base_rev"] == .number(5))
         #expect(saved.map(\.rev) == [6])
+        #expect(store.settingsRev == 6)
 
-        // 版が分からない（旧サーバー）ときは base_rev を送らない。
-        known = nil
-        #expect(await store.pauseNotifications(nil) == .saved)
+        // 版が分からない（版を返さないサーバー）ときは base_rev を送らない。
+        store.receive(OwnProfile(status: .empty, manualAway: true), from: store.beginProfileRead())
+        #expect(store.settingsRev == nil)
+        let resumed = await store.pauseNotifications(nil)
+        #expect(resumed == .saved)
         #expect(client.patches.last?["base_rev"] == nil)
+    }
+
+    @Test("ステータスの保存の応答などで届いた新しい版のプロフィールは、表示する設定と版をそろえ、古い版は使わない")
+    func adoptAlignsSettingsRev() async throws {
+        let client = PresenceStub()
+        client.rev = 6
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty, rev: 4), from: store.beginProfileRead())
+        let pausedUntil = Date.now.addingTimeInterval(3600)
+        store.adopt(OwnProfile(status: .empty, rev: 6, dndUntil: pausedUntil))
+        #expect(store.settingsRev == 6)
+        #expect(store.own.dndUntil == pausedUntil)
+        // 遅れて届いた古い版は使わない。
+        store.adopt(OwnProfile(status: .empty, rev: 5))
+        store.receive(OwnProfile(status: .empty, rev: 5), from: store.beginProfileRead())
+        #expect(store.settingsRev == 6)
+        #expect(store.own.dndUntil == pausedUntil)
+        let resumed = await store.pauseNotifications(nil)
+        #expect(resumed == .saved)
+        #expect(client.patches.last?["base_rev"] == .number(6))
     }
 
     @Test("システムの割り込みで .inactive から戻っただけでは操作に数えず、バックグラウンドからの復帰は数える")
@@ -842,23 +871,29 @@ struct PresenceStoreTests {
         #expect(client.heartbeats.count == 1)
     }
 
-    @Test("#1295 の API では在席・通知の保存も版を進めるので、同じ版からの在席・通知の保存同士も、後の保存が 409 になる")
+    @Test("#1295 の API では在席・通知の保存も版を進めるので、2 台が同じ版の表示から保存すると、後の保存が 409 になる")
     func presenceSavesConflict() async throws {
         let client = PresenceStub()
         client.rev = 4
-        let store = PresenceStore(client: client, userID: "me")
-        defer { store.shutdown() }
-        // 別の端末が版 4 から通知を止めた（版は 5 に進む）。この端末はまだ版 4 しか知らない。
-        store.profileRev = { 4 }
-        #expect(await store.pauseNotifications(.hour1) == .saved)
+        let phone = PresenceStore(client: client, userID: "me")
+        let tablet = PresenceStore(client: client, userID: "me")
+        defer { phone.shutdown(); tablet.shutdown() }
+        // 2 台とも版 4 で読んだ設定（通知はオン）を表示している。
+        phone.receive(OwnProfile(status: .empty, rev: 4), from: phone.beginProfileRead())
+        tablet.receive(OwnProfile(status: .empty, rev: 4), from: tablet.beginProfileRead())
+        let first = await phone.pauseNotifications(.hour1)
+        #expect(first == .saved)
         #expect(client.rev == 5)
-        #expect(await store.pauseNotifications(nil) == .conflict)
-        #expect(store.own.dndUntil != nil)
+        // もう 1 台の古い表示からの保存は、先の保存を上書きせず、今の値（停止中）を表示する。
+        let second = await tablet.pauseNotifications(.minutes30)
+        #expect(second == .conflict)
+        #expect(tablet.own.dndUntil == phone.own.dndUntil)
+        #expect(tablet.settingsRev == 5)
         // 版を進めない旧 API（#1150 のみ）では、在席・通知の保存同士は競合にならない。
         client.bumpsRev = false
-        store.profileRev = { 5 }
-        #expect(await store.pauseNotifications(nil) == .saved)
-        #expect(await store.pauseNotifications(.hour1) == .saved)
+        let third = await phone.pauseNotifications(nil)
+        let fourth = await tablet.pauseNotifications(.hour1)
+        #expect(third == .saved && fourth == .saved)
         #expect(client.rev == 5)
     }
 

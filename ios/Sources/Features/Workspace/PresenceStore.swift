@@ -18,8 +18,9 @@ final class PresenceStore {
     /// 本人の設定を保存中か。本人メニューは 1 件ずつ保存する。
     private(set) var saving = false
     @ObservationIgnored var onExpiredSession: (() -> Void)?
-    /// 分かっている本人のプロフィールの最新の版（`WorkspaceStore.ownStatusRev`）。保存の `base_rev` に送る。
-    @ObservationIgnored var profileRev: () -> Int64? = { nil }
+    /// 表示している在席・通知の一時停止の設定を読んだ本人のプロフィールの版（取得・保存の応答・409・ステータスの保存の応答）。
+    /// 保存の `base_rev` に送る。名簿（Shape）で進んだ版は使わない（古い表示からの保存を 409 にするため）。
+    @ObservationIgnored private(set) var settingsRev: Int64?
     /// 保存の応答（版を進めるだけで、ステータスは書き戻さない）と、409 で返ったサーバーの今の本人のプロフィールを、本人の版の記録へ渡す。
     @ObservationIgnored var onProfileSaved: ((OwnProfile) -> Void)?
     @ObservationIgnored var onProfileConflict: ((OwnProfile) -> Void)?
@@ -290,8 +291,20 @@ final class PresenceStore {
 
     /// 読んだ本人のプロフィールを反映する。読み始めた後に保存していたら捨て、読み始めた後に受理された heartbeat があれば、その在席を保つ。
     func receive(_ profile: OwnProfile, from read: ProfileRead) {
-        guard !stopped, read.generation == ownGeneration else { return }
+        guard !stopped, read.generation == ownGeneration, !isOlder(profile) else { return }
         apply(profile, keepPresence: read.beats != beatsAccepted)
+    }
+
+    /// ほかの経路で届いた本人のプロフィール（ステータスの保存の応答や 409）。表示している設定より古い版なら使わない。
+    func adopt(_ profile: OwnProfile) {
+        guard !stopped, !isOlder(profile) else { return }
+        ownGeneration += 1
+        apply(profile, keepPresence: false)
+    }
+
+    private func isOlder(_ profile: OwnProfile) -> Bool {
+        guard let rev = profile.rev, let settingsRev else { return false }
+        return rev < settingsRev
     }
 
     /// `keepPresence`: 読み始めた後に受理された heartbeat の在席と手動の離席（ほかの端末の変更を含む）を保つ。
@@ -304,18 +317,20 @@ final class PresenceStore {
         }
         next.dndUntil = profile.dndUntil
         next.profileKnown = true
+        // 表示する設定と、その版をそろえる（版を返さないサーバーでは版を持たない）。
+        settingsRev = profile.rev
         if next != own { own = next }
         refreshNotificationPause()
     }
 
-    /// 本人の設定を保存する。分かっている最新の版を `base_rev` に添え、保存後の版を本人の記録へ渡す。
+    /// 本人の設定を保存する。表示している設定の版を `base_rev` に添え（名簿で進んだ版ではない）、保存後の版を本人の記録へ渡す。
     /// 409 なら保存せず、返ったサーバーの今の本人のプロフィールを表示する。
     private func save(_ body: [String: JSONValue]) async -> SaveResult {
         guard !stopped, !saving else { return .failed }
         saving = true
         defer { saving = false }
         var body = body
-        if let rev = profileRev() { body["base_rev"] = .number(Double(rev)) }
+        if let settingsRev { body["base_rev"] = .number(Double(settingsRev)) }
         do {
             let profile = try await client.updateOwnPresence(body)
             guard !stopped else { return .failed }

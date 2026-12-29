@@ -382,8 +382,7 @@ final class WorkspaceStore {
         search.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         presence.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
-        // 在席・通知の一時停止の保存も、本人のステータスと同じ版（`profile_rev`）で競合を判定する。
-        presence.profileRev = { [weak self] in self?.ownStatusRev }
+        // 在席・通知の一時停止の保存も `profile_rev` で競合を判定する（`base_rev` は表示している設定の版）。
         // 在席・通知の一時停止の保存の応答は、ステータスを書き戻さず、版（あれば）だけを進める。
         presence.onProfileSaved = { [weak self] in self?.advanceOwnProfileRev($0.rev) }
         presence.onProfileConflict = { [weak self] in self?.adoptOwnProfile($0) }
@@ -522,6 +521,8 @@ final class WorkspaceStore {
         ownStatusConfirmed = true
         showOwnStatus()
         peopleChanged()
+        // 応答は保存後の本人のプロフィール全体なので、在席・通知の一時停止の表示と、その版もそろえる。
+        presence.adopt(profile)
     }
 
     /// ステータス以外（在席・通知の一時停止）の保存の応答の版で、分かっている版だけを進める。ステータスの表示は変えない。
@@ -538,6 +539,7 @@ final class WorkspaceStore {
         ownStatusConfirmed = true
         showOwnStatus()
         peopleChanged()
+        presence.adopt(profile)
     }
 
     /// 取得で届いた本人の行を受け取り、名簿に置く本人の行を返す。`fresh` はサーバーから届いた行か
