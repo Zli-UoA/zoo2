@@ -560,6 +560,35 @@ describe("PresenceHub", () => {
       expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
   });
 
+  it("reads the lamp and the manual setting from a tab that sends the effective presence", async () => {
+    const locks = new FakeLocks();
+    const releaseOther = locks.occupy();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    // A tab of b3612db0 sent `presence` as the lamp and `override` as the manual setting: its
+    // heartbeat ran out while it waited for the row lock (automatic away).
+    const olderTab = new channels.FakeChannel("zoo:presence:own:me");
+    olderTab.postMessage({
+      kind: "presence",
+      presence: "away",
+      override: "auto",
+      sentAt: Date.now(),
+    });
+    channels.flush();
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
+    olderTab.postMessage({
+      kind: "presence",
+      presence: "away",
+      override: "away",
+      sentAt: Date.now(),
+    });
+    channels.flush();
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
+    releaseOther();
+  });
+
   it("reads the own profile before a change, so the change carries its revision", async () => {
     env = setup();
     env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 3 };

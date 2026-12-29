@@ -100,6 +100,11 @@ type OwnMessage =
       presence?: Presence | null;
       /** The lamp, from the same heartbeat (absent from older tabs: then `presence`). */
       effective_presence?: Presence;
+      /**
+       * Sent only by tabs of b3612db0, whose `presence` was the lamp: the manual setting. When
+       * present it decides manual away, and `presence` is the lamp.
+       */
+      override?: "auto" | "away";
       sentAt?: number;
     }
   /** A save's outcome is unknown (no answer in time): read the own profile again. */
@@ -304,7 +309,7 @@ export class PresenceHub {
       )
         this.applyHeartbeat(
           message.effective_presence ?? message.presence,
-          message.presence === "away" ? "away" : "auto",
+          message.override ?? (message.presence === "away" ? "away" : "auto"),
         );
     }
   }

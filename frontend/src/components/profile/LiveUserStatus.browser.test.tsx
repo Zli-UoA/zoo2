@@ -321,6 +321,19 @@ describe("LiveUserStatus", () => {
     expect(patchBodies()[0]).toMatchObject({ presence: "away", base_rev: 2 });
   });
 
+  it("keeps an automatic away from an older tab out of manual away", async () => {
+    renderSlots();
+    await waitFor(() => expect(calls("/api/presence/heartbeat")).toHaveLength(1));
+    // A tab of b3612db0 sends the lamp as `presence` and the manual setting as `override`.
+    const older = new BroadcastChannel("zoo:presence:own:me");
+    older.postMessage({ kind: "presence", presence: "away", override: "auto", sentAt: Date.now() });
+    older.close();
+    await openMenu();
+    const toggle = await screen.findByRole("menuitem", { name: /ログイン状態を/ });
+    expect(toggle.textContent).toContain("離席中に変更");
+    expect(screen.getByRole("menu").textContent).not.toContain("アクティブに変更");
+  });
+
   it("does not report activity from a desktop page loaded while the window is only in the tray", async () => {
     state.desktop = true;
     state.windowVisible = false;
