@@ -15,7 +15,7 @@
     "never": "不自動清除",
     "zone": "時區",
     "unset": "未設定",
-    "public": "所有 zoo 使用者都睇到你嘅時區和當地時間。",
+    "public": "所有 zoo 使用者都睇到你嘅時區同當地時間，可能會估到你住喺邊個地區。自動設定用呢部裝置嘅時區，唔會用位置資料。",
     "until": "至 {{time}}",
     "local": "當地時間",
     "edit": "編輯狀態",
@@ -35,13 +35,18 @@
     "saveFailed": "儲存唔到，請再試一次。",
     "presenceFailed": "已經改返自動判斷，但係更新唔到你嘅上線狀態。",
     "loadFailed": "載入唔到狀態。",
+    "localTimeFailed": "載入唔到當地時間。",
     "retry": "再試",
     "saving": "等緊上一次儲存…",
     "conflict": "已儲存嘅個人檔案比呢次編輯讀取嗰個版本更新。請睇清楚而家嘅內容，再儲存一次。",
     "savedNow": "而家儲存咗嘅狀態",
     "useSaved": "用呢個內容編輯",
     "settingConflict": "已儲存嘅設定比顯示緊嗰啲更新。而家顯示緊目前嘅設定，請再揀一次。",
-    "alreadyCleared": "狀態已經清除咗。"
+    "alreadyCleared": "狀態已經清除咗。",
+    "zoneApplied": "時區已經設定做 {{zone}}。所有 zoo 使用者都睇到你嘅時區同當地時間，可能會估到你喺邊個地區。可以喺設定嘅「帳戶同個人資料」度更改。",
+    "zoneSaveFailed": "儲存唔到時區。請再試一次。",
+    "zoneInvalid": "伺服器唔支援呢個時區。請揀第二個時區。",
+    "localTime": "{{place}} {{time}}（{{zone}}，{{offset}}）"
   },
   "integrationStatus": {
     "slackQueueDescription": "已到預定執行時間嘅工作。統計唔計租約同提早喚醒訊號。",

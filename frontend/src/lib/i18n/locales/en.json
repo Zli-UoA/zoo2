@@ -15,7 +15,7 @@
     "never": "Never",
     "zone": "Time zone",
     "unset": "Not set",
-    "public": "Everyone on zoo can see your time zone and local time.",
+    "public": "Everyone on zoo can see your time zone and local time, which can suggest where you live. Automatic uses this device's time zone, not your location.",
     "until": "Until {{time}}",
     "local": "Local time",
     "edit": "Edit status",
@@ -35,13 +35,18 @@
     "saveFailed": "Couldn't save. Please try again.",
     "presenceFailed": "Switched back to automatic, but couldn't update your presence.",
     "loadFailed": "Couldn't load the status.",
+    "localTimeFailed": "Couldn't load the local time.",
     "retry": "Retry",
     "saving": "Waiting for the previous save…",
     "conflict": "The saved profile is newer than the one this edit started from. Check the current value and save again.",
     "savedNow": "Status saved now",
     "useSaved": "Edit from this status",
     "settingConflict": "The saved settings are newer than the ones shown. Showing the current settings; please choose again.",
-    "alreadyCleared": "Your status is already cleared."
+    "alreadyCleared": "Your status is already cleared.",
+    "zoneApplied": "Your time zone is set to {{zone}}. Everyone on zoo can see it with your local time, which can suggest where you live. Change it in Settings → Account and profile.",
+    "zoneSaveFailed": "Couldn't save the time zone. Try again.",
+    "zoneInvalid": "The server doesn't support this time zone. Choose another one.",
+    "localTime": "{{time}} {{place}} ({{zone}}, {{offset}})"
   },
   "integrationStatus": {
     "slackQueueDescription": "Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.",

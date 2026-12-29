@@ -15,11 +15,11 @@
         "Paused",
         "Settings",
         "Update",
-        "ShippedChannel",
-        "ShippedMenu",
-        "ShippedEdit",
-        "ShippedConflict",
-        "ShippedSettings"
+        "OutsideProfile",
+        "SavedEdit",
+        "Conflict",
+        "BackToAutomaticZone",
+        "ZoneSaveFails"
       ]
     },
     {

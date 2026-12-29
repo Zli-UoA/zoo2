@@ -1,4 +1,4 @@
-h1:Oy3pM5c/aJ2Qh1Lat1NUZF6z4om2vmZErrpTOWLhWtw=
+h1:CUT1m9TEcK0Ds77nwDZXUaNvmTWD2tTeusBwQ0IqUYw=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -227,3 +227,4 @@ h1:Oy3pM5c/aJ2Qh1Lat1NUZF6z4om2vmZErrpTOWLhWtw=
 20261229000003_zeee_oauth_accounts.sql h1:UXZuI8IBP2cBAxmFBw9SoOtX6l8mNkge28mtEV7ukJs=
 20261229050000_user_profile_rev.sql h1:im2q7UOX4CbDkX4YSrn/4hpX3SV4t0ejddprNuMYuj0=
 20261229120000_expiry_cursor_and_dnd_resumed_at.sql h1:YHnVXcduIzrs0hTmUu7CPKYeDvqIdZVasGbm2qcwGQ0=
+20261229130000_user_time_zones.sql h1:/vMfFuwa7O9VAeSLcUSq+O+1iFb9Nfvd4LvrlMxPsJA=

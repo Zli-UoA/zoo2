@@ -69,6 +69,8 @@ pub async fn run(
     }
     if let Some(dir) = config::config_dir() {
         app.restore_emoji_catalog(emoji_cache::path(&dir));
+        // The time zone this device last detected, per account (docs/user-status.md).
+        app.restore_zone_store(dir.join("time-zone.json"));
     }
 
     let mut terminal = ratatui::init();
