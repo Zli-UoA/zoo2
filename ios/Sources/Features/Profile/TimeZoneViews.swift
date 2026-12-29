@@ -1,17 +1,38 @@
 import SwiftUI
 
-/// メンバー詳細の現地時刻（「日本標準時 14:05（Asia/Tokyo、UTC+09:00）」）。表示している間だけ分の境目で描き直し、夏時間の切り替えも反映する。
+/// メンバー詳細の現地時刻（「日本標準時 14:05（Asia/Tokyo、UTC+09:00）」）。未設定なら出さない。読むまでは読み込み中を、
+/// 失敗したら再読み込みを示す。
 struct MemberLocalTimeSection: View {
+    let load: WorkspaceStore.MemberTimeZoneLoad
+    let retry: () -> Void
+
+    var body: some View {
+        switch load {
+        case .known(let zone?):
+            Section("現地時刻") { LocalTimeLabel(zone: zone) }
+        case .known(nil):
+            EmptyView()
+        case .loading:
+            Section("現地時刻") { ProgressView("読み込み中…").accessibilityIdentifier("member-local-time-loading") }
+        case .failed:
+            Section("現地時刻") {
+                Text("現地時刻を読み込めませんでした。").foregroundStyle(.secondary)
+                Button("再読み込み", action: retry).accessibilityIdentifier("member-local-time-retry")
+            }
+        }
+    }
+}
+
+/// 相手の現地時刻。表示している間だけ分の境目で描き直し、夏時間の切り替えも反映する。
+private struct LocalTimeLabel: View {
     let zone: String
 
     var body: some View {
-        Section("現地時刻") {
-            TimelineView(.everyMinute) { context in
-                Label(text(at: context.date), systemImage: "globe")
-                    .monospacedDigit()
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("member-local-time")
-            }
+        TimelineView(.everyMinute) { context in
+            Label(text(at: context.date), systemImage: "globe")
+                .monospacedDigit()
+                .textSelection(.enabled)
+                .accessibilityIdentifier("member-local-time")
         }
     }
 

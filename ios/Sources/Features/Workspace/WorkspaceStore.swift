@@ -442,7 +442,7 @@ final class WorkspaceStore {
     /// 表示中のメンバー詳細が `GET /api/users/{id}/profile` で読んだ相手のプロフィール。名簿にいない人はステータスに、
     /// すべての人はタイムゾーン（名簿にない）に使う。閉じたら捨てる（永続キャッシュしない）。
     private(set) var memberProfiles: [String: MemberProfile] = [:]
-    /// 相手のプロフィールを読めなかった人。名簿にいない人のメンバー詳細は再読み込みを示す（名簿にいる人は現地時刻を省く）。
+    /// 相手のプロフィールを読めなかった人。名簿にいない人のメンバー詳細はステータスの欄に、名簿にいる人は現地時刻の欄に再読み込みを示す。
     private(set) var memberProfileFailed: Set<String> = []
     @ObservationIgnored private var memberProfileTasks: [String: Task<Void, Never>] = [:]
 
@@ -472,10 +472,22 @@ final class WorkspaceStore {
         return sharedPerson(row.id) != nil || directory?[row.id] != nil || peopleSynced
     }
 
-    /// メンバー詳細に出す相手のタイムゾーン（IANA 名）。本人は本人のプロフィールの設定、ほかの人は開いたときに読んだ値。
-    /// 読むまでと、未設定・失敗のときは `nil`（現地時刻の行を出さない）。
+    /// メンバー詳細の現地時刻の欄。`known` の `nil` は未設定（欄を出さない）。
+    enum MemberTimeZoneLoad: Equatable { case known(String?), loading, failed }
+
+    /// メンバー詳細の現地時刻の欄。本人は本人のプロフィールの設定、ほかの人は開いたときに読んだ値。名簿にいる人は、読むまで
+    /// 読み込み中を、失敗したら再読み込みを示す（未設定と区別する）。名簿にいない人の読み込み中と失敗はステータスの欄が示す。
+    func memberTimeZoneLoad(_ row: Person) -> MemberTimeZoneLoad {
+        if row.id == user.id { return .known(timeZone.setting?.name) }
+        if let profile = memberProfiles[row.id] { return .known(profile.time_zone) }
+        guard sharedPerson(row.id) != nil || directory?[row.id] != nil else { return .known(nil) }
+        return memberProfileFailed.contains(row.id) ? .failed : .loading
+    }
+
+    /// メンバー詳細に出す相手のタイムゾーン（IANA 名）。分からない・未設定は `nil`。
     func memberTimeZone(_ row: Person) -> String? {
-        row.id == user.id ? timeZone.setting?.name : memberProfiles[row.id]?.time_zone
+        if case .known(let zone) = memberTimeZoneLoad(row) { return zone }
+        return nil
     }
 
     /// メンバー詳細の再読み込み。名簿の初回の同期ができていなければ共有ユーザーの取得をやり直し（同期の後も名簿にいなければ、

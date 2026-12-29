@@ -288,8 +288,9 @@ struct MemberStatusView: View {
                 Section("ステータス") {
                     MemberStatusSection(member: member, load: workspace.memberStatusLoad(person), now: now, workspace: workspace)
                 }
-                // 未設定・読む前・読めなかったときは出さない。
-                if let zone = workspace.memberTimeZone(person) { MemberLocalTimeSection(zone: zone) }
+                MemberLocalTimeSection(load: workspace.memberTimeZoneLoad(person)) {
+                    Task { await workspace.loadMemberProfile(person, retry: true) }
+                }
             }
             .navigationTitle("メンバー")
             .navigationBarTitleDisplayMode(.inline)

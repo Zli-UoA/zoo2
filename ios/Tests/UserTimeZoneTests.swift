@@ -335,7 +335,8 @@ struct UserTimeZoneTests {
         let sakura = "44444444-4444-4444-8444-444444444444"
         try await waitUntil { workspace.sharedPerson(sakura) != nil && workspace.peopleSynced }
         let shown = Person(id: sakura, user_name: "sakura", display_name: "さくら")
-        #expect(workspace.memberTimeZone(shown) == nil)
+        // 読むまでは未設定ではなく読み込み中とする。
+        #expect(workspace.memberTimeZoneLoad(shown) == .loading)
         #expect(workspace.memberNeedsProfile(shown))
         await workspace.loadMemberProfile(shown)
         #expect(workspace.memberTimeZone(shown) == "Asia/Tokyo")
@@ -344,7 +345,7 @@ struct UserTimeZoneTests {
         #expect(!workspace.memberNeedsProfile(shown))
         #expect(client.requests("memberProfile").count == 1)
         workspace.forgetMemberProfile(id: sakura)
-        #expect(workspace.memberTimeZone(shown) == nil)
+        #expect(workspace.memberTimeZoneLoad(shown) == .loading)
         #expect(workspace.memberNeedsProfile(shown))
         // 本人は相手のプロフィールを読まず、本人のプロフィールの設定を使う（名簿にいなくても）。
         #expect(!workspace.memberNeedsProfile(client.currentUser))
@@ -359,7 +360,7 @@ struct UserTimeZoneTests {
         client.previewMemberTimeZones[sakura] = nil
         await workspace.loadMemberProfile(shown)
         #expect(workspace.memberStatusLoad(shown) == .known)
-        #expect(workspace.memberTimeZone(shown) == nil)
+        #expect(workspace.memberTimeZoneLoad(shown) == .known(nil))
     }
 
     // MARK: - 補助

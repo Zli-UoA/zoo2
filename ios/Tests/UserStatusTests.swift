@@ -942,7 +942,7 @@ struct UserStatusTests {
         client.failingKinds = ["memberProfile"]
         await workspace.loadMemberProfile(shown)
         #expect(workspace.memberStatusLoad(shown) == .known)
-        #expect(workspace.memberTimeZone(shown) == nil)
+        #expect(workspace.memberTimeZoneLoad(shown) == .failed)
         #expect(!workspace.memberNeedsProfile(shown))
         // 表示中に共有ユーザーから外れた。全件名簿もないので、ステータスも分からず、再読み込みを示す。
         client.hiddenFromShared = [sakura]
