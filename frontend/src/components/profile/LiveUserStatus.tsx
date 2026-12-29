@@ -2,12 +2,19 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useUsers } from "../../hooks/useRealtime";
-import { createConfiguredApiClient } from "../../lib/api/client";
+import { ApiError, createConfiguredApiClient } from "../../lib/api/client";
 import { useCollections } from "../../lib/electric/collections-context";
 import { liveStatus, parseInstant, useExpiryClock, type StatusRow } from "./status-context";
-import { UserStatusProvider, type StatusMember } from "./UserStatus";
+import { StatusConflictError, UserStatusProvider, type StatusMember } from "./UserStatus";
 
-type OwnProfile = StatusRow & { id: string };
+/** The own profile from the API. `profile_rev` grows with every saved own-profile change. */
+type OwnProfile = StatusRow & { id: string; profile_rev?: number };
+
+/** The revision of a Shape row (int8 arrives as a string) or an API answer. */
+function revision(row: { profile_rev?: number | string | null } | null | undefined) {
+  const rev = Number(row?.profile_rev ?? 0);
+  return Number.isFinite(rev) ? rev : 0;
+}
 
 /** How long a status save may take before the editor gives up and allows another try. */
 const SAVE_TIMEOUT_MS = 15_000;
@@ -39,8 +46,12 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
   const { currentUserId, me } = useCurrentUser();
   const usersQuery = useUsers();
   const rows = usersQuery.data;
-  // Saved profiles bridge the gap until the Shape delivers them.
-  const [saved, setSaved] = useState<Saved | null>(null);
+  // The newest own profile the API answered (a save, or the current one with a conflict). It
+  // bridges the gap until the Shape delivers that revision. Keeping only the newest is enough:
+  // a row with a revision at or above it settles it and every earlier save.
+  const [known, setKnown] = useState<OwnProfile | null>(null);
+  const learn = (profile: OwnProfile) =>
+    setKnown((prev) => (prev && revision(prev) > revision(profile) ? prev : profile));
   const [fallback, setFallback] = useState<OwnProfile | null>(null);
   const [fallbackFailed, setFallbackFailed] = useState(false);
   const [fallbackAttempt, setFallbackAttempt] = useState(0);
@@ -65,21 +76,22 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
 
   // Switching accounts must not show the previous account's saved status.
   useEffect(() => {
-    setSaved(null);
+    setKnown(null);
     setFallback(null);
     setFallbackFailed(false);
   }, [currentUserId]);
 
-  // Our earlier saves arriving keep the later ones; any other change of the own row supersedes them.
-  useEffect(() => {
-    if (!saved || !selfRow) return;
-    const next = settleSaved(saved, selfRow);
-    if (next !== saved) setSaved(next);
-  }, [saved, selfRow]);
-  const ownSource =
-    saved && saved.profiles.at(-1)?.id === currentUserId
-      ? saved.profiles.at(-1)
-      : (selfRow ?? (fallback?.id === currentUserId ? fallback : undefined));
+  // The newest revision wins; values are never compared. On a tie the Shape row wins, since the
+  // expiry cleanup changes it without a new revision.
+  const ownSource = [
+    selfRow,
+    fallback?.id === currentUserId ? fallback : undefined,
+    known?.id === currentUserId ? known : undefined,
+  ].reduce<(StatusRow & { profile_rev?: number | string | null }) | undefined>(
+    (best, candidate) =>
+      candidate && (!best || revision(candidate) > revision(best)) ? candidate : best,
+    undefined,
+  );
   const sources = useMemo(() => {
     const list: (StatusRow & {
       id: string;
@@ -105,6 +117,7 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     handle: row.user_name ?? "",
     avatarUrl: row.avatar_url,
     ...liveStatus(row, now),
+    ...(row.id === currentUserId && { rev: revision(ownSource) }),
   }));
 
   // Editing from an unknown value would save empty fields over the real ones.
@@ -130,6 +143,8 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
         // Aborting also drops a late answer, so it cannot bring back an older value.
         const controller = new AbortController();
         const timer = window.setTimeout(() => controller.abort(), SAVE_TIMEOUT_MS);
+        // `base_rev` is the revision the editor opened with. If a save we gave up on (or another
+        // tab) landed meanwhile, the server answers 409 instead of overwriting it.
         // The profile API answers with the saved profile, not the { data, txid } envelope.
         const profile = await client
           .request<OwnProfile>("/api/users/me/profile", {
@@ -140,14 +155,17 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
               status_emoji: next.emoji,
               status_expires_at:
                 next.expiresAt === null ? null : new Date(next.expiresAt).toISOString(),
+              base_rev: next.rev ?? 0,
             },
           })
+          .catch((error: unknown) => {
+            const current = conflictProfile(error);
+            if (!current) throw error;
+            learn(current);
+            throw new StatusConflictError(revision(current));
+          })
           .finally(() => window.clearTimeout(timer));
-        setSaved((prev) =>
-          prev
-            ? { ...prev, profiles: [...prev.profiles, profile] }
-            : { before: selfRow ? pickStatus(selfRow) : {}, profiles: [profile] },
-        );
+        learn(profile);
       }}
     >
       {children}
@@ -155,37 +173,9 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
   );
 }
 
-/** Saved profiles not yet in the Shape, in save order, and the own row before the first. */
-type Saved = { before: StatusRow; profiles: OwnProfile[] };
-
-/**
- * When the own row reaches one of our saves, drop it and the earlier ones and keep the later
- * ones (saving A→B→C while B arrives keeps C). A row that is neither the row before saving nor
- * one of our saves comes from another tab or device or the cleanup, and drops everything.
- */
-function settleSaved(saved: Saved, row: StatusRow): Saved | null {
-  let reached = -1;
-  saved.profiles.forEach((profile, index) => {
-    if (sameStatus(profile, row)) reached = index;
-  });
-  if (reached < 0) return sameStatus(saved.before, row) ? saved : null;
-  const profiles = saved.profiles.slice(reached + 1);
-  return profiles.length > 0 ? { before: pickStatus(row), profiles } : null;
-}
-
-function pickStatus(row: StatusRow): StatusRow {
-  return {
-    status_text: row.status_text,
-    status_emoji: row.status_emoji,
-    status_expires_at: row.status_expires_at,
-  };
-}
-
-function sameStatus(a: StatusRow, b: StatusRow | undefined) {
-  return (
-    !!b &&
-    (a.status_text ?? "") === (b.status_text ?? "") &&
-    (a.status_emoji ?? "") === (b.status_emoji ?? "") &&
-    parseInstant(a.status_expires_at) === parseInstant(b.status_expires_at)
-  );
+/** The current own profile sent with a 409 `profile_conflict`. */
+function conflictProfile(error: unknown): OwnProfile | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  const body = error.body as { error?: unknown; profile?: OwnProfile } | null;
+  return body?.error === "profile_conflict" && body.profile ? body.profile : null;
 }

@@ -261,7 +261,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
 /// Status columns as readers should see them: an expired status is empty even before maintenance clears it.
 const LIVE_STATUS: &str = "'status_text',CASE WHEN u.status_expires_at<=now() THEN '' ELSE u.status_text END,'status_emoji',CASE WHEN u.status_expires_at<=now() THEN '' ELSE u.status_emoji END,'status_expires_at',CASE WHEN u.status_expires_at<=now() THEN NULL ELSE u.status_expires_at END";
 async fn own_profile(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<Value, AppError> {
-    one(tx,&format!("SELECT json_build_object('id',u.id,'display_name',u.display_name,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{{}}')::jsonb,'presence',COALESCE(e.presence,'away'),'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',e.dnd_until)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[user]).await
+    one(tx,&format!("SELECT json_build_object('id',u.id,'profile_rev',u.profile_rev,'display_name',u.display_name,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{{}}')::jsonb,'presence',COALESCE(e.presence,'away'),'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',e.dnd_until)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[user]).await
 }
 async fn my_profile(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
     a.require("users:read")?;
@@ -303,6 +303,9 @@ struct Profile {
     presence: Option<String>,
     #[serde(default, deserialize_with = "present_value")]
     dnd_until: Option<Value>,
+    /// The `profile_rev` the client edited from. A different current revision means another save
+    /// landed first: nothing is written and the answer is 409 `profile_conflict`.
+    base_rev: Option<i64>,
 }
 fn present_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
@@ -361,6 +364,19 @@ async fn profile(
         &[&a.user.id],
     )
     .await?;
+    // Checked under the row lock, so a delayed save cannot overwrite a later one.
+    if let Some(base) = b.base_rev
+        && old["profile_rev"].as_i64() != Some(base)
+    {
+        let mut extra = serde_json::Map::new();
+        extra.insert("profile".into(), own_profile(&mut tx, &a.user.id).await?);
+        return Err(AppError::Coded {
+            status: axum::http::StatusCode::CONFLICT,
+            code: "profile_conflict",
+            message: "profile_conflict".into(),
+            extra,
+        });
+    }
     if old["is_bot"] == true && b.display_name.is_some() {
         return Err(AppError::Forbidden(
             "Manage a bot's display name through its App profile".into(),
