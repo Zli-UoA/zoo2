@@ -1,6 +1,8 @@
 package zoo
 
 import kotlin.test.*
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 
 class HomeTimelineCacheTest {
     @Test fun loweringTheLimitEvictsLeastRecentlyUsedEntriesAndZeroDisablesStorage() {
@@ -33,6 +35,38 @@ class HomeTimelineCacheTest {
         assertNull(HomeTimelineCache().get("actor-7"), "Another account/session cannot access the cache")
         cache.clear()
         assertNull(cache.get("actor-7"))
+    }
+
+    @Test fun preparingAnEditedWindowCannotRestoreADeletedPostOrEvictAnUnrelatedWindow() = runTest {
+        val cache = HomeTimelineCache(backgroundScope, StandardTestDispatcher(testScheduler))
+        val post = obj("id" to "nested")
+        val quoted = obj("id" to "root", "quote" to obj("post" to post))
+        val value = HomeTimelineSnapshot(listOf(quoted), false, 0, 0, 0)
+        val pending = value.copy(posts = listOf(post))
+        val other = value.copy(posts = listOf(obj("id" to "other")))
+        val ready = cache.prepare(value)
+        cache.save("ready", value.copy(index = 5), ready)
+        cache.save("detail:post:removed", pending)
+        cache.save("detail:post:other", other)
+        assertEquals(5, cache.get("ready")?.index)
+        assertTrue(cache.details.isEmpty())
+        cache.remove("nested")
+        testScheduler.runCurrent()
+        assertNull(cache.get("ready"))
+        assertNull(cache.get("detail:post:removed"))
+        assertEquals(mapOf("other" to other.posts), cache.details)
+        cache.save("pending", value)
+        cache.save("replacement", value)
+        cache.save("replacement", other)
+        cache.removeEntry("pending")
+        testScheduler.runCurrent()
+        assertNull(cache.get("pending"))
+        assertSame(other, cache.get("replacement"))
+        cache.save("late", value)
+        cache.clear()
+        testScheduler.runCurrent()
+        assertNull(cache.get("late"))
+        assertTrue(cache.details.isEmpty())
     }
 
     @Test fun passesKnownPostOnceWithoutRepostDecorationOrCrossingSessions() {

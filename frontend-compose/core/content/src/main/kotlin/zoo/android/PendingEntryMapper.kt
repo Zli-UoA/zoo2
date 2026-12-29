@@ -14,7 +14,7 @@ fun interface PendingEntryMapper {
     ): TimelineItem {
         val uploaded = sent.map { requireNotNull(it.uploaded) }
         val authorId = app.config.userId
-        val author = app.repo.users.rows.value.firstOrNull { it.text("id") == authorId }
+        val author = app.repo.users.displayRows.value.firstOrNull { it.text("id") == authorId }
         val row = obj(
             "id" to id, "user_id" to authorId, "content" to text, "created_at" to createdAt,
             "visibility" to visibility,

@@ -19,8 +19,8 @@ internal class DisplayWindow private constructor(
         private val notice = setOf("id", "channel_id", "actor_id", "message_id", "notification_type",
             "is_read", "created_at", "user_id", "parent_id")
 
-        fun projection(key: String, version: String, encoded: String) =
-            DisplayWindow(key, "read", version + encoded, startup = true)
+        fun projection(key: String, version: String, encoded: String, startup: Boolean = true) =
+            DisplayWindow(key, "read", version + encoded, startup = startup)
 
         private val cipherFields = setOf("algorithm", "sender_key", "session_id", "device_id", "ciphertext")
 
@@ -874,6 +874,12 @@ class DisplayCache(context: Context, private val account: ShareAccount) {
                 if (expected != null && displayGeneration() > expected) return@transaction
                 revokeDisplay(targets)
                 if (ActivityPubDisplay.revokesHome(targets)) discardUnindexedHome()
+                // 起動時に参照する旧ファイルは依存先の索引を持たない。該当する種類だけを失効させる。
+                for (key in homeKeys) if (key in targets) {
+                    delete(key)
+                    removeSupersededHomeFile(key)
+                    removeLegacyAfterCommit(key)
+                }
             }
         } catch (_: Exception) {
             db.close(erase = true)

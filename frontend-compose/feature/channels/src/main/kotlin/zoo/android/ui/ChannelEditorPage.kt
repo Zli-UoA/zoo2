@@ -93,7 +93,8 @@ private fun ChannelEditorContent(
                     dispatch(AndroidUiAction.RetryPublicProfile)
                 }
             }
-        } else {
+        }
+        if (!screen.offline && !screen.loading && (!screen.loadFailed || screen.hasCachedValues)) {
             LabeledField(screen.nameLabel ?: androidLabel("android.channelEditor.name", "チャンネル名"), screen.name, colors, singleLine = true, hint = screen.nameHint) {
                 dispatch(AndroidUiAction.ChannelNameChanged(it))
             }

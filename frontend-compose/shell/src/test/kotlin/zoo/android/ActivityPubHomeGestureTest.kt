@@ -11,7 +11,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -95,6 +97,59 @@ class ActivityPubHomeGestureTest {
                 ui.onNodeWithTag("home-timeline").assertIsDisplayed()
                 ui.runOnIdle { connected = false }
                 ui.waitForIdle()
+            }
+        } finally {
+            ui.mainClock.autoAdvance = true
+            controller.pause().stop().destroy()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
+    @Test fun bothSavedNotificationsAreInEachFrameWhileTheConnectedPageIsBeingPrepared() = runTest {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://inbox-startup.test", "/api/shapes", "me", false)
+        val account = ShareAccount(config.apiBaseUrl, config.userId)
+        val cache = DisplayCache(activity, account)
+        cache.write(zoo.shapeCacheKey(config, "users"), """[{"id":"actor","user_name":"保存した名前"}]""")
+        cache.write(zoo.shapeCacheKey(config, "notifications"), """[{"id":"mention","channel_id":"room",
+            "message_id":"m","actor_id":"actor","notification_type":"mention","is_read":false,
+            "created_at":"2026-12-12T12:00:00Z"}]""")
+        cache.writeActivityPub(zoo.ActivityPubDisplay.notifications, """{"items":[{"id":"like",
+            "actor_id":"remote","display_name":"投稿への反応","post_id":"p","kind":"like"}],"unread_count":1}""",
+            cache.activityPubGeneration())
+        val startup = StartupChannels(activity, account, zoo.crypto.AndroidCachedMessages)
+        val platform = testAndroidPlatform(activity, http, config)
+        val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(backgroundScope, session.api, platform.folders, MutableStateFlow(0L))
+        val navigation = NavigationHistory("/notifications")
+        val scroll = HomeScrollState()
+        val share = ShareDestinationListState()
+        var connected by mutableStateOf(false)
+        var frame: StartupFrame? = null
+        try {
+            activity.setContent {
+                if (connected) ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                    startupFrame = frame, homeScroll = scroll, shareList = share, navigation = navigation)
+                else SignInRoute(false, "ja", true, null, TopPage.Notifications, {}, null, {}, InputState(), emptyList(),
+                    "", GlobalSearchType.entries.first(), emptyMap(), {}, "", scroll, startup, null, {}, "", { _, _ -> },
+                    visit = navigation.visitId, onFrame = { frame = it })
+            }
+            ui.waitUntil(5_000) { ui.onAllNodesWithText("保存した名前").fetchSemanticsNodes().isNotEmpty() }
+            ui.onNodeWithText("投稿への反応").assertIsDisplayed()
+            ui.mainClock.autoAdvance = false
+            ui.runOnIdle {
+                connected = true
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            }
+            repeat(3) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onNodeWithText("保存した名前").assertIsDisplayed()
+                ui.onNodeWithText("投稿への反応").assertIsDisplayed()
             }
         } finally {
             ui.mainClock.autoAdvance = true
@@ -240,7 +295,13 @@ class ActivityPubHomeGestureTest {
     }
 
     @Test
-    fun selectingAPostOnSavedHomeKeepsItsBodyAcrossTheFirstConnectedFrames() = runTest {
+    fun selectingAPostOnSavedHomeKeepsItsBodyAcrossTheFirstConnectedFrames() =
+        savedPostHandoff(removedInAnotherWindow = false)
+
+    @Test fun aSecondWindowNeverHandsOffAPostRemovedByTheFirst() =
+        savedPostHandoff(removedInAnotherWindow = true)
+
+    private fun savedPostHandoff(removedInAnotherWindow: Boolean) = runTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
         val http = HttpClient(MockEngine { awaitCancellation() })
@@ -287,6 +348,7 @@ class ActivityPubHomeGestureTest {
             body.assertIsDisplayed()
             ui.onNodeWithText("古い本文").assertDoesNotExist()
             ui.mainClock.autoAdvance = false
+            if (removedInAnotherWindow) session.activityPubAccess.revoke(zoo.ActivityPubAccess.Removal.Post("p"))
             ui.runOnIdle {
                 link = ContentAppLink.Post(checkNotNull(post), "${config.apiBaseUrl}/home/posts/p")
                 connected = true
@@ -294,15 +356,89 @@ class ActivityPubHomeGestureTest {
             }
             repeat(3) {
                 ui.mainClock.advanceTimeByFrame()
-                body.assertIsDisplayed()
+                if (removedInAnotherWindow) {
+                    body.assertDoesNotExist()
+                    ui.onNodeWithText("保存した返信").assertDoesNotExist()
+                } else body.assertIsDisplayed()
                 ui.onNodeWithTag("home-timeline").assertDoesNotExist()
             }
             ui.mainClock.autoAdvance = true
             ui.onNodeWithContentDescription("戻る").performClick()
+            if (removedInAnotherWindow) body.assertDoesNotExist()
             ui.onNodeWithTag("home-timeline").assertIsDisplayed()
         } finally {
             ui.mainClock.autoAdvance = true
             controller.pause().stop().destroy()
+            phone.close()
+            session.close()
+            http.close()
+        }
+    }
+
+    @Test fun writingANewPostOnSavedHomeKeepsTheTextAndSelectionOnTheFirstConnectedFrame() = runTest {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val http = HttpClient(MockEngine { awaitCancellation() })
+        val config = zoo.Config("https://saved-composer.test", "/api/shapes", "me", false)
+        val platform = testAndroidPlatform(activity, http, config)
+        val session = Session(Repository(config, platform, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val registry = ThemeTopicRegistry(backgroundScope, session.api, platform.folders, MutableStateFlow(0L))
+        val navigation = NavigationHistory("/home")
+        val account = ShareAccount(config.apiBaseUrl, config.userId)
+        val startup = StartupChannels(activity, account, zoo.crypto.AndroidCachedMessages)
+        val target = StartupInputTarget(navigation.visitId, navigation.revision, TopPage.Home, null, null)
+        val inputs = StartupInputStore(backgroundScope, account, object : StartupInputActions {
+            override suspend fun readDraft(channel: String): SavedStartupDraft = error(channel)
+            override fun current(target: StartupInputTarget) = target.visit == navigation.visitId
+            override fun canQueue(channel: String) = false
+            override fun navigate(action: AndroidUiAction) = error(action)
+            override fun unavailable() = error("Unexpected action")
+        }, StartupInputs(target = target))
+        val saved = SavedHomeDisplay("home", SavedHome("home", emptyList()), emptyMap())
+        val scroll = HomeScrollState()
+        val share = ShareDestinationListState()
+        val actions = mutableStateListOf<StartupAction>()
+        var connected by mutableStateOf(false)
+        try {
+            activity.setContent {
+                if (connected) {
+                    ConnectedScreens(session, platform, phone.controller, registry, {}, {},
+                        startupActions = actions, startupPostDraft = inputs.forAccount(account)?.postDraft,
+                        consumeStartupInputs = { inputs.dispatch(StartupInputIntent.Consumed) },
+                        homeScroll = scroll, shareList = share, navigation = navigation)
+                } else {
+                    val state by inputs.state.collectAsState()
+                    SignInRoute(false, "ja", true, saved, TopPage.Home, {}, null,
+                        { inputs.dispatch(StartupInputIntent.Action(target, it)) }, InputState(), emptyList(),
+                        "", GlobalSearchType.All, emptyMap(), {}, "", scroll, startup, null, null, "", { _, _ -> },
+                        visit = target.visit, startupComposer = state.composer(target))
+                }
+            }
+            ui.onNodeWithContentDescription("新しい投稿").performClick()
+            val editor = ui.onNodeWithTag("post-body")
+            editor.assertIsDisplayed().performTextInput("出かける前に")
+            val selection = TextRange(1, 3)
+            editor.performTextInputSelection(selection)
+            ui.onNodeWithText("投稿").assertIsNotEnabled()
+            ui.mainClock.autoAdvance = false
+            ui.runOnIdle {
+                actions.addAll(checkNotNull(inputs.forAccount(account)).pending)
+                connected = true
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            }
+            repeat(3) {
+                ui.mainClock.advanceTimeByFrame()
+                ui.onNodeWithTag("home-timeline").assertDoesNotExist()
+                editor.assertIsDisplayed().assertTextEquals("出かける前に")
+                assertEquals(selection, editor.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            }
+            ui.mainClock.autoAdvance = true
+            ui.runOnIdle { assertEquals(null, inputs.forAccount(account)) }
+        } finally {
+            ui.mainClock.autoAdvance = true
+            controller.pause().stop().destroy()
+            inputs.close()
             phone.close()
             session.close()
             http.close()

@@ -180,6 +180,118 @@ class ParityTransportTest {
     }
 
     @Test
+    fun forwardedCardsAcrossTwoWindowsUseOneAccountQueueAndExpireWhenItCloses() = runTest {
+        val requests = mutableListOf<List<String>>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    assertEquals("/api/messages/forwards/resolve", request.url.encodedPath)
+                    val ids = json.parseToJsonElement((request.body as TextContent).text).jsonObject.array("ids")
+                    requests += ids.map { it.jsonPrimitive.content }
+                    respond("""{"data":{"items":{"a":{"id":"a","channel_id":"c","status":"ok"},"b":{"status":"deleted"},"other":{"id":"other","channel_id":"private","status":"ok"}}}}""")
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            SessionTestPlatform(), http, backgroundScope, synchronize = false,
+            initialChannels = listOf(obj("id" to "c", "encrypted" to false))), backgroundScope, Environment())
+        val first = app.forwardedMessages.observe("a")
+        val second = app.forwardedMessages.observe("a")
+        val next = app.forwardedMessages.observe("b")
+        val inaccessible = app.forwardedMessages.observe("other")
+        try {
+            advanceTimeBy(21)
+            assertEquals(listOf(listOf("a", "b", "other")), requests)
+            first()
+            assertIs<ForwardedMessages.Result.Found>(app.forwardedMessages.result("a"))
+            assertEquals(ForwardedMessages.Result.Deleted, app.forwardedMessages.result("b"))
+            assertEquals(ForwardedMessages.Result.Unavailable, app.forwardedMessages.result("other"))
+        } finally {
+            second()
+            next()
+            inaccessible()
+            app.close()
+            http.close()
+        }
+        assertNull(app.forwardedMessages.result("a"))
+    }
+
+    @Test
+    fun entryChecksShareOnlyTheSameSelectionAndRejectMutations() = runTest {
+        val calls = mutableListOf<Row>()
+        val release = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    assertEquals(HttpMethod.Post, request.method)
+                    calls += json.parseToJsonElement((request.body as TextContent).text).jsonObject
+                    release.await()
+                    respond("[]")
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            SessionTestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        try {
+            val selection = obj("entries" to JsonArray(listOf(JsonPrimitive("one"))), "timeline" to "social")
+            val path = "/api/home/entries"
+            val first = async { app.readEntries(path, selection, 1) }
+            val second = async { app.readEntries(path, selection, 1) }
+            val different = async { app.readEntries(path, JsonObject(selection + obj("linked_posts" to true)), 1) }
+            val changed = async { app.readEntries(path, selection, 2) }
+            runCurrent()
+            assertEquals(3, calls.size)
+            assertFailsWith<IllegalArgumentException> { app.readEntries("/api/home", selection, 1) }
+            first.cancelAndJoin()
+            release.complete(Unit)
+            assertTrue(awaitAll(second, different, changed).all { it.isEmpty() })
+            assertEquals(3, calls.size)
+        } finally {
+            app.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun translationsBelongToTheSameAuthorizedMessageAndRejectALateNetworkResult() = runTest {
+        var permission = Any()
+        var connection = 1
+        val delayed = CompletableDeferred<Unit>()
+        var calls = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler {
+                    val call = ++calls
+                    if (call == 1) delayed.await()
+                    respond("""{"data":{"translated_text":"version $call"}}""")
+                }
+            }
+        }
+        val client = TranslationClient(ZooApi(Config("https://zoo.test", "/shapes", "alice", false), SessionTestPlatform(), http),
+            backgroundScope, { true }, {}, { fail(it) }, { connection }, { permission })
+        val message = obj("channel_id" to "c", "id" to "m", "content" to "hello")
+        try {
+            val pending = async { client.message(message, "ja") }
+            runCurrent()
+            connection++
+            assertEquals("version 2", client.message(message, "ja"))
+            delayed.complete(Unit)
+            assertNull(pending.await())
+            assertEquals("version 2", client.cached(message, "ja"))
+            assertNull(client.cached(JsonObject(message + obj("content" to "another")), "ja"))
+            permission = Any()
+            assertNull(client.cached(message, "ja"))
+            assertEquals("version 3", client.message(message, "ja"))
+            assertEquals(3, calls)
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
     fun translationFailuresGiveActionableErrorsAndAllowRetry() = runTest {
         val failures = ArrayDeque(listOf(429, 503, 502, 502))
         val errors = mutableListOf<String>()
@@ -616,6 +728,61 @@ class ParityTransportTest {
         assertTrue(app.send("c", "hello", "child"))
         assertEquals("root", app.thread)
         app.close()
+    }
+
+    @Test fun onlyTheCurrentConnectionCanAuthorizeOrRevokeAnAttachment() = runTest {
+        for (oldDenied in listOf(false, true)) {
+            val before = CompletableDeferred<Unit>()
+            val after = CompletableDeferred<Unit>()
+            var calls = 0
+            val http = HttpClient(MockEngine) {
+                engine {
+                    dispatcher = StandardTestDispatcher(testScheduler)
+                    addHandler { request ->
+                        if (request.url.encodedPath != "/api/attachments/asset/url") awaitCancellation()
+                        val old = ++calls == 1
+                        if (old) before.await() else after.await()
+                        if (old == oldDenied) respond("{}", HttpStatusCode.Forbidden)
+                        else respond("""{"download_url":"https://storage.test/asset"}""")
+                    }
+                }
+            }
+            val repo = Repository(Config("https://zoo.test", "/shapes", "alice", false),
+                SessionTestPlatform(), http, backgroundScope, synchronize = false)
+            val app = Session(repo, backgroundScope, Environment())
+            val files = app.attachmentLinks
+            try {
+                val first = async { runCatching { files.get("asset", force = true) } }
+                runCurrent()
+                assertEquals(1, calls)
+                app.update(app.env, reconnect = true)
+                val current = List(2) { async { runCatching { files.get("asset", force = true) } } }
+                runCurrent()
+                assertEquals(2, calls)
+                after.complete(Unit)
+                current.forEach {
+                    if (oldDenied) assertEquals("https://storage.test/asset", it.await().getOrThrow())
+                    else assertEquals(403, assertIs<ApiException>(it.await().exceptionOrNull()).status)
+                }
+                before.complete(Unit)
+                assertTrue(first.await().isFailure)
+                assertEquals(!oldDenied, files.isDenied("asset"))
+                assertEquals(oldDenied, files.recentlyConfirmed("asset"))
+                assertEquals(!oldDenied, files.errors["asset"] == true)
+                if (oldDenied) {
+                    app.update(app.env, reconnect = true)
+                    assertFalse(files.recentlyConfirmed("asset"))
+                    assertNull(files.cachedUrl("asset"))
+                    assertEquals("https://storage.test/asset", files.get("asset"))
+                    assertEquals(3, calls)
+                }
+            } finally {
+                before.complete(Unit)
+                after.complete(Unit)
+                app.close()
+                http.close()
+            }
+        }
     }
 
     @Test

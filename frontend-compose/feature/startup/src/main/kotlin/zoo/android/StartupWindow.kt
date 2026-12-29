@@ -120,7 +120,7 @@ class StartupWindow<R : StartupConnection>(
         val inputStore = remember(startupChannels) {
             val snapshot = startupChannels
             val account = startupAccount
-            val initial = sessionState.cache?.let { retainedInputs.forLogin(it.account, it.attempt.identity) } ?: StartupInputs()
+            val initial = sessionState.cache?.let { retainedInputs.forLogin(it.account, it.attempt.identity, inputTarget) } ?: StartupInputs()
             StartupInputStore(scope, account, object : StartupInputActions {
                 override suspend fun readDraft(channel: String) = withContext(Dispatchers.IO) {
                     val owner = requireNotNull(account)

@@ -57,9 +57,13 @@ fun ZapDialog(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current.applicationContext
     val dismiss by rememberUpdatedState(close)
-    val store = remember(api, launch?.requestId) { ZapStore(scope, AndroidZapSource(api, context), launch) { dismiss() } }
+    val store = remember(api, session, launch?.requestId) {
+        ZapStore(scope, AndroidZapSource(api, context, session), launch) { dismiss() }
+    }
     DisposableEffect(store) { onDispose { store.close() } }
-    SideEffect { store.dispatch(ZapIntent.Visible(visible)) }
+    val online = session?.env?.online ?: true
+    val connection = session?.networkRevision ?: 0
+    SideEffect { store.dispatch(ZapIntent.Visible(visible, online, connection)) }
     val state by store.state.collectChannelState()
     val catalog = state.catalog
     val catalogFailed = state.catalogFailed
@@ -135,11 +139,12 @@ fun ZapDialog(
                     Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(AndroidControlSize.textInset),
                     verticalArrangement = Arrangement.spacedBy(AndroidControlSize.textVerticalInset),
                 ) {
+                    if (failed) ZapStatus(colors, androidLabel("apps.actionError", "Appの操作に失敗しました")) {
+                        store.dispatch(ZapIntent.Retry)
+                    }
                     when {
-                        failed -> ZapStatus(colors, androidLabel("apps.actionError", "Appの操作に失敗しました")) {
-                            store.dispatch(ZapIntent.Retry)
-                        }
-                        state.request is ZapRead.Details -> Text(androidLabel("apps.loading", "読み込み中…"), color = colors.secondary)
+                        failed && (!state.hasDetails || app.consented) -> Unit
+                        !state.hasDetails && state.request is ZapRead.Details -> Text(androidLabel("apps.loading", "読み込み中…"), color = colors.secondary)
                         !app.consented -> {
                             Text(androidLabel("apps.permissions", "要求する権限"), color = colors.foreground)
                             Text(androidLabel("zap.uiPermission", "ミニアプリ内に画面を表示する（ui:write）"), color = colors.foreground)
@@ -149,7 +154,7 @@ fun ZapDialog(
                             app.origins.forEach {
                                 Text(it, color = colors.secondary)
                             }
-                            TextAction(androidLabel("apps.allow", "許可する"), colors, enabled = !busy) {
+                            TextAction(androidLabel("apps.allow", "許可する"), colors, enabled = !busy && !failed && state.request == null && online) {
                                 store.dispatch(ZapIntent.Consent(app))
                             }
                         }

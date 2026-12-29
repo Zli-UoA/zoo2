@@ -22,6 +22,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import zoo.instanceColorsCacheKey
 import zoo.Platform
 import zoo.Repository
 import zoo.Session

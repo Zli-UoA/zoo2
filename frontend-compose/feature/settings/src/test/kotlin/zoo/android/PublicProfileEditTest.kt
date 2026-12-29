@@ -75,6 +75,110 @@ class PublicProfileEditTest {
         }
     }
 
+    @Test fun aFailedRefreshKeepsTheSavedProfileAndAllowsRetry() = runTest {
+        var response = HttpStatusCode.OK
+        val engine = MockEngine {
+            respond("""{"display_name":"Haru","summary":"Bio"}""", status = response)
+        }
+        withSession(engine) { app ->
+            val editor = PublicProfileStore(backgroundScope, app.scope, SessionProfile(app))
+            editor.read(0)
+            response = HttpStatusCode.ServiceUnavailable
+            editor.dispatch(ProfileEdit.Name("Draft"))
+            editor.read(0)
+            assertEquals("Draft", editor.state.value.name)
+            assertEquals("Bio", editor.state.value.summary)
+            assertTrue(editor.state.value.failed)
+            assertFalse(editor.state.value.canSave)
+            editor.dispatch(ProfileEdit.Retry)
+            assertEquals(1, editor.state.value.attempt)
+
+            response = HttpStatusCode.OK
+            editor.read(1)
+            assertEquals("Draft", editor.state.value.name)
+            assertTrue(editor.state.value.canSave)
+            editor.close()
+        }
+    }
+
+    @Test fun offlineProfileAndSearchEngineUseOnlyTheSameAccountAndKeepEditsThroughRefresh() = runTest {
+        val fresh = CompletableDeferred<Unit>()
+        var phase = 0
+        var reads = 0
+        fun service() = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                reads++
+                when (request.url.encodedPath) {
+                    "/api/activitypub/profile" -> when (phase) {
+                        0 -> respond("""{"display_name":"前の名前","summary":"前の紹介","private":"除外"}""")
+                        1 -> {
+                            fresh.await()
+                            respond("""{"display_name":"今の名前","summary":""}""")
+                        }
+                        else -> respond("{}", HttpStatusCode.Forbidden)
+                    }
+                    "/api/users/me/preferences" -> if (phase == 0) respond("""{"search_engine":"duckduckgo"}""")
+                        else respond("""{"search_engine":"baidu"}""", headers = headersOf("Cache-Control", "private, no-store"))
+                    else -> error(request.url.encodedPath)
+                }
+            }
+        })
+        suspend fun restore(server: String = "https://zoo.test", user: String = "me", name: String?, engine: String) {
+            withSession(service(), server, user, online = false) { app ->
+                val editor = PublicProfileStore(backgroundScope, app.scope, SessionProfile(app))
+                editor.read(0, online = false)
+                app.searchPreferences.ensureLoaded()
+                runCurrent()
+                assertEquals(name, editor.state.value.profile?.name)
+                assertFalse(editor.state.value.canSave)
+                assertEquals(engine, app.searchEngine)
+                editor.close()
+            }
+        }
+        restore(name = null, engine = "google")
+        withSession(service()) { app ->
+            val editor = PublicProfileStore(backgroundScope, app.scope, SessionProfile(app))
+            editor.read(0)
+            app.searchPreferences.ensureLoaded()
+            runCurrent()
+            assertEquals("前の名前", editor.state.value.name)
+            assertEquals("duckduckgo", app.searchEngine)
+            editor.close()
+        }
+        restore(name = "前の名前", engine = "duckduckgo")
+        restore(user = "other", name = null, engine = "google")
+        restore(server = "https://elsewhere.test", name = null, engine = "google")
+        assertEquals(2, reads)
+        phase = 1
+        withSession(service()) { app ->
+            val editor = PublicProfileStore(backgroundScope, app.scope, SessionProfile(app))
+            val job = launch { editor.read(0) }
+            app.searchPreferences.ensureLoaded()
+            runCurrent()
+            assertEquals("前の紹介", editor.state.value.summary)
+            assertFalse(editor.state.value.canSave)
+            editor.dispatch(ProfileEdit.Name("入力中"))
+            fresh.complete(Unit)
+            job.join()
+            assertEquals("入力中", editor.state.value.name)
+            assertEquals("", editor.state.value.summary)
+            assertTrue(editor.state.value.canSave)
+            assertEquals("baidu", app.searchEngine)
+            editor.close()
+        }
+        restore(name = "今の名前", engine = "google")
+        phase = 2
+        withSession(service()) { app ->
+            val editor = PublicProfileStore(backgroundScope, app.scope, SessionProfile(app))
+            editor.read(0)
+            assertNull(editor.state.value.profile)
+            assertEquals("", editor.state.value.name)
+            editor.close()
+        }
+        restore(name = null, engine = "google")
+    }
+
     @Test fun aSharedLoadDoesNotOverwriteTypedFieldsWhenOneReaderLeaves() = runTest {
         var reads = 0
         val release = CompletableDeferred<Unit>()
@@ -110,9 +214,10 @@ class PublicProfileEditTest {
         var failed = true
         val answer = CompletableDeferred<PublicProfile>()
         val store = PublicProfileStore(backgroundScope, backgroundScope, object : PublicProfileAccess {
-            override suspend fun read(): PublicProfile {
+            override suspend fun read(online: Boolean, restore: Boolean, denied: () -> Unit,
+                publish: (PublicProfile, DisplayOrigin) -> Unit) {
                 if (failed) error("offline")
-                return PublicProfile("Haru", "Bio", null)
+                publish(PublicProfile("Haru", "Bio", null), DisplayOrigin.Current)
             }
             override suspend fun save(name: String, summary: String): PublicProfile = answer.await()
         })
@@ -136,12 +241,19 @@ class PublicProfileEditTest {
         store.close()
     }
 
-    private suspend fun TestScope.withSession(engine: MockEngine, block: suspend (Session) -> Unit) {
+    private suspend fun TestScope.withSession(
+        engine: MockEngine, server: String = "https://zoo.test", user: String = "me", online: Boolean = true,
+        block: suspend (Session) -> Unit,
+    ) {
         val http = HttpClient(engine)
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val config = zoo.Config(server, "/api/shapes", user, false)
         val platform = testAndroidPlatform(activity, http, config)
+        platform.online(online)
+        val registry = AccountReadStore.Registry(StandardTestDispatcher(testScheduler))
+        val account = registry.open(activity, ShareAccount(server, user))
         val transport = object : Platform by platform {
+            override val displayReads = account
             override suspend fun headers() = emptyMap<String, String>()
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
@@ -149,6 +261,7 @@ class PublicProfileEditTest {
         finally {
             session.close()
             platform.close()
+            registry.logout(account, erase = false)
             activity.finish()
             http.close()
         }

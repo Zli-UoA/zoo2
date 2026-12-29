@@ -20,7 +20,7 @@ class ConversationMessages(
         val row = rows.firstOrNull { it.text("id") == id } ?: return false
         if (session.isEncryptedChannel(channelId)) {
             val encryption = session.platform.messageEncryption ?: error("Encryption unavailable")
-            val names = session.repo.users.rows.value.map { it.text("id") to it.text("user_name") }
+            val names = session.repo.users.displayRows.value.map { it.text("id") to it.text("user_name") }
             encryption.edit(row, text, encryptedMentions(text, names))
         } else {
             session.requirePlaintextChannel(channelId)

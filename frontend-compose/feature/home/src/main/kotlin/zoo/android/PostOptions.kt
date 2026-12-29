@@ -17,17 +17,17 @@ fun homeReplyOptions(saved: Row, parent: Row, activityPubAvailable: Boolean?): H
         parent.text("channel_id").ifBlank { null })
 }
 
+internal fun Row.allowsHomePost(userId: String, isAdmin: Boolean) =
+    !flag("is_private") && !isDmChannel() && !present("archive_at") && !present("deleted_at") &&
+        allowsPosting(userId, isAdmin)
+
 fun homePostChannels(
     channels: List<Row>, memberships: List<Row>, userId: String, isAdmin: Boolean,
 ): List<SelectionItem> {
     if (userId.isBlank()) return emptyList()
-    val joined = memberships.filter { it.text("user_id") == userId }.mapTo(mutableSetOf()) { it.text("channel_id") }
+    val joined = memberships.filter { it.text("user_id") == userId && !it.present("deleted_at") }.mapTo(mutableSetOf()) { it.text("channel_id") }
     return channels.asSequence()
-        .filter {
-            it.text("id") in joined && !it.flag("is_private") && !it.isDmChannel() &&
-                !it.present("archive_at") && !it.present("deleted_at") &&
-                it.allowsPosting(userId, isAdmin)
-        }
+        .filter { it.text("id") in joined && it.allowsHomePost(userId, isAdmin) }
         .map { SelectionItem(it.text("id"), it.text("channel_name")) }
         .sortedBy { it.title }
         .toList()

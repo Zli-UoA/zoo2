@@ -91,6 +91,7 @@ fun SignInRoute(
     focusedMessage: String? = null,
     linkedThreadId: String? = null,
     startupPostId: String? = null,
+    startupComposer: InputState? = null,
     openStartupPost: (String?) -> Unit = {},
     visit: String = "",
     onFrame: (StartupFrame?) -> Unit = {},
@@ -111,7 +112,11 @@ fun SignInRoute(
     val visible = lifecycleState.isAtLeast(Lifecycle.State.STARTED) && showCache
     val (loadCachedImage, cachedImage) = rememberStartupImages(startupChannels, startupAccount, restoredImages, visible)
     val translator = remember(context, language) { AppTranslator(context) }
-    val destination = StartupDestination(visit, selectedPage, channelId, threadId, focusedMessage, linkedThreadId, startupPostId)
+    val composer = startupComposer?.takeIf {
+        showCache && selectedPage == TopPage.Home && startupPostId == null && startupChannels != null
+    }
+    val destination = StartupDestination(visit, selectedPage, channelId, threadId, focusedMessage, linkedThreadId,
+        startupPostId, composing = composer != null)
     val home = remember(savedHomeDisplay) { savedHomeDisplay?.let(::StartupHomeSource) }
     val owner = rememberCoroutineScope()
     val perform by rememberUpdatedState<(AndroidUiAction) -> Unit> { action ->
@@ -149,9 +154,12 @@ fun SignInRoute(
     }
     val displayed by key(pages) { pages.state.collectAsState() }
     val page = displayed.forDisplay(destination, visible, home)
-    val frame = remember(startupAccount, destination, page.detail, page.timeline, home, showCache) {
-        if (showCache && startupAccount != null) page.displayedDetail()?.let { StartupFrame(startupAccount, destination, it) }
-        else null
+    val frame = remember(startupAccount, destination, page.detail, page.timeline, page.inbox, home, showCache) {
+        if (!showCache || startupAccount == null) return@remember null
+        val notices = page.inbox?.notifications
+        if (selectedPage == TopPage.Notifications && startupPostId == null && notices?.items?.isNotEmpty() == true) {
+            StartupFrame(startupAccount, destination, AndroidScreen.Notifications(notices.items), notices)
+        } else page.displayedDetail(language)?.let { StartupFrame(startupAccount, destination, it) }
     } ?: initialFrame?.takeIf {
         visible && page.detail == null && it.account == startupAccount && it.destination == destination
     }
@@ -163,8 +171,9 @@ fun SignInRoute(
     }
     val startupTimeline = savedHomeDisplay?.timeline
     val accountKey = startupChannels?.accountKey
-    if (startupPostId != null && startupChannels != null && !editing) {
-        val screen = frame?.screen ?: AndroidScreen.PostLoading(online = restoring, failed = false, parent = selectedPage)
+    if (composer != null || startupPostId != null && startupChannels != null && !editing) {
+        val screen = if (composer != null) AndroidScreen.NewPost(composer, emptyList(), showPhotos = false)
+            else frame?.screen ?: AndroidScreen.PostLoading(online = restoring, failed = false, parent = selectedPage)
         BackHandler { send(AndroidUiAction.Back) }
         CompositionLocalProvider(
             LocalTimelineImage provides loadCachedImage,
@@ -205,7 +214,8 @@ fun SignInRoute(
                 key(startupAccount) {
                     if (channelId == null && startupChannels != null && index != null) {
                         val restored = remember(startupChannels, index, language) {
-                            StartupChannelRows(startupChannels.folders.account, startupChannels.saved, language, index.connectedSections)
+                            StartupChannelRows(startupChannels.folders.account, startupChannels.saved, language,
+                                index.connectedSections, index.topics)
                         }
                         SideEffect { startupChannels.folders.startupList = restored }
                     }
@@ -244,8 +254,10 @@ fun SignInRoute(
                     toggle = { _, _ -> },
                     sessionActions = sessionActions?.let { actions -> { _, _ -> actions() } })
             } else {
-                val posts = page.timeline?.entries.orEmpty()
-                if (savedHomeDisplay != null) SideEffect { savedHomeDisplay.displayed = posts }
+                val posts = page.homeRows(language).orEmpty()
+                if (savedHomeDisplay != null && page.timeline != null) SideEffect {
+                    savedHomeDisplay.present(language, posts)
+                }
                 val scroll = remember(homeScroll, accountKey, startupTimeline) {
                     if (accountKey == null || startupTimeline == null) null else homeScroll.open(accountKey, startupTimeline)
                 }
@@ -296,7 +308,7 @@ private fun ColumnScope.CachedChannels(
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage,
             LocalThemeTopicFolderState provides startup?.folders?.expansion) {
             pageState.SaveableStateProvider("cached-channel-list") {
-                ChannelPage(AndroidScreen.Channels(sections, themeTopics = startup?.folders?.topics.orEmpty(),
+                ChannelPage(AndroidScreen.Channels(sections, themeTopics = index?.topics.orEmpty(),
                     unreadReady = saved?.readPositions != null, threadsLoaded = saved?.joinedThreads != null),
                     colors, dispatch, sessionActions = sessionActions,
                     channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections)

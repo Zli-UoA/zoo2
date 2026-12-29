@@ -10,12 +10,13 @@ internal class SearchCatalog(
     private val people: List<Row>,
     private val denied: Set<String>,
     val encrypted: Set<String>,
+    private val access: Any?,
     val account: ShareAccount,
     val locale: String,
     val label: (String) -> String,
 ) {
-    fun current(repo: SessionRepository) = channels === repo.channels.rows.value && members === repo.members.rows.value &&
-        people === repo.users.displayRows.value && denied === repo.channelsWithoutAccess.value
+    fun current(repo: SessionRepository) = if (access == null) people === repo.users.displayRows.value
+        else access === repo.directory.value.access && denied === repo.channelsWithoutAccess.value
 
     val users by lazy { people.associateBy { it.text("id") } }
     private val memberIds by lazy {
@@ -99,15 +100,18 @@ internal class SearchRows(
 internal class SearchInput(
     val selection: SearchSelection,
     val catalog: SearchCatalog,
-    val items: List<Row>,
+    val page: GlobalSearchController.Page?,
+    private val accessRevision: Long,
     val links: SearchLinkSnapshot,
     private val workspace: Map<String, String>,
     private val pending: Map<String, Set<String>>,
     private val now: String,
 ) : ListProjection<SearchRows> {
+    private val items get() = page?.items.orEmpty()
+
     fun matches(controls: SearchControls, repo: SessionRepository): Boolean =
         selection == controls.selection() && catalog.current(repo) &&
-            (!controls.matchesQuery() || items === controls.search.items)
+            accessRevision == controls.search.accessRevision
 
     override fun prepare(): SearchRows {
         val directory = selection.directory
