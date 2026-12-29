@@ -187,6 +187,20 @@ export function desktopSetBadge(count: number): void {
 }
 
 let dndInFlight = false;
+/**
+ * メイン画面が表示されているか（トレイだけなら false）。`zoo://main-window` は変わったときだけ
+ * 届くので、画面を開いたときに今の値を読む。デスクトップ版でないときと、古い版のアプリ
+ * （コマンドがない）では true。
+ */
+export async function desktopMainWindowVisible(): Promise<boolean> {
+  if (!isDesktop) return true;
+  try {
+    return (await invoke<boolean>("zoo_main_window_visible")) !== false;
+  } catch {
+    return true;
+  }
+}
+
 let dndPending: { user_id: string; dnd_until: string | null; profile_rev?: number } | null = null;
 
 /**

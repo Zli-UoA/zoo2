@@ -22,6 +22,9 @@ const state = vi.hoisted(() => ({
   request: vi.fn(),
   get: vi.fn(),
   desktop: false,
+  windowVisible: true,
+  /** The handler of `zoo://main-window`, to show the window again. */
+  windowEvents: null as ((visible: boolean) => void) | null,
   setDnd: vi.fn(),
   // The real collections context keeps one config object for the session.
   collections: { config: {} },
@@ -40,7 +43,11 @@ vi.mock("../../lib/electric/collections-context", () => ({
   useCollections: () => state.collections,
 }));
 vi.mock("../../lib/desktop", () => ({
-  desktopListen: async () => () => {},
+  desktopListen: async (_event: string, handler: (visible: boolean) => void) => {
+    state.windowEvents = handler;
+    return () => {};
+  },
+  desktopMainWindowVisible: async () => state.windowVisible,
   desktopSetDnd: state.setDnd,
   isDesktopSession: () => state.desktop,
 }));
@@ -116,6 +123,8 @@ describe("LiveUserStatus", () => {
     localStorage.removeItem("zoo:presence:activity:me");
     state.failPatch = false;
     state.desktop = false;
+    state.windowVisible = true;
+    state.windowEvents = null;
     state.setDnd.mockReset();
     state.restored = false;
     state.ready = true;
@@ -273,6 +282,19 @@ describe("LiveUserStatus", () => {
     await waitFor(() =>
       expect(calls("/api/users/me/profile").at(-1)![1]?.body).toEqual({ dnd_until: null }),
     );
+  });
+
+  it("does not report activity from a desktop page loaded while the window is only in the tray", async () => {
+    state.desktop = true;
+    state.windowVisible = false;
+    renderSlots();
+    // The own profile is read, but no heartbeat leaves while the window stays in the tray.
+    await waitFor(() => expect(state.get).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls("/api/presence/heartbeat")).toHaveLength(0);
+    // Showing the window counts as an operation and reports at once.
+    act(() => state.windowEvents?.(true));
+    await waitFor(() => expect(calls("/api/presence/heartbeat")).toHaveLength(1));
   });
 
   it("hands the pause to the desktop app's notifications as soon as it is known or saved", async () => {

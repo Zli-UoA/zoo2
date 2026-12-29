@@ -48,6 +48,11 @@ pub mod command {
     /// すぐに渡す（次のプロフィールの取得を待たない）。今のセッションの利用者でなければ捨てる。
     /// 古い版のアプリにはないので、呼べなかったら何もしない (`PROTOCOL_VERSION` は上げない)。
     pub const SET_DND: &str = "zoo_set_dnd";
+    /// 引数なし。`bool`。メイン画面が表示されていれば true、トレイだけに残っていれば false。
+    /// [`super::event::MAIN_WINDOW`] は変わったときだけ届くので、画面を開いた（読み込んだ）
+    /// ときに今の値をここで読む。古い版のアプリにはないので、呼べなかったら表示中とみなす
+    /// (`PROTOCOL_VERSION` は上げない)。
+    pub const MAIN_WINDOW_VISIBLE: &str = "zoo_main_window_visible";
     /// 引数なし。[`super::NotificationSettings`] を返す。アプリが OS の通知を出すかどうか。
     /// 古い版のアプリにはないので、呼べなかったら設定を出さない (`PROTOCOL_VERSION` は上げない)。
     pub const NOTIFICATION_SETTINGS: &str = "zoo_notification_settings";
