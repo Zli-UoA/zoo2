@@ -1301,6 +1301,29 @@ async fn zeee_oauth_rotation_api_budget() -> anyhow::Result<()> {
                 )
                 .await?;
 
+                let before_credentials: Vec<(String, String)> = if mode == "restore" {
+                    pg.query(
+                        "SELECT identity_id, credentials FROM zeee_oauth_accounts \
+                         WHERE identity_id IN (SELECT 'i'||k FROM generate_series(1,$1::integer) k) \
+                           AND credentials IS NOT NULL \
+                         ORDER BY identity_id",
+                        &[&(concurrency as i32)],
+                    )
+                    .await?
+                    .into_iter()
+                    .map(|row| (row.get(0), row.get(1)))
+                    .collect()
+                } else {
+                    Vec::new()
+                };
+                if mode == "restore" {
+                    assert_eq!(
+                        before_credentials.len(),
+                        concurrency,
+                        "restore round {round} missing pre-request credentials"
+                    );
+                }
+
                 let mut acq_tasks = tokio::task::JoinSet::new();
                 for worker in 0..concurrency {
                     let mut pool = db.clone();
@@ -1369,23 +1392,36 @@ async fn zeee_oauth_rotation_api_budget() -> anyhow::Result<()> {
                 cte_update_mean.push(stat_row.get(2));
                 cte_update_max.push(stat_row.get(3));
 
-                // 整合性検証: save は新しい期限で保存済み、restore は元の資格情報が復元済みであること。
-                let verified: i64 = pg
-                    .query_one(
-                        if mode == "save" {
+                // 整合性検証: save は新しい期限で保存済み、restore は要求前の資格情報と一致して復元済みであること。
+                if mode == "save" {
+                    let verified: i64 = pg
+                        .query_one(
                             "SELECT count(*) FROM zeee_oauth_accounts \
                              WHERE identity_id IN (SELECT 'i'||k FROM generate_series(1,$1::integer) k) \
-                               AND credentials IS NOT NULL AND refreshing_until IS NULL AND expires_at > now()"
-                        } else {
-                            "SELECT count(*) FROM zeee_oauth_accounts \
+                               AND credentials IS NOT NULL AND refreshing_until IS NULL AND expires_at > now()",
+                            &[&(concurrency as i32)],
+                        )
+                        .await?
+                        .get(0);
+                    assert_eq!(verified, concurrency as i64, "save round {round}");
+                } else {
+                    let after_credentials: Vec<(String, String)> = pg
+                        .query(
+                            "SELECT identity_id, credentials FROM zeee_oauth_accounts \
                              WHERE identity_id IN (SELECT 'i'||k FROM generate_series(1,$1::integer) k) \
-                               AND credentials IS NOT NULL AND refreshing_until IS NULL"
-                        },
-                        &[&(concurrency as i32)],
-                    )
-                    .await?
-                    .get(0);
-                assert_eq!(verified, concurrency as i64, "{mode} round {round}");
+                               AND credentials IS NOT NULL AND refreshing_until IS NULL \
+                             ORDER BY identity_id",
+                            &[&(concurrency as i32)],
+                        )
+                        .await?
+                        .into_iter()
+                        .map(|row| (row.get(0), row.get(1)))
+                        .collect();
+                    assert!(
+                        after_credentials == before_credentials,
+                        "restore round {round} did not preserve pre-request credentials"
+                    );
+                }
             }
 
             let deadlocks = database_deadlocks(&pg).await? - deadlocks_before;
