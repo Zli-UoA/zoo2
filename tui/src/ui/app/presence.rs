@@ -405,8 +405,8 @@ pub(in crate::ui) struct Own {
     /// 本人の設定の世代。保存のたびに進め、古い取得や heartbeat の応答で上書きしない。
     generation: u64,
     /// 本人の設定を読む時刻。None なら次の復帰まで読まない。
-    profile_due: Option<Instant>,
-    profile_in_flight: bool,
+    pub(super) profile_due: Option<Instant>,
+    pub(super) profile_in_flight: bool,
     /// 最後に読んだ（または保存の応答で受け取った）本人のプロフィール。Shape に自分の行が
     /// ないとき、ステータスの編集はこれを使い、同じものを取り直さない。
     pub(in crate::ui) profile: Option<MyProfile>,
@@ -557,6 +557,7 @@ impl App {
             return;
         }
         self.poll_heartbeat();
+        self.retry_device_zone();
         self.poll_own_profile();
         if self.terminal_active {
             self.poll_presence_query();
@@ -828,6 +829,7 @@ impl App {
     }
 
     fn save_own(&mut self, action: OwnAction) {
+        self.profile_save_started();
         let menu = &mut self.own.menu;
         menu.busy = true;
         menu.error = None;
@@ -868,6 +870,18 @@ impl App {
     }
 
     pub(super) fn finish_own(
+        &mut self,
+        seq: u64,
+        action: OwnAction,
+        result: Result<MyProfile, SaveError>,
+    ) {
+        self.apply_own_answer(seq, action, result);
+        // Every save sends one answer, also one the menu no longer waits for. After the answer
+        // took effect, so a read it starts is newer than this answer.
+        self.profile_save_finished();
+    }
+
+    fn apply_own_answer(
         &mut self,
         seq: u64,
         action: OwnAction,

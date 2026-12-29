@@ -17,6 +17,9 @@ describe("zoneAction", () => {
     expect(zoneAction("Asia/Tokyo", null, auto("Asia/Tokyo"))).toBe("keep");
     expect(zoneAction("Asia/Tokyo", "Asia/Tokyo", auto("Asia/Tokyo"))).toBe("skip");
   });
+  it("does not repeat a zone the server refused, even for an account without one", () => {
+    expect(zoneAction("Mars/Olympus", "Mars/Olympus", auto(null))).toBe("skip");
+  });
   it("never sends while the zone is chosen by hand", () => {
     expect(zoneAction("Europe/Paris", "Asia/Tokyo", { name: "Asia/Tokyo", automatic: false })).toBe(
       "skip",

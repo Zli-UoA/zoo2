@@ -654,6 +654,8 @@ impl App {
                 .map(|at| at.to_string());
             (text, emoji, expires_at)
         };
+        self.profile_save_started();
+        let editor = &mut self.status_editor;
         editor.busy = true;
         // 文も絵文字も空の保存は、Enter でも Ctrl+D と同じくステータスを消す保存として扱う。
         editor.clearing = text.is_empty() && emoji.is_empty();
@@ -683,6 +685,12 @@ impl App {
     }
 
     pub(super) fn finish_status(&mut self, seq: u64, result: Result<(bool, MyProfile), SaveError>) {
+        self.apply_status_answer(seq, result);
+        // After the answer took effect, so a read it starts is newer than this answer.
+        self.profile_save_finished();
+    }
+
+    fn apply_status_answer(&mut self, seq: u64, result: Result<(bool, MyProfile), SaveError>) {
         let result = match result {
             Ok((cleared, profile)) => {
                 // 応答は本人のプロフィール全体（在席の設定と通知の一時停止を含む）。

@@ -35,6 +35,7 @@
     "saveFailed": "无法保存，请重试。",
     "presenceFailed": "已恢复自动判断，但未能更新在线状态。",
     "loadFailed": "无法加载状态。",
+    "localTimeFailed": "无法加载当地时间。",
     "retry": "重试",
     "saving": "正在等待上一次保存…",
     "conflict": "已保存的个人资料比本次编辑时读取的版本更新。请确认当前内容后再次保存。",

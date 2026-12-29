@@ -35,6 +35,7 @@
     "saveFailed": "儲存唔到，請再試一次。",
     "presenceFailed": "已經改返自動判斷，但係更新唔到你嘅上線狀態。",
     "loadFailed": "載入唔到狀態。",
+    "localTimeFailed": "載入唔到當地時間。",
     "retry": "再試",
     "saving": "等緊上一次儲存…",
     "conflict": "已儲存嘅個人檔案比呢次編輯讀取嗰個版本更新。請睇清楚而家嘅內容，再儲存一次。",

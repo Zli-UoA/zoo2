@@ -568,7 +568,16 @@ function SavedElsewhere({
   );
 }
 
-function ProfileStatus({ member, clock }: { member: StatusMember; clock: () => number }) {
+function ProfileStatus({
+  member,
+  clock,
+  zone,
+}: {
+  member: StatusMember;
+  clock: () => number;
+  /** The time zone row while it is read separately: loading, or failed with a retry. */
+  zone?: { retry?: () => void };
+}) {
   const { t, i18n } = useTranslation();
   return (
     <div className="space-y-3 text-sm">
@@ -589,7 +598,38 @@ function ProfileStatus({ member, clock }: { member: StatusMember; clock: () => n
           </p>
         )}
       </div>
-      {member.timeZone && <LocalTime zone={member.timeZone} clock={clock} />}
+      {zone ? (
+        <PendingLocalTime retry={zone.retry} />
+      ) : (
+        member.timeZone && <LocalTime zone={member.timeZone} clock={clock} />
+      )}
+    </div>
+  );
+}
+
+/** The local time row while the profile is read: loading, or (with `retry`) failed to load. */
+function PendingLocalTime({ retry }: { retry?: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex items-center gap-3">
+      <Globe2 className="size-5 shrink-0 text-muted-foreground" />
+      <div className="min-w-0 flex-1">
+        <h3 className="text-xs text-muted-foreground">{t("userStatus.local")}</h3>
+        {retry ? (
+          <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+            <p role="alert" className="text-destructive">
+              {t("userStatus.localTimeFailed")}
+            </p>
+            <Button type="button" variant="outline" size="sm" onClick={retry}>
+              {t("userStatus.retry")}
+            </Button>
+          </div>
+        ) : (
+          <p role="status" className="mt-1 text-muted-foreground">
+            {t("common.loading")}
+          </p>
+        )}
+      </div>
     </div>
   );
 }
@@ -674,9 +714,15 @@ function LoadedProfileStatus({
     clock,
   );
   if (member) {
-    // The time zone row appears once read; it is left out while unknown, like an unset one.
+    // The roster's status shows at once; the time zone row says it is loading until read, and a
+    // failure offers a retry instead of looking unset.
+    const retry = () => setAttempt((value) => value + 1);
     return (
-      <ProfileStatus member={{ ...member, timeZone: loaded?.time_zone ?? null }} clock={clock} />
+      <ProfileStatus
+        member={{ ...member, timeZone: loaded?.time_zone ?? null }}
+        clock={clock}
+        zone={loaded ? undefined : { retry: row === "failed" ? retry : undefined }}
+      />
     );
   }
   if (loaded) {

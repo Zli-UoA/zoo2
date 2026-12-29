@@ -206,6 +206,14 @@ function setup({
         await held(server.patchDelay, options?.signal);
         if (options?.body?.dnd_until !== undefined)
           server.profile = { ...server.profile, dnd_until: options.body.dnd_until };
+        if (options?.body?.time_zone !== undefined)
+          server.profile = {
+            ...server.profile,
+            time_zone: options.body.time_zone,
+            ...(options.body.time_zone_automatic !== undefined && {
+              time_zone_automatic: options.body.time_zone_automatic,
+            }),
+          };
         const presence = options?.body?.presence;
         // An expired lease reads as away until the next heartbeat.
         if (presence) server.profile = { presence: "away", presence_override: presence };
@@ -1097,6 +1105,49 @@ describe("PresenceHub", () => {
     });
     channels.flush();
     expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
+  });
+
+  it("does not let an earlier save's late message undo the zone a later read found", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    const saved = { presence_override: "auto", dnd_until: null, profile_rev: 3 } as const;
+    env.server.profile = { ...saved, time_zone: "Europe/Paris", time_zone_automatic: false };
+    const before = Date.now();
+    await vi.advanceTimersByTimeAsync(1_000);
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
+    // Another tab's save answered before this read started; its message arrives only now.
+    new channels.FakeChannel("zoo:presence:own:me").postMessage({
+      kind: "profile",
+      profile: { ...saved, time_zone: "Asia/Tokyo", time_zone_automatic: true },
+      savedAt: before,
+      zoneOnly: true,
+    });
+    channels.flush();
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
+  });
+
+  it("keeps a heartbeat in flight valid across a save of the time zone alone", async () => {
+    env = setup();
+    // The profile still reads away from before; the heartbeat in flight makes it active.
+    env.server.profile = {
+      presence: "away",
+      presence_override: "auto",
+      profile_rev: 1,
+      time_zone: null,
+      time_zone_automatic: true,
+    };
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    await a.saveZone("Asia/Tokyo");
+    expect(a.getOwn().zone).toEqual({ name: "Asia/Tokyo", automatic: true });
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn().presence).toBe("active");
   });
 
   it("gives up a save without an answer so other tabs can save, and reads back the saved value", async () => {
