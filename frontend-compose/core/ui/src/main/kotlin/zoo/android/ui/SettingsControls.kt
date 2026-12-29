@@ -1,6 +1,7 @@
 package zoo.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
@@ -55,7 +56,20 @@ sealed interface SettingsEntry {
 
 /** 戻るプレビュー用の座標だけを保存する。親のスクロールやドラッグをプレビューから変更しない。 */
 class SettingsPosition {
-    var scroll = 0
+    private var savedScroll = 0
+    private var displayedScroll: ScrollState? = null
+    val scroll: Int get() = displayedScroll?.value ?: savedScroll
+
+    fun trackScroll(state: ScrollState): () -> Unit {
+        displayedScroll = state
+        return {
+            if (displayedScroll === state) {
+                savedScroll = state.value
+                displayedScroll = null
+            }
+        }
+    }
+
     internal var heightLimit = -Float.MAX_VALUE
     internal var height = 0f
     internal var content = 0f
