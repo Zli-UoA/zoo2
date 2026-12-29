@@ -186,6 +186,33 @@ export function desktopSetBadge(count: number): void {
   })();
 }
 
+let dndInFlight = false;
+let dndPending: { user_id: string; dnd_until: string | null } | null = null;
+
+/**
+ * 保存済みの通知の一時停止の期限（再開は null）を、アプリの OS 通知の抑止へすぐに渡す。
+ * アプリは 5 分ごとにも取り直すが、それを待たずにメニューの表示とそろえる。今のセッションの
+ * 利用者と違えばアプリ側が捨てる。送り方は `desktopSetBadge` と同じく、前の呼び出しの完了を
+ * 待ってから最後の値だけ送る。古い版のアプリでは何も起きない。
+ */
+export function desktopSetDnd(userId: string, dndUntil: string | null): void {
+  dndPending = { user_id: userId, dnd_until: dndUntil };
+  if (dndInFlight) return;
+  dndInFlight = true;
+  void (async () => {
+    while (dndPending !== null) {
+      const next = dndPending;
+      dndPending = null;
+      try {
+        await invoke("zoo_set_dnd", { dnd: next });
+      } catch {
+        // 古い版のアプリにはこのコマンドがない。5 分ごとの取得で追いつく。
+      }
+    }
+    dndInFlight = false;
+  })();
+}
+
 /** アプリが OS の通知を出すかどうか。 */
 export type DesktopNotificationSettings = { enabled: boolean };
 
@@ -453,6 +480,8 @@ export function resetDesktopForTest(): void {
   desktopUserId = null;
   badgeInFlight = false;
   badgePending = null;
+  dndInFlight = false;
+  dndPending = null;
   detected = null;
   detectFailure = null;
   isDesktop = false;

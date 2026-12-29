@@ -10,7 +10,7 @@ use zoo2_client_types::{
     api::ChannelNotificationSettings,
     ipc::{
         AccessToken, ChannelNotificationSettingsRequest, DOWNLOAD_ID_HEADER,
-        DOWNLOAD_OFFSET_HEADER, DownloadBegin, DownloadSettings, DownloadSettingsUpdate,
+        DOWNLOAD_OFFSET_HEADER, DndState, DownloadBegin, DownloadSettings, DownloadSettingsUpdate,
         DownloadStart, ErrorCode, FocusState, IpcError, LoginMethod, LoginPrompt,
         NotificationSettings, ObservedNotifications, SessionInfo, SetChannelNotificationLevel,
     },
@@ -96,6 +96,15 @@ pub fn zoo_set_badge(webview: Webview, core: Core_<'_>, count: i64) -> Result<()
     let badge = (count > 0).then_some(count);
     // Windows など、未対応の環境ではエラーになるが、表示が出ないだけなので無視する。
     let _ = webview.window().set_badge_count(badge);
+    Ok(())
+}
+
+/// 本人メニューで保存した通知の一時停止を、OS の通知の抑止にすぐ反映する（リモートの画面だけ。
+/// 同梱の画面には本人メニューがない）。今のセッションの利用者でなければ捨てる。
+#[tauri::command]
+pub async fn zoo_set_dnd(webview: Webview, core: Core_<'_>, dnd: DndState) -> Result<(), IpcError> {
+    require(&webview, &core, REMOTE)?;
+    core.set_dnd(dnd).await;
     Ok(())
 }
 

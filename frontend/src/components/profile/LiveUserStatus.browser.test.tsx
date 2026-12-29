@@ -20,6 +20,8 @@ const state = vi.hoisted(() => ({
   >,
   request: vi.fn(),
   get: vi.fn(),
+  desktop: false,
+  setDnd: vi.fn(),
   // The real collections context keeps one config object for the session.
   collections: { config: {} },
 }));
@@ -35,6 +37,11 @@ vi.mock("../../hooks/useRealtime", () => ({
 }));
 vi.mock("../../lib/electric/collections-context", () => ({
   useCollections: () => state.collections,
+}));
+vi.mock("../../lib/desktop", () => ({
+  desktopListen: async () => () => {},
+  desktopSetDnd: state.setDnd,
+  isDesktopSession: () => state.desktop,
 }));
 vi.mock("../../lib/api/client", () => ({
   createConfiguredApiClient: () => ({ request: state.request, get: state.get }),
@@ -85,6 +92,8 @@ describe("LiveUserStatus", () => {
     localStorage.setItem("zoo:locale", "ja");
     localStorage.removeItem("zoo:presence:activity:me");
     state.failPatch = false;
+    state.desktop = false;
+    state.setDnd.mockReset();
     state.restored = false;
     state.ready = true;
     state.others = { peer: "active" };
@@ -238,6 +247,25 @@ describe("LiveUserStatus", () => {
     await waitFor(() =>
       expect(calls("/api/users/me/profile").at(-1)![1]?.body).toEqual({ dnd_until: null }),
     );
+  });
+
+  it("hands the pause to the desktop app's notifications as soon as it is known or saved", async () => {
+    state.desktop = true;
+    renderSlots();
+    // The read own profile, then each save.
+    await waitFor(() => expect(state.setDnd).toHaveBeenCalledWith("me", null));
+    await openMenu();
+    await userEvent.hover(await screen.findByRole("menuitem", { name: /通知/ }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "30分" }));
+    await waitFor(() =>
+      expect(state.setDnd).toHaveBeenLastCalledWith("me", state.profile.dnd_until),
+    );
+    expect(typeof state.profile.dnd_until).toBe("string");
+    await openMenu();
+    await userEvent.hover(await screen.findByRole("menuitem", { name: /通知.*オフ/ }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "通知を再開" }));
+    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null));
+    expect(state.setDnd).toHaveBeenCalledTimes(3);
   });
 
   it("hides a status outside the roster when it expires beyond the timer limit", async () => {

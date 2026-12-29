@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-zoo-set-dnd"
+description = "Enables the zoo_set_dnd command without any pre-configured scope."
+commands.allow = ["zoo_set_dnd"]
+
+[[permission]]
+identifier = "deny-zoo-set-dnd"
+description = "Denies the zoo_set_dnd command without any pre-configured scope."
+commands.deny = ["zoo_set_dnd"]

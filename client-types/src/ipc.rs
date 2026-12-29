@@ -44,6 +44,10 @@ pub mod command {
     /// `{ count: i64 }`。Dock やランチャーのアイコンに出す未読数。`0` 以下で消す。
     /// 古い版のアプリにはないので、呼べなかったら何もしない (`PROTOCOL_VERSION` は上げない)。
     pub const SET_BADGE: &str = "zoo_set_badge";
+    /// `{ dnd: DndState }`。本人メニューで保存した通知の一時停止の期限を、OS の通知の抑止へ
+    /// すぐに渡す（次のプロフィールの取得を待たない）。今のセッションの利用者でなければ捨てる。
+    /// 古い版のアプリにはないので、呼べなかったら何もしない (`PROTOCOL_VERSION` は上げない)。
+    pub const SET_DND: &str = "zoo_set_dnd";
     /// 引数なし。[`super::NotificationSettings`] を返す。アプリが OS の通知を出すかどうか。
     /// 古い版のアプリにはないので、呼べなかったら設定を出さない (`PROTOCOL_VERSION` は上げない)。
     pub const NOTIFICATION_SETTINGS: &str = "zoo_notification_settings";
@@ -281,6 +285,15 @@ pub enum DownloadStart {
     },
     /// 利用者が保存ダイアログをキャンセルした。
     Cancelled,
+}
+
+/// 保存済みの通知の一時停止（`zoo_set_dnd`）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DndState {
+    /// 保存した利用者。今のセッションの利用者と違えば使わない。
+    pub user_id: String,
+    /// RFC3339 の期限。再開したら `None`。
+    pub dnd_until: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
