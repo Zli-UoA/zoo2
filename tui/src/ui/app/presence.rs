@@ -327,6 +327,9 @@ pub(in crate::ui) struct Own {
     /// 本人の設定を読む時刻。None なら次の復帰まで読まない。
     profile_due: Option<Instant>,
     profile_in_flight: bool,
+    /// 最後に読んだ（または保存の応答で受け取った）本人のプロフィール。Shape に自分の行が
+    /// ないとき、ステータスの編集はこれを使い、同じものを取り直さない。
+    pub(in crate::ui) profile: Option<MyProfile>,
     /// 受理された heartbeat の数と、取得中の本人の設定を読み始めた時点の数。
     /// 読み始めた後に受理された heartbeat の在席を、古い設定の在席で上書きしない。
     beats: u64,
@@ -350,6 +353,7 @@ impl Default for Own {
             generation: 0,
             profile_due: Some(Instant::now()),
             profile_in_flight: false,
+            profile: None,
             beats: 0,
             profile_beats: 0,
             confirm_auto: None,
@@ -501,13 +505,26 @@ impl App {
         result: Result<MyProfile, String>,
     ) {
         self.own.profile_in_flight = false;
-        match result {
-            Ok(profile) if generation == self.own.generation => {
-                let keep_presence = self.own.beats != self.own.profile_beats;
-                self.own.apply_profile(&profile, keep_presence);
+        match &result {
+            Ok(profile) => {
+                if generation == self.own.generation {
+                    let keep_presence = self.own.beats != self.own.profile_beats;
+                    self.own.apply_profile(profile, keep_presence);
+                }
+                // ステータスは世代によらず、読んだ時点の値として使える。
+                self.own.profile = Some(profile.clone());
             }
-            Ok(_) => {}
             Err(_) => self.own.profile_due = Some(Instant::now() + PROFILE_RETRY),
+        }
+        // この取得を待っているステータスの編集を開く。
+        self.finish_own_status(result);
+    }
+
+    /// 本人のプロフィールを今すぐ読む。取得中なら、その完了を待つ（要求は 1 つだけ）。
+    pub(super) fn load_own_profile(&mut self) {
+        if !self.own.profile_in_flight {
+            self.own.profile_due = Some(Instant::now());
+            self.poll_own_profile();
         }
     }
 
@@ -661,6 +678,7 @@ impl App {
             }
         };
         // 保存は閉じたあとでも反映されているので、結果は取り込む。
+        self.own.profile = Some(profile.clone());
         self.own.generation += 1;
         self.own.apply_profile(&profile, false);
         match action {

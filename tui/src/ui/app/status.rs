@@ -131,8 +131,7 @@ pub(in crate::ui) struct Editor {
     /// 最後に送った保存の番号。閉じたあとに届いた応答も、最新なら次の編集に使う。
     sent: u64,
     saved: Option<Saved>,
-    /// 自分のプロフィールの取得の番号と、取得中か（Shape に自分の行がないとき）。
-    fetch: u64,
+    /// Shape に自分の行がなく、本人のプロフィールの取得（在席と共有）を待っているか。
     fetching: bool,
 }
 
@@ -161,7 +160,6 @@ impl Editor {
             seq: self.seq,
             sent: self.sent,
             saved: self.saved.take(),
-            fetch: self.fetch,
             fetching: false,
             ..Editor::default()
         };
@@ -277,34 +275,30 @@ impl App {
                 self.notify("ユーザー一覧を読み込み中です。読み込み後に開いてください");
                 return;
             }
-            // ゲストや、チャンネルに参加していないユーザーは共有の Shape にいない。保存の応答より
-            // 新しい値（別の端末での変更）もあり得るので、毎回読む。
-            (_, None) => return self.fetch_own_status(),
+            // ゲストや、チャンネルに参加していないユーザーは共有の Shape にいない。この端末で
+            // 保存した値、なければ在席の処理が読んだ本人のプロフィール（起動時と前面への復帰時に
+            // 読む）から始める。どちらもなければ、その取得を 1 つだけ待つ。
+            (Some(saved), None) => saved,
+            (None, None) => match &self.own.profile {
+                Some(profile) => OwnStatus::from_profile(profile),
+                None => return self.fetch_own_status(),
+            },
         };
         self.status_editor.open(status.live(now));
         self.mode = Mode::StatusEditor;
     }
 
-    /// Shape にない自分のステータスを `GET /api/users/me/profile` で読み、編集を開く。
+    /// Shape にない自分のステータスを、在席の処理と共有する `GET /api/users/me/profile` の
+    /// 取得で読み、編集を開く。取得中ならその完了を待ち、別の要求は出さない。
     fn fetch_own_status(&mut self) {
-        let editor = &mut self.status_editor;
-        if editor.fetching {
-            return;
-        }
-        editor.fetching = true;
-        editor.fetch += 1;
-        let seq = editor.fetch;
-        let api = self.api.clone();
-        let tx = self.app_tx.clone();
-        tokio::spawn(async move {
-            let result = api.my_profile().await.map_err(|err| err.to_string());
-            let _ = tx.send(AppEvent::OwnStatusLoaded { seq, result });
-        });
+        self.status_editor.fetching = true;
+        self.load_own_profile();
     }
 
-    pub(super) fn finish_own_status(&mut self, seq: u64, result: Result<MyProfile, String>) {
+    /// 本人のプロフィールの取得が終わったとき（`finish_own_profile` から）。
+    pub(super) fn finish_own_status(&mut self, result: Result<MyProfile, String>) {
         let editor = &mut self.status_editor;
-        if seq != editor.fetch {
+        if !editor.fetching {
             return;
         }
         editor.fetching = false;
@@ -716,6 +710,55 @@ mod tests {
         assert_eq!(app.status_editor.emoji, "🌴");
         assert_eq!(app.status_editor.text, "休暇中");
         assert!(matches!(app.status_editor.expiry(), Expiry::Keep(_)));
+    }
+
+    #[tokio::test]
+    async fn status_editor_shares_the_own_profile_read_of_the_presence_code() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        Mock::given(method("GET"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","status_text":"休暇中","status_emoji":"🌴","presence_override":"auto"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![],
+                up_to_date: true,
+            },
+        ));
+        // 起動時の在席の処理が本人のプロフィールを読んでいる間に、編集を開こうとする。
+        app.load_own_profile();
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.mode, Mode::Normal);
+        timeout(Duration::from_secs(5), async {
+            while app.mode != Mode::StatusEditor {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(app.status_editor.text, "休暇中");
+        assert_eq!(app.own.manual_away, Some(false));
+        // 閉じて開き直しても、読んだ値を使い、取り直さない。
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Normal);
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.mode, Mode::StatusEditor);
+        assert_eq!(app.status_editor.emoji, "🌴");
+        let reads = server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.method.as_str() == "GET" && r.url.path() == "/api/users/me/profile")
+            .count();
+        assert_eq!(reads, 1);
     }
 
     #[tokio::test]

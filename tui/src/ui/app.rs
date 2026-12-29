@@ -89,11 +89,6 @@ pub enum AppEvent {
         before: status::OwnStatus,
         result: Result<(bool, status::OwnStatus), String>,
     },
-    /// Shape にない自分のステータスの取得の結果（取得の番号, プロフィール / 失敗の文）。
-    OwnStatusLoaded {
-        seq: u64,
-        result: Result<crate::api::MyProfile, String>,
-    },
     /// heartbeat の結果（本人の設定の世代, 自分の実効の在席）。
     HeartbeatDone {
         generation: u64,
@@ -1268,7 +1263,6 @@ impl App {
                 before,
                 result,
             } => self.finish_status(seq, before, result),
-            AppEvent::OwnStatusLoaded { seq, result } => self.finish_own_status(seq, result),
             AppEvent::HeartbeatDone { generation, result } => {
                 self.finish_heartbeat(generation, result)
             }
