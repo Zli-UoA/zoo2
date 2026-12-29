@@ -327,6 +327,10 @@ pub(in crate::ui) struct Own {
     /// 本人の設定を読む時刻。None なら次の復帰まで読まない。
     profile_due: Option<Instant>,
     profile_in_flight: bool,
+    /// 受理された heartbeat の数と、取得中の本人の設定を読み始めた時点の数。
+    /// 読み始めた後に受理された heartbeat の在席を、古い設定の在席で上書きしない。
+    beats: u64,
+    profile_beats: u64,
     /// 「アクティブに変更」の直後の heartbeat の結果を通知する（その世代の応答だけ）。
     confirm_auto: Option<u64>,
     /// 在席の送信・照会と本人の設定の取得をするか。単体テストでは、要求を数えるほかの
@@ -346,6 +350,8 @@ impl Default for Own {
             generation: 0,
             profile_due: Some(Instant::now()),
             profile_in_flight: false,
+            beats: 0,
+            profile_beats: 0,
             confirm_auto: None,
             network: !cfg!(test),
         }
@@ -376,12 +382,17 @@ impl Own {
         actions
     }
 
-    fn apply_profile(&mut self, profile: &MyProfile) {
-        if let Some(presence) = profile.presence.as_deref().and_then(Presence::parse) {
-            self.presence = Some(presence);
-        }
+    /// `keep_presence`: 読み始めた後に heartbeat が受理されたので、その在席を残す。
+    fn apply_profile(&mut self, profile: &MyProfile, keep_presence: bool) {
         if let Some(value) = profile.presence_override.as_deref() {
             self.manual_away = Some(value == "away");
+        }
+        if self.manual_away == Some(true) {
+            self.presence = Some(Presence::Away);
+        } else if !keep_presence
+            && let Some(presence) = profile.presence.as_deref().and_then(Presence::parse)
+        {
+            self.presence = Some(presence);
         }
         self.dnd_until = profile
             .dnd_until
@@ -443,11 +454,16 @@ impl App {
 
     pub(super) fn finish_heartbeat(&mut self, generation: u64, result: Result<Option<String>, ()>) {
         self.own.heartbeat.finish(SystemTime::now(), result.is_ok());
+        if result.is_ok() {
+            self.own.beats += 1;
+        }
         if generation == self.own.generation
             && let Ok(Some(presence)) = &result
             && let Some(presence) = Presence::parse(presence)
         {
             self.own.presence = Some(presence);
+            // サーバーは手動の離席中（他の端末で設定した場合も）だけ away を返す。
+            self.own.manual_away = Some(presence == Presence::Away);
         }
         if self.own.confirm_auto == Some(generation) {
             self.own.confirm_auto = None;
@@ -469,6 +485,7 @@ impl App {
         // 成功したら、次の復帰まで読まない。
         self.own.profile_due = None;
         self.own.profile_in_flight = true;
+        self.own.profile_beats = self.own.beats;
         let generation = self.own.generation;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
@@ -485,7 +502,10 @@ impl App {
     ) {
         self.own.profile_in_flight = false;
         match result {
-            Ok(profile) if generation == self.own.generation => self.own.apply_profile(&profile),
+            Ok(profile) if generation == self.own.generation => {
+                let keep_presence = self.own.beats != self.own.profile_beats;
+                self.own.apply_profile(&profile, keep_presence);
+            }
             Ok(_) => {}
             Err(_) => self.own.profile_due = Some(Instant::now() + PROFILE_RETRY),
         }
@@ -642,7 +662,7 @@ impl App {
         };
         // 保存は閉じたあとでも反映されているので、結果は取り込む。
         self.own.generation += 1;
-        self.own.apply_profile(&profile);
+        self.own.apply_profile(&profile, false);
         match action {
             OwnAction::Away => {
                 self.own.manual_away = Some(true);
@@ -796,6 +816,25 @@ mod tests {
         app.own.manual_away = Some(true);
         app.poll_heartbeat();
         assert_eq!(app.own.presence, Some(Presence::Away));
+    }
+
+    #[tokio::test]
+    async fn an_older_profile_read_keeps_a_newer_heartbeat_and_follows_manual_away() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let profile = |presence: &str, manual: &str| -> MyProfile {
+            serde_json::from_value(json!({"presence":presence,"presence_override":manual})).unwrap()
+        };
+        // 起動時の設定の取得中に heartbeat が受理され、その後に古い設定が届く。
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        app.finish_heartbeat(0, Ok(Some("active".into())));
+        app.finish_own_profile(0, Ok(profile("away", "auto")));
+        assert_eq!(app.own.presence, Some(Presence::Active));
+        assert_eq!(app.own.manual_away, Some(false));
+        // 他の端末で手動の離席にすると、heartbeat は away を返す。
+        app.finish_heartbeat(0, Ok(Some("away".into())));
+        assert_eq!(app.own.manual_away, Some(true));
+        assert_eq!(app.own.actions(Timestamp::now())[0], OwnAction::Auto);
     }
 
     fn target(user: &str, channel: Option<&str>) -> PresenceTarget {
@@ -977,7 +1016,8 @@ mod tests {
                 .unwrap()
                 .contains("変更できませんでした")
         );
-        assert_eq!(app.own.manual_away, None);
+        // 起動時の heartbeat の応答が先に届けば、自動（Some(false)）と分かる。
+        assert_ne!(app.own.manual_away, Some(true));
         press(&mut app, KeyCode::Enter);
         settle(&mut app, &mut events).await;
         assert_eq!(app.mode, Mode::Normal);
