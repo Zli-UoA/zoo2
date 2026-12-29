@@ -105,7 +105,8 @@ struct OwnProfile: Decodable, Equatable, Sendable {
 /// `profile` はサーバーの今の本人のプロフィール。
 struct ProfileConflict: Error, Equatable, Sendable {
     static let code = "profile_conflict"
-    static let message = "別の変更が先に保存されていました。現在の値を確かめて、もう一度保存してください。"
+    /// 原因（別の端末の保存か、待つのをやめた自分の先の保存が届いていたか）は分からないので断定しない。
+    static let message = "編集中に保存済みのプロフィールが更新されました。現在の値を確かめて、もう一度保存してください。"
     let profile: OwnProfile
 
     private struct Body: Decodable {
@@ -231,13 +232,11 @@ enum UserStatusSaveMessage {
     static let pastExpiry = "期限が過ぎています。期限を選び直してください。"
     /// 期限（15 秒）までに応答がなかった。サーバーでは保存が確定しているかもしれない。
     static let timedOut = "保存の結果を確かめられませんでした。保存されているかもしれません。現在の値を確かめてから、もう一度お試しください。"
-    /// 期限切れの後に再保存して 409 になった。先の保存が届いていたのか、別の変更があったのかは分からない。
-    static let conflictAfterTimeout = "先の保存が届いていたか、別の変更が先に保存されていました。現在の値を確かめて、もう一度保存してください。"
 
-    /// 保存の失敗（期限切れ・409 以外も含む）に示す文言。`afterTimeout` は、直前の保存が期限切れだったか。
+    /// 保存の失敗に示す文言。409 は、それまでの失敗（期限切れ・オフライン）によらず同じ文言にし、原因を断定しない。
     /// 認証切れは文言を出さずに再ログインへ進むので `nil`。
-    static func text(for error: any Error, afterTimeout: Bool) -> String? {
-        if error is ProfileConflict { return afterTimeout ? conflictAfterTimeout : ProfileConflict.message }
+    static func text(for error: any Error) -> String? {
+        if error is ProfileConflict { return ProfileConflict.message }
         if case ZooError.expiredSession = error { return nil }
         if UserStatus.isPastExpiryRejection(error) { return pastExpiry }
         if (error as? URLError)?.code == .timedOut { return timedOut }

@@ -711,16 +711,30 @@ struct UserStatusTests {
         #expect(workspace.statusRow(outsider) == outsider)
     }
 
-    @Test("保存の失敗の文言は、期限切れのときは保存されているかもしれないと示し、その後の 409 も先の保存の可能性を含める")
-    func saveFailureMessages() {
-        let conflict = ProfileConflict(profile: OwnProfile(status: .empty, rev: 3))
-        #expect(UserStatusSaveMessage.text(for: URLError(.timedOut), afterTimeout: false) == UserStatusSaveMessage.timedOut)
+    @Test("期限切れ → オフラインの失敗 → 409 と続いても、409 では更新の原因を断定しない")
+    func saveFailureMessages() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, .empty)
+        let baseRev = workspace.ownStatusRev
+        // 1 回目の保存はサーバーで確定したが、応答が期限に間に合わなかった。
+        _ = try await client.updateStatus(text("B"), baseRev: baseRev)
+        #expect(UserStatusSaveMessage.text(for: URLError(.timedOut)) == UserStatusSaveMessage.timedOut)
         #expect(UserStatusSaveMessage.timedOut.contains("保存されているかもしれません"))
-        #expect(UserStatusSaveMessage.text(for: conflict, afterTimeout: false) == ProfileConflict.message)
-        #expect(UserStatusSaveMessage.text(for: conflict, afterTimeout: true) == UserStatusSaveMessage.conflictAfterTimeout)
-        #expect(UserStatusSaveMessage.text(for: ZooError.rejected(400, "Status expiry must be in the future"), afterTimeout: false) == UserStatusSaveMessage.pastExpiry)
-        #expect(UserStatusSaveMessage.text(for: URLError(.notConnectedToInternet), afterTimeout: true) == UserStatusSaveMessage.failed)
-        #expect(UserStatusSaveMessage.text(for: ZooError.expiredSession, afterTimeout: false) == nil)
+        // 再試行はオフラインで失敗した。
+        #expect(UserStatusSaveMessage.text(for: URLError(.notConnectedToInternet)) == UserStatusSaveMessage.failed)
+        // 接続が戻り、同じ版で保存すると 409 になる。届いていたのは自分の先の保存だけでも、原因は断定しない。
+        do {
+            _ = try await client.updateStatus(text("B"), baseRev: baseRev)
+            Issue.record("同じ版の保存が成功しました")
+        } catch {
+            let message = UserStatusSaveMessage.text(for: error)
+            #expect(error is ProfileConflict)
+            #expect(message == ProfileConflict.message)
+            #expect(message == "編集中に保存済みのプロフィールが更新されました。現在の値を確かめて、もう一度保存してください。")
+            #expect(message?.contains("別の") == false)
+        }
+        #expect(UserStatusSaveMessage.text(for: ZooError.rejected(400, "Status expiry must be in the future")) == UserStatusSaveMessage.pastExpiry)
+        #expect(UserStatusSaveMessage.text(for: ZooError.expiredSession) == nil)
     }
 
     @Test("編集中に維持する期限が来たら、「現在の期限を維持」を選択肢から外し、「30分後」で保存する")
