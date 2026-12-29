@@ -67,6 +67,17 @@ type OwnMessage =
   /** `presence` null is unknown, absent keeps it. `sentAt` is a heartbeat the server accepted. */
   | { kind: "presence"; presence?: Presence | null; sentAt?: number };
 
+/** Aborts when either signal aborts. */
+function anySignal(a: AbortSignal, b: AbortSignal): AbortSignal {
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([a, b]);
+  const controller = new AbortController();
+  for (const signal of [a, b]) {
+    if (signal.aborted) controller.abort(signal.reason);
+    else signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
+}
+
 function isPresence(value: unknown): value is Presence {
   return value === "active" || value === "away";
 }
@@ -427,12 +438,15 @@ export class PresenceHub {
     }
   }
 
-  /** Save fields of the own profile and adopt the saved result in every tab. */
-  async patchOwn(body: Record<string, unknown>) {
+  /**
+   * Save fields of the own profile and adopt the saved result in every tab. `signal` lets the
+   * caller give up (a time limit); stopping the hub aborts it too.
+   */
+  async patchOwn(body: Record<string, unknown>, signal?: AbortSignal) {
     const profile = await this.client.request<OwnProfile>("/api/users/me/profile", {
       method: "PATCH",
       body,
-      signal: this.abort.signal,
+      signal: signal ? anySignal(this.abort.signal, signal) : this.abort.signal,
     });
     if (this.stopped) return;
     this.ownGen += 1;

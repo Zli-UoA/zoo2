@@ -25,25 +25,30 @@ export function liveStatus(row: StatusRow, now: number) {
 }
 
 /**
- * The current time, advanced when the nearest future expiry passes. `base` lets a caller move
- * the clock forward (for example when the page becomes visible again); `clock` reads the time.
+ * The current time, moved to `clock()` when the nearest future expiry passes. A new `base`
+ * replaces it, even when earlier (a wall clock corrected backwards on wake-up), and re-arms the
+ * timer for the expiries still ahead of it.
  */
 export function useExpiryClock(
   expiries: readonly (number | null)[],
-  base = 0,
+  base?: number,
   clock: () => number = Date.now,
 ) {
-  const [woke, setWoke] = useState(clock);
-  const now = Math.max(base, woke);
+  const [state, setState] = useState(() => ({ base, now: base ?? clock() }));
+  let now = state.now;
+  if (base !== undefined && base !== state.base) {
+    now = base;
+    setState({ base, now });
+  }
   const next = expiries.reduce<number | null>(
     (soonest, at) => (at !== null && at > now && (soonest === null || at < soonest) ? at : soonest),
     null,
   );
   useEffect(() => {
     if (next === null) return;
-    // setTimeout overflows above 2^31-1 ms. Waking early advances `now`, which re-arms the timer.
+    // setTimeout overflows above 2^31-1 ms. Waking early moves `now`, which re-arms the timer.
     const timer = window.setTimeout(
-      () => setWoke(clock()),
+      () => setState((current) => ({ ...current, now: clock() })),
       Math.min(next - clock() + 50, 2_000_000_000),
     );
     return () => window.clearTimeout(timer);

@@ -23,6 +23,9 @@ const HubContext = createContext<PresenceHub | null>(null);
 const unknownOwn: OwnPresence = { dndUntil: null };
 const noop = () => () => {};
 
+/** How long a status save may take before the editor gives up and allows another try. */
+const SAVE_TIMEOUT_MS = 15_000;
+
 /** Re-render when the nearest deadline passes and when the page becomes visible again. */
 function useStatusClock(deadlines: (number | null)[]) {
   const [shown, setShown] = useState(() => Date.now());
@@ -182,8 +185,21 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
             status_expires_at:
               next.expiresAt === null ? null : new Date(next.expiresAt).toISOString(),
           };
-          if (hub) await hub.patchOwn(profile);
-          else await client.request("/api/users/me/profile", { method: "PATCH", body: profile });
+          // A stalled answer must not block editing: give up, show the error and keep the input.
+          // Aborting also drops a late answer, so it cannot bring back an older value.
+          const controller = new AbortController();
+          const timer = window.setTimeout(() => controller.abort(), SAVE_TIMEOUT_MS);
+          try {
+            if (hub) await hub.patchOwn(profile, controller.signal);
+            else
+              await client.request("/api/users/me/profile", {
+                method: "PATCH",
+                body: profile,
+                signal: controller.signal,
+              });
+          } finally {
+            window.clearTimeout(timer);
+          }
           // Without an own row the hub already holds the saved profile.
           if (hub && !selfRow) return;
           setSaved((prev) =>
