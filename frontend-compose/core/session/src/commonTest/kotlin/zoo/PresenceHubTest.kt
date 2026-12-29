@@ -1171,6 +1171,105 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aRereadThatFailedBehindTheRosterIsRetriedWhenTheConnectionComesBack() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.own.value.loaded)
+        // 名簿が版 6 に進んだが、切断で読み直しに失敗した。
+        server.failProfile = true
+        server.rev = 6
+        hub.noticeRev(6)
+        runCurrent()
+        assertTrue(hub.own.value.behindRoster)
+        hub.update(online = false, visible = true, interactive = true)
+        runCurrent()
+        // 同じ名簿の版は再び知らされない。接続が戻ったら、読み込み済みでも読み直して保留を解く。
+        server.failProfile = false
+        val reads = server.reads().size
+        hub.noticeRev(6)
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(reads + 1, server.reads().size)
+        assertEquals(6L, hub.settingsRev)
+        assertFalse(hub.own.value.behindRoster)
+    }
+
+    @Test
+    fun theAnswerDeadlineCountsFromWhenTheRequestWasCheckedNotFromBeforeTheAuthWait() = runTest {
+        val server = Server(this)
+        var authDelay = 0L
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                // 認証ヘッダーの取得（1回目だけ遅い）。
+                val wait = authDelay
+                authDelay = 0
+                delay(wait)
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        advanceTimeBy(5 * second)
+        hub.recordActivity()
+        // 3590 秒に読んだ設定は自動の離席。
+        advanceTimeBy(60 * minute - 15 * second)
+        server.effective = "away"
+        val read = async { hub.loadOwn(fresh = true) }
+        runCurrent()
+        read.await()
+        assertEquals(Presence.Away, hub.own.value.presence)
+        // 3600 秒（残り 5 秒）の送信は認証ヘッダーを 3 秒待ち、残り 2 秒で送る。応答はすぐ届く。
+        server.effective = "active"
+        authDelay = 3 * second
+        advanceTimeBy(10 * second)
+        runCurrent()
+        advanceTimeBy(3 * second)
+        runCurrent()
+        assertEquals(60 * minute + 3 * second, server.beats().last().at)
+        assertEquals(2, server.beats().last().body!!.text("remaining_seconds").toInt())
+        assertEquals(Presence.Active, hub.own.value.presence, "送った時点から 2 秒以内の応答は有効")
+    }
+
+    @Test
+    fun anExpiredAnswerDoesNotKeepThePresenceOfAReadStartedBeforeIt() = runTest {
+        val server = Server(this)
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        advanceTimeBy(5 * second)
+        hub.recordActivity()
+        // 3600 秒（残り 5 秒）の送信の応答は遅い。
+        advanceTimeBy(60 * minute - 5 * second - 1)
+        server.beatGate = CompletableDeferred()
+        runCurrent()
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(5, server.beats().last().body!!.text("remaining_seconds").toInt())
+        advanceTimeBy(500)
+        hub.recordActivity()
+        // 延長が切れた後に読み込みを始める（応答は遅い。値は自動の離席）。
+        advanceTimeBy(5_500)
+        server.effective = "away"
+        server.profileGate = CompletableDeferred()
+        val read = async { hub.loadOwn(fresh = true) }
+        runCurrent()
+        // 期限を過ぎた heartbeat の応答が先に届く（捨てる）。
+        server.effective = "active"
+        server.beatGate!!.complete(Unit)
+        server.beatGate = null
+        runCurrent()
+        // その後に届いた読み込みの自動の離席を使う。
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        read.await()
+        assertEquals(Presence.Away, hub.own.value.presence)
+    }
+
+    @Test
     fun anAutomaticAwayReadBeforeTheHeartbeatAnswerLeavesTheLampActive() = runTest {
         val server = Server(this)
         // 自動の離席から始まる。GET は離席（自動）を返し、並行する heartbeat の応答は effective_presence でアクティブ。

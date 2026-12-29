@@ -186,7 +186,7 @@ class PresenceHub(
     private var beatSeq = 0
     /** 保存した本人のプロフィールごとに進め、それより前の応答で上書きしない。 */
     private var ownGen = 0
-    /** 受理された heartbeat ごとに進め、それより前に読んだプロフィールの在席を使わない。 */
+    /** 在席に反映した heartbeat の応答ごとに進め、それより前に読んだプロフィールの在席を使わない。 */
     private var beatsAccepted = 0
     private var heartbeatLoop: Job? = null
     /** heartbeat が失敗してから、次の heartbeat が届くまで（接続が切れている）。この間は相手を照会しない。 */
@@ -305,7 +305,8 @@ class PresenceHub(
             // オンラインに戻ったと知らされたら、heartbeat を待たずに照会してよい（失敗すれば照会の後退に任せる）。
             linkDown = false
             // 起動時に読めなかった本人の設定（通知の一時停止など）を読み直す。
-            if (!ownState.value.loaded) refreshOwn(fresh = true)
+            // 名簿で見た版の設定を読めていない（切断で読み直しに失敗した）ときも読み直す。同じ名簿の版は再び知らされない。
+            if (!ownState.value.loaded || ownState.value.behindRoster) refreshOwn(fresh = true)
             scheduleQuery(0, wake = true)
         }
         if (visible && !wasVisible) {
@@ -369,8 +370,10 @@ class PresenceHub(
             forgetIfLapsed(at)
             return false
         }
-        // 実際に送った残り秒数（数え直したら減る）。応答は、送信からこの秒数とリースの短いほうの間だけ有効。
+        // 実際に送った残り秒数（数え直したら減る）と、その要求の送信直前の確認（`beforeSend`）を通った時刻。応答は、
+        // その時刻からこの秒数とリースの短いほうの間だけ有効（認証ヘッダーを待った時間を数えない）。
         var sentSeconds = remaining
+        var sentAt = at
         val seq = ++beatSeq
         val gen = ownGen
         val pause = pauseGen
@@ -380,11 +383,13 @@ class PresenceHub(
         inflight = done
         // 認証ヘッダーを待つ間に画面が消えたり切断したりしたら、要求を始めない（サーバーのリースを延ばさない）。
         return try {
-            val result = withTimeoutOrNull(PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause) { sentSeconds = it } }
+            val result = withTimeoutOrNull(PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause) { seconds, checkedAt ->
+                sentSeconds = seconds
+                sentAt = checkedAt
+            } }
                 ?: error("Presence heartbeat timed out")
             if (stopped) return false
             lastSent = maxOf(lastSent ?: at, at)
-            beatsAccepted++
             if (linkDown) {
                 // 接続が戻った。待たずに相手を照会し直す。
                 linkDown = false
@@ -395,14 +400,19 @@ class PresenceHub(
             // 送った残り秒数を過ぎた応答も使わない（その後の操作で延びたのは端末の無操作期限だけで、サーバーの延長は
             // 切れている。その後に読んだ自動の離席をアクティブで上書きしない）。
             val valid = minOf(sentSeconds * 1_000L, PRESENCE_LEASE_MS)
-            val current = pause == pauseGen && interactive && online && now() - at <= valid
+            val current = pause == pauseGen && interactive && online && now() - sentAt <= valid
             val answer = (result as? JsonObject)?.takeIf { current && seq == beatSeq && gen == ownGen }
             // `presence` が離席なのは、手動で離席にしているとき（どの端末でも）だけ。ランプは書き込んだ時点の実効値
             // （`effective_presence`。自動の離席を含む）で、ない旧サーバーでは `presence` を使う。
             // `effective_presence` だけの離席は自動の離席で、「アクティブに変更」は出さない。
             val manual = answer?.text("presence")?.let(Presence::parse)
             val lamp = answer?.text("effective_presence")?.let(Presence::parse) ?: manual
-            if (manual != null && lamp != null) ownState.update { it.copy(presence = lamp, manualAway = manual == Presence.Away) }
+            if (manual != null && lamp != null) {
+                // 在席に反映した応答だけを数える（読む間にこれが進んだ読み込みは、在席と手動の設定を戻さない）。
+                // 期限を過ぎて捨てた応答では進めず、その後に読んだ自動の離席を使う。
+                beatsAccepted++
+                ownState.update { it.copy(presence = lamp, manualAway = manual == Presence.Away) }
+            }
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -429,7 +439,7 @@ class PresenceHub(
      * 確かめる。待つ間に60分を過ぎていたら送らない。残り秒数が減っていたら、その要求は始めず、数え直した値で作り直す
      * （本文は `beforeSend` の前に変換されるため）。
      */
-    private suspend fun sendHeartbeat(remaining: Int, pause: Int, sent: (Int) -> Unit = {}): JsonElement {
+    private suspend fun sendHeartbeat(remaining: Int, pause: Int, sent: (seconds: Int, at: Long) -> Unit): JsonElement {
         var seconds = remaining
         repeat(3) {
             val sending = seconds
@@ -442,10 +452,11 @@ class PresenceHub(
                     seconds = left
                     throw HeartbeatStale()
                 }
+                // この要求を始める。送る残り秒数と、確かめた時刻を応答の有効期限に使う。
+                sent(sending, now())
             }
             try {
                 val send = heartbeatSend
-                sent(sending)
                 return if (send != null) send(body, check) else {
                     check()
                     request("/api/presence/heartbeat", "POST", body)
