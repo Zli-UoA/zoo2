@@ -160,6 +160,12 @@ final class PresenceStore {
         if heartbeat.input(at: now()) || heartbeatTimer == nil { pumpHeartbeat() }
     }
 
+    /// 操作の時刻だけを記録し、送信は始めない（「アクティブに変更」の保存の前）。
+    private func noteActivity() {
+        guard started, !stopped else { return }
+        _ = heartbeat.input(at: now())
+    }
+
     /// サインアウト・アカウント切替。以後の応答は捨てる。
     func shutdown() {
         stopped = true
@@ -352,8 +358,9 @@ final class PresenceStore {
     /// 手動の離席（`true`）、または自動判定への復帰（「アクティブに変更」）。復帰はこの操作を起点に 60 分を数え直し、
     /// この端末から直ちに heartbeat を送る。
     func setManualAway(_ away: Bool) async -> SaveResult {
-        // 押したときに 1 回だけ操作として記録する（保存の応答の時刻は操作に数えない）。
-        if !away { recordActivity() }
+        // 押したときに 1 回だけ操作として記録する（保存の応答の時刻は操作に数えない）。ここでは送らず、
+        // 保存に成功した後の `reportNow` が今の期限で判定して 1 回だけ送る（止まっていた送信を、保存の前後で 2 回送らない）。
+        if !away { noteActivity() }
         let result = await save(["presence": .string(away ? "away" : "auto")])
         if away || result != .saved { return result }
         return await reportNow() ? .saved : .savedWithoutReport

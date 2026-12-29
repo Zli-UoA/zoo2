@@ -526,7 +526,7 @@ final class WorkspaceStore {
     }
 
     /// ステータス以外（在席・通知の一時停止）の保存の応答の版で、分かっている版だけを進める。ステータスの表示は変えない。
-    /// 版を返さないサーバー（#1295 の時点の API）では何もしない。
+    /// 版を返さない旧 API（#1295 より前の契約）では何もしない。
     func advanceOwnProfileRev(_ rev: Int64?) {
         guard active, let rev else { return }
         ownStatus.advance(to: rev)

@@ -83,7 +83,7 @@ extension PreviewChatClient {
     }
 
     func updateOwnPresence(_ body: [String: JSONValue]) async throws -> OwnProfile {
-        // 版を扱わないサーバーは、未知の項目として base_rev を拒否する。
+        // #1295 より前の版を扱わない旧 API は、未知の項目として base_rev を拒否する。
         if presenceWithoutRev, body["base_rev"] != nil { throw ZooError.rejected(400, "unknown field base_rev") }
         // サーバーと同じく、古い版からの保存は書き込まず、今のプロフィールを返す。
         if !presenceWithoutRev, case .number(let base)? = body["base_rev"], Int64(base) != previewRev {
@@ -95,8 +95,8 @@ extension PreviewChatClient {
         case .null?: previewDndUntil = nil
         default: break
         }
-        // #1295 の API は在席・通知の一時停止の保存でも版を 1 つ進める（`presenceBumpsRev`、既定）。
-        // 版を扱わないサーバーは、応答にも版を含めない。
+        // #1295 の契約では、在席・通知の一時停止の保存でも版を 1 つ進める（`presenceBumpsRev`、既定）。
+        // #1295 より前の版を扱わない旧 API は、応答にも版を含めない。
         if presenceBumpsRev, !presenceWithoutRev { previewRev += 1 }
         return await respond("updateOwnPresence", previewOwnProfile)
     }

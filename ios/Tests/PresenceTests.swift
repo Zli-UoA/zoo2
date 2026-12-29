@@ -357,7 +357,7 @@ private final class PresenceStub: PresenceClient {
     private var dndUntil: Date?
     /// サーバーの本人のプロフィールの版。保存のたびに進め、`base_rev` が違えば 409 にする。
     var rev: Int64 = 1
-    /// 在席・通知の一時停止だけの保存でも版を進めるか。#1295 の API は進める。`false` は進めない旧 API（#1150 のみ）。
+    /// 在席・通知の一時停止だけの保存でも版を進めるか。#1295 の契約では進める。`false` は進めない API（#1295 の初期の版）。
     var bumpsRev = true
 
     func sendHeartbeat(remainingSeconds: Int) async throws -> Presence? {
@@ -437,6 +437,30 @@ struct PresenceStoreTests {
         client.heartbeatError = ZooError.invalidResponse
         #expect(await store.setManualAway(false) == .savedWithoutReport)
         #expect(store.own.manualAway == false)
+    }
+
+    @Test("送信が期限で止まった後の「アクティブに変更」は、保存の前には送らず、保存に成功した後に 1 回だけ送る")
+    func resumeAfterHaltSendsOnce() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+        // 最後の成功から 90 秒を過ぎ、送信が止まっている。
+        clock = at(200)
+        client.holdPatch = true
+        let change = Task { await store.setManualAway(false) }
+        try await until { client.patches.count == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(client.heartbeats.count == 1)
+        client.holdPatch = false
+        let result = await change.value
+        #expect(result == .saved)
+        #expect(client.heartbeats.count == 2)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.heartbeats.count == 2)
+        #expect(store.presence(of: "me") == .active)
     }
 
     @Test("通知の一時停止は期限を送り、再開は null を送る。在席は変えない")
@@ -644,7 +668,7 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "me") == .away)
     }
 
-    @Test("本人の設定の保存は表示している設定の版を base_rev に送り、409 ならサーバーの今の値と版を表示する（#1295 の版を進める API）")
+    @Test("本人の設定の保存は表示している設定の版を base_rev に送り、409 ならサーバーの今の値と版を表示する（#1295 の契約）")
     func savesWithBaseRev() async throws {
         let client = PresenceStub()
         client.rev = 5
@@ -677,7 +701,7 @@ struct PresenceStoreTests {
         #expect(saved.map(\.rev) == [6])
         #expect(store.settingsRev == 6)
 
-        // 版が分からない（版を返さないサーバー）ときは base_rev を送らない。
+        // 版が分からない（#1295 より前の、版を返さない旧 API）ときは base_rev を送らない。
         store.receive(OwnProfile(status: .empty, manualAway: true), from: store.beginProfileRead())
         #expect(store.settingsRev == nil)
         let resumed = await store.pauseNotifications(nil)
@@ -929,7 +953,7 @@ struct PresenceStoreTests {
         #expect(client.heartbeats.count == 1)
     }
 
-    @Test("#1295 の API では在席・通知の保存も版を進めるので、2 台が同じ版の表示から保存すると、後の保存が 409 になる")
+    @Test("#1295 の契約では在席・通知の保存も版を進めるので、2 台が同じ版の表示から保存すると、後の保存が 409 になる")
     func presenceSavesConflict() async throws {
         let client = PresenceStub()
         client.rev = 4
@@ -947,7 +971,7 @@ struct PresenceStoreTests {
         #expect(second == .conflict)
         #expect(tablet.own.dndUntil == phone.own.dndUntil)
         #expect(tablet.settingsRev == 5)
-        // 版を進めない旧 API（#1150 のみ）では、在席・通知の保存同士は競合にならない。
+        // 版を進めない API（#1295 の初期の版）では、在席・通知の保存同士は競合にならない。
         client.bumpsRev = false
         let third = await phone.pauseNotifications(nil)
         let fourth = await tablet.pauseNotifications(.hour1)

@@ -374,10 +374,10 @@ struct UserStatusTests {
         #expect(workspace.selfPerson.status(at: .now) == text("D"))
     }
 
-    @Test("版を返さない API（#1295 の時点）では base_rev を送らず、通知の一時停止の応答が遅れて届いても、ステータスを古い値に戻さない")
+    @Test("版を返さない旧 API（#1295 より前の契約）では base_rev を送らず、通知の一時停止の応答が遅れて届いても、ステータスを古い値に戻さない")
     func presenceSaveKeepsStatus() async throws {
         let client = PreviewChatClient()
-        // #1295 の時点の API: profile_rev を返さず、base_rev を未知の項目として拒否する。
+        // #1295 より前の旧 API: profile_rev を返さず、base_rev を未知の項目として拒否する。
         client.presenceWithoutRev = true
         client.previewStatus = text("A")
         let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)

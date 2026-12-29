@@ -61,7 +61,10 @@ final class ScreenCaptureUITests: XCTestCase {
                 app.launchArguments.append("--uitesting-e2ee")
             }
             app.launch()
-            if name == "26-presence-lamps" { scrollToMembers(app) }
+            if name == "26-presence-lamps" {
+                // 撮影する 2 人（さくら・あおい）の行を表示してから、ランプの状態を待つ。
+                scrollToMembers(app, ["44444444-4444-4444-8444-444444444444", "99999999-9999-4999-8999-999999999999"])
+            }
             XCTAssertTrue(ready(app).waitForExistence(timeout: 15), name)
             if name == "14-call-video-zoom" {
                 XCUIDevice.shared.orientation = .landscapeLeft
@@ -177,16 +180,24 @@ final class ScreenCaptureUITests: XCTestCase {
         }
     }
 
-    /// チャンネル詳細のメンバーの欄は画面の下にあり、一覧は表示した行だけを作るので、行が出るまで送る。
+    /// チャンネル詳細のメンバーの欄は画面の下にあり、一覧は表示した行だけを作るので、
+    /// 撮影する行（`ids`）がすべて一覧の表示範囲に入るまで送る。
     @MainActor
-    private func scrollToMembers(_ app: XCUIApplication) {
+    private func scrollToMembers(_ app: XCUIApplication, _ ids: [String]) {
         XCTAssertTrue(app.navigationBars["チャンネル詳細"].waitForExistence(timeout: 15))
-        let firstMember = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "channel-member-")).firstMatch
         let list = app.collectionViews.firstMatch
-        for _ in 0..<6 where !firstMember.exists {
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        func visible(_ id: String) -> Bool {
+            let row = app.buttons["channel-member-\(id)"]
+            return row.exists && list.frame.contains(row.frame)
+        }
+        for _ in 0..<8 where !ids.allSatisfy(visible) {
             list.swipeUp()
         }
-        XCTAssertTrue(firstMember.waitForExistence(timeout: 5), "channel-member rows")
+        for id in ids {
+            XCTAssertTrue(app.buttons["channel-member-\(id)"].waitForExistence(timeout: 5), id)
+            XCTAssertTrue(visible(id), "\(id) が表示範囲にない")
+        }
     }
 
     /// チャンネル詳細のメンバーの行の、在席の状態名。
