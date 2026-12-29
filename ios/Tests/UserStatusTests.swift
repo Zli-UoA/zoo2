@@ -56,7 +56,8 @@ struct UserStatusTests {
 
     @Test("本人のプロフィールの版は、Electric の文字列と REST の数値のどちらも読み、列がなければ nil にする")
     func decodesProfileRevision() throws {
-        let electric = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":"f","status_text":"","status_emoji":"","status_expires_at":null,"profile_rev":"12"}"#)
+        // #1150 の users Shape は bigint を文字列で送る（真偽値も "false"）。
+        let electric = try person(#"{"app_id":null,"avatar_url":null,"bot_dm_enabled":"false","bot_mentionable":"false","created_at":"2026-12-29 04:54:47.054","display_name":"さくら","guest_kind":"none","id":"u1","is_bot":"false","is_deactivated":"false","is_guest":"false","profile_fields":"{}","profile_rev":"12","status_emoji":"","status_expires_at":null,"status_text":"","updated_at":null,"user_name":"sakura"}"#)
         #expect(electric.profile_rev == 12)
         let rest = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":false,"profile_rev":12}"#)
         #expect(rest.profile_rev == 12)
@@ -105,7 +106,8 @@ struct UserStatusTests {
         harness.stub { request in
             let payload = try JSONDecoder().decode([String: JSONValue].self, from: StubProtocol.body(request))
             #expect(payload["base_rev"] == .number(4))
-            let body = #"{"error":"profile_conflict","profile":{"id":"u1","status_text":"会議中","status_emoji":"📅","status_expires_at":null,"profile_rev":5}}"#
+            // #1150 のバックエンドが返す本文と同じ形（`code` と、本人のプロフィールのほかの項目を含む）。
+            let body = #"{"code":"profile_conflict","error":"profile_conflict","profile":{"display_name":"","dnd_until":null,"fields":{},"guest_kind":"none","id":"u1","preferences":{},"presence":"away","presence_override":"auto","profile_rev":5,"status_emoji":"📅","status_expires_at":null,"status_text":"会議中"}}"#
             return (409, [:], Data(body.utf8))
         }
         do {
@@ -478,6 +480,21 @@ struct UserStatusTests {
         #expect(OwnProfile(status: .empty, rev: 5).status(at: now) == nil)
     }
 
+    @Test("409 の今の値を入力に写すときは、押した時点で期限を判定し、期限切れなら未設定として写す")
+    func conflictInputUsesPressTime() {
+        let received = Self.expiry
+        let profile = OwnProfile(status: UserStatus(emoji: "📅", text: "会議中", expiresAt: received.addingTimeInterval(60)), rev: 5)
+        // 409 を受けた時点では期限内なので、本文・絵文字と「現在の期限を維持」を写す。
+        #expect(UserStatusInput(profile.status(at: received)) == UserStatusInput(profile.status))
+        #expect(UserStatusInput(profile.status(at: received)).expiry == .keep)
+        // シートを開いたまま期限を過ぎてから押すと、競合欄と同じく未設定として写す。
+        let pressed = received.addingTimeInterval(120)
+        #expect(profile.status(at: pressed) == nil)
+        let input = UserStatusInput(profile.status(at: pressed))
+        #expect(input == UserStatusInput(nil))
+        #expect(input.emoji.isEmpty && input.text.isEmpty && input.expiry == .never)
+    }
+
     @Test("共有ユーザーに本人がいないときだけ本人のプロフィールを読み、同時に開いても 1 回だけ送る")
     func loadsOwnStatusWhenAbsentFromRoster() async throws {
         let listed = PreviewChatClient()
@@ -558,6 +575,69 @@ struct UserStatusTests {
         #expect(workspace.selfPerson.status(at: .now) == saved)
         // 共有ユーザーに本人がいるので、本人のプロフィールは読まない。
         #expect(client.requests("ownStatus").isEmpty)
+    }
+
+    @Test("保存の待ちは期限で打ち切り、処理が取り消しに応じなくても期限で戻る")
+    func saveDeadline() async throws {
+        #expect(NativeChatClient.statusSaveTimeout == .seconds(15))
+        let started = ContinuousClock.now
+        do {
+            _ = try await RequestDeadline.run(.milliseconds(200)) { () async throws -> Int in
+                // 共有のトークン更新を待つ場合のように、取り消しに応じない処理。
+                while ContinuousClock.now - started < .seconds(5) { try? await Task.sleep(for: .milliseconds(50)) }
+                return 1
+            }
+            Issue.record("期限を過ぎても戻りませんでした")
+        } catch {
+            #expect((error as? URLError)?.code == .timedOut)
+        }
+        #expect(ContinuousClock.now - started < .seconds(2))
+        // 期限内に終われば、その結果を返す。
+        #expect(try await RequestDeadline.run(.seconds(5)) { 7 } == 7)
+    }
+
+    @Test("ステータスの編集は、本人の値が分かってから、開いた時点の値と版でルートのシートとして開く")
+    func opensEditorAtWorkspaceLevel() async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        workspace.openStatusEditor(current: nil)
+        #expect(workspace.presentedSheet == nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.ownStatusLoad == .known }
+        let current = workspace.selfPerson.status(at: .now)
+        workspace.openStatusEditor(current: current)
+        guard case .userStatus(let opened, let baseRev) = workspace.presentedSheet else {
+            Issue.record("編集が開きませんでした")
+            return
+        }
+        #expect(opened == client.previewStatus)
+        #expect(baseRev == client.previewRev)
+        #expect(workspace.presentedSheet?.id == "user-status")
+    }
+
+    @Test("名簿の外の行も、表示している間はその期限で共有タイマーが判定し直し、外したら数えない")
+    func timerCoversRowsOutsideRoster() async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        func outsider(expiring at: Date) -> Person {
+            Person(id: "outside", user_name: "outside", display_name: "外の人", status_text: "会議中",
+                   status_expires_at: Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(at))
+        }
+        let shown = UUID()
+        let expiry = Date.now.addingTimeInterval(0.4)
+        let row = outsider(expiring: expiry)
+        #expect(row.status(at: workspace.statusNow) != nil)
+        workspace.showStatusRow(row, id: shown)
+        try await waitUntil { workspace.statusNow >= expiry }
+        #expect(row.status(at: workspace.statusNow) == nil)
+        workspace.hideStatusRow(id: shown)
+        // 外した行の期限では起こさない。
+        let hidden = UUID()
+        let before = workspace.statusNow
+        workspace.showStatusRow(outsider(expiring: Date.now.addingTimeInterval(0.3)), id: hidden)
+        workspace.hideStatusRow(id: hidden)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(workspace.statusNow == before)
     }
 
     @Test("絵文字の一覧は、応答が遅れても画面ごとに要求を重ねず、空の一覧も取得済みとして扱う")

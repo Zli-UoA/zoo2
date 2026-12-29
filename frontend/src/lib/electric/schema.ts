@@ -100,6 +100,7 @@ export const USER_SCHEMA: ShapeSchema<UserRow> = {
     status_text: "text",
     status_emoji: "text",
     status_expires_at: "timestamptz",
+    profile_rev: "int8",
     created_at: "timestamp",
     updated_at: "timestamp",
   },

@@ -42,45 +42,6 @@ extension NativeChatClient {
     }
 }
 
-/// 呼び出し側の待ちの期限。期限までに終わらなければ `URLError(.timedOut)` を投げ、処理を取り消す。
-/// 処理が取り消しに応じなくても（共有のトークン更新を待っているなど）、呼び出し側は期限で戻る。
-@MainActor
-enum RequestDeadline {
-    static func run<T: Sendable>(_ limit: Duration, _ operation: @escaping @MainActor @Sendable () async throws -> T) async throws -> T {
-        let race = Race<T>()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                race.continuation = continuation
-                race.work = Task { @MainActor in
-                    do { race.finish(.success(try await operation())) } catch { race.finish(.failure(error)) }
-                }
-                race.timer = Task { @MainActor in
-                    do { try await Task.sleep(for: limit) } catch { return }
-                    race.finish(.failure(URLError(.timedOut)))
-                }
-            }
-        } onCancel: {
-            Task { @MainActor in race.finish(.failure(CancellationError())) }
-        }
-    }
-
-    /// 先に終わった方の結果だけを返す。
-    @MainActor
-    private final class Race<T: Sendable> {
-        var continuation: CheckedContinuation<T, any Error>?
-        var work: Task<Void, Never>?
-        var timer: Task<Void, Never>?
-
-        func finish(_ result: Result<T, any Error>) {
-            guard let continuation else { return }
-            self.continuation = nil
-            work?.cancel()
-            timer?.cancel()
-            continuation.resume(with: result)
-        }
-    }
-}
-
 extension NativeChatClient {
     func sendHeartbeat(remainingSeconds: Int) async throws -> Presence? {
         let data = try await presenceRequest("api/presence/heartbeat", method: "POST",

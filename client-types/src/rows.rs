@@ -53,6 +53,10 @@ pub struct User {
     /// ステータスの期限（UTC）。None なら自動では消えない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_expires_at: Option<DateTime>,
+    /// 本人のプロフィールの版。本人のプロフィールの保存ごとに増える（期限切れの清掃では増えない）。
+    /// 本人の保存がこの行に反映済みかを、値ではなくこの版で判定する（docs/user-status.md）。
+    #[serde(default)]
+    pub profile_rev: i64,
 }
 
 /// 表示してよいステータス（期限切れを除き、端末の制御文字を取り除いたもの）。
@@ -368,6 +372,7 @@ impl FromRow for User {
             status_text,
             status_emoji,
             status_expires_at,
+            profile_rev: opt_integer(row, "profile_rev")?.unwrap_or(0),
         })
     }
 }

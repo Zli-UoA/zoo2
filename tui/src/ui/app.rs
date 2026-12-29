@@ -82,11 +82,10 @@ enum SyncWait {
 #[derive(Debug)]
 pub enum AppEvent {
     KeywordResult(Option<Vec<crate::api::NotificationKeyword>>),
-    /// ステータスの保存の結果（保存の番号, 保存前の自分の行, 消したかと保存した値 / 失敗の文）。
+    /// ステータスの保存の結果（保存の番号, 消したかと保存した値 / 失敗）。
     StatusSaved {
         seq: u64,
-        before: status::OwnStatus,
-        result: Result<(bool, status::OwnStatus), String>,
+        result: Result<(bool, status::OwnStatus), status::SaveError>,
     },
     /// Shape にない自分のステータスの取得の結果（取得の番号, プロフィール / 失敗の文）。
     OwnStatusLoaded {
@@ -1083,9 +1082,6 @@ impl App {
                     }
                     self.store.apply(&id, batch);
                 }
-                if id == ShapeId::Users {
-                    self.settle_saved_status();
-                }
                 if id == ShapeId::UserPinnedChannels && !self.pin_pending.is_empty() {
                     // 書き込みが成功した操作は、Shape に反映されたら Store の並びに任せる。
                     let store = &self.store;
@@ -1236,11 +1232,7 @@ impl App {
     fn apply_app_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::KeywordResult(result) => self.finish_keywords(result),
-            AppEvent::StatusSaved {
-                seq,
-                before,
-                result,
-            } => self.finish_status(seq, before, result),
+            AppEvent::StatusSaved { seq, result } => self.finish_status(seq, result),
             AppEvent::OwnStatusLoaded { seq, result } => self.finish_own_status(seq, result),
             AppEvent::NoticesWritten(ids, ok) => {
                 self.notice_busy = false;

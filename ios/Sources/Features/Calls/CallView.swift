@@ -879,7 +879,8 @@ private struct CallInviteView: View {
                                     else { selected.insert(person.id) }
                                 } label: {
                                     HStack(spacing: AppDesign.spacing) {
-                                        PersonRow(person: person, workspace: workspace)
+                                        // 招待画面を開いた後のステータスの変更も、共有名簿の最新の行で示す。
+                                        PersonRow(person: workspace.people[person.id] ?? person, workspace: workspace)
                                         Spacer()
                                         Image(systemName: chosen.contains(person.id) ? "checkmark.circle.fill" : "circle")
                                     }.contentShape(Rectangle())

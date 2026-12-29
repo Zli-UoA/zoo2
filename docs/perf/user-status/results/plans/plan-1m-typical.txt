@@ -1,0 +1,580 @@
+-- trimmed by trim_plans.py: 164 nested plans under 0.2 ms omitted
+######## 1m typical user=00000000-0000-4000-8000-000000123456
+==== [0] auth: active_user (own transaction)
+NOTICE:  duration: 0.064 ms  plan:
+Query Text: SELECT json_build_object('disabled',EXISTS(SELECT 1 FROM users WHERE id='00000000-0000-4000-8000-000000123456' AND is_deactivated))::text;
+Result  (cost=8.44..8.46 rows=1 width=32) (actual time=0.059..0.060 rows=1 loops=1)
+  Buffers: shared hit=6
+  InitPlan 1 (returns $0)
+    ->  Index Scan using "User_pkey" on users  (cost=0.42..8.44 rows=1 width=0) (actual time=0.055..0.056 rows=0 loops=1)
+          Index Cond: (id = '00000000-0000-4000-8000-000000123456'::text)
+          Filter: is_deactivated
+          Rows Removed by Filter: 1
+          Buffers: shared hit=6
+{"disabled" : false}
+BEGIN
+==== [1] lock + old row
+NOTICE:  duration: 0.137 ms  plan:
+Query Text: SELECT length(row_to_json(u)::text) FROM users u WHERE id='00000000-0000-4000-8000-000000123456' FOR UPDATE;
+LockRows  (cost=0.42..8.46 rows=1 width=10) (actual time=0.133..0.134 rows=1 loops=1)
+  Buffers: shared hit=17
+  ->  Index Scan using "User_pkey" on users u  (cost=0.42..8.45 rows=1 width=10) (actual time=0.112..0.113 rows=1 loops=1)
+        Index Cond: (id = '00000000-0000-4000-8000-000000123456'::text)
+        Buffers: shared hit=16
+475
+==== [2] UPDATE users (status set, expiry +1h) with triggers
+NOTICE:  duration: 14.713 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=22013.62..22013.63 rows=1 width=8) (actual time=14.708..14.709 rows=1 loops=1)
+  Buffers: shared hit=2528
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.013..0.013 rows=0 loops=1)
+          Index Cond: ((installation_id = 'inst-0'::text) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=140.92..21983.86 rows=8633 width=0) (actual time=1.317..13.285 rows=30000 loops=1)
+        Recheck Cond: ((installation_id = 'inst-0'::text) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=2500
+        Buffers: shared hit=2526
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..138.76 rows=8633 width=0) (actual time=1.046..1.046 rows=30000 loops=1)
+              Index Cond: ((installation_id = 'inst-0'::text) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=26
+NOTICE:  duration: 0.528 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=18396.65..18396.67 rows=1 width=8) (actual time=0.527..0.527 rows=1 loops=1)
+  Buffers: shared hit=96
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.003..0.003 rows=0 loops=1)
+          Index Cond: ((installation_id = 'inst-1'::text) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=113.64..18371.60 rows=6752 width=0) (actual time=0.068..0.475 rows=1000 loops=1)
+        Recheck Cond: ((installation_id = 'inst-1'::text) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=90
+        Buffers: shared hit=94
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..111.95 rows=6752 width=0) (actual time=0.032..0.033 rows=1006 loops=1)
+              Index Cond: ((installation_id = 'inst-1'::text) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=4
+NOTICE:  duration: 0.623 ms  plan:
+Query Text: INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,menti
+Insert on app_deliveries  (cost=0.00..0.03 rows=0 width=0) (actual time=0.169..0.169 rows=0 loops=1)
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: app_deliveries_installation_id_event_id_key
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  Buffers: shared hit=27 read=3 dirtied=3
+  ->  Result  (cost=0.00..0.03 rows=1 width=438) (actual time=0.014..0.014 rows=1 loops=1)
+Trigger for constraint app_deliveries_installation_id_fkey: time=0.150 calls=1
+Trigger for constraint app_deliveries_channel_id_fkey: time=0.010 calls=1
+Trigger for constraint app_deliveries_subject_user_id_fkey: time=0.001 calls=1
+Trigger app_deliveries_notify: time=0.290 calls=1
+NOTICE:  duration: 0.527 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=18660.51..18660.52 rows=1 width=8) (actual time=0.526..0.526 rows=1 loops=1)
+  Buffers: shared hit=96
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.003..0.003 rows=0 loops=1)
+          Index Cond: ((installation_id = 'inst-2'::text) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=114.97..18635.13 rows=6882 width=0) (actual time=0.061..0.474 rows=1000 loops=1)
+        Recheck Cond: ((installation_id = 'inst-2'::text) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=90
+        Buffers: shared hit=94
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..113.25 rows=6882 width=0) (actual time=0.032..0.032 rows=1006 loops=1)
+              Index Cond: ((installation_id = 'inst-2'::text) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=4
+NOTICE:  duration: 0.280 ms  plan:
+Query Text: INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,menti
+Insert on app_deliveries  (cost=0.00..0.03 rows=0 width=0) (actual time=0.131..0.132 rows=0 loops=1)
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: app_deliveries_installation_id_event_id_key
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  Buffers: shared hit=27 read=2 dirtied=3
+  ->  Result  (cost=0.00..0.03 rows=1 width=438) (actual time=0.012..0.012 rows=1 loops=1)
+Trigger for constraint app_deliveries_installation_id_fkey: time=0.078 calls=1
+Trigger for constraint app_deliveries_channel_id_fkey: time=0.003 calls=1
+Trigger for constraint app_deliveries_subject_user_id_fkey: time=0.001 calls=1
+Trigger app_deliveries_notify: time=0.065 calls=1
+NOTICE:  duration: 0.514 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=18524.05..18524.07 rows=1 width=8) (actual time=0.513..0.514 rows=1 loops=1)
+  Buffers: shared hit=96
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.002..0.002 rows=0 loops=1)
+          Index Cond: ((installation_id = 'inst-3'::text) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=114.27..18498.84 rows=6814 width=0) (actual time=0.064..0.461 rows=1000 loops=1)
+        Recheck Cond: ((installation_id = 'inst-3'::text) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=90
+        Buffers: shared hit=94
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..112.57 rows=6814 width=0) (actual time=0.034..0.034 rows=1006 loops=1)
+              Index Cond: ((installation_id = 'inst-3'::text) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=4
+NOTICE:  duration: 0.280 ms  plan:
+Query Text: INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,menti
+Insert on app_deliveries  (cost=0.00..0.03 rows=0 width=0) (actual time=0.136..0.136 rows=0 loops=1)
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: app_deliveries_installation_id_event_id_key
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  Buffers: shared hit=27 read=2 dirtied=3
+  ->  Result  (cost=0.00..0.03 rows=1 width=438) (actual time=0.011..0.011 rows=1 loops=1)
+Trigger for constraint app_deliveries_installation_id_fkey: time=0.078 calls=1
+Trigger for constraint app_deliveries_channel_id_fkey: time=0.003 calls=1
+Trigger for constraint app_deliveries_subject_user_id_fkey: time=0.001 calls=1
+Trigger app_deliveries_notify: time=0.061 calls=1
+NOTICE:  duration: 0.526 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=18344.61..18344.62 rows=1 width=8) (actual time=0.525..0.526 rows=1 loops=1)
+  Buffers: shared hit=96
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.003..0.003 rows=0 loops=1)
+          Index Cond: ((installation_id = 'inst-4'::text) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=113.37..18319.62 rows=6726 width=0) (actual time=0.066..0.473 rows=1000 loops=1)
+        Recheck Cond: ((installation_id = 'inst-4'::text) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=90
+        Buffers: shared hit=94
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..111.69 rows=6726 width=0) (actual time=0.030..0.030 rows=1006 loops=1)
+              Index Cond: ((installation_id = 'inst-4'::text) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=4
+NOTICE:  duration: 0.258 ms  plan:
+Query Text: INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,menti
+Insert on app_deliveries  (cost=0.00..0.03 rows=0 width=0) (actual time=0.107..0.107 rows=0 loops=1)
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: app_deliveries_installation_id_event_id_key
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  Buffers: shared hit=28 read=1 dirtied=2
+  ->  Result  (cost=0.00..0.03 rows=1 width=438) (actual time=0.011..0.011 rows=1 loops=1)
+Trigger for constraint app_deliveries_installation_id_fkey: time=0.085 calls=1
+Trigger for constraint app_deliveries_channel_id_fkey: time=0.003 calls=1
+Trigger for constraint app_deliveries_subject_user_id_fkey: time=0.001 calls=1
+Trigger app_deliveries_notify: time=0.061 calls=1
+NOTICE:  duration: 4.278 ms  plan:
+Query Text: SELECT i.*,a.bot_user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
+Hash Join  (cost=1.14..4.69 rows=2 width=428) (actual time=3.005..4.272 rows=5 loops=1)
+  Hash Cond: (i.app_id = a.id)
+  Buffers: shared hit=328
+  ->  Seq Scan on app_installations i  (cost=0.00..3.55 rows=2 width=417) (actual time=2.993..4.255 rows=5 loops=1)
+        Filter: app_event_matches(manifest, 'user.changed'::text, NULL::text, '00000000-0000-4000-8000-000000123456'::text, app_event_access(id, 'users:read'::text, NULL::text, NULL::text, NULL::text, false, 'user.changed'::text, '00000000-0000-4000-8000-000000123456'::text))
+        Buffers: shared hit=327
+  ->  Hash  (cost=1.06..1.06 rows=6 width=22) (actual time=0.007..0.008 rows=6 loops=1)
+        Buckets: 1024  Batches: 1  Memory Usage: 9kB
+        Buffers: shared hit=1
+        ->  Seq Scan on apps a  (cost=0.00..1.06 rows=6 width=22) (actual time=0.004..0.005 rows=6 loops=1)
+              Buffers: shared hit=1
+NOTICE:  duration: 33.158 ms  plan:
+Query Text: SELECT app_emit(CASE WHEN NEW.is_bot THEN 'bot.changed' ELSE 'user.changed' END,data,NEW.id)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=33.154..33.155 rows=1 loops=1)
+  Buffers: shared hit=4496 read=17 dirtied=11
+NOTICE:  duration: 12.752 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=22013.62..22013.63 rows=1 width=8) (actual time=12.750..12.751 rows=1 loops=1)
+  Buffers: shared hit=2528
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.007..0.007 rows=0 loops=1)
+          Index Cond: ((installation_id = 'inst-0'::text) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=140.92..21983.86 rows=8633 width=0) (actual time=1.250..11.256 rows=30000 loops=1)
+        Recheck Cond: ((installation_id = 'inst-0'::text) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=2500
+        Buffers: shared hit=2526
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..138.76 rows=8633 width=0) (actual time=0.989..0.989 rows=30000 loops=1)
+              Index Cond: ((installation_id = 'inst-0'::text) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=26
+NOTICE:  duration: 0.438 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=19220.34..19220.36 rows=1 width=8) (actual time=0.437..0.437 rows=1 loops=1)
+  Buffers: shared hit=97
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.003..0.003 rows=0 loops=1)
+          Index Cond: ((installation_id = $20) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=117.83..19194.26 rows=7161 width=0) (actual time=0.046..0.387 rows=1001 loops=1)
+        Recheck Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=91
+        Buffers: shared hit=95
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..116.04 rows=7161 width=0) (actual time=0.030..0.030 rows=1007 loops=1)
+              Index Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=4
+NOTICE:  duration: 0.271 ms  plan:
+Query Text: INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,menti
+Insert on app_deliveries  (cost=0.00..0.03 rows=0 width=0) (actual time=0.128..0.128 rows=0 loops=1)
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: app_deliveries_installation_id_event_id_key
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  Buffers: shared hit=27 read=3 dirtied=3
+  ->  Result  (cost=0.00..0.03 rows=1 width=438) (actual time=0.012..0.012 rows=1 loops=1)
+Trigger for constraint app_deliveries_installation_id_fkey: time=0.078 calls=1
+Trigger for constraint app_deliveries_channel_id_fkey: time=0.003 calls=1
+Trigger for constraint app_deliveries_subject_user_id_fkey: time=0.001 calls=1
+Trigger app_deliveries_notify: time=0.060 calls=1
+NOTICE:  duration: 0.428 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=19220.34..19220.36 rows=1 width=8) (actual time=0.427..0.428 rows=1 loops=1)
+  Buffers: shared hit=97
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.003..0.003 rows=0 loops=1)
+          Index Cond: ((installation_id = $20) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=117.83..19194.26 rows=7161 width=0) (actual time=0.045..0.378 rows=1001 loops=1)
+        Recheck Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=91
+        Buffers: shared hit=95
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..116.04 rows=7161 width=0) (actual time=0.029..0.029 rows=1007 loops=1)
+              Index Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=4
+NOTICE:  duration: 0.263 ms  plan:
+Query Text: INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,menti
+Insert on app_deliveries  (cost=0.00..0.03 rows=0 width=0) (actual time=0.123..0.123 rows=0 loops=1)
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: app_deliveries_installation_id_event_id_key
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  Buffers: shared hit=26 read=3 dirtied=3
+  ->  Result  (cost=0.00..0.03 rows=1 width=438) (actual time=0.015..0.016 rows=1 loops=1)
+Trigger for constraint app_deliveries_installation_id_fkey: time=0.076 calls=1
+Trigger for constraint app_deliveries_channel_id_fkey: time=0.003 calls=1
+Trigger for constraint app_deliveries_subject_user_id_fkey: time=0.001 calls=1
+Trigger app_deliveries_notify: time=0.059 calls=1
+NOTICE:  duration: 0.427 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=19220.34..19220.36 rows=1 width=8) (actual time=0.426..0.426 rows=1 loops=1)
+  Buffers: shared hit=97
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.002..0.002 rows=0 loops=1)
+          Index Cond: ((installation_id = $20) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=117.83..19194.26 rows=7161 width=0) (actual time=0.046..0.377 rows=1001 loops=1)
+        Recheck Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=91
+        Buffers: shared hit=95
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..116.04 rows=7161 width=0) (actual time=0.030..0.030 rows=1007 loops=1)
+              Index Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=4
+NOTICE:  duration: 0.241 ms  plan:
+Query Text: INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,menti
+Insert on app_deliveries  (cost=0.00..0.03 rows=0 width=0) (actual time=0.134..0.134 rows=0 loops=1)
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: app_deliveries_installation_id_event_id_key
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  Buffers: shared hit=26 read=3 dirtied=3
+  ->  Result  (cost=0.00..0.03 rows=1 width=438) (actual time=0.015..0.015 rows=1 loops=1)
+Trigger for constraint app_deliveries_installation_id_fkey: time=0.045 calls=1
+Trigger for constraint app_deliveries_channel_id_fkey: time=0.003 calls=1
+Trigger for constraint app_deliveries_subject_user_id_fkey: time=0.001 calls=1
+Trigger app_deliveries_notify: time=0.057 calls=1
+NOTICE:  duration: 0.437 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=19220.34..19220.36 rows=1 width=8) (actual time=0.436..0.436 rows=1 loops=1)
+  Buffers: shared hit=97
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.002..0.002 rows=0 loops=1)
+          Index Cond: ((installation_id = $20) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=117.83..19194.26 rows=7161 width=0) (actual time=0.043..0.387 rows=1001 loops=1)
+        Recheck Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=91
+        Buffers: shared hit=95
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..116.04 rows=7161 width=0) (actual time=0.028..0.028 rows=1007 loops=1)
+              Index Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=4
+NOTICE:  duration: 0.603 ms  plan:
+Query Text: INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,menti
+Insert on app_deliveries  (cost=0.00..0.03 rows=0 width=0) (actual time=0.484..0.484 rows=0 loops=1)
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: app_deliveries_installation_id_event_id_key
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  Buffers: shared hit=26 read=3 dirtied=3
+  ->  Result  (cost=0.00..0.03 rows=1 width=438) (actual time=0.015..0.015 rows=1 loops=1)
+Trigger for constraint app_deliveries_installation_id_fkey: time=0.054 calls=1
+Trigger for constraint app_deliveries_channel_id_fkey: time=0.003 calls=1
+Trigger for constraint app_deliveries_subject_user_id_fkey: time=0.001 calls=1
+Trigger app_deliveries_notify: time=0.060 calls=1
+NOTICE:  duration: 2.787 ms  plan:
+Query Text: SELECT i.*,a.bot_user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
+Hash Join  (cost=1.14..4.69 rows=2 width=428) (actual time=1.626..2.781 rows=5 loops=1)
+  Hash Cond: (i.app_id = a.id)
+  Buffers: shared hit=24
+  ->  Seq Scan on app_installations i  (cost=0.00..3.55 rows=2 width=417) (actual time=1.616..2.766 rows=5 loops=1)
+        Filter: app_event_matches(manifest, 'user.status_changed'::text, NULL::text, '00000000-0000-4000-8000-000000123456'::text, app_event_access(id, 'users:read'::text, NULL::text, NULL::text, NULL::text, false, 'user.status_changed'::text, '00000000-0000-4000-8000-000000123456'::text))
+        Buffers: shared hit=23
+  ->  Hash  (cost=1.06..1.06 rows=6 width=22) (actual time=0.006..0.007 rows=6 loops=1)
+        Buckets: 1024  Batches: 1  Memory Usage: 9kB
+        Buffers: shared hit=1
+        ->  Seq Scan on apps a  (cost=0.00..1.06 rows=6 width=22) (actual time=0.003..0.004 rows=6 loops=1)
+              Buffers: shared hit=1
+NOTICE:  duration: 22.354 ms  plan:
+Query Text: SELECT app_emit('user.status_changed',data,NEW.id)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=22.352..22.352 rows=1 loops=1)
+  Buffers: shared hit=3112 read=17 dirtied=12
+116
+UPDATE 1
+==== [3] settings upsert (only when preferences/presence/dnd_until are sent)
+NOTICE:  duration: 57.971 ms  plan:
+Query Text: UPDATE users SET display_name=COALESCE($j${"display_name":null,"status_text":"会議中","status_emoji":":calendar:","status_expires_at":"2099-01-01T00:00:00Z","field
+Update on users  (cost=0.42..8.46 rows=1 width=613) (actual time=0.814..0.815 rows=1 loops=1)
+  Buffers: shared hit=499 read=1 dirtied=1
+  ->  Index Scan using "User_pkey" on users  (cost=0.42..8.46 rows=1 width=613) (actual time=0.029..0.030 rows=1 loops=1)
+        Index Cond: (id = '00000000-0000-4000-8000-000000123456'::text)
+        Buffers: shared hit=4
+Trigger app_user_events: time=56.929 calls=1
+Trigger users_display: time=0.134 calls=1
+Trigger users_update_home_live: time=0.084 calls=1
+NOTICE:  duration: 0.234 ms  plan:
+Query Text: INSERT INTO user_event_settings(user_id) VALUES('00000000-0000-4000-8000-000000123456') ON CONFLICT(user_id) DO UPDATE SET user_id=EXCLUDED.user_id;
+Insert on user_event_settings  (cost=0.00..0.01 rows=0 width=0) (actual time=0.083..0.084 rows=0 loops=1)
+  Conflict Resolution: UPDATE
+  Conflict Arbiter Indexes: user_event_settings_pkey
+  Tuples Inserted: 0
+  Conflicting Tuples: 1
+  Buffers: shared hit=8
+  ->  Result  (cost=0.00..0.01 rows=1 width=144) (actual time=0.001..0.001 rows=1 loops=1)
+Trigger app_user_setting_events: time=0.149 calls=1
+INSERT 0 1
+==== [4] settings update (presence away + dnd)
+NOTICE:  duration: 2.955 ms  plan:
+Query Text: SELECT i.*,a.bot_user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
+Hash Join  (cost=1.14..4.69 rows=2 width=428) (actual time=1.555..2.949 rows=5 loops=1)
+  Hash Cond: (i.app_id = a.id)
+  Buffers: shared hit=34
+  ->  Seq Scan on app_installations i  (cost=0.00..3.55 rows=2 width=417) (actual time=1.545..2.933 rows=5 loops=1)
+        Filter: app_event_matches(manifest, 'user.manual_presence_changed'::text, NULL::text, '00000000-0000-4000-8000-000000123456'::text, app_event_access(id, 'preferences:read'::text, NULL::text, '00000000-0000-4000-8000-000000123456'::text, NULL::text, false, 'user.manual_presence_changed'::text, '00000000-0000-4000-8000-000000123456'::text))
+        Buffers: shared hit=33
+  ->  Hash  (cost=1.06..1.06 rows=6 width=22) (actual time=0.006..0.007 rows=6 loops=1)
+        Buckets: 1024  Batches: 1  Memory Usage: 9kB
+        Buffers: shared hit=1
+        ->  Seq Scan on apps a  (cost=0.00..1.06 rows=6 width=22) (actual time=0.003..0.004 rows=6 loops=1)
+              Buffers: shared hit=1
+NOTICE:  duration: 5.232 ms  plan:
+Query Text: SELECT app_emit('user.manual_presence_changed',jsonb_build_object('presence',NEW.presence_override),NEW.user_id,NULL,NEW.user_id)
+Result  (cost=0.00..0.26 rows=1 width=4) (actual time=5.231..5.231 rows=1 loops=1)
+  Buffers: shared hit=63
+NOTICE:  duration: 2.620 ms  plan:
+Query Text: SELECT i.*,a.bot_user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
+Hash Join  (cost=1.14..4.69 rows=2 width=428) (actual time=1.435..2.614 rows=5 loops=1)
+  Hash Cond: (i.app_id = a.id)
+  Buffers: shared hit=34
+  ->  Seq Scan on app_installations i  (cost=0.00..3.55 rows=2 width=417) (actual time=1.425..2.599 rows=5 loops=1)
+        Filter: app_event_matches(manifest, 'user.dnd_changed'::text, NULL::text, '00000000-0000-4000-8000-000000123456'::text, app_event_access(id, 'preferences:read'::text, NULL::text, '00000000-0000-4000-8000-000000123456'::text, NULL::text, false, 'user.dnd_changed'::text, '00000000-0000-4000-8000-000000123456'::text))
+        Buffers: shared hit=33
+  ->  Hash  (cost=1.06..1.06 rows=6 width=22) (actual time=0.006..0.007 rows=6 loops=1)
+        Buckets: 1024  Batches: 1  Memory Usage: 9kB
+        Buffers: shared hit=1
+        ->  Seq Scan on apps a  (cost=0.00..1.06 rows=6 width=22) (actual time=0.003..0.004 rows=6 loops=1)
+              Buffers: shared hit=1
+NOTICE:  duration: 4.541 ms  plan:
+Query Text: SELECT app_emit('user.dnd_changed',jsonb_build_object('user_id',NEW.user_id,'dnd_until',NEW.dnd_until,'enabled',COALESCE(NEW.dnd_until>now(),false)),NEW.user_id
+Result  (cost=0.00..0.27 rows=1 width=4) (actual time=4.539..4.540 rows=1 loops=1)
+  Buffers: shared hit=63
+NOTICE:  duration: 12.067 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=19220.34..19220.36 rows=1 width=8) (actual time=12.065..12.066 rows=1 loops=1)
+  Buffers: shared hit=2528
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.007..0.007 rows=0 loops=1)
+          Index Cond: ((installation_id = $20) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=117.83..19194.26 rows=7161 width=0) (actual time=1.076..10.618 rows=30000 loops=1)
+        Recheck Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=2500
+        Buffers: shared hit=2526
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..116.04 rows=7161 width=0) (actual time=0.814..0.814 rows=30000 loops=1)
+              Index Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=26
+NOTICE:  duration: 0.404 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=19220.34..19220.36 rows=1 width=8) (actual time=0.403..0.404 rows=1 loops=1)
+  Buffers: shared hit=98
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.002..0.003 rows=0 loops=1)
+          Index Cond: ((installation_id = $20) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=117.83..19194.26 rows=7161 width=0) (actual time=0.045..0.353 rows=1002 loops=1)
+        Recheck Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=92
+        Buffers: shared hit=96
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..116.04 rows=7161 width=0) (actual time=0.029..0.029 rows=1008 loops=1)
+              Index Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=4
+NOTICE:  duration: 0.607 ms  plan:
+Query Text: INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,menti
+Insert on app_deliveries  (cost=0.00..0.03 rows=0 width=0) (actual time=0.470..0.470 rows=0 loops=1)
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: app_deliveries_installation_id_event_id_key
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  Buffers: shared hit=27 read=3 dirtied=3
+  ->  Result  (cost=0.00..0.03 rows=1 width=438) (actual time=0.015..0.015 rows=1 loops=1)
+Trigger for constraint app_deliveries_installation_id_fkey: time=0.069 calls=1
+Trigger for constraint app_deliveries_channel_id_fkey: time=0.003 calls=1
+Trigger for constraint app_deliveries_subject_user_id_fkey: time=0.001 calls=1
+Trigger app_deliveries_notify: time=0.063 calls=1
+NOTICE:  duration: 0.412 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=19220.34..19220.36 rows=1 width=8) (actual time=0.411..0.411 rows=1 loops=1)
+  Buffers: shared hit=98
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.003..0.003 rows=0 loops=1)
+          Index Cond: ((installation_id = $20) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=117.83..19194.26 rows=7161 width=0) (actual time=0.044..0.360 rows=1002 loops=1)
+        Recheck Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=92
+        Buffers: shared hit=96
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..116.04 rows=7161 width=0) (actual time=0.029..0.029 rows=1008 loops=1)
+              Index Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=4
+NOTICE:  duration: 0.233 ms  plan:
+Query Text: INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,menti
+Insert on app_deliveries  (cost=0.00..0.03 rows=0 width=0) (actual time=0.124..0.124 rows=0 loops=1)
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: app_deliveries_installation_id_event_id_key
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  Buffers: shared hit=27 read=2 dirtied=3
+  ->  Result  (cost=0.00..0.03 rows=1 width=438) (actual time=0.014..0.014 rows=1 loops=1)
+Trigger for constraint app_deliveries_installation_id_fkey: time=0.044 calls=1
+Trigger for constraint app_deliveries_channel_id_fkey: time=0.002 calls=1
+Trigger for constraint app_deliveries_subject_user_id_fkey: time=0.001 calls=1
+Trigger app_deliveries_notify: time=0.059 calls=1
+NOTICE:  duration: 0.437 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=19220.34..19220.36 rows=1 width=8) (actual time=0.436..0.436 rows=1 loops=1)
+  Buffers: shared hit=98
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.003..0.003 rows=0 loops=1)
+          Index Cond: ((installation_id = $20) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=117.83..19194.26 rows=7161 width=0) (actual time=0.046..0.373 rows=1002 loops=1)
+        Recheck Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=92
+        Buffers: shared hit=96
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..116.04 rows=7161 width=0) (actual time=0.030..0.030 rows=1008 loops=1)
+              Index Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=4
+NOTICE:  duration: 0.221 ms  plan:
+Query Text: INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,menti
+Insert on app_deliveries  (cost=0.00..0.03 rows=0 width=0) (actual time=0.114..0.115 rows=0 loops=1)
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: app_deliveries_installation_id_event_id_key
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  Buffers: shared hit=27 read=2 dirtied=3
+  ->  Result  (cost=0.00..0.03 rows=1 width=438) (actual time=0.014..0.014 rows=1 loops=1)
+Trigger for constraint app_deliveries_installation_id_fkey: time=0.044 calls=1
+Trigger for constraint app_deliveries_channel_id_fkey: time=0.002 calls=1
+Trigger for constraint app_deliveries_subject_user_id_fkey: time=0.001 calls=1
+Trigger app_deliveries_notify: time=0.058 calls=1
+NOTICE:  duration: 0.427 ms  plan:
+Query Text: SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=date_trunc('hour',now())),0)+count(*)+1 FROM app_del
+Aggregate  (cost=19220.34..19220.36 rows=1 width=8) (actual time=0.427..0.427 rows=1 loops=1)
+  Buffers: shared hit=98
+  InitPlan 1 (returns $0)
+    ->  Index Scan using app_event_limits_pkey on app_event_limits  (cost=0.16..8.18 rows=1 width=8) (actual time=0.003..0.003 rows=0 loops=1)
+          Index Cond: ((installation_id = $20) AND (window_start = date_trunc('hour'::text, now())))
+          Buffers: shared hit=2
+  ->  Bitmap Heap Scan on app_deliveries  (cost=117.83..19194.26 rows=7161 width=0) (actual time=0.043..0.376 rows=1002 loops=1)
+        Recheck Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())) AND (event_type <> 'app.rate_limited'::text))
+        Filter: (event_type <> ALL ('{app.rate_limited,app.uninstalled,app.deleted,tokens.revoked}'::text[]))
+        Heap Blocks: exact=92
+        Buffers: shared hit=96
+        ->  Bitmap Index Scan on app_deliveries_hourly_count  (cost=0.00..116.04 rows=7161 width=0) (actual time=0.028..0.028 rows=1008 loops=1)
+              Index Cond: ((installation_id = $20) AND (created_at >= date_trunc('hour'::text, now())))
+              Buffers: shared hit=4
+NOTICE:  duration: 0.486 ms  plan:
+Query Text: INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_user_id,access_user_id,allow_departed,actor_id,menti
+Insert on app_deliveries  (cost=0.00..0.03 rows=0 width=0) (actual time=0.367..0.367 rows=0 loops=1)
+  Conflict Resolution: NOTHING
+  Conflict Arbiter Indexes: app_deliveries_installation_id_event_id_key
+  Tuples Inserted: 1
+  Conflicting Tuples: 0
+  Buffers: shared hit=27 read=2 dirtied=3
+  ->  Result  (cost=0.00..0.03 rows=1 width=438) (actual time=0.014..0.014 rows=1 loops=1)
+Trigger for constraint app_deliveries_installation_id_fkey: time=0.052 calls=1
+Trigger for constraint app_deliveries_channel_id_fkey: time=0.002 calls=1
+Trigger for constraint app_deliveries_subject_user_id_fkey: time=0.001 calls=1
+Trigger app_deliveries_notify: time=0.062 calls=1
+UPDATE 1
+==== [5] response: own_profile
+NOTICE:  duration: 2.573 ms  plan:
+Query Text: SELECT i.*,a.bot_user_id FROM app_installations i JOIN apps a ON a.id=i.app_id
+Hash Join  (cost=1.14..4.69 rows=2 width=428) (actual time=1.468..2.568 rows=5 loops=1)
+  Hash Cond: (i.app_id = a.id)
+  Buffers: shared hit=24
+  ->  Seq Scan on app_installations i  (cost=0.00..3.55 rows=2 width=417) (actual time=1.459..2.553 rows=5 loops=1)
+        Filter: app_event_matches(manifest, 'user.dnd_changed_public'::text, NULL::text, '00000000-0000-4000-8000-000000123456'::text, app_event_access(id, 'users:read'::text, NULL::text, NULL::text, NULL::text, false, 'user.dnd_changed_public'::text, '00000000-0000-4000-8000-000000123456'::text))
+        Buffers: shared hit=23
+  ->  Hash  (cost=1.06..1.06 rows=6 width=22) (actual time=0.006..0.006 rows=6 loops=1)
+        Buckets: 1024  Batches: 1  Memory Usage: 9kB
+        Buffers: shared hit=1
+        ->  Seq Scan on apps a  (cost=0.00..1.06 rows=6 width=22) (actual time=0.003..0.004 rows=6 loops=1)
+              Buffers: shared hit=1
+NOTICE:  duration: 21.129 ms  plan:
+Query Text: SELECT app_emit('user.dnd_changed_public',jsonb_build_object('user_id',NEW.user_id,'enabled',COALESCE(NEW.dnd_until>now(),false)),NEW.user_id)
+Result  (cost=0.00..0.27 rows=1 width=4) (actual time=21.128..21.128 rows=1 loops=1)
+  Buffers: shared hit=3106 read=17 dirtied=12
+NOTICE:  duration: 31.334 ms  plan:
+Query Text: UPDATE user_event_settings SET preferences=CASE WHEN $j${"preferences":null,"presence":"away","dnd_until":"2099-01-01T00:00:00Z"}$j$::jsonb->'preferences'<>'nul
+Update on user_event_settings  (cost=0.42..8.45 rows=0 width=0) (actual time=0.077..0.078 rows=0 loops=1)
+  Buffers: shared hit=12
+  ->  Index Scan using user_event_settings_pkey on user_event_settings  (cost=0.42..8.45 rows=1 width=95) (actual time=0.032..0.032 rows=1 loops=1)
+        Index Cond: (user_id = '00000000-0000-4000-8000-000000123456'::text)
+        Buffers: shared hit=4
+Trigger for constraint user_event_settings_user_id_fkey: time=0.119 calls=1
+Trigger app_user_setting_events: time=31.136 calls=1
+373
+==== rows written in this transaction
+NOTICE:  duration: 0.052 ms  plan:
+Query Text: SELECT length(json_build_object('id',u.id,'profile_rev',u.profile_rev,'display_name',u.display_name,'status_text',CASE WHEN u.status_expires_at<=now() THEN '' E
+Nested Loop Left Join  (cost=0.85..16.93 rows=1 width=4) (actual time=0.049..0.051 rows=1 loops=1)
+  Buffers: shared hit=9
+  ->  Index Scan using "User_pkey" on users u  (cost=0.42..8.44 rows=1 width=79) (actual time=0.017..0.019 rows=1 loops=1)
+        Index Cond: (id = '00000000-0000-4000-8000-000000123456'::text)
+        Buffers: shared hit=5
+  ->  Index Scan using user_event_settings_pkey on user_event_settings e  (cost=0.42..8.44 rows=1 width=72) (actual time=0.014..0.014 rows=1 loops=1)
+        Index Cond: (user_id = '00000000-0000-4000-8000-000000123456'::text)
+        Buffers: shared hit=4
+inst-1|user.changed
+inst-1|user.dnd_changed_public
+inst-1|user.status_changed
+inst-2|user.changed
+inst-2|user.dnd_changed_public
+inst-2|user.status_changed
+inst-3|user.changed
+inst-3|user.dnd_changed_public
+inst-3|user.status_changed
+inst-4|user.changed
+inst-4|user.dnd_changed_public
+inst-4|user.status_changed
+NOTICE:  duration: 0.046 ms  plan:
+Query Text: SELECT installation_id, event_type FROM app_deliveries WHERE created_at=now() ORDER BY 1,2;
+Sort  (cost=2336.97..2338.53 rows=624 width=20) (actual time=0.041..0.042 rows=12 loops=1)
+  Sort Key: installation_id, event_type
+  Sort Method: quicksort  Memory: 25kB
+  Buffers: shared hit=18
+  ->  Bitmap Heap Scan on app_deliveries  (cost=37.26..2308.00 rows=624 width=20) (actual time=0.008..0.016 rows=12 loops=1)
+        Recheck Cond: (created_at = now())
+        Heap Blocks: exact=12
+        Buffers: shared hit=15
+        ->  Bitmap Index Scan on app_deliveries_retention  (cost=0.00..37.11 rows=624 width=0) (actual time=0.005..0.005 rows=12 loops=1)
+              Index Cond: (created_at = now())
+              Buffers: shared hit=3
+ROLLBACK

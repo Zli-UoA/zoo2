@@ -20,7 +20,6 @@ struct ProfileView: View {
     /// このプロフィールを開いたタブ（iPhone）。iPad は `nil`。設定の表示は、今のプロフィールの持ち主だけが読み書きする。
     var owner: WorkspaceTab? = nil
     @State private var showZap = false
-    @State private var editingStatus = false
     /// 公開プロフィールは ActivityPub の機能なので、「ホームを表示」がオフなら出さない。
     @AppStorage(HomeVisibilityPreference.key) private var homeVisible = true
 
@@ -34,7 +33,7 @@ struct ProfileView: View {
 
     /// 本人のステータスの行。本人の値が分かってから出し、押すとその時点の値と版で編集を開く。
     private var statusRow: some View {
-        Button { editingStatus = true } label: {
+        Button { workspace.openStatusEditor(current: ownStatus) } label: {
             HStack(spacing: AppDesign.spacing) {
                 if let emoji = ownStatus?.emoji, !emoji.isEmpty {
                     StatusEmojiView(emoji: emoji, workspace: workspace)
@@ -137,15 +136,12 @@ struct ProfileView: View {
         .task { await workspace.loadStatusEmojis() }
         // 共有ユーザーに本人がいない（所属 0 件など）ときだけ、本人のプロフィールからステータスを読む。
         .task(id: workspace.ownRowMissing) { await workspace.loadOwnStatusIfMissing() }
-        .sheet(isPresented: $editingStatus) {
-            UserStatusEditor(workspace: workspace, current: ownStatus, baseRev: workspace.ownStatusRev)
-        }
         #if DEBUG
         // 本人の値（保存済みのステータス）が分かってから開く。
         .task(id: workspace.ownStatusLoad) {
             guard workspace.captureStatusEditor, workspace.ownStatusLoad == .known else { return }
             workspace.captureStatusEditor = false
-            editingStatus = true
+            workspace.openStatusEditor(current: ownStatus)
         }
         #endif
         .fullScreenCover(isPresented: $showZap) {

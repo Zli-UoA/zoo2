@@ -927,6 +927,8 @@ ALTER TABLE users ADD COLUMN is_deactivated boolean NOT NULL DEFAULT false;
 ALTER TABLE users ADD COLUMN status_text text NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN status_emoji text NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN status_expires_at timestamptz;
+-- Own-profile revision: every own-profile PATCH bumps it; `base_rev` rejects stale saves (docs/user-status.md).
+ALTER TABLE users ADD COLUMN profile_rev bigint NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN profile_fields text NOT NULL DEFAULT '{}';
 CREATE TABLE user_oidc_names (
   user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -1193,7 +1195,7 @@ BEGIN
  IF TG_OP='INSERT' AND NOT NEW.is_bot THEN PERFORM app_emit('user.joined',data,NEW.id);
  ELSIF TG_OP='UPDATE' THEN
   IF NEW.is_bot AND OLD.app_id IS NULL AND NEW.app_id IS NOT NULL THEN PERFORM app_emit('bot.added',data,NEW.id);
-  ELSIF (to_jsonb(NEW)-'updated_at') IS DISTINCT FROM (to_jsonb(OLD)-'updated_at') THEN
+  ELSIF (to_jsonb(NEW)-'updated_at'-'profile_rev') IS DISTINCT FROM (to_jsonb(OLD)-'updated_at'-'profile_rev') THEN
    PERFORM app_emit(CASE WHEN NEW.is_bot THEN 'bot.changed' ELSE 'user.changed' END,data,NEW.id);
   END IF;
   IF NOT NEW.is_bot AND (NEW.display_name,NEW.user_name,NEW.avatar_url,NEW.profile_fields) IS DISTINCT FROM (OLD.display_name,OLD.user_name,OLD.avatar_url,OLD.profile_fields) THEN PERFORM app_emit('user.profile_changed',data,NEW.id);END IF;
