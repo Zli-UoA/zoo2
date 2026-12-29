@@ -233,7 +233,9 @@ class UserStatusClock(
                     fetched.update { it.copy(failed = false) }
                     try {
                         val value = fetch()
-                        fetched.value = Fetched(value)
+                        // 版（profile_rev）がないか数値として読めない応答では編集を開けないので、読み込みの失敗として
+                        // 示し、押したときに読み直す（「同期中…」のまま止めない）。
+                        fetched.value = if (value.rev != null) Fetched(value) else Fetched(failed = true)
                     } catch (failure: CancellationException) {
                         throw failure
                     } catch (_: Exception) {
