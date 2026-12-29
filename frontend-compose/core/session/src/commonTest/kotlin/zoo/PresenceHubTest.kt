@@ -820,6 +820,83 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aReadStartedBeforeAnAcceptedHeartbeatKeepsThePresenceAndManualSettingItLeft() = runTest {
+        val server = Server(this)
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // 読み込みの要求の後（応答の前）に、ほかの端末で手動の離席になり、heartbeat がそれを返した。
+        server.profileGate = CompletableDeferred()
+        val read = async { hub.loadOwn(fresh = true) }
+        runCurrent()
+        server.override = "away"
+        advanceTimeBy(30 * second + 1)
+        assertTrue(hub.own.value.manualAway)
+        server.profileGate!!.complete(Unit)
+        read.await()
+        assertTrue(hub.own.value.manualAway, "読み込みの前の値（自動）で手動の離席を戻さない")
+        assertEquals(Presence.Away, hub.own.value.presence)
+    }
+
+    @Test
+    fun aNewerRosterRevisionReadsTheOwnProfileOnceAndFoldsRequestsDuringARead() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(1, server.reads().size)
+        hub.noticeRev(5)
+        runCurrent()
+        assertEquals(1, server.reads().size, "同じ版では読まない")
+        // ほかの端末で変わった（名簿には手動の離席と通知の一時停止がない）。
+        server.rev = 6
+        server.override = "away"
+        server.profileGate = CompletableDeferred()
+        hub.noticeRev(6)
+        runCurrent()
+        assertEquals(2, server.reads().size)
+        // 読み込み中の版の進みは、その後の 1 回にまとめる。
+        server.rev = 7
+        hub.noticeRev(7)
+        hub.noticeRev(7)
+        runCurrent()
+        assertEquals(2, server.reads().size)
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        assertEquals(3, server.reads().size)
+        assertEquals(7L, hub.settingsRev)
+        assertTrue(hub.own.value.manualAway)
+        hub.noticeRev(7)
+        runCurrent()
+        assertEquals(3, server.reads().size)
+    }
+
+    @Test
+    fun aSaveAnsweredWithAnOlderRevisionThanOneAlreadyReadHasNoSideEffects() = runTest {
+        val server = Server(this)
+        server.rev = 4
+        server.override = "away"
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.own.value.manualAway)
+        val beats = server.beats().size
+        // 「アクティブに変更」（版 5）の応答が遅れる間に、ほかの端末がまた離席にした版 6 を受け取った。
+        server.patchGate = CompletableDeferred()
+        val save = async { hub.setManualAway(false) }
+        runCurrent()
+        hub.adoptProfile(obj("presence" to "away", "presence_override" to "away", "profile_rev" to 6))
+        server.patchGate!!.complete(Unit)
+        assertTrue(save.await())
+        assertEquals(5L, server.rev)
+        assertTrue(hub.own.value.manualAway, "古い版の応答で手動の離席を戻さない")
+        runCurrent()
+        assertEquals(beats, server.beats().size, "古い版の応答では、自動に戻した後の送信もしない")
+    }
+
+    @Test
     fun stoppingTheSessionStopsSendingAndReading() = runTest {
         val server = Server(this)
         val hub = hub(server)

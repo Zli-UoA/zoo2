@@ -265,16 +265,30 @@ class UserStatusClock(
 
     private class Resolved(val rows: List<Row>, val own: OwnUserStatusState)
 
-    private val resolved: StateFlow<Resolved> = combine(rows, synced, pending, writes, fetched) { list, network, own, saving, read ->
+    /** 在席の処理が読んだ本人のプロフィール（版付き）。名簿の行より新しい版なら編集の初期値にする。 */
+    private val readProfile = MutableStateFlow<OwnUserStatus?>(null)
+
+    /** 本人のプロフィールの読み込み（GET）の値。版のない値は使わない。 */
+    fun read(status: OwnUserStatus) {
+        val rev = status.rev ?: return
+        readProfile.update { known -> if (known?.rev != null && known.rev >= rev) known else status }
+    }
+
+    private val reads = combine(fetched, readProfile, ::Pair)
+
+    private val resolved: StateFlow<Resolved> = combine(rows, synced, pending, writes, reads) { list, network, own, saving, (read, profile) ->
         val listed = (network ?: list).firstOrNull { it.text("id") == selfId }?.ownUserStatus()
         // 今の接続で受け取った名簿に本人がいなければ、API で読んだ値（版付き）を使う。
-        val row = (listed ?: read.value.takeIf { network != null })?.let(::newest)
+        val shape = (listed ?: read.value.takeIf { network != null })?.let(::newest)
+        // 名簿の行と本人のプロフィールの読み込みのうち、版の新しいほう（同じ版なら名簿）。
+        val newer = profile?.takeIf { read -> read.rev != null && shape?.rev.let { it == null || read.rev > it } }
+        val row = newer ?: shape
         val settled = own?.settle(row)
         if (own != null && settled !== own) pending.compareAndSet(own, settled)
         // 読み終わるまでは未設定として表示する（版がないので編集は開かない）。
         val current = settled?.latest ?: row ?: if (network != null) OwnUserStatus(UserStatus.Empty, null) else null
         // 保存の応答、今の接続で受け取った行、API で読んだ値だけを、編集の初期値にできる。
-        val synced = settled?.latest != null || network != null
+        val synced = settled?.latest != null || network != null || newer != null
         Resolved(list, OwnUserStatusState(current, saving > 0, synced,
             loadFailed = network != null && listed == null && settled?.latest == null && read.failed))
     }.stateIn(scope, SharingStarted.Eagerly, Resolved(emptyList(), OwnUserStatusState()))

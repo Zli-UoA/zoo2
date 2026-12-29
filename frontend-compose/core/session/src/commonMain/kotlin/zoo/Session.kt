@@ -248,6 +248,7 @@ class Session(
             { kotlin.time.Clock.System.now().toEpochMilliseconds() }, ownProfileWrite, ::sharedChannelForGuest,
             knownRev = { userStatusClock.own.value.current?.rev },
             onProfile = ::adoptPresenceSave,
+            onRead = { profile -> userStatusClock.read(profile.ownUserStatus()) },
             heartbeatSend = { body, beforeSend ->
                 api.request("/api/presence/heartbeat", "POST", body, beforeSend = beforeSend,
                     timeoutMillis = PRESENCE_HEARTBEAT_TIMEOUT_MS)
@@ -1049,6 +1050,11 @@ class Session(
         }
         scope.launch { refreshAdmins() }
         presence.start(env.online, env.visible, env.interactive)
+        // 名簿の本人の版が進んだら（ほかの端末の変更）、名簿にない手動の離席と通知の一時停止を読み直す。
+        scope.launch {
+            repo.users.connectionRows.map { rows -> rows?.firstOrNull { it.text("id") == config.userId }?.profileRev() }
+                .distinctUntilChanged().collect { presence.noticeRev(it) }
+        }
         scope.launch {
             snapshotFlow { Triple(env.online, env.visible, env.interactive) }
                 .collect { (online, visible, interactive) -> presence.update(online, visible, interactive) }

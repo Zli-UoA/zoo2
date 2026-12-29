@@ -57,6 +57,33 @@ class UserStatusTest {
         obj("id" to "me", "status_emoji" to "", "status_text" to text, "status_expires_at" to null, "profile_rev" to rev.toString())
 
     @Test
+    fun theEditorStartsFromTheNewestOfTheRosterTheProfileReadAndTheSaves() = runTest {
+        val rows = MutableStateFlow(listOf(userAt(5, "名簿")))
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, now = { 0L })
+        backgroundScope.launch { clock.statuses.collect {} }
+        runCurrent()
+        // 本人のプロフィールの読み込み（版 6）が名簿（版 5）より新しい。
+        clock.read(OwnUserStatus(UserStatus("", "読み込み"), 6))
+        runCurrent()
+        assertEquals(OwnUserStatus(UserStatus("", "読み込み"), 6), clock.own.value.current)
+        // 同じ版なら名簿を使う。
+        rows.value = listOf(userAt(6, "名簿6"))
+        runCurrent()
+        assertEquals(OwnUserStatus(UserStatus("", "名簿6"), 6), clock.own.value.current)
+        // 保存の応答（版 8）が最も新しい。
+        clock.saved(OwnUserStatus(UserStatus("", "保存"), 8), UserStatus("", "名簿6"))
+        clock.read(OwnUserStatus(UserStatus("", "読み込み7"), 7))
+        runCurrent()
+        assertEquals(OwnUserStatus(UserStatus("", "保存"), 8), clock.own.value.current)
+        // 版のない読み込みは使わない。古い版の読み込みも使わない。
+        clock.read(OwnUserStatus(UserStatus("", "版なし"), null))
+        clock.read(OwnUserStatus(UserStatus("", "古い"), 3))
+        rows.value = listOf(userAt(8, "保存"))
+        runCurrent()
+        assertEquals(OwnUserStatus(UserStatus("", "保存"), 8), clock.own.value.current)
+    }
+
+    @Test
     fun aRowThatWentBackToAnOldValueDoesNotSettleALaterSave() = runTest {
         // 名簿は A（版 1）のまま、B（版 2）を保存してすぐ A（版 3）に戻す。
         val rows = MutableStateFlow(listOf(userAt(1, "A")))

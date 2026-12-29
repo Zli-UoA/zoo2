@@ -12,7 +12,6 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -94,9 +93,6 @@ class AndroidNotifications(
     private val context: Context,
     private val app: Session,
     private val avatarDispatcher: CoroutineDispatcher = Dispatchers.Default,
-    /** 名簿（users Shape）の本人の行の `profile_rev`。ほかの端末の設定の変更を知るために使う。 */
-    private val shapeOwnRev: Flow<Long?> = app.repo.users.connectionRows
-        .map { rows -> rows?.firstOrNull { it.text("id") == app.config.userId }?.profileRev() },
 ) {
     private val manager = context.getSystemService(NotificationManager::class.java)
     private val store = PushBinding(context)
@@ -125,31 +121,21 @@ class AndroidNotifications(
         pausePrefs.edit().putLong(pauseKey, next).apply()
     }
 
-    /** 停止の終わりを知るために本人の設定を読み直した名簿の版。同じ版では読み直さない。 */
-    private var pauseReadFor: Long? = null
-    private var latestShapeRev: Long? = null
     /** 端末の時計で達した期限を確かめるために読み直した期限。同じ期限では読み直さない。 */
     private var expiryReadFor: Long? = null
 
     /**
-     * 新着を保留している間に、名簿の本人の版がこの端末の設定の版より進んだら（ほかの端末での再開など）、本人の設定を
-     * 1 回読み直す（在席の処理の読み込みと同じ 1 本。読み込み中ならそれが終わった後の 1 回にまとめる）。読み直しは
-     * 版の検査を通して採用され、設定が変われば保留した新着を判断し直す。失敗しても繰り返さない（前面への復帰で読む）。
+     * 新着を保留している間に停止の期限を過ぎたら、本人の設定を 1 回読み直す（在席の処理の読み込みと同じ 1 本。読み込み中なら
+     * それが終わった後の 1 回にまとめる）。読み直しは版の検査を通して採用され、設定が変われば保留した新着を判断し直す。
+     * 名簿の本人の版が進んだときの読み直しは、Session が在席の処理に渡す（[PresenceHub.noticeRev]）。
      */
     private fun readPauseIfBehind() {
         if (closed || !arrivals.holding) return
         // この端末の時計で期限に達した停止は、早めの再開がなかったかを期限ごとに 1 回確かめる。失敗したら保留したまま、
-        // 次に読めたとき（前面への復帰・オンラインへの復帰・名簿の版の進み）に判断する。
+        // 次に読めたとき（前面への復帰・オンラインへの復帰・名簿の版の進み。名簿の版は Session が見ている）に判断する。
         val expired = app.presence.own.value.unconfirmedEnd(System.currentTimeMillis())
-        if (expired != null && expiryReadFor != expired) {
-            expiryReadFor = expired
-            app.scope.launch { app.presence.loadOwn(fresh = true) }
-            return
-        }
-        val shape = latestShapeRev ?: return
-        val held = app.presence.settingsRev ?: return
-        if (shape <= held || pauseReadFor == shape) return
-        pauseReadFor = shape
+        if (expired == null || expiryReadFor == expired) return
+        expiryReadFor = expired
         app.scope.launch { app.presence.loadOwn(fresh = true) }
     }
 
@@ -233,12 +219,6 @@ class AndroidNotifications(
             val denied = app.repo.channelsWithoutAccess
             // 本人のプロフィールを読んだとき、停止・再開・期限で設定が変わったときに、保留していた新着を判断し直す。
             launch { app.presence.own.collect(::trackPause) }
-            launch {
-                shapeOwnRev.distinctUntilChanged().collect {
-                    latestShapeRev = it
-                    readPauseIfBehind()
-                }
-            }
             val pause = app.presence.own.map { listOf(it.loaded, it.dndUntil, it.dndResumedAt, it.expiredUnconfirmed) }
                 .distinctUntilChanged()
             combine(table.connectionRows, table.displaySources, denied, pause) { rows, source, blocked, _ ->

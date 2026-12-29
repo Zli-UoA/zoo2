@@ -119,9 +119,12 @@ class ConnectedScreenState(
     }
     /** [minutes] 分、押した時刻から通知を一時停止する。null で再開する。 */
     fun pauseNotifications(minutes: Int?) {
-        val until = minutes?.let { kotlin.time.Clock.System.now().toEpochMilliseconds() + it * 60_000L }
-        savePresence { app.presence.pauseNotifications(until) }
+        val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
         pausingNotifications = false
+        // 押す前に期限を過ぎて「通知を再開」が消えていたら、何もしない（ほかの操作に置き換えない）。
+        if (minutes == null && !app.presence.own.value.notificationsPaused(now)) return
+        val until = minutes?.let { now + it * 60_000L }
+        savePresence { app.presence.pauseNotifications(until) }
     }
     private fun savePresence(block: suspend () -> Unit) {
         if (savingPresence) return

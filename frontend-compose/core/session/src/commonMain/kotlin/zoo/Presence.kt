@@ -142,6 +142,8 @@ class PresenceHub(
     private val knownRev: () -> Long? = { null },
     /** 手動の離席・通知の一時停止の保存の応答と、409 で受け取った現在値（ステータスの表示にも渡す）。 */
     private val onProfile: (JsonObject) -> Unit = {},
+    /** 本人のプロフィールの読み込み（GET）を採用したとき（ステータスの編集の初期値の候補にも渡す）。 */
+    private val onRead: (JsonObject) -> Unit = {},
     /**
      * heartbeat の送信。[beforeSend] は認証ヘッダーの取得の後、HTTP の要求を始める直前に呼ぶ（[RequestApi.request] の
      * `beforeSend`）。投げたら送らない。null なら [request] の前に呼ぶ。
@@ -180,6 +182,19 @@ class PresenceHub(
     private var reloadOwn = false
     /** この処理が持つ本人の設定の版（読み込み・保存の応答・409 の現在値で採用した版）。表示と `base_rev` の版と同じ。 */
     val settingsRev: Long? get() = ownRev
+    /**
+     * 名簿 Shape の本人の行の版。この処理が持つ設定の版より新しければ、本人のプロフィールを 1 回読む（名簿には手動の
+     * 離席と通知の一時停止がない）。読み込み中ならその後の 1 回にまとめ、同じ版では読み直さない。
+     */
+    fun noticeRev(rev: Long?) {
+        if (stopped || rev == null) return
+        val known = ownRev ?: return
+        if (rev <= known || rev == noticedRev) return
+        noticedRev = rev
+        refreshOwn(fresh = true)
+    }
+    private var noticedRev: Long? = null
+
     /** 最後に採用した本人のプロフィール（読み込み・保存の応答・409 の現在値）。 */
     private var lastProfile: JsonObject? = null
 
@@ -335,6 +350,7 @@ class PresenceHub(
             lastSent = maxOf(lastSent ?: at, at)
             beatsAccepted++
             // 送った後に画面オフ・切断があった、または送信からリースを過ぎて届いた応答では、ランプを戻さない。
+            // 応答待ちは15秒までで、送るたびに30秒の繰り返しを作り直すので、無操作で送るのをやめた後に応答は届かない。
             val current = pause == pauseGen && interactive && online && now() - at <= PRESENCE_LEASE_MS
             val presence = if (current && seq == beatSeq && gen == ownGen) Presence.parse((result as? JsonObject)?.text("presence")) else null
             // heartbeat が離席を返すのは、手動で離席にしているとき（どの端末でも）だけ。
@@ -445,8 +461,9 @@ class PresenceHub(
             // 版が分かれば版で、分からなければ読む間に保存がなかったかで、古い読み込みが新しい値を戻さないようにする。
             val rev = profile.profileRev()
             if (if (rev != null) !olderThanKnown(rev) else gen == ownGen) {
-                // 読む間に受理された heartbeat の在席のほうが新しい。
+                // 読む間に受理された heartbeat の在席と手動の設定のほうが新しい。
                 applyProfile(profile, keepPresence = beats != beatsAccepted)
+                onRead(profile)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -465,13 +482,15 @@ class PresenceHub(
     private fun olderThanKnown(rev: Long): Boolean = latestRev()?.let { rev < it } ?: false
 
     /** 保存の応答（本人のプロフィール）を採用する。ステータスの保存の応答と 409 の現在値もここに渡す。 */
-    fun adoptProfile(profile: JsonObject) {
-        if (stopped) return
+    fun adoptProfile(profile: JsonObject): Boolean {
+        if (stopped) return false
         val rev = profile.profileRev()
-        if (rev != null && olderThanKnown(rev)) return
+        if (rev != null && olderThanKnown(rev)) return false
         ownGen++
         applyProfile(profile, keepPresence = false)
+        return true
     }
+
 
     private fun applyProfile(profile: JsonObject, keepPresence: Boolean) {
         lastProfile = profile
@@ -480,8 +499,8 @@ class PresenceHub(
         val presence = Presence.parse(profile.text("presence"))
         ownState.update {
             OwnPresence(
-                presence = if (manualAway) Presence.Away else if (keepPresence) it.presence else presence,
-                manualAway = manualAway,
+                presence = if (keepPresence) it.presence else if (manualAway) Presence.Away else presence,
+                manualAway = if (keepPresence) it.manualAway else manualAway,
                 dndUntil = statusInstantMillis(profile.text("dnd_until")),
                 dndResumedAt = statusInstantMillis(profile.text("dnd_resumed_at")),
                 loaded = true,
@@ -511,7 +530,7 @@ class PresenceHub(
      * 返った現在値を受け取って [OwnProfileConflict] を投げる。[USER_STATUS_SAVE_TIMEOUT_MS] で応答がなければ失敗とする
      * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
      */
-    private suspend fun patchOwn(body: JsonObject) {
+    private suspend fun patchOwn(body: JsonObject): Boolean {
         val profile = profileWrite.withLock {
             // 先の保存（ステータスを含む）の応答を待ってから、その版を送る。
             // 表示している在席・通知の設定を読んだ（保存した）ときの版を送る。名簿 Shape で先に知った新しい版は使わない
@@ -522,13 +541,14 @@ class PresenceHub(
                     ?: error("Profile save timed out")
             } catch (failure: ApiException) {
                 val current = failure.conflictProfile() ?: throw failure
-                adoptProfile(current)
-                onProfile(current)
+                if (adoptProfile(current)) onProfile(current)
                 throw OwnProfileConflict()
             }
         } as? JsonObject ?: error("Unexpected profile response")
-        adoptProfile(profile)
+        // 応答より新しい版を先に受け取っていれば（読み込み・名簿・ほかの保存）、応答を表示にも副作用にも使わない。
+        if (!adoptProfile(profile)) return false
         onProfile(profile)
+        return true
     }
 
     /**
@@ -536,8 +556,9 @@ class PresenceHub(
      * その送信が失敗したら false（自動の設定は保存済み）。保存に失敗したら例外。
      */
     suspend fun setManualAway(away: Boolean): Boolean {
-        patchOwn(buildJsonObject { put("presence", if (away) "away" else "auto") })
-        if (away) return true
+        val adopted = patchOwn(buildJsonObject { put("presence", if (away) "away" else "auto") })
+        // 古い版の応答（その後に別の変更を受け取った）では、自動に戻した後の送信もしない。
+        if (away || !adopted) return true
         lastActivity = now()
         return heartbeat(Beat.Force)
     }

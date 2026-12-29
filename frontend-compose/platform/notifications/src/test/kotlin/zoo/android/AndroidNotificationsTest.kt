@@ -57,8 +57,6 @@ class AndroidNotificationsTest {
         messages: List<Row>? = null,
         blocked: kotlinx.coroutines.flow.StateFlow<Set<String>>? = null,
         preview: suspend (String) -> ByteArray? = { null },
-        /** 名簿の本人の版。null なら Session の users Shape から読む。 */
-        shapeRev: kotlinx.coroutines.flow.Flow<Long?>? = null,
     ) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val manager = activity.getSystemService(NotificationManager::class.java)
@@ -108,8 +106,7 @@ class AndroidNotificationsTest {
         init {
             shadowOf(activity.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
             if (profileLoaded) app.presence.adoptProfile(obj("presence_override" to "auto"))
-            notifications = if (shapeRev == null) AndroidNotifications(activity, app, avatarDispatcher)
-                else AndroidNotifications(activity, app, avatarDispatcher, shapeRev)
+            notifications = AndroidNotifications(activity, app, avatarDispatcher)
             notifications.update(initialNotifications)
         }
 
@@ -236,8 +233,7 @@ class AndroidNotificationsTest {
     fun aHeldRowIsDecidedOnceTheRosterShowsANewerRevisionWhileThisDeviceStaysInFront() = runTest {
         val now = System.currentTimeMillis()
         var reads = 0
-        val shape = kotlinx.coroutines.flow.MutableStateFlow<Long?>(5)
-        val f = Fixture(backgroundScope, shapeRev = shape, engine = MockEngine { request ->
+        val f = Fixture(backgroundScope, engine = MockEngine { request ->
             check(request.method.value == "GET" && request.url.encodedPath == "/api/users/me/profile")
             reads++
             respond(obj("presence_override" to "auto", "profile_rev" to 6,
@@ -254,7 +250,7 @@ class AndroidNotificationsTest {
             assertTrue(shownTags(f).isEmpty())
             assertEquals(0, reads, "名簿の版が設定の版と同じ間は読まない")
             // 名簿の本人の版が進んだ。保留している新着があるので、本人の設定を 1 回だけ読む。
-            shape.value = 6
+            f.app.presence.noticeRev(6)
             runCurrent()
             val end = System.currentTimeMillis() + 5_000
             while (f.app.presence.own.value.dndResumedAt == null && System.currentTimeMillis() < end) {
@@ -265,7 +261,7 @@ class AndroidNotificationsTest {
             f.notifications.update(rows)
             assertEquals(listOf(notificationTag("me", "after")), shownTags(f))
             // 同じ版では読み直さない。
-            shape.value = 6
+            f.app.presence.noticeRev(6)
             f.notifications.update(rows)
             runCurrent()
             assertEquals(1, reads)
