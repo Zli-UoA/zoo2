@@ -355,7 +355,7 @@ fun AndroidScreens(
         val pagePreview = destination != null && !pageScreen.isChatStep(destination)
         // 子画面が退出中でも、現在の画面から次の戻り先をプレビューできる。
         val preview = destination?.takeIf {
-            ((pagePreview && (pageRelease != 0f || settled)) ||
+            ((pagePreview && (pageRelease != 0f || settled || returnOrigin != null)) ||
                 (settledRoute == currentMotionRoute && !transition.isRunning)) &&
                 (detailColors == null || it.chatDepth() >= 0)
         }

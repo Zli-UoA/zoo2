@@ -129,7 +129,7 @@ object ExpressiveMotionDesign {
     const val originExpiryMillis = 1_000L
     val originCorner = 20.dp
     val surfaceOutline = 1.dp
-    val tabTravel = 56.dp
+    val tabTravel = 32.dp
     val tabIndicatorHeight = 32.dp
     val tabIndicatorWidth = 56.dp
     val tabIndicatorStretch = 16.dp
