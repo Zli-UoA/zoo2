@@ -84,9 +84,6 @@ class UserStatuses(private val byId: Map<String, UserStatus>, val nextExpiry: Lo
     operator fun get(userId: String): UserStatus? = byId[userId]
     val size: Int get() = byId.size
 
-    /** 表示中の絵文字（カスタム絵文字の一覧を読む必要があるかの判定に使う）。 */
-    val emojis: Set<String> by lazy { byId.values.mapNotNullTo(HashSet()) { it.emoji.takeIf(String::isNotEmpty) } }
-
     companion object {
         val Empty = UserStatuses(emptyMap(), null)
     }

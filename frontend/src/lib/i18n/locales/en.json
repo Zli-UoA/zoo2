@@ -32,7 +32,8 @@
     "hours2": "2 hours",
     "auto": "Set automatically",
     "visibility": "Your status is visible to zoo members and to Apps you allowed to read it.",
-    "saveFailed": "Couldn't save. Please try again."
+    "saveFailed": "Couldn't save. Please try again.",
+    "keepExpired": "The current expiry has passed. Choose when to clear the status again."
   },
   "integrationStatus": {
     "slackQueueDescription": "Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.",

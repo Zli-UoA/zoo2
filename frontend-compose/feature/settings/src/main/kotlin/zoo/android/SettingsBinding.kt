@@ -127,8 +127,11 @@ fun rememberSettingsBinding(
             }
         } else null
         val profile = editor?.state?.collectAsState()?.value
-        // アカウントの一覧では、本人のステータスが変わったら現在値を描き直す。
-        if (visit.page == "account") session.userStatuses.collectAsState().value
+        // アカウントの一覧では、本人のステータスが変わったり、名簿に届いたりしたら現在値を描き直す。
+        if (visit.page == "account") {
+            session.userStatuses.collectAsState().value
+            session.ownUserStatusKnown.collectAsState().value
+        }
         val keywords = if (visit.page == "notification-keywords") remember(session) { KeywordEditor(session) } else null
         val screen = when {
             profile != null -> profile.screen(session, env.online)

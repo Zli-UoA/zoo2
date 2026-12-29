@@ -163,12 +163,26 @@ class Session(
     }
     val userStatuses: StateFlow<UserStatuses> get() = userStatusClock.statuses
 
+    /**
+     * 本人の現在のステータスが分かったか。既定の users Shape は本人の行を必ず返す（ゲストでも）ので、名簿（端末の
+     * キャッシュを含む）に本人の行が届くまでは編集を開かない。初回の同期を終えても行がなければ、未設定として扱う。
+     */
+    val ownUserStatusKnown: StateFlow<Boolean> by lazy {
+        val users = repo.users
+        fun known(rows: List<Row>, synced: Boolean) = synced || rows.any { it.text("id") == config.userId }
+        combine(users.displayRows, users.initialSyncReady, ::known)
+            .stateIn(scope, SharingStarted.Eagerly, known(users.displayRows.value, users.initialSyncReady.value))
+    }
+
+    /** 保存を 1 件ずつ送り、先に送った PATCH が後から完了して、後の保存を上書きしないようにする。 */
+    private val userStatusWrite = Mutex()
+
     /** 本人のステータスを保存する。応答（保存済みのプロフィール）を名簿に届くまで表示に使う。 */
-    suspend fun saveUserStatus(status: UserStatus): UserStatus {
+    suspend fun saveUserStatus(status: UserStatus): UserStatus = userStatusWrite.withLock {
         val before = repo.users.displayRows.value.firstOrNull { it.text("id") == config.userId }?.userStatus()
         val saved = (api.request("/api/users/me/profile", "PATCH", status.payload()) as JsonObject).userStatus()
         userStatusClock.saved(saved, before)
-        return saved
+        saved
     }
 
     private val pinRevision = MutableStateFlow(0L)

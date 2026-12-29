@@ -37,6 +37,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import zoo.StatusDraft
 import zoo.StatusExpiry
 import zoo.USER_STATUS_MAX_LENGTH
@@ -151,9 +152,17 @@ fun UserStatusEditorSheet(
     zone: kotlinx.datetime.TimeZone = kotlinx.datetime.TimeZone.currentSystemDefault(),
     save: (UserStatus) -> Unit,
 ) {
+    // 維持する期限が過ぎたら描き直し、「現在の期限を維持」を選べなくする。押した時点でも判定し直す（[checkedAt]）。
+    var checkedAt by remember(state) { mutableLongStateOf(0L) }
+    val keepUntil = state.current.expiresAt
+    if (keepUntil != null) LaunchedEffect(state, keepUntil) {
+        delay((keepUntil - now()).coerceAtLeast(0))
+        checkedAt = now()
+    }
     ActionSheet(colors, dismiss, Modifier.testTag("user-status-editor"), skipPartial = true) {
         val draft = state.draft
-        val at = now()
+        val at = maxOf(now(), checkedAt)
+        val keepExpired = keepUntil != null && keepUntil <= at
         val hasStatus = draft.hasStatus
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
@@ -184,18 +193,22 @@ fun UserStatusEditorSheet(
             Column(Modifier.selectableGroup()) {
                 for (option in StatusExpiry.options(state.current)) {
                     val selected = state.expiry == option
+                    val enabled = option != StatusExpiry.Keep || !keepExpired
                     val label = androidLabel(option.key, option.fallback)
                     val detail = if (option == StatusExpiry.Keep) state.current.expiresAt?.let { statusUntilLabel(it, at, ZoneId.of(zone.id)) } else null
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
                             .clip(RoundedCornerShape(UserStatusDesign.fieldCorner))
                             .then(if (selected) Modifier.background(colors.mentionBackground) else Modifier)
-                            .selectable(selected, enabled = hasStatus, role = Role.RadioButton) { state.expiry = option }
+                            .selectable(selected, enabled = hasStatus && enabled, role = Role.RadioButton) {
+                                state.expiry = option
+                                state.failed = false
+                            }
                             .padding(horizontal = PopupDesign.gap),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap),
                     ) {
-                        Text(label, Modifier.weight(1f), color = if (hasStatus) colors.foreground else colors.inputHint,
+                        Text(label, Modifier.weight(1f), color = if (hasStatus && enabled) colors.foreground else colors.inputHint,
                             fontWeight = if (selected) AndroidWeights.emphasis else AndroidWeights.label)
                         detail?.let { Text(it, color = colors.secondary, fontSize = UserStatusDesign.noteSize) }
                         Box(Modifier.size(AndroidControlSize.inlineIcon)) {
@@ -206,7 +219,11 @@ fun UserStatusEditorSheet(
             }
             Text(androidLabel("userStatus.visibility", "ステータスは zoo のメンバーと、読み取りを許可した App に表示されます。"),
                 color = colors.secondary, fontSize = UserStatusDesign.noteSize)
-            if (state.failed) Text(androidLabel("userStatus.saveFailed", "保存できませんでした。もう一度お試しください。"),
+            // 維持した期限が過ぎたら送らず、解除の期限を選び直してもらう（Web と同じく保存前に判定する）。
+            if (hasStatus && state.expiry == StatusExpiry.Keep && keepExpired) Text(
+                androidLabel("userStatus.keepExpired", "現在の期限を過ぎました。解除の期限を選び直してください。"),
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = 14.sp)
+            else if (state.failed) Text(androidLabel("userStatus.saveFailed", "保存できませんでした。もう一度お試しください。"),
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = 14.sp)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
@@ -218,7 +235,10 @@ fun UserStatusEditorSheet(
                     icon = UiIcon.Close, click = dismiss)
                 TextAction(androidLabel("common.save", "保存"), colors,
                     online && !state.saving && draft.canSave(at, state.current, zone), icon = UiIcon.Save) {
-                    save(draft.status(now(), state.current, zone))
+                    // 描画後に期限が過ぎていることがあるので、押した時刻で保存できるかと送る期限を決める。
+                    val pressed = now()
+                    if (draft.canSave(pressed, state.current, zone)) save(draft.status(pressed, state.current, zone))
+                    else checkedAt = pressed
                 }
             }
         }

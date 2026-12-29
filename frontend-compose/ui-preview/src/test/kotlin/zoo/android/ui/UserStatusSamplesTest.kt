@@ -152,6 +152,29 @@ class UserStatusSamplesTest {
     }
 
     @Test
+    fun aKeptExpiryThatPassedBeforeThePressIsNotSent() {
+        val current = UserStatus("🍱", "昼休み", now + hour)
+        val editor = UserStatusEditorState(current)
+        val saved = mutableListOf<UserStatus>()
+        // 描画した後、画面が描き直される前に期限が過ぎる。
+        var clock = now
+        ui.setContent {
+            UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                now = { clock }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) { saved += it }
+        }
+        ui.onNode(hasText("保存") and hasClickAction()).assertIsEnabled()
+        clock = now + hour
+        ui.onNode(hasText("保存") and hasClickAction()).performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(emptyList<UserStatus>(), saved) }
+        ui.onNodeWithText("現在の期限を過ぎました。解除の期限を選び直してください。").assertExists()
+        ui.onNode(hasText("保存") and hasClickAction()).assertIsNotEnabled()
+
+        ui.onNodeWithText("1時間後").performScrollTo().performClick()
+        ui.onNode(hasText("保存") and hasClickAction()).performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf(UserStatus("🍱", "昼休み", now + 2 * hour)), saved) }
+    }
+
+    @Test
     fun memberDetailShowsTheFullStatusAndExpiry() {
         var dark by mutableStateOf(false)
         var removed = false

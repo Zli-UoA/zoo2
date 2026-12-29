@@ -87,6 +87,8 @@ class ConnectedScreenState(
     /** ステータスの編集中に、共通の絵文字シートを開いているか。 */
     var pickingStatusEmoji by mutableStateOf(false)
     override fun openStatusEditor() {
+        // 名簿に本人の行が届く前に開くと、空の現在値で保存して絵文字や期限を消してしまう。
+        if (!app.ownUserStatusKnown.value) return
         statusEditor = UserStatusEditorState(app.userStatuses.value[app.config.userId] ?: UserStatus.Empty)
     }
     override var forwardingId by mutableStateOf<String?>(null)

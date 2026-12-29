@@ -369,8 +369,9 @@ fun ConnectedScreens(
     val statusDisplay = rememberUserStatusDisplay(session, users, state.workspaceEmojiIndex)
     val emojiIndex = state.workspaceEmojiIndex
     val draftEmoji = state.statusEditor?.emoji
-    val statusEmoji = remember(statusDisplay, emojiIndex, draftEmoji) {
-        (statusDisplay.statuses.emojis + listOfNotNull(draftEmoji)).any { isWorkspaceEmojiCandidate(it) && it !in emojiIndex }
+    val detailUserId = state.channelWindow.userDetail?.userId
+    val statusEmoji = remember(screen, sidebar, detailUserId, draftEmoji, statusDisplay.statuses, emojiIndex) {
+        needsStatusEmojiCatalog(listOf(screen, sidebar), detailUserId, draftEmoji, statusDisplay.statuses, emojiIndex)
     }
     val retryEmoji = rememberScreenResources(session, state, screen,
         env.visible && env.online && !documentCovering && !zapCovering && state.previews.mediaPreview == null && !showFullCall,

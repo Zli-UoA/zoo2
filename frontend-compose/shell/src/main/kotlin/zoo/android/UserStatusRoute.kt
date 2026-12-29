@@ -24,6 +24,31 @@ internal fun rememberUserStatusDisplay(session: Session, users: List<Row>, emoji
     return remember(statuses, image) { UserStatusDisplay(statuses, image) }
 }
 
+/**
+ * 表示中の画面でステータスの絵文字を出す行（会話・スレッドの発言者、DM 一覧の相手、メンバー一覧、メンバーの詳細）と
+ * 編集中の下書きに、一覧で引けていないカスタム絵文字があるか。名簿全体ではなく画面に出す分だけを見て、ステータスを
+ * 出さない画面ではカスタム絵文字の一覧を取得しない。
+ */
+internal fun needsStatusEmojiCatalog(
+    screens: List<AndroidScreen?>, detailUserId: String?, draftEmoji: String?,
+    statuses: UserStatuses, emojiIndex: Map<String, String>,
+): Boolean {
+    fun missing(emoji: String?) = emoji != null && isWorkspaceEmojiCandidate(emoji) && emoji !in emojiIndex
+    if (missing(draftEmoji)) return true
+    fun shown(userId: String?) = userId != null && missing(statuses[userId]?.emoji)
+    if (shown(detailUserId)) return true
+    return screens.any { screen ->
+        when (screen) {
+            is AndroidScreen.Conversation -> screen.entries.any { shown(it.authorId) }
+            is AndroidScreen.Thread -> shown(screen.root.authorId) || screen.replies.any { shown(it.authorId) }
+            is AndroidScreen.Bubble -> screen.entries.any { shown(it.authorId) }
+            is AndroidScreen.Channels -> screen.sections.any { section -> section.channels.any { shown(it.peerId) } }
+            is AndroidScreen.Directory -> screen.results.any { it.isUserName && shown(it.id) }
+            else -> false
+        }
+    }
+}
+
 /** 設定から開く本人の編集シートと、メンバー一覧から開く詳細のシート。 */
 @Composable
 internal fun UserStatusSheets(
