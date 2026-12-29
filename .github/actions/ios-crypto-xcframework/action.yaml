@@ -15,7 +15,9 @@ runs:
         xcode_build="$(xcodebuild -version | awk '/Build version/ {print $NF}')"
         ios_sdk="$(xcrun --sdk iphoneos --show-sdk-build-version)"
         sim_sdk="$(xcrun --sdk iphonesimulator --show-sdk-build-version)"
-        test -n "$xcode_build" && test -n "$ios_sdk" && test -n "$sim_sdk"
+        test -n "$xcode_build"
+        test -n "$ios_sdk"
+        test -n "$sim_sdk"
         echo "key=${xcode_build}-${ios_sdk}-${sim_sdk}" >> "$GITHUB_OUTPUT"
 
     # No restore-keys: a package built from different Rust/FFI/Nix/Xcode inputs must never be reused.
