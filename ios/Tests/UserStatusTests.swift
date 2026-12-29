@@ -56,7 +56,8 @@ struct UserStatusTests {
 
     @Test("本人のプロフィールの版は、Electric の文字列と REST の数値のどちらも読み、列がなければ nil にする")
     func decodesProfileRevision() throws {
-        let electric = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":"f","status_text":"","status_emoji":"","status_expires_at":null,"profile_rev":"12"}"#)
+        // #1150 の users Shape は bigint を文字列で送る（真偽値も "false"）。
+        let electric = try person(#"{"app_id":null,"avatar_url":null,"bot_dm_enabled":"false","bot_mentionable":"false","created_at":"2026-12-29 04:54:47.054","display_name":"さくら","guest_kind":"none","id":"u1","is_bot":"false","is_deactivated":"false","is_guest":"false","profile_fields":"{}","profile_rev":"12","status_emoji":"","status_expires_at":null,"status_text":"","updated_at":null,"user_name":"sakura"}"#)
         #expect(electric.profile_rev == 12)
         let rest = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":false,"profile_rev":12}"#)
         #expect(rest.profile_rev == 12)
@@ -105,7 +106,8 @@ struct UserStatusTests {
         harness.stub { request in
             let payload = try JSONDecoder().decode([String: JSONValue].self, from: StubProtocol.body(request))
             #expect(payload["base_rev"] == .number(4))
-            let body = #"{"error":"profile_conflict","profile":{"id":"u1","status_text":"会議中","status_emoji":"📅","status_expires_at":null,"profile_rev":5}}"#
+            // #1150 のバックエンドが返す本文と同じ形（`code` と、本人のプロフィールのほかの項目を含む）。
+            let body = #"{"code":"profile_conflict","error":"profile_conflict","profile":{"display_name":"","dnd_until":null,"fields":{},"guest_kind":"none","id":"u1","preferences":{},"presence":"away","presence_override":"auto","profile_rev":5,"status_emoji":"📅","status_expires_at":null,"status_text":"会議中"}}"#
             return (409, [:], Data(body.utf8))
         }
         do {
