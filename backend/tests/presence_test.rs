@@ -6,7 +6,12 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
+use backend::{
+    config::Config,
+    db::{configured_max_pool_size, init_db_with_pool},
+    routes::create_router,
+    state::AppState,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -61,7 +66,10 @@ async fn sql(state: &AppState, statement: &str, params: &[&str]) -> anyhow::Resu
 async fn setup(users: usize) -> anyhow::Result<(AppState, Router, Vec<String>)> {
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
-    let state = AppState::new(init_db(&config.database_url).await?, config);
+    // The lock tests hold a row in one connection while a request, a maintenance tick or an
+    // observer needs others, whatever DB_MAX_POOL_SIZE says.
+    let db = init_db_with_pool(&config.database_url, configured_max_pool_size().max(3)).await?;
+    let state = AppState::new(db, config);
     let app = create_router(state.clone());
     let mut ids = Vec::new();
     for _ in 0..users {
@@ -165,6 +173,76 @@ async fn heartbeat_keeps_the_latest_deadline_and_expiry_reads_as_away() -> anyho
         .await;
         assert_eq!(s, StatusCode::BAD_REQUEST, "{bad}: {v}");
     }
+    Ok(())
+}
+
+/// The answer is the presence once the row is written: a short extension that ran out while
+/// the heartbeat waited for the row reads as away, as it would in any later read.
+#[tokio::test]
+async fn a_heartbeat_that_waited_past_its_deadline_answers_away() -> anyhow::Result<()> {
+    let (state, app, ids) = setup(1).await?;
+    let me = &ids[0];
+    sql(
+        &state,
+        "INSERT INTO user_event_settings(user_id,presence,active_until) VALUES($1,'away',now()-interval '1 minute') ON CONFLICT(user_id) DO UPDATE SET presence='away',active_until=EXCLUDED.active_until",
+        &[me],
+    )
+    .await?;
+    let mut db = state.db.clone();
+    let mut held = db.transaction().await?;
+    test_db::query(
+        &mut held,
+        "SELECT '{}'::text FROM user_event_settings WHERE user_id=$1 FOR UPDATE",
+        &[me],
+    )
+    .await?;
+    let holder = test_db::one(&mut held, "SELECT to_json(pg_backend_pid())::text", &[])
+        .await?
+        .as_i64()
+        .expect("holder PID");
+    let beat = tokio::spawn({
+        let (app, me) = (app.clone(), me.clone());
+        async move {
+            request(
+                &app,
+                "POST",
+                "/api/presence/heartbeat",
+                &me,
+                &json!({"remaining_seconds":1}).to_string(),
+            )
+            .await
+        }
+    });
+    // The heartbeat is waiting for the row before its one second runs out.
+    let started = std::time::Instant::now();
+    let mut watch = state.db.clone();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let mut observer = watch.transaction().await?;
+            let waiting = test_db::one(
+                &mut observer,
+                "SELECT to_json(count(*))::text FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND $1::text::int=ANY(pg_blocking_pids(pid))",
+                &[&holder.to_string()],
+            )
+            .await?;
+            observer.rollback().await?;
+            if waiting.as_i64() == Some(1) {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    assert!(started.elapsed() < std::time::Duration::from_millis(900));
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    held.commit().await?;
+    let (s, v) = beat.await?;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["presence"], "away", "{v}");
+    assert_eq!(
+        presence_of(&app, me, json!([{ "user_id": me }])).await[0]["presence"],
+        "away"
+    );
     Ok(())
 }
 
