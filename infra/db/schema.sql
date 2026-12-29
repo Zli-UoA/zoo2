@@ -997,7 +997,9 @@ CREATE TABLE user_event_settings(
  user_id text PRIMARY KEY REFERENCES users(id),preferences text NOT NULL DEFAULT '{}',
  presence text NOT NULL DEFAULT 'away' CHECK(presence IN('active','away')),
  presence_override text NOT NULL DEFAULT 'auto' CHECK(presence_override IN('auto','away')),
- active_until timestamptz,dnd_until timestamptz
+ active_until timestamptz,dnd_until timestamptz,
+ -- When the latest notification pause was ended early by a save (server time); null otherwise.
+ dnd_resumed_at timestamptz
 );
 CREATE TABLE conversation_views(user_id text NOT NULL REFERENCES users(id),channel_id text NOT NULL REFERENCES channels(id),is_open boolean NOT NULL DEFAULT true,PRIMARY KEY(user_id,channel_id));
 CREATE TABLE channel_pins(channel_id text NOT NULL REFERENCES channels(id),item_type text NOT NULL CHECK(item_type IN('message','file')),item_id text NOT NULL,created_by text NOT NULL REFERENCES users(id),created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(channel_id,item_type,item_id));
@@ -7104,11 +7106,12 @@ $$;
 REVOKE ALL ON FUNCTION public.integration_queue_reconcile(regclass,boolean) FROM PUBLIC;
 
 -- Ignore accounts and event settings that have no deadline during expiry.
-CREATE INDEX users_status_expiry ON users (status_expires_at)
+-- The key column lets the expiry go on from a (deadline, key) cursor without sorting ties.
+CREATE INDEX users_status_expiry_cursor ON users (status_expires_at, id)
   WHERE status_expires_at IS NOT NULL;
-CREATE INDEX user_event_settings_active_expiry ON user_event_settings (active_until)
+CREATE INDEX user_event_settings_active_expiry_cursor ON user_event_settings (active_until, user_id)
   WHERE presence = 'active' AND active_until IS NOT NULL;
-CREATE INDEX user_event_settings_dnd_expiry ON user_event_settings (dnd_until)
+CREATE INDEX user_event_settings_dnd_expiry_cursor ON user_event_settings (dnd_until, user_id)
   WHERE dnd_until IS NOT NULL;
 
 -- Managed emoji URLs contain a UUID and are shorter than this index prefix.

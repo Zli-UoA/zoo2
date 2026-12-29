@@ -583,6 +583,7 @@ erDiagram
       text presence_override
       timestamptz active_until
       timestamptz dnd_until
+      timestamptz dnd_resumed_at
     }
     user_event_settings |o--o| users : user_event_settings_user_id_fkey
     user_identities {

@@ -443,3 +443,50 @@ async fn a_save_from_an_older_revision_is_rejected_with_the_current_profile() ->
     assert_eq!(v["status_text"], winner, "{v}");
     Ok(())
 }
+
+#[tokio::test]
+async fn resuming_a_running_pause_early_records_the_server_time() -> anyhow::Result<()> {
+    let (_, app, me, _) = setup().await?;
+    let patch =
+        async |body: Value| request(&app, "PATCH", "/api/users/me/profile", &me, body).await;
+    let (_, v) = request(&app, "GET", "/api/users/me/profile", &me, Value::Null).await;
+    assert!(v["dnd_resumed_at"].is_null(), "{v}");
+    let until = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1)).to_string();
+    let (s, v) = patch(json!({"dnd_until":until})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["dnd_resumed_at"].is_null(), "{v}");
+    // Ending the running pause early: the server's time of the save, with the bump as before.
+    let before = jiff::Timestamp::now();
+    let (s, v) = patch(json!({"dnd_until":null})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v["dnd_until"].is_null(), "{v}");
+    let resumed: jiff::Timestamp = v["dnd_resumed_at"].as_str().unwrap().parse()?;
+    assert!(
+        resumed >= before - jiff::SignedDuration::from_secs(5),
+        "{v}"
+    );
+    assert!(resumed <= jiff::Timestamp::now(), "{v}");
+    let (_, read) = request(&app, "GET", "/api/users/me/profile", &me, Value::Null).await;
+    assert_eq!(read["dnd_resumed_at"], v["dnd_resumed_at"], "{read}");
+    // Resuming again with no pause running keeps the time of the pause it belongs to.
+    let (_, again) = patch(json!({"dnd_until":null})).await;
+    assert_eq!(again["dnd_resumed_at"], v["dnd_resumed_at"], "{again}");
+    // Other saves keep it; a new pause clears it.
+    let (_, other) = patch(json!({"presence":"away"})).await;
+    assert_eq!(other["dnd_resumed_at"], v["dnd_resumed_at"], "{other}");
+    let (_, next) = patch(json!({"dnd_until":until})).await;
+    assert!(next["dnd_resumed_at"].is_null(), "{next}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn apps_without_preferences_read_do_not_get_the_resume_time() -> anyhow::Result<()> {
+    let (_, app, owner, _) = setup().await?;
+    let path = "/api/apps/v1/users/me/profile";
+    let (reader, _) = &app_token(&app, &owner, &["users:read", "preferences:write"]).await;
+    let (s, v) = with_token(&app, "PATCH", path, reader, json!({"dnd_until":null})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = with_token(&app, "GET", path, reader, Value::Null).await;
+    assert!(v.get("dnd_resumed_at").is_none(), "{v}");
+    Ok(())
+}
