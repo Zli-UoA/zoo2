@@ -1438,17 +1438,17 @@ private fun PostActions(
         modifier = Modifier.fillMaxWidth().height(AndroidControlSize.postToolbarHeight),
         content = {
             val canReply = !entry.readOnlyPost && entry.delivery == null && entry.postHeader?.audience != null
-            UiIconButton(UiIcon.Reply, androidLabel("home.reply", "返信"), colors.secondary.copy(alpha = if (canReply) 1f else .38f),
+            UiIconButton(UiIcon.Reply, androidLabel("home.reply", "返信"), colors.secondary,
                 { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = canReply,
                 iconSize = AndroidControlSize.postToolbarIcon)
             UiIconButton(UiIcon.Repost, if (entry.reposted == true) androidLabel("home.undoRepost", "リノートを取り消す") else androidLabel("home.repost", "リノート"),
-                if (entry.reposted == true) colors.renote else colors.secondary.copy(alpha = if (entry.canRepost) 1f else .38f),
+                if (entry.reposted == true) colors.renote else colors.secondary,
                 { if (entry.canQuoteRenote) choosingRenote = true else dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Repost)) },
                 enabled = entry.canRepost && entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending,
                 iconSize = AndroidControlSize.postToolbarIcon,
                 count = entry.repostCount)
             UiIconButton(UiIcon.AddReaction, androidLabel("reactions.add", "リアクションを追加"),
-                colors.secondary.copy(alpha = if (entry.canReact) 1f else .38f),
+                colors.secondary,
                 { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React)) },
                 enabled = entry.canReact && entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending,
                 iconSize = AndroidControlSize.postToolbarIcon,

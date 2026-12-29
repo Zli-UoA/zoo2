@@ -688,7 +688,7 @@ private fun SendAction(
         else -> UiIcon.Send to androidLabel("messages.send", "送信")
     }
     if (!channelComposer) {
-        UiIconButton(icon, label, if (enabled) Color.Black else colors.inputHint, { onTool(InputTool.Send) },
+        UiIconButton(icon, label, if (enabled) Color.Black else colors.inputText, { onTool(InputTool.Send) },
             enabled = enabled, fill = if (enabled) colors.accent else Color.Transparent)
         return
     }

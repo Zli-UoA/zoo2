@@ -281,11 +281,9 @@ private fun PageBar(count: Int, list: LazyListState, selectedPage: MutableIntSta
     val nextLabel = androidLabel("attachments.nextPage", "次のページ")
     val pageLabel = androidLabel("attachments.pageNumber", "ページ番号")
     val active = colors.background
-    // 押せない矢印は、共有・ダウンロードのボタンと同じく色を薄くする。
-    fun arrow(enabled: Boolean) = if (enabled) active else active.copy(alpha = 0.4f)
     Row(modifier.background(colors.foreground.copy(alpha = 0.8f), CircleShape).padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        UiIconButton(UiIcon.ChevronLeft, previousLabel, arrow(current > 0), { jump(current - 1) },
+        UiIconButton(UiIcon.ChevronLeft, previousLabel, active, { jump(current - 1) },
             enabled = current > 0, modifier = Modifier.testTag("document-page-previous"))
         BasicTextField(input, { value -> input = value },
             Modifier.width(44.dp).testTag("document-page-number").semantics { contentDescription = pageLabel },
@@ -295,7 +293,7 @@ private fun PageBar(count: Int, list: LazyListState, selectedPage: MutableIntSta
             textStyle = LocalTextStyle.current.copy(color = active, fontSize = 13.sp, textAlign = TextAlign.Center),
             cursorBrush = SolidColor(active))
         Text("/ $count", color = active, fontSize = 13.sp)
-        UiIconButton(UiIcon.Next, nextLabel, arrow(current < count - 1), { jump(current + 1) },
+        UiIconButton(UiIcon.Next, nextLabel, active, { jump(current + 1) },
             enabled = current < count - 1, modifier = Modifier.testTag("document-page-next"))
     }
 }
