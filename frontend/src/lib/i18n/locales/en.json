@@ -40,7 +40,7 @@
     "conflict": "Your saved profile was updated while you were editing. Check the current status and save again.",
     "savedNow": "Status saved now",
     "useSaved": "Edit from this status",
-    "settingConflict": "Your saved settings were updated while you were choosing. Showing the current settings; please choose again."
+    "settingConflict": "The saved settings are newer than the ones shown. Showing the current settings; please choose again."
   },
   "integrationStatus": {
     "slackQueueDescription": "Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.",

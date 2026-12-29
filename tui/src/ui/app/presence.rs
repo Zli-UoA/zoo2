@@ -35,8 +35,7 @@ pub(in crate::ui) const QUERY_LIMIT: usize = 100;
 const PROFILE_RETRY: Duration = Duration::from_secs(60);
 /// 本人メニューの保存が 409 `profile_conflict` になったとき（Web の `userStatus.settingConflict`
 /// と同じ）。別の端末の保存か、待つのをやめた自分の先の保存かは分からないため、原因を断定しない。
-const OWN_CONFLICT_MESSAGE: &str =
-    "編集中に保存済みの設定が更新されました。今の設定を表示しています。もう一度選んでください";
+const OWN_CONFLICT_MESSAGE: &str = "保存されている設定が、表示していたものより新しくなっていました。今の設定を表示しています。もう一度選んでください";
 
 /// 実効の在席。不明は `None` で表す（点を出さない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,7 +345,7 @@ pub(in crate::ui) struct OwnMenu {
 }
 
 impl OwnMenu {
-    /// 選んでいる操作の位置（まだ選んでいなければ先頭）。選んだ操作が選択肢から消えていれば None。
+    /// 選んでいる操作の位置（開く前の既定は先頭）。選んだ操作が選択肢から消えていれば None。
     pub(in crate::ui) fn selected(&self, actions: &[OwnAction]) -> Option<usize> {
         match self.choice {
             None => (!actions.is_empty()).then_some(0),
@@ -704,7 +703,13 @@ impl App {
     }
 
     pub(super) fn open_own_menu(&mut self) {
-        self.own.menu.choice = None;
+        // 開いた時点の先頭の操作を選ぶ。別の端末で手動の離席が変わって先頭が入れ替わっても、
+        // 見ていた操作と違うものを実行しない。
+        self.own.menu.choice = self.own.actions(Timestamp::now()).first().copied();
+        // 保存は読んだ本人の設定の版（`base_rev`）から送る。まだ読めていなければ読む。
+        if self.own.profile.is_none() {
+            self.load_own_profile();
+        }
         // 前の保存が続いていれば、保存中のまま開く（応答が来るまで次の保存は送らない）。
         if !self.own.menu.busy {
             self.own.menu.error = None;
@@ -735,6 +740,14 @@ impl App {
                     (i + actions.len() - 1) % actions.len()
                 });
                 menu.choice = Some(actions[next]);
+            }
+            // 本人の設定を読むまでは保存しない。版がないまま送ると、待つのをやめた先の保存が
+            // 後から確定していた場合に、それを黙って上書きしてしまう（旧サーバーは版を返さない
+            // ので、読めていれば版なしで送る）。
+            KeyCode::Enter if self.own.profile.is_none() => {
+                menu.error =
+                    Some("設定を読み込んでいます。読み込み後にもう一度選んでください".into());
+                self.load_own_profile();
             }
             KeyCode::Enter => match selected {
                 Some(i) => self.save_own(actions[i]),
@@ -1185,6 +1198,12 @@ mod tests {
             .collect()
     }
 
+    /// The own settings were read (an older server without revisions).
+    fn read_own(app: &mut App) {
+        app.own.profile =
+            Some(serde_json::from_value(json!({"id":"u1","presence_override":"auto"})).unwrap());
+    }
+
     async fn settle(app: &mut App, events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>) {
         timeout(Duration::from_secs(5), async {
             while app.own.menu.busy {
@@ -1199,6 +1218,7 @@ mod tests {
     async fn own_menu_sends_away_auto_and_dnd_and_keeps_state_on_failure() {
         let server = MockServer::start().await;
         let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        read_own(&mut app);
         app.own.network = true;
         Mock::given(method("POST"))
             .and(path("/api/presence/heartbeat"))
@@ -1366,7 +1386,7 @@ mod tests {
                 .error
                 .as_deref()
                 .unwrap()
-                .contains("保存済みの設定が更新されました")
+                .contains("表示していたものより新しくなっていました")
         );
         assert_eq!(app.own.rev, Some(4));
         assert!(app.own.dnd_at(Timestamp::now()).is_some());
@@ -1420,6 +1440,7 @@ mod tests {
     async fn own_menu_does_not_run_another_action_when_the_chosen_one_is_gone() {
         let server = MockServer::start().await;
         let (mut app, _events) = super::super::tests::api_test_app(&server.uri());
+        read_own(&mut app);
         app.own.dnd_until = Some(Timestamp::now() + 1.hour());
         press(&mut app, KeyCode::Char('A'));
         for _ in 0..4 {
@@ -1449,6 +1470,7 @@ mod tests {
     async fn own_menu_keeps_one_save_at_a_time_across_closing_and_gives_up_after_the_limit() {
         let server = MockServer::start().await;
         let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        read_own(&mut app);
         app.own.menu.save_timeout = Some(Duration::from_millis(200));
         Mock::given(method("PATCH"))
             .and(path("/api/users/me/profile"))
@@ -1479,6 +1501,77 @@ mod tests {
                 .unwrap()
                 .contains("応答がありません")
         );
+    }
+
+    #[tokio::test]
+    async fn own_menu_reads_the_settings_before_the_first_save() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        Mock::given(method("GET"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","presence_override":"auto","dnd_until":null,"profile_rev":7
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","presence_override":"away","dnd_until":null,"profile_rev":8
+            })))
+            .mount(&server)
+            .await;
+        // Opening reads the settings; choosing before they arrive sends nothing.
+        press(&mut app, KeyCode::Char('A'));
+        assert!(app.own.profile_in_flight);
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.own.menu.busy);
+        assert!(
+            app.own
+                .menu
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("読み込んでいます")
+        );
+        timeout(Duration::from_secs(5), async {
+            while app.own.profile_in_flight {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        // Then the save carries the revision read.
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert_eq!(
+            patches(&server).await,
+            vec![json!({"presence":"away","base_rev":7})]
+        );
+    }
+
+    #[tokio::test]
+    async fn own_menu_does_not_swap_the_first_action_under_the_cursor() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = super::super::tests::api_test_app(&server.uri());
+        read_own(&mut app);
+        app.own.manual_away = Some(false);
+        press(&mut app, KeyCode::Char('A'));
+        assert_eq!(app.own.menu.choice, Some(OwnAction::Away));
+        // Another device sets manual away: the first action becomes "set active".
+        app.own.manual_away = Some(true);
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.own.menu.busy);
+        assert!(
+            app.own
+                .menu
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("選び直して")
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(patches(&server).await.is_empty());
     }
 
     #[tokio::test]

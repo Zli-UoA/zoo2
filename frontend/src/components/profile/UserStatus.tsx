@@ -151,10 +151,17 @@ export function StatusMenu({
 }) {
   const { t } = useTranslation();
   // The toggle follows the manual setting; an unknown lamp still offers going away.
-  const active = !(manualAway ?? member.presence === "away");
-  const paused = pausedUntil != null && pausedUntil > now;
+  const live = {
+    active: !(manualAway ?? member.presence === "away"),
+    paused: pausedUntil != null && pausedUntil > now,
+  };
+  // While open, the items stay as they were when the menu opened, so a change from another
+  // device (or a pause running out) does not swap the item under the pointer or the keyboard
+  // highlight for another action. What they send is then at most a repeat of the current value.
+  const [opened, setOpened] = useState<typeof live | null>(null);
+  const { active, paused } = opened ?? live;
   return (
-    <DropdownMenu>
+    <DropdownMenu onOpenChange={(open) => setOpened(open ? live : null)}>
       <DropdownMenuTrigger
         render={<Button variant="ghost" size="icon-touch" />}
         aria-label={t("userStatus.menu", { name: member.name })}

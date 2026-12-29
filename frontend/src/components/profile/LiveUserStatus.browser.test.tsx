@@ -25,6 +25,7 @@ const state = vi.hoisted(() => ({
   windowVisible: true,
   /** The handler of `zoo://main-window`, to show the window again. */
   windowEvents: null as ((visible: boolean) => void) | null,
+  desktopOrder: [] as string[],
   setDnd: vi.fn(),
   // The real collections context keeps one config object for the session.
   collections: { config: {} },
@@ -44,10 +45,16 @@ vi.mock("../../lib/electric/collections-context", () => ({
 }));
 vi.mock("../../lib/desktop", () => ({
   desktopListen: async (_event: string, handler: (visible: boolean) => void) => {
+    // Registering the listener takes a round trip to the app.
+    await new Promise((resolve) => setTimeout(resolve, 20));
     state.windowEvents = handler;
+    state.desktopOrder.push("listen");
     return () => {};
   },
-  desktopMainWindowVisible: async () => state.windowVisible,
+  desktopMainWindowVisible: async () => {
+    state.desktopOrder.push("visible");
+    return state.windowVisible;
+  },
   desktopSetDnd: state.setDnd,
   isDesktopSession: () => state.desktop,
 }));
@@ -125,6 +132,7 @@ describe("LiveUserStatus", () => {
     state.desktop = false;
     state.windowVisible = true;
     state.windowEvents = null;
+    state.desktopOrder = [];
     state.setDnd.mockReset();
     state.restored = false;
     state.ready = true;
@@ -284,6 +292,27 @@ describe("LiveUserStatus", () => {
     );
   });
 
+  it("keeps the menu's actions as opened when the setting changes elsewhere meanwhile", async () => {
+    state.profile = { ...state.profile, profile_rev: 1 };
+    renderSlots();
+    await waitFor(() => expect(state.get).toHaveBeenCalled());
+    await openMenu();
+    const toggle = await screen.findByRole("menuitem", { name: /ログイン状態を/ });
+    // Another tab learns that another device set manual away (a newer revision).
+    const other = new BroadcastChannel("zoo:presence:own:me");
+    other.postMessage({
+      kind: "profile",
+      profile: { ...state.profile, presence_override: "away", profile_rev: 2 },
+    });
+    other.close();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The item under the pointer is still the one that was shown, and does what it said.
+    expect(toggle.textContent).toContain("ログイン状態を");
+    await userEvent.click(toggle);
+    await waitFor(() => expect(patchBodies()).toHaveLength(1));
+    expect(patchBodies()[0]).toMatchObject({ presence: "away", base_rev: 2 });
+  });
+
   it("does not report activity from a desktop page loaded while the window is only in the tray", async () => {
     state.desktop = true;
     state.windowVisible = false;
@@ -292,6 +321,8 @@ describe("LiveUserStatus", () => {
     await waitFor(() => expect(state.get).toHaveBeenCalled());
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(calls("/api/presence/heartbeat")).toHaveLength(0);
+    // The state is read only after the listener is in place, so no change falls in between.
+    expect(state.desktopOrder).toEqual(["listen", "visible"]);
     // Showing the window counts as an operation and reports at once.
     act(() => state.windowEvents?.(true));
     await waitFor(() => expect(calls("/api/presence/heartbeat")).toHaveLength(1));

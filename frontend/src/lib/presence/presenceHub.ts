@@ -623,8 +623,22 @@ export class PresenceHub {
    * newer revision saved on another device is read once through the own profile.
    */
   noteRevision(rev: number) {
-    if (this.stopped || this.own.rev === undefined || !(rev > this.own.rev)) return;
-    void this.loadOwn();
+    if (this.stopped) return;
+    this.seenRev = Math.max(this.seenRev ?? rev, rev);
+    // While the first read is in flight, it decides after its answer (see `loadOwn`).
+    if (this.own.rev === undefined) return;
+    if (this.needsRead()) void this.loadOwn();
+  }
+  /** The highest own revision the Shape showed, and the last one a read was started for. */
+  private seenRev: number | undefined;
+  private askedRev: number | undefined;
+  /** Whether the Shape showed a newer revision than known, not yet read for. */
+  private needsRead() {
+    const seen = this.seenRev;
+    if (seen === undefined || this.own.rev === undefined || !(seen > this.own.rev)) return false;
+    if (this.askedRev !== undefined && seen <= this.askedRev) return false;
+    this.askedRev = seen;
+    return true;
   }
   /** The read of the own profile in flight; a request meanwhile reads once more after it. */
   private ownRead: Promise<void> | null = null;
@@ -639,6 +653,8 @@ export class PresenceHub {
       do {
         this.readAgain = false;
         await this.readOwn();
+        // A newer revision the Shape showed during the read (also before the first answer).
+        if (!this.stopped && this.needsRead()) this.readAgain = true;
       } while (this.readAgain && !this.stopped);
     };
     this.ownRead = run().finally(() => {
@@ -742,6 +758,16 @@ export class PresenceHub {
     return saved!;
   }
 
+  /**
+   * Saves start from a read own profile, so they carry its revision as `base_rev` (an older
+   * server without revisions sends none). Without it, a save given up after the time limit that
+   * landed later could be overwritten by the next one. Reads it first when unknown.
+   */
+  private async knowOwn() {
+    if (!this.own.dndKnown) await this.loadOwn();
+    if (!this.own.dndKnown) throw new Error("The own profile could not be read");
+  }
+
   /** The `base_rev` of a change made from what this tab shows (omitted while unknown). */
   private baseRev() {
     return this.own.rev === undefined ? {} : { base_rev: this.own.rev };
@@ -753,6 +779,7 @@ export class PresenceHub {
    * (auto is saved either way).
    */
   async setManualAway(away: boolean): Promise<boolean> {
+    await this.knowOwn();
     await this.patchOwn({ presence: away ? "away" : "auto", ...this.baseRev() });
     if (away) return true;
     this.writeActivity(Date.now());
@@ -761,6 +788,7 @@ export class PresenceHub {
 
   /** Pause notifications until `until`, or resume them with null. */
   async pauseNotifications(until: number | null) {
+    await this.knowOwn();
     await this.patchOwn({
       dnd_until: until === null ? null : new Date(until).toISOString(),
       ...this.baseRev(),
