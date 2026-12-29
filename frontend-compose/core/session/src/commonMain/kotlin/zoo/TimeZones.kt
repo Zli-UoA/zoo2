@@ -1,0 +1,198 @@
+package zoo
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.offsetAt
+import kotlinx.datetime.toLocalDateTime
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlin.math.absoluteValue
+
+/** 本人のタイムゾーンの設定（docs/user-status.md）。[name] は IANA 名で、null なら未設定。 */
+data class OwnZone(val name: String?, val automatic: Boolean)
+
+/** 本人のプロフィールの応答の設定。`time_zone_automatic` を返さない旧サーバーでは null（タイムゾーンを送らない）。 */
+fun JsonObject.ownZone(): OwnZone? {
+    val automatic = (get("time_zone_automatic") as? JsonPrimitive)?.booleanOrNull ?: return null
+    return OwnZone(timeZone(), automatic)
+}
+
+/** プロフィールの応答の `time_zone`（相手の応答にも入る）。未設定・旧サーバーでは null。 */
+fun JsonObject.timeZone(): String? {
+    val value = get("time_zone")
+    if (value == null || value is JsonNull) return null
+    return (value as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+}
+
+/** 名簿にない相手のプロフィール（`GET /api/users/{id}/profile`）のうち、メンバーの詳細に示す値。 */
+data class MemberProfile(val status: UserStatus, val timeZone: String?)
+
+fun JsonObject.memberProfile(): MemberProfile = MemberProfile(userStatus(), timeZone())
+
+/** 端末が検出したタイムゾーンをどうするか（Web の `zoneAction`、TUI の `action` と同じ）。 */
+enum class ZoneAction {
+    Send,
+    /** 送らずに、この端末の前回の検出値として覚える（アカウントの値と同じ）。 */
+    Keep,
+    Skip,
+}
+
+/**
+ * 端末が送るのは、初めて検出したとき、この端末の値が前回の検出から変わったとき、アカウントに値がないときだけ。
+ * 動いていない端末が、別の端末が後から設定した値を取り戻さないようにする。手動のあいだは何もしない。
+ */
+fun zoneAction(detected: String, last: String?, zone: OwnZone): ZoneAction = when {
+    !zone.automatic -> ZoneAction.Skip
+    detected == zone.name -> if (detected == last) ZoneAction.Skip else ZoneAction.Keep
+    zone.name == null || detected != last -> ZoneAction.Send
+    else -> ZoneAction.Skip
+}
+
+/** 自動の検出を送れなかった（400 以外の失敗）ときに、次に送るまで待つ時間。 */
+const val TIME_ZONE_RETRY_MS = 60_000L
+
+/** この端末で前回検出し、サーバーと合わせた値。アカウントごとに端末に残す。 */
+interface DetectedZoneStore {
+    fun read(): String?
+    fun write(zone: String)
+}
+
+/**
+ * 自動のあいだ、端末のタイムゾーンをアカウントの設定に合わせる（docs/user-status.md）。
+ *
+ * - 端末の値は [check] のとき（起動・前面への復帰・ACTION_TIMEZONE_CHANGED）に読み直し、[zoneAction] が Send の
+ *   ときだけ [save] で送る。位置情報や IP からは推測しない。
+ * - 400（サーバーが知らない名前）は、端末の値が変わるまで送らない。ほかの失敗は [TIME_ZONE_RETRY_MS] 後に 1 回だけ
+ *   送り直す。そのとき背面なら送らず、前面に戻ったときの [check] に任せる。
+ * - 手動のあいだは送らない（送ってもサーバーは手動の値を変えない）。
+ * - [stop]（ログアウト・アカウントの切り替え）の後は送らず、失敗も知らせない。
+ *
+ * Session の scope（Android では Main）の 1 本のスレッドから使う。
+ */
+class DeviceZoneSync(
+    private val zone: StateFlow<OwnZone?>,
+    /** 本人のタイムゾーンの保存。`automatic` が null なら端末の検出で、サーバーは自動のときだけ反映する。 */
+    private val save: suspend (name: String, automatic: Boolean?) -> OwnZone?,
+    private val device: () -> String?,
+    private val store: DetectedZoneStore,
+    private val scope: CoroutineScope,
+    private val now: () -> Long,
+    /** アプリが前面か。送り直しは前面のときだけにする。 */
+    private val foreground: () -> Boolean,
+    /** アカウントに値がなく、この端末の値を初めて自動で設定したとき（全員に公開されることを伝える）。 */
+    private val onFirst: (zone: String) -> Unit = {},
+) {
+    private var started = false
+    private var stopped = false
+    private var sending = false
+    private var failedAt: Long? = null
+    private var retry: Job? = null
+    private var watch: Job? = null
+
+    val isStopped: Boolean get() = stopped
+
+    /** 本人の設定が分かったとき・変わったとき（自動への切り替えなど）にも確かめる。 */
+    fun start() {
+        if (started || stopped) return
+        started = true
+        watch = scope.launch { zone.collect { if (it?.automatic == true) check() } }
+    }
+
+    fun stop() {
+        stopped = true
+        watch?.cancel()
+        retry?.cancel()
+    }
+
+    /** 端末のタイムゾーンを読み直し、必要なら送る。 */
+    fun check() {
+        if (stopped || sending) return
+        val current = zone.value ?: return
+        if (!current.automatic) return
+        // 端末が値を返さなければ、最後の有効な値を保つ。
+        val detected = device()?.takeIf { it.isNotBlank() } ?: return
+        when (zoneAction(detected, store.read(), current)) {
+            ZoneAction.Skip -> return
+            ZoneAction.Keep -> return store.write(detected)
+            ZoneAction.Send -> Unit
+        }
+        failedAt?.let { if (now() - it < TIME_ZONE_RETRY_MS) return }
+        sending = true
+        val first = current.name == null
+        scope.launch {
+            try {
+                val saved = save(detected, null)
+                if (stopped) return@launch
+                failedAt = null
+                store.write(detected)
+                if (first && saved?.name == detected) onFirst(detected)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (stopped) return@launch
+                if (failure is ApiException && failure.status == 400) {
+                    // サーバーが知らない名前。端末の設定が変わるまで送らない。
+                    store.write(detected)
+                } else {
+                    failedAt = now()
+                    retry?.cancel()
+                    retry = scope.launch {
+                        delay(TIME_ZONE_RETRY_MS)
+                        if (foreground()) check()
+                    }
+                }
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    /**
+     * 設定での切り替え。[name] が null なら自動にして、端末の今の値を送る（読めなければ今の値のまま自動にする）。
+     * 名前なら手動にして、その名前を保つ。失敗は呼び出し元が示す（[stop] の後は示さない）。
+     */
+    suspend fun choose(name: String?): OwnZone? {
+        val detected = if (name == null) device()?.takeIf { it.isNotBlank() } else null
+        val value = name ?: detected ?: zone.value?.name ?: return null
+        val saved = save(value, name == null)
+        if (detected != null && !stopped) store.write(detected)
+        return saved
+    }
+}
+
+/** 相手の現地時刻の、言語によらない部分。 */
+data class ZoneClock(
+    /** `UTC+09:00`、`UTC-03:30`、`UTC+05:45`、`UTC+00:00`。 */
+    val offset: String,
+    /** 閲覧者の端末と同じ日付か。違えば日付も添える。 */
+    val sameDay: Boolean,
+)
+
+/**
+ * [now] の瞬間を [zone]（相手の IANA 名）で読む。夏時間・日付変更線・45 分のずれは端末の tzdb がその瞬間について
+ * 決める。端末が知らない名前なら null（識別子だけを示す）。
+ */
+fun zoneClock(now: Long, zone: String, viewer: TimeZone = TimeZone.currentSystemDefault()): ZoneClock? {
+    val tz = try {
+        TimeZone.of(zone)
+    } catch (_: Exception) {
+        return null
+    }
+    val instant = kotlinx.datetime.Instant.fromEpochMilliseconds(now)
+    val seconds = tz.offsetAt(instant).totalSeconds
+    val sign = if (seconds < 0) "-" else "+"
+    val minutes = seconds.absoluteValue / 60
+    val offset = "UTC$sign${(minutes / 60).toString().padStart(2, '0')}:${(minutes % 60).toString().padStart(2, '0')}"
+    return ZoneClock(offset, instant.toLocalDateTime(tz).date == instant.toLocalDateTime(viewer).date)
+}
+
+/** 次の分の始まりまでのミリ秒（表示する時刻が変わるとき）。 */
+fun untilNextMinute(now: Long): Long = 60_000L - (now % 60_000L + 60_000L) % 60_000L

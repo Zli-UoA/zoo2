@@ -2524,6 +2524,7 @@
       "profile": "个人资料",
       "editNameIcon": "编辑名称和头像",
       "viewPublicPage": "查看公开页面",
+      "timeZoneSearch": "搜索时区",
       "receiveDmCalls": "接听私信来电",
       "messageTranslationDescription": "默认关闭。翻译收到的消息时，会将正文发送到所连接的 Zoo 服务器，使用 PLaMo 3 Translate 翻译。内容不会发到集群外。加密会话中不可用。",
       "themeSystem": "跟随设备",

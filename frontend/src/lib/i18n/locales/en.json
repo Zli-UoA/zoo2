@@ -2524,6 +2524,7 @@
       "profile": "Profile",
       "editNameIcon": "Edit name and icon",
       "viewPublicPage": "View public page",
+      "timeZoneSearch": "Search time zones",
       "receiveDmCalls": "Receive DM calls",
       "messageTranslationDescription": "Off by default. Translating a received message sends its text to your Zoo server for PLaMo 3 Translate. It stays inside the cluster. Unavailable in encrypted conversations.",
       "themeSystem": "Use device setting",

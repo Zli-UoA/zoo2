@@ -194,11 +194,12 @@ class Session(
     private var reloadOwnProfile = false
 
     /**
-     * 名簿（users Shape）にいない相手のステータス。ゲストの名簿は共通のチャンネルの相手だけなので、共通のチャンネルを
-     * 離れた相手などが当たる。メンバーの詳細を開いたときに 1 回だけ読み、名簿にいる相手には使わない。
+     * 相手のプロフィール（ステータスとタイムゾーン）。メンバーの詳細を開いたときに 1 回だけ読む。名簿（users Shape）に
+     * いる相手はステータスに名簿の値を使い、名簿にないタイムゾーンだけを使う。名簿にいない相手（ゲストから見た、
+     * 共通のチャンネルを離れた相手など）は両方を使う。応答は `private, no-store` なので、メモリにだけ持ち端末に残さない。
      */
-    suspend fun readUserStatus(userId: String): UserStatus =
-        (api.request("/api/users/${userId.encodeURLParameter()}/profile") as JsonObject).userStatus()
+    suspend fun readMemberProfile(userId: String): MemberProfile =
+        (api.request("/api/users/${userId.encodeURLParameter()}/profile") as JsonObject).memberProfile()
 
     /** 本人の値の読み込み（名簿に本人がいないとき）に失敗していれば、読み直す。 */
     fun retryOwnUserStatus() {
@@ -262,6 +263,24 @@ class Session(
             })
     }
     val presence: PresenceHub by presenceState
+
+    private val timeZoneState = lazy {
+        val platform = repo.platform
+        DeviceZoneSync(presence.zone, presence::saveZone, platform::deviceTimeZone,
+            object : DetectedZoneStore {
+                override fun read() = platform.readDetectedTimeZone()
+                override fun write(zone: String) = platform.writeDetectedTimeZone(zone)
+            },
+            scope, { kotlin.time.Clock.System.now().toEpochMilliseconds() }, foreground = { env.visible },
+            // 初めて自動で設定したら、全員に公開され、地域を推測できることを伝える（Web・TUI と同じ文）。
+            onFirst = { zone -> toast = t("userStatus.zoneApplied", "zone" to zone) })
+    }
+
+    /**
+     * 端末のタイムゾーンの自動設定（docs/user-status.md）。起動・前面への復帰・端末のタイムゾーンの変更で確かめ、
+     * 自動のあいだに端末の値が前回の検出から変わったときだけ送る。Session の終了で止まる。
+     */
+    val timeZones: DeviceZoneSync by timeZoneState
 
     /**
      * 手動の離席・通知の一時停止の保存の応答（409 の現在値を含む）も版を進めるので、ステータスの値と版として受け取る。
@@ -1057,6 +1076,9 @@ class Session(
         }
         scope.launch { refreshAdmins() }
         presence.start(env.online, env.visible, env.interactive)
+        timeZones.start()
+        // 前面に戻したら、端末のタイムゾーンを読み直す（端末の中だけで確かめ、変わったときだけ送る）。
+        scope.launch { snapshotFlow { env.visible }.drop(1).collect { if (it) timeZones.check() } }
         // 名簿の本人の版が進んだら（ほかの端末の変更）、名簿にない手動の離席と通知の一時停止を読み直す。
         scope.launch {
             repo.users.connectionRows.map { rows -> rows?.firstOrNull { it.text("id") == config.userId }?.profileRev() }
@@ -1316,6 +1338,7 @@ class Session(
         if (restoredBitmaps == null) bitmapCache.close()
         imageCache.close()
         assetClient.close()
+        if (timeZoneState.isInitialized()) timeZones.stop()
         if (presenceState.isInitialized()) presence.stop()
         repo.close()
     }

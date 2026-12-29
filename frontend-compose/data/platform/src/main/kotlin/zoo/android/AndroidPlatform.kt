@@ -50,6 +50,9 @@ fun accountCacheDirectory(context: android.content.Context, base: String, user: 
     context.cacheDir.resolve("accounts/${AttachmentImageDiskCache.digest("$base:$user")}")
 
 /** アカウント単位の、端末だけに置く入力の状態（会話の下書き、最近使った絵文字）の保存先。 */
+/** この端末でこのアカウントが前回検出したタイムゾーンの、アカウントの保存先での名前。 */
+private const val DetectedTimeZoneKey = "time-zone:detected"
+
 fun accountInputPreferences(context: android.content.Context, cacheDirectory: java.io.File) =
     context.getSharedPreferences("account-input-${cacheDirectory.name}", 0)
 
@@ -495,6 +498,13 @@ class AndroidPlatform(
         (value as? String)?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
 
     override val recentEmojis = RecentEmojis(::readRecentEmojis, ::writeRecentEmojis)
+
+    /** この端末でこのアカウントが前回検出したタイムゾーン（docs/user-status.md）。アカウントの保存先に置く。 */
+    override fun readDetectedTimeZone(): String? = accountInput.getString(DetectedTimeZoneKey, null)
+
+    override fun writeDetectedTimeZone(zone: String) {
+        editInput().putString(DetectedTimeZoneKey, zone).apply()
+    }
 
     private fun readRecentEmojis(): List<String> =
         accountInput.getString("recent-emojis", null)?.let { saved ->

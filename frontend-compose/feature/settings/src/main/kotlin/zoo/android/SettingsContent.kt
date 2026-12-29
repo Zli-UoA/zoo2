@@ -25,6 +25,27 @@ interface SettingsContent : SettingsWindow {
     fun setManualAway(away: Boolean)
     /** 通知の一時停止のシートを開く。 */
     fun openNotificationPause()
+    /**
+     * タイムゾーンの「自動で設定する」。オンにすると端末の今の値をすぐに送り、オフにすると今の値を手動の値として
+     * 保存してから、その値を選択中にした一覧を開く（docs/user-status.md）。
+     */
+    fun setZoneAutomatic(automatic: Boolean)
+    /** 手動のタイムゾーンを選ぶ一覧を開く。 */
+    fun openZonePicker()
+
+    /**
+     * タイムゾーンの設定。本人のプロフィールを読むまで（と旧サーバー）は出さない。全員に公開され地域を推測できることを
+     * 常に示す（Web の設定と同じ文）。自動のあいだは端末が検出した IANA 名、手動のあいだは選んだ値を示す。
+     */
+    private fun zoneGroup(): SettingsGroup? {
+        val zone = app.presence.zone.value ?: return null
+        val unset = app.t("userStatus.unset")
+        val entries = if (zone.automatic) listOf(SettingsEntry.Toggle(TIME_ZONE_AUTOMATIC, app.t("userStatus.auto"), true,
+            app.repo.platform.deviceTimeZone() ?: zone.name ?: unset))
+        else listOf(SettingsEntry.Toggle(TIME_ZONE_AUTOMATIC, app.t("userStatus.auto"), false),
+            SettingsEntry.Destination(TIME_ZONE_CHOICE, app.t("userStatus.zone"), zone.name ?: unset))
+        return SettingsGroup(app.t("userStatus.zone"), entries, description = app.t("userStatus.public"))
+    }
 
     /** 本人のメニューの見出し（アイコン・名前・ランプ）。名簿に本人の行が届くまでは名前を出さない。 */
     private fun ownHeader(): OwnAccountSummary? {
@@ -89,6 +110,7 @@ interface SettingsContent : SettingsWindow {
                     add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile"), app.t("settings.audience")))
                     add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
                 }),
+                *listOfNotNull(zoneGroup()).toTypedArray(),
                 SettingsGroup(device, listOf(SettingsEntry.Action("logout", app.t("auth.logout"), UiIcon.Logout))))
                 .copy(header = ownHeader())
             "display" -> page("settings.display",
@@ -184,3 +206,7 @@ internal fun accountProfileUrl(issuer: String): String? = runCatching {
 /** 本人のメニューの在席の行。押した行の操作を id に持たせる。 */
 const val PRESENCE_SET_AWAY = "presence:away"
 const val PRESENCE_SET_ACTIVE = "presence:active"
+
+/** タイムゾーンの「自動で設定する」と、手動の値の行。 */
+const val TIME_ZONE_AUTOMATIC = "time-zone:automatic"
+const val TIME_ZONE_CHOICE = "time-zone"

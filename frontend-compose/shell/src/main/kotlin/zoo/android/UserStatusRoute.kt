@@ -98,28 +98,45 @@ internal fun memberStatusSource(listed: Boolean, synced: Boolean, failed: Boolea
     else -> MemberStatusSource.Waiting
 }
 
-/** メンバーの詳細に示すステータス（期限を判定した値）、その状態、再読み込みの操作。 */
-internal class MemberStatusView(val status: UserStatus?, val load: MemberStatusLoad, val retry: () -> Unit)
+/**
+ * メンバーの詳細に示すステータス（期限を判定した値）、その状態、再読み込みの操作と、相手のタイムゾーン
+ * （分からない・未設定なら null で、現地時刻の行を出さない）。
+ */
+internal class MemberStatusView(
+    val status: UserStatus?, val load: MemberStatusLoad, val timeZone: String? = null, val retry: () -> Unit,
+)
 
 /**
- * メンバーの詳細のステータス。名簿（users Shape）に行があればその値を使う。名簿が今の接続で追いつくまでは待ち、
- * 追いついた名簿にいないと初めて分かったときに GET /api/users/{id}/profile を 1 回読む。結果（成功・失敗）は
+ * メンバーの詳細のプロフィールを読むか。本人は読まず、自分のプロフィールの値を使う。名簿にいる相手はタイムゾーンのために
+ * すぐ読む（名簿に列がない）。名簿にいない相手は、名簿が今の接続で追いついてから読み（行が届いていないだけの相手を
+ * ステータスごと読まない）、一度読み始めたら名簿の状態が変わっても結果を保つ。
+ */
+internal fun memberProfileWanted(self: Boolean, listed: Boolean, source: MemberStatusSource, started: Boolean): Boolean =
+    !self && (listed || source == MemberStatusSource.Profile || started)
+
+/**
+ * メンバーの詳細のステータスとタイムゾーン。名簿（users Shape）に行があればステータスは名簿の値を使い、
+ * GET /api/users/{id}/profile を開いたときに 1 回読んでタイムゾーンだけを使う。名簿が今の接続で追いつくまでは待ち、
+ * 追いついた名簿にいないと初めて分かったときに同じ要求を 1 回読み、ステータスとタイムゾーンを使う。結果（成功・失敗）は
  * 詳細の対象ごとに保ち、名簿が再接続して追いつき直しても読み直さない。読み直すのは「再読み込み」を押したときだけ。
+ * 開いている間の再取得とポーリングはしない。本人は読まず、本人のプロフィールの設定（[PresenceHub.zone]）を使う。
  */
 @Composable
 internal fun rememberMemberStatus(
     session: Session, detail: UserDetailRequest?, usersById: Map<String, Row>, display: UserStatusDisplay, visible: Boolean,
-    read: suspend (String) -> UserStatus = session::readUserStatus,
+    read: suspend (String) -> MemberProfile = session::readMemberProfile,
 ): MemberStatusView {
     val users = session.repo.users
     val synced by users.connectionRows.collectAsState()
     val failure by users.error.collectAsState()
+    val ownZone by session.presence.zone.collectAsState()
+    val self = detail != null && detail.userId == session.config.userId
     val listed = detail != null && usersById[detail.userId] != null
     val source = memberStatusSource(listed, synced != null, failure != null)
     var result by remember(detail) { mutableStateOf<ProfileRead?>(null) }
     var requested by remember(detail) { mutableIntStateOf(0) }
     var started by remember(detail) { mutableIntStateOf(-1) }
-    val wanted = detail != null && !listed && (source == MemberStatusSource.Profile || result != null)
+    val wanted = detail != null && memberProfileWanted(self, listed, source, result != null)
     LaunchedEffect(detail, requested, wanted) {
         if (detail == null || !wanted || started == requested) return@LaunchedEffect
         started = requested
@@ -127,7 +144,7 @@ internal fun rememberMemberStatus(
         result = try {
             ProfileRead.Done(read(detail.userId))
         } catch (cancelled: CancellationException) {
-            // 読み終わる前に対象が名簿に入ったなどで止めた。次に必要になったら読み直す。
+            // 読み終わる前に詳細を閉じたなどで止めた。次に必要になったら読み直す。
             if (result == ProfileRead.Loading) {
                 result = null
                 started = -1
@@ -137,15 +154,21 @@ internal fun rememberMemberStatus(
             ProfileRead.Failed
         }
     }
-    val profileStatus = rememberActiveStatus((result as? ProfileRead.Done)?.status?.takeIf { !listed }, visible)
+    val loaded = (result as? ProfileRead.Done)?.profile
+    val profileStatus = rememberActiveStatus(loaded?.status?.takeIf { !listed }, visible)
     val kept = result.takeIf { !listed }
     return when {
-        detail == null || listed -> MemberStatusView(detail?.let { display.statuses[it.userId] }, MemberStatusLoad.Known) {}
+        detail == null -> MemberStatusView(null, MemberStatusLoad.Known) {}
+        // 名簿にいる相手のタイムゾーンは、読めるまで（失敗したときも）行を出さない。
+        listed -> MemberStatusView(display.statuses[detail.userId], MemberStatusLoad.Known,
+            if (self) ownZone?.name else loaded?.timeZone) {}
         kept != null -> MemberStatusView(profileStatus, when (kept) {
             ProfileRead.Loading -> MemberStatusLoad.Loading
             ProfileRead.Failed -> MemberStatusLoad.Failed
             is ProfileRead.Done -> MemberStatusLoad.Known
-        }) { requested += 1 }
+        }, loaded?.timeZone) { requested += 1 }
+        // 名簿にいない本人も、本人のプロフィール（在席の処理が読む 1 本の読み込み）の値を使う。
+        self -> MemberStatusView(display.statuses[detail.userId], MemberStatusLoad.Known, ownZone?.name) {}
         source == MemberStatusSource.RosterFailed -> MemberStatusView(null, MemberStatusLoad.Failed) { users.refresh(reconnect = true) }
         else -> MemberStatusView(null, MemberStatusLoad.Loading) {}
     }
@@ -154,7 +177,7 @@ internal fun rememberMemberStatus(
 private sealed interface ProfileRead {
     data object Loading : ProfileRead
     data object Failed : ProfileRead
-    data class Done(val status: UserStatus) : ProfileRead
+    data class Done(val profile: MemberProfile) : ProfileRead
 }
 
 /** 設定から開く本人の編集シートと、メンバー一覧から開く詳細のシート。 */
@@ -230,6 +253,7 @@ internal fun UserStatusSheets(
                     },
                     userId = detail.userId,
                     presenceChannelId = state.navigation.channelId,
+                    timeZone = memberStatus.timeZone, visible = env.visible,
                 )
             }
         }

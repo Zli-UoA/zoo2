@@ -153,6 +153,49 @@ class ConnectedScreenState(
             }
         }
     }
+    /** タイムゾーンを保存中。応答まで次の切り替え・選択を受け付けない。 */
+    var savingZone by mutableStateOf(false)
+        private set
+    /** 手動のタイムゾーンを選ぶ一覧を開いているとき、選択中にする値（開いたときの値）。 */
+    var zonePicker by mutableStateOf<String?>(null)
+    override fun setZoneAutomatic(automatic: Boolean) {
+        val zone = app.presence.zone.value ?: return
+        if (zone.automatic == automatic) return
+        if (automatic) return saveZone(null)
+        // 今の値（なければ端末の値）をそのまま手動の値にし、保存できたら、その値を選択中にした一覧を開く。
+        val current = zone.name ?: app.repo.platform.deviceTimeZone() ?: "UTC"
+        saveZone(current) { zonePicker = current }
+    }
+    override fun openZonePicker() {
+        val zone = app.presence.zone.value ?: return
+        if (zone.automatic) return
+        zonePicker = zone.name ?: app.repo.platform.deviceTimeZone() ?: "UTC"
+    }
+    /** 一覧で選んだ手動のタイムゾーン。今の値と同じなら送らない。 */
+    fun chooseZone(name: String) {
+        zonePicker = null
+        val zone = app.presence.zone.value ?: return
+        if (zone.automatic || zone.name == name) return
+        saveZone(name)
+    }
+    /** [name] が null なら自動に戻す（端末の値を送る）。止めた後（ログアウト・アカウントの切り替え）の失敗は示さない。 */
+    private fun saveZone(name: String?, saved: () -> Unit = {}) {
+        if (savingZone) return
+        savingZone = true
+        app.scope.launch {
+            try {
+                app.timeZones.choose(name)
+                if (!app.timeZones.isStopped) saved()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (app.timeZones.isStopped || app.presence.isStopped) return@launch
+                app.toast = app.t(if (failure is ApiException && failure.status == 400) "userStatus.zoneInvalid" else "userStatus.zoneSaveFailed")
+            } finally {
+                savingZone = false
+            }
+        }
+    }
     override fun cancelStatusEditorOpening() {
         statusEditorOpening?.cancel()
         statusEditorOpening = null

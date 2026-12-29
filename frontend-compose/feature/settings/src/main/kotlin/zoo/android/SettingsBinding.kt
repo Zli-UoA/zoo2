@@ -134,6 +134,7 @@ fun rememberSettingsBinding(
             session.userStatuses.collectAsState().value
             session.ownUserStatus.collectAsState().value
             val own = session.presence.own.collectAsState().value
+            session.presence.zone.collectAsState().value
             session.repo.users.displayRows.collectAsState().value
             // 起動時に本人の設定を読めなかったら、アカウントを開いたときに読み直す（在席と通知の行はそれまで出さない）。
             LaunchedEffect(own.loaded, env.online, env.visible) {
@@ -194,7 +195,8 @@ private fun applySettingsAction(
         AndroidUiAction.SubmitChannel -> if (online) editor?.dispatch(ProfileEdit.Save)
         is AndroidUiAction.SaveTabs -> if (view.visit.page == "navigation-tabs") platform.saveTabs(action.tabs)
         is AndroidUiAction.Toggle -> if (view.entry(action.id) is SettingsEntry.Toggle) {
-            if (action.id == "messageTranslation") platform.enableMessageTranslation(action.value)
+            if (action.id == TIME_ZONE_AUTOMATIC) { if (online) state.setZoneAutomatic(action.value) }
+            else if (action.id == "messageTranslation") platform.enableMessageTranslation(action.value)
             else state.interaction.dispatch(action)
         }
         is AndroidUiAction.OpenSetting -> {
@@ -215,6 +217,7 @@ private fun applySettingsAction(
                 id == "account-profile" -> platform.issuer?.let(::accountProfileUrl)?.let { platform.action("open:$it") }
                 id == "user-status" -> state.openStatusEditor()
                 id == "notification-pause" -> state.openNotificationPause()
+                id == TIME_ZONE_CHOICE -> state.openZonePicker()
                 id == "public-page" -> platform.action("open:" +
                     endpoint(app.config.apiBaseUrl, "/public/users/${app.config.userId.encodeURLParameter()}"))
                 id == "os-notifications" -> enableNotifications()

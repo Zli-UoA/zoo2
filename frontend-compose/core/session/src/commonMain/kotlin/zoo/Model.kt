@@ -60,6 +60,18 @@ interface Platform : SessionHeaders {
     /** チャンネル一覧などの共有購読と、HTTP の本文を変換する。UI の処理は呼び出し元に戻す。 */
     val dataDispatcher: kotlinx.coroutines.CoroutineDispatcher? get() = null
     val messageTranslationEnabled: Boolean get() = false
+
+    /** 端末の既定のタイムゾーン（IANA 名）。読めなければ null（docs/user-status.md）。位置情報は使わない。 */
+    fun deviceTimeZone(): String? = try {
+        kotlinx.datetime.TimeZone.currentSystemDefault().id
+    } catch (_: Exception) {
+        null
+    }
+
+    /** この端末でこのアカウントが前回検出したタイムゾーン。端末の実装がなければ覚えない。 */
+    fun readDetectedTimeZone(): String? = null
+
+    fun writeDetectedTimeZone(zone: String) {}
     val messageEncryption: MessageEncryption? get() = null
 
     fun imageFrames(

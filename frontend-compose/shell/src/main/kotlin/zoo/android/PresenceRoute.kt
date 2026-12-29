@@ -46,3 +46,17 @@ internal fun NotificationPauseRoute(session: Session, state: ConnectedScreenStat
         }
     }
 }
+
+/** 設定 → アカウントとプロフィールの「タイムゾーン」から開く、手動のタイムゾーンの一覧。 */
+@Composable
+internal fun TimeZonePickerRoute(session: Session, state: ConnectedScreenState, env: Environment, shown: Boolean) {
+    // 開いている状態は設定の外や全画面の通話中も残し、描くのは [shown] の間だけにする（通知の一時停止のシートと同じ）。
+    val current = state.zonePicker ?: return
+    if (!shown) return
+    CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
+        ProvideAppTextStyle(env.locale) {
+            TimeZonePickerSheet(current, AndroidColors(env.dark), enabled = env.online && !state.savingZone,
+                choose = state::chooseZone, dismiss = { if (state.zonePicker == current) state.zonePicker = null })
+        }
+    }
+}

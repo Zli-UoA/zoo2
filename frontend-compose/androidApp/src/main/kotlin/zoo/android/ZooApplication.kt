@@ -68,6 +68,16 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
         }
     }
 
+    /**
+     * 端末のタイムゾーンの変更。自動のあいだは、変わった値をアカウントに送る（docs/user-status.md）。端末の既定の
+     * タイムゾーンは、この通知の前にフレームワークが更新する。
+     */
+    private val timeZoneChange = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+            sessions.current?.session?.timeZones?.check()
+        }
+    }
+
     fun attach(screen: ActivityActions, calls: Boolean) {
         if (screens.empty) {
             connectivity.registerDefaultNetworkCallback(networkCallback)
@@ -75,6 +85,9 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
                 addAction(android.content.Intent.ACTION_SCREEN_ON)
                 addAction(android.content.Intent.ACTION_SCREEN_OFF)
             }, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+            androidx.core.content.ContextCompat.registerReceiver(app, timeZoneChange,
+                android.content.IntentFilter(android.content.Intent.ACTION_TIMEZONE_CHANGED),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
             sessions.current?.interactive(power.isInteractive)
         }
         screens.attach(screen, calls)
@@ -107,6 +120,7 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
     private fun release() {
         connectivity.unregisterNetworkCallback(networkCallback)
         runCatching { app.unregisterReceiver(screenState) }
+        runCatching { app.unregisterReceiver(timeZoneChange) }
         startupChannels = null
         if (logoutJob == null) sessions.clear()
         imagesFor(null)

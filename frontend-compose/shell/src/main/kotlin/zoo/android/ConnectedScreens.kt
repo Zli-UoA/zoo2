@@ -665,6 +665,7 @@ fun ConnectedScreens(
         remember(loadImage) { { media -> loadImage(media, null) } }, emojiCatalog::kitchenReaction, covered = showFullCall,
         memberStatus = memberStatus)
     NotificationPauseRoute(session, state, env, statusEditorShown && !showFullCall)
+    TimeZonePickerRoute(session, state, env, statusEditorShown && !showFullCall)
     if (pickerOpen) {
         LaunchedEffect(recentEmojis) { recentEmojis.restore() }
         val unicode by produceState(emptyList<EmojiChoice>(), emojiCatalog) { value = emojiCatalog.unicode() }

@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -44,6 +45,8 @@ import zoo.StatusExpiry
 import zoo.USER_STATUS_MAX_LENGTH
 import zoo.UserStatus
 import zoo.UserStatuses
+import zoo.untilNextMinute
+import zoo.zoneClock
 
 /**
  * 表示中のステータス（名簿から読み、期限を過ぎたものは除いたもの）と、絵文字の画像の解決。
@@ -116,12 +119,85 @@ fun UserStatusEmoji(userId: String, colors: AndroidColors, modifier: Modifier = 
     }
 }
 
+/** 表示の言語（期限・現地時刻の表記）。画面の文字のロケールがなければ端末の設定に従う。 */
+@Composable
+private fun displayLocale(): Locale {
+    val locales = LocalTextStyle.current.localeList
+    return if (locales == null || locales.isEmpty()) LocalConfiguration.current.locales[0]
+        else Locale.forLanguageTag(locales[0].toLanguageTag())
+}
+
+/** 相手の現地時刻の部品（「{{place}} {{time}}（{{zone}}、{{offset}}）」の place・time・offset）。 */
+data class LocalTimeParts(
+    /** タイムゾーンの地域の名前（日本時間、Pacific Time）。端末が名前を持たなければ空。 */
+    val place: String,
+    /** そこでの時刻。閲覧者の端末と日付が違えば日付と曜日も付ける。ロケールの 12/24 時間表記に従う。 */
+    val time: String,
+    val offset: String,
+)
+
+/**
+ * [now] の瞬間の、[zone]（相手の IANA 名）での時刻。端末が知らない名前なら null（識別子だけを示す）。
+ * 夏時間・日付変更線・45 分のずれは端末の tzdb がその瞬間について決める。
+ */
+fun localTimeParts(now: Long, zone: String, locale: Locale, viewer: ZoneId = ZoneId.systemDefault()): LocalTimeParts? {
+    val clock = zoneClock(now, zone, kotlinx.datetime.TimeZone.of(viewer.id)) ?: return null
+    val id = try {
+        ZoneId.of(zone)
+    } catch (_: Exception) {
+        return null
+    }
+    val skeleton = if (clock.sameDay) "jm" else "MMMEdjm"
+    val time = DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(locale, skeleton), locale)
+        .format(Instant.ofEpochMilli(now).atZone(id))
+    // 瞬間を付けない名前は、夏時間によらない地域の名前（Pacific Time）になる。名前がなければ識別子が返るので省く。
+    val place = try {
+        id.getDisplayName(TextStyle.FULL, locale)
+    } catch (_: Exception) {
+        null
+    }?.takeIf { it.isNotBlank() && it != zone }.orEmpty()
+    return LocalTimeParts(place, time, clock.offset)
+}
+
+/**
+ * 相手の現地時刻の行（Web と同じ「日本時間 14:05（Asia/Tokyo、UTC+09:00）」）。表示している間だけ分の境目で、前面に
+ * 戻ったときにも、[clock] で時刻を読み直す。端末が知らない名前は識別子だけを示す。
+ */
+@Composable
+fun MemberLocalTime(zone: String, colors: AndroidColors, clock: () -> Long = System::currentTimeMillis, visible: Boolean = true) {
+    val now by produceState(clock(), zone, visible) {
+        value = clock()
+        while (visible) {
+            delay(untilNextMinute(value) + 50)
+            val next = clock()
+            // 止めた時計（撮影の固定データ）では、同じ時刻を描き直し続けない。
+            if (next == value) break
+            value = next
+        }
+    }
+    val locale = displayLocale()
+    val parts = remember(now, zone, locale) { localTimeParts(now, zone, locale) }
+    val text = if (parts == null) zone else androidLabel("userStatus.localTime",
+        "${parts.place} ${parts.time}（$zone、${parts.offset}）", "place" to parts.place, "time" to parts.time,
+        "zone" to zone, "offset" to parts.offset).trim()
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(UserStatusDesign.cardCorner)).background(colors.inputSurface)
+            .padding(UserStatusDesign.cardInset).semantics(mergeDescendants = true) {}.testTag("user-detail-local-time"),
+        verticalArrangement = Arrangement.spacedBy(PopupDesign.actionGap),
+    ) {
+        Text(androidLabel("userStatus.local", "現地時刻"), color = colors.secondary, fontSize = UserStatusDesign.noteSize)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
+            UiGlyph(UiIcon.Public, colors.secondary, AndroidControlSize.inlineIcon)
+            Text(text, Modifier.weight(1f, fill = false), color = colors.foreground, fontSize = 16.sp,
+                fontWeight = AndroidWeights.label)
+        }
+    }
+}
+
 /** 期限の表示。今日なら時刻だけ、別の日なら日付も付ける。 */
 @Composable
 fun statusUntilLabel(expiresAt: Long, now: Long, zone: ZoneId = ZoneId.systemDefault()): String {
-    val locales = LocalTextStyle.current.localeList
-    val locale = if (locales == null || locales.isEmpty()) LocalConfiguration.current.locales[0]
-        else Locale.forLanguageTag(locales[0].toLanguageTag())
+    val locale = displayLocale()
     val time = remember(expiresAt, now, zone, locale) { statusUntilTime(expiresAt, now, locale, zone) }
     return androidLabel("userStatus.until", "$time まで", "time" to time)
 }
@@ -402,7 +478,10 @@ private fun StatusSummary(status: UserStatus?, now: Long, colors: AndroidColors)
 /** メンバーの詳細のステータスが、名簿から分かったか。 */
 enum class MemberStatusLoad { Known, Loading, Failed }
 
-/** メンバーの詳細。名簿の値だけを表示し、プロフィールを個別に取得しない。 */
+/**
+ * メンバーの詳細。ステータスは名簿の値（名簿にいない相手は読んだ値）を示す。[timeZone] があれば、その相手の現地時刻を
+ * 添える（未設定・読めていなければ行を出さない）。
+ */
 @Composable
 fun UserDetailSheet(
     name: String, handle: String?, avatar: String?, status: UserStatus?, colors: AndroidColors, dismiss: () -> Unit,
@@ -411,6 +490,7 @@ fun UserDetailSheet(
     userId: String = "", presenceChannelId: String? = null,
     /** 名簿から相手のステータスが分かったか。分かるまでは「未設定」と区別して、読み込み中か再読み込みを示す。 */
     load: MemberStatusLoad = MemberStatusLoad.Known, retry: () -> Unit = {},
+    timeZone: String? = null, clock: () -> Long = System::currentTimeMillis, visible: Boolean = true,
 ) {
     ActionSheet(colors, dismiss, Modifier.testTag("user-detail")) {
         // 文字の拡大や低い画面でも、全文・期限・末尾の削除まで届くようにスクロールさせる（編集シートと同じ）。
@@ -443,6 +523,7 @@ fun UserDetailSheet(
                         Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.secondary, fontSize = 16.sp)
                 }
             }
+            if (timeZone != null) MemberLocalTime(timeZone, colors, clock, visible)
             if (load == MemberStatusLoad.Failed) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 TextAction(androidLabel("dms.reload", "再読み込み"), colors, style = TextActionStyle.Outlined,
                     icon = UiIcon.Refresh, click = retry)

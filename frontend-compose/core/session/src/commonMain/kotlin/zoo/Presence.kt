@@ -170,6 +170,14 @@ class PresenceHub(
     private val othersState = MutableStateFlow<Map<String, Presence>>(emptyMap())
     /** 表示中の相手の在席。照会していない相手、失敗・上限外の相手は含めない。 */
     val others: StateFlow<Map<String, Presence>> = othersState.asStateFlow()
+    private val zoneState = MutableStateFlow<OwnZone?>(null)
+    /**
+     * 本人のタイムゾーンの設定（docs/user-status.md）。本人のプロフィールを読むまでと、旧サーバーでは null。
+     * タイムゾーンの保存は版（`profile_rev`）を進めないので、版ではなく [zoneGen] で古い読み込みの値を捨てる。
+     */
+    val zone: StateFlow<OwnZone?> = zoneState.asStateFlow()
+    /** タイムゾーンを含む保存の応答ごとに進め、それより前に読み始めた読み込みの値で戻さない。 */
+    private var zoneGen = 0
 
     private var started = false
     private var stopped = false
@@ -260,6 +268,9 @@ class PresenceHub(
         refreshOwn()
         scheduleQuery(0, wake = true)
     }
+
+    /** ログアウト・アカウントの切り替えで止めた。その後の保存の失敗は利用者に示さない。 */
+    val isStopped: Boolean get() = stopped
 
     /** ログアウト・アカウントの切り替え。以後は送らず、照会もしない。 */
     fun stop() {
@@ -529,6 +540,7 @@ class PresenceHub(
         val gen = ownGen
         val beats = beatsAccepted
         val cleared = lampsCleared
+        val zones = zoneGen
         val started = ++readStarts
         try {
             // 応答のない読み込みで、待っている読み直しや保存の前の読み込みを止めない（期限を過ぎたら失敗とし、
@@ -536,6 +548,8 @@ class PresenceHub(
             val profile = withTimeoutOrNull(PRESENCE_PROFILE_READ_TIMEOUT_MS) { request("/api/users/me/profile", "GET", null) }
                 as? JsonObject ?: return
             if (stopped) return
+            // 読む間にタイムゾーンを保存していれば、その応答のほうが新しい（タイムゾーンの保存では版が進まない）。
+            profile.ownZone()?.let { if (zones == zoneGen) zoneState.value = it }
             // 版が分かれば版で、分からなければ読む間に保存がなかったかで、古い読み込みが新しい値を戻さないようにする。
             val rev = profile.profileRev()
             val adopted = if (rev != null) !olderThanKnown(rev) else gen == ownGen
@@ -566,6 +580,11 @@ class PresenceHub(
     /** 保存の応答（本人のプロフィール）を採用する。ステータスの保存の応答と 409 の現在値もここに渡す。 */
     fun adoptProfile(profile: JsonObject): Boolean {
         if (stopped) return false
+        // 保存は 1 件ずつ（[profileWrite]）なので、応答のタイムゾーンはそれまでのどの読み込みより新しい。版とは別に扱う。
+        profile.ownZone()?.let {
+            zoneGen++
+            zoneState.value = it
+        }
         val rev = profile.profileRev()
         if (rev != null && olderThanKnown(rev)) return false
         ownGen++
@@ -648,6 +667,27 @@ class PresenceHub(
         if (!adoptProfile(profile)) return false
         onProfile(profile)
         return true
+    }
+
+    /**
+     * 本人のタイムゾーンを保存する（docs/user-status.md）。[automatic] を付けると自動・手動を名前と一緒に切り替え、
+     * 付けなければ端末の検出で、サーバーは自動のときだけ反映する（手動の値を遅れて届いた検出で上書きしない）。
+     * 版の対象ではないので `base_rev` は送らない。ほかの保存と 1 件ずつにし、[USER_STATUS_SAVE_TIMEOUT_MS] で応答が
+     * なければ失敗とする。未知の名前と固定オフセットは 400（[ApiException]）。止めた後の応答は使わない（null）。
+     */
+    suspend fun saveZone(name: String, automatic: Boolean? = null): OwnZone? {
+        val body = buildJsonObject {
+            put("time_zone", name)
+            automatic?.let { put("time_zone_automatic", it) }
+        }
+        val profile = profileWrite.withLock {
+            withTimeoutOrNull(USER_STATUS_SAVE_TIMEOUT_MS) { request("/api/users/me/profile", "PATCH", body) }
+                ?: error("Time zone save timed out")
+        } as? JsonObject ?: error("Unexpected profile response")
+        if (stopped) return null
+        // 手動の離席・通知の一時停止・ステータスとその版も同じ応答から受け取る（版は進んでいない）。
+        if (adoptProfile(profile)) onProfile(profile)
+        return profile.ownZone()
     }
 
     /**
