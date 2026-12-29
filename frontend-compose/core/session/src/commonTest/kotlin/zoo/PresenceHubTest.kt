@@ -22,6 +22,7 @@ class PresenceHubTest {
         /** heartbeat・本人のプロフィールの読み込みの応答を止める。プロフィールは要求を受けた時点の値を返す。 */
         var beatGate: CompletableDeferred<Unit>? = null
         var profileGate: CompletableDeferred<Unit>? = null
+        var patchGate: CompletableDeferred<Unit>? = null
         /** 本人のプロフィールの版（`profile_rev`）。null は版を返さない旧サーバー。 */
         var rev: Long? = null
         val active = mutableSetOf<String>()
@@ -43,6 +44,7 @@ class PresenceHubTest {
                         profileGate?.await()
                         return read
                     }
+                    patchGate?.await()
                     (body as JsonObject).let { patch ->
                         val base = patch["base_rev"]?.jsonPrimitive?.longOrNull
                         val current = rev
@@ -223,6 +225,28 @@ class PresenceHubTest {
         assertNull(server.dndUntil)
         assertTrue(server.calls.filter { it.method == "PATCH" }.none { "base_rev" in it.body!! }, "版を返さないサーバーには base_rev を送らない")
         assertNull(hub.own.value.dndUntil)
+    }
+
+    @Test
+    fun aResumeOnThisDeviceRecordsWhenItsSaveWasAnsweredForThePauseItEnded() = runTest {
+        val server = Server(this)
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        hub.pauseNotifications(30 * minute)
+        advanceTimeBy(1 * minute)
+        // 再開の保存に5秒かかった。押してから反映までに作られた通知を出さないよう、応答を受け取った時刻を記録する。
+        server.patchGate = CompletableDeferred()
+        val resume = async { hub.pauseNotifications(null) }
+        runCurrent()
+        advanceTimeBy(5 * second)
+        server.patchGate!!.complete(Unit)
+        server.patchGate = null
+        resume.await()
+        assertEquals(PauseResume(until = 30 * minute, at = 65 * second), hub.own.value.resumed)
+        // 停止していないときの「再開」は記録しない。
+        hub.pauseNotifications(null)
+        assertEquals(PauseResume(until = 30 * minute, at = 65 * second), hub.own.value.resumed)
     }
 
     @Test

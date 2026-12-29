@@ -52,7 +52,10 @@ data class OwnPresence(
     fun notificationsPaused(now: Long): Boolean = dndUntil != null && dndUntil > now
 }
 
-/** [until] までの通知の一時停止を、この端末が [at] に再開して終えた。 */
+/**
+ * [until] までの通知の一時停止を、この端末が再開して終えた。[at] は再開の保存の応答を受け取った端末の時刻（サーバーは
+ * 反映した時刻を返さないので、反映より後の時刻を使い、停止中に作られた通知を出さないようにする）。
+ */
 data class PauseResume(val until: Long, val at: Long)
 
 /** 操作がこの時間ないと離席にする。 */
@@ -517,13 +520,14 @@ class PresenceHub(
 
     /** [until]（エポックミリ秒）まで通知を一時停止する。null で再開する。在席とステータスは変えない。 */
     suspend fun pauseNotifications(until: Long?) {
-        val at = now()
         // 再開で終える停止。次の停止が期限で終わったとき、この再開の時刻で期限を上書きしないよう、停止と結び付ける。
-        val ending = ownState.value.dndUntil?.takeIf { it > at }
+        val ending = ownState.value.dndUntil?.takeIf { it > now() }
         patchOwn(buildJsonObject {
             put("dnd_until", until?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString() })
         })
-        if (until == null && ending != null) ownState.update { it.copy(resumed = PauseResume(ending, at)) }
+        // サーバーは再開を反映した時刻を返さない。反映は応答より前なので、応答を受け取った時刻までに作られた通知は
+        // 停止中のものとして扱う（押した時刻にすると、押してから反映までに作られた通知を出してしまう）。
+        if (until == null && ending != null) ownState.update { it.copy(resumed = PauseResume(ending, now())) }
     }
 
     /**
