@@ -387,6 +387,55 @@ class UserStatusSamplesTest {
     }
 
     @Test
+    fun memberDetailDistinguishesLoadingAndFailureFromUnset() {
+        var load by mutableStateOf(MemberStatusLoad.Loading)
+        var retries = 0
+        ui.setContent {
+            UserDetailSheet("なぎ", "@nagi", null, null, AndroidColors(false), dismiss = {}, now = now, load = load,
+                retry = { retries++ })
+        }
+        ui.onNodeWithText("読み込み中…").assertExists()
+        ui.onNodeWithText("未設定").assertDoesNotExist()
+        ui.runOnIdle { load = MemberStatusLoad.Failed }
+        ui.onNodeWithText("ステータスを読み込めませんでした。").assertExists()
+        ui.onNodeWithText("未設定").assertDoesNotExist()
+        ui.onNode(hasText("再読み込み") and hasClickAction()).performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(1, retries) }
+        ui.runOnIdle { load = MemberStatusLoad.Known }
+        ui.onNodeWithText("未設定").assertExists()
+        ui.onNodeWithText("再読み込み").assertDoesNotExist()
+    }
+
+    @Test
+    fun aRejectedClearEmptiesTheInputAndSaysItIsAlreadyCleared() {
+        val editor = UserStatusEditorState(UserStatus("🍱", "昼休み"), baseRev = 3)
+        ui.setContent {
+            UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                now = { now }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) {}
+        }
+        ui.runOnIdle { editor.adoptAfterClear(UserStatus.Empty, 5, now) }
+        ui.onNodeWithText("ステータスはすでに解除されています。").assertExists()
+        ui.onNodeWithTag("user-status-saved-now").assertDoesNotExist()
+        // 解除した後なので、「ステータスを解除」は出さない。
+        ui.onNodeWithText("ステータスを解除").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals("", editor.text)
+            assertEquals("", editor.emoji)
+            assertEquals(5L, editor.baseRev)
+        }
+        // 期限切れの値が返った場合も、未設定として同じように示す。
+        val other = UserStatusEditorState(UserStatus("🍱", "昼休み"), baseRev = 3)
+        other.adoptAfterClear(UserStatus("🚃", "移動中", now - 1), 6, now)
+        assertTrue(other.alreadyCleared)
+        // 別の値が保存されていれば競合として示し、入力は空のまま。
+        val third = UserStatusEditorState(UserStatus("🍱", "昼休み"), baseRev = 3)
+        third.adoptAfterClear(UserStatus("🚃", "移動中"), 6, now)
+        assertTrue(third.conflict)
+        assertEquals("", third.text)
+        assertEquals(UserStatus("🚃", "移動中"), third.savedNow)
+    }
+
+    @Test
     fun theSavedStatusIsJudgedWhenShownAndWhenCopied() {
         val editor = UserStatusEditorState(UserStatus.Empty, baseRev = 4)
         var clock = now

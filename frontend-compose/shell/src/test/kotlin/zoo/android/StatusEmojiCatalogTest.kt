@@ -1,6 +1,7 @@
 package zoo.android
 
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import zoo.android.ui.AndroidScreen
@@ -80,5 +81,17 @@ class StatusEmojiCatalogTest {
         assertTrue(needsStatusAccountProfiles(shown))
         assertFalse(needsStatusEmojiCatalog(shown, emptyMap()))
         assertFalse(needsStatusAccountProfiles(listOf("🍱", ":party:")))
+    }
+
+    @Test
+    fun aMemberOutsideTheLoadedRosterIsNotShownAsUnset() {
+        // 名簿に行があれば、その値（なければ未設定）を示す。
+        assertEquals(zoo.android.ui.MemberStatusLoad.Known, memberStatusLoad(listed = true, synced = false, failed = false))
+        // 名簿が今の接続で追いつく前に行がなければ、「未設定」とせず読み込み中とする。
+        assertEquals(zoo.android.ui.MemberStatusLoad.Loading, memberStatusLoad(listed = false, synced = false, failed = false))
+        // 同期に失敗していれば、再読み込みを示す。
+        assertEquals(zoo.android.ui.MemberStatusLoad.Failed, memberStatusLoad(listed = false, synced = false, failed = true))
+        // 追いついた名簿（全員を含む）にもいなければ、未設定として示す。
+        assertEquals(zoo.android.ui.MemberStatusLoad.Known, memberStatusLoad(listed = false, synced = true, failed = true))
     }
 }

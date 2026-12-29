@@ -38,7 +38,8 @@
     "saving": "이전 보관을 기다리는 중…",
     "conflict": "보관된 프로필이 이번 편집에서 읽어들인것보다 새로와졌습니다. 현재 값을 확인하고 다시 보관하십시오.",
     "savedNow": "현재 보관된 상태",
-    "useSaved": "이 내용으로 편집"
+    "useSaved": "이 내용으로 편집",
+    "alreadyCleared": "상태가 이미 해제되여 있습니다."
   },
   "integrationStatus": {
     "slackQueueDescription": "예약 시각이 지난 항목입니다. 임대 상태와 깨우기 신호는 집계에 반영하지 않습니다.",

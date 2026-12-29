@@ -38,7 +38,8 @@
     "saving": "Waiting for the previous save…",
     "conflict": "The saved profile is newer than the one this edit started from. Check the current value and save again.",
     "savedNow": "Status saved now",
-    "useSaved": "Edit from this status"
+    "useSaved": "Edit from this status",
+    "alreadyCleared": "Your status is already cleared."
   },
   "integrationStatus": {
     "slackQueueDescription": "Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.",
