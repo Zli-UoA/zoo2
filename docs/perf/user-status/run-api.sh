@@ -9,7 +9,7 @@ set -euo pipefail
 L=$1 MAX=$2 PORT=${PORT:-18093}
 POOL=${DB_MAX_POOL_SIZE:-10}
 log=$OUT/backend-$L.log
-reset() { q -c "DELETE FROM app_deliveries WHERE created_at<=now() AND created_at>=now()-interval '3 hours'" -c "SET max_parallel_maintenance_workers=0" -c "VACUUM ANALYZE app_deliveries" -c "SELECT pg_stat_statements_reset()" >/dev/null; }
+reset() { q -c "DELETE FROM app_deliveries WHERE created_at<=now() AND created_at>=now()-interval '3 hours'" -c "SET max_parallel_maintenance_workers=0" -c "VACUUM ANALYZE app_deliveries" -c "$PGSS_RESET" >/dev/null; }
 pgss() { q -F ' | ' -c "SELECT calls, round(mean_plan_time::numeric,3) plan_ms, round(mean_exec_time::numeric,3) exec_ms, round(max_exec_time::numeric,2) max_exec_ms, left(regexp_replace(query,'\s+',' ','g'),60) FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname='$BENCH_DB') AND toplevel AND calls>=20 ORDER BY total_exec_time DESC LIMIT 8"; }
 # Run a copy under its own name and stop only that process (other checkouts may run zoo_backend too).
 cp "$REPO/backend/target/debug/zoo_backend" "$OUT/zoo-status-bench"
@@ -21,7 +21,7 @@ stop() {
   kill -9 "$pid" 2>/dev/null || true
 }
 stop; trap stop EXIT
-docker restart "$PG_CONTAINER" >/dev/null; until q -c "select 1" >/dev/null 2>&1; do sleep 1; done
+restart_db
 reset
 (cd "$REPO/backend" && DATABASE_URL="postgres://root:password@127.0.0.1:$PG_PORT/$BENCH_DB?sslmode=disable" DEV_AUTH_ENABLED=true \
   DB_MAX_POOL_SIZE=$POOL PORT=$PORT MCP_INTERNAL_PORT=$((PORT+1)) METRICS_HOST=127.0.0.1 METRICS_PORT=$((PORT+2)) HOST=127.0.0.1 RUST_LOG=warn NO_COLOR=1 \

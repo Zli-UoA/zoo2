@@ -6,7 +6,7 @@
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
 L=$1
-docker restart "$PG_CONTAINER" >/dev/null; until q -c "select 1" >/dev/null 2>&1; do sleep 1; done
+restart_db
 for who in typical:00000000-0000-4000-8000-000000123456 heavy:00000000-0000-4000-8000-000000000001; do
   name=${who%%:*} u=${who#*:}
   for run in first second; do

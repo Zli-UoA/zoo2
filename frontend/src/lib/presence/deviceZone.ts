@@ -53,7 +53,15 @@ export function watchDeviceZone(check: () => void): () => void {
 function detectedKey(userId: string) {
   return `zoo:time-zone:detected:${userId}`;
 }
+/**
+ * Detections this page could not write to storage (no storage, or it refuses writes). Only
+ * those are kept here, so a detection another tab stored is read from storage as usual.
+ */
+const unstored = new Map<string, string>();
 function readDetected(userId: string): string | null {
+  // A write that failed left storage with an older value (or none): this page's record wins.
+  const kept = unstored.get(userId);
+  if (kept !== undefined) return kept;
   try {
     return localStorage.getItem(detectedKey(userId));
   } catch {
@@ -63,9 +71,10 @@ function readDetected(userId: string): string | null {
 export function writeDetected(userId: string, zone: string) {
   try {
     localStorage.setItem(detectedKey(userId), zone);
+    unstored.delete(userId);
   } catch {
-    // Without storage the device sends its zone once per page, which the server ignores when
-    // nothing changed.
+    // Kept for this page: a refused (400) zone is still not sent again while it is open.
+    unstored.set(userId, zone);
   }
 }
 
@@ -100,6 +109,9 @@ export function syncDeviceZone(
   let unwatch: (() => void) | null = null;
   let sending = false;
   let failedAt = 0;
+  // A save that failed without a clear answer may still have landed: the next detection is sent
+  // even if the device went back to its last zone meanwhile.
+  let unsure = false;
   let stopped = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   const check = () => {
@@ -108,7 +120,8 @@ export function syncDeviceZone(
     const detected = readDeviceZone();
     // A device that cannot tell keeps the last valid zone.
     if (!zone || !detected || sending) return;
-    const action = zoneAction(detected, readDetected(userId), zone);
+    const action =
+      unsure && zone.automatic ? "send" : zoneAction(detected, readDetected(userId), zone);
     if (action === "keep") writeDetected(userId, detected);
     if (action !== "send" || Date.now() - failedAt < ZONE_CHECK_MS) return;
     sending = true;
@@ -117,14 +130,18 @@ export function syncDeviceZone(
       .saveZone(detected)
       .then(
         (saved) => {
+          unsure = false;
           writeDetected(userId, detected);
           if (first && saved.time_zone === detected) onFirst?.(detected);
         },
         (error: unknown) => {
           if (stopped) return;
           // The server does not know this zone: do not ask again until the device changes.
-          if (error instanceof ApiError && error.status === 400) writeDetected(userId, detected);
-          else {
+          if (error instanceof ApiError && error.status === 400) {
+            unsure = false;
+            writeDetected(userId, detected);
+          } else {
+            unsure = true;
             failedAt = Date.now();
             // Try again once the pause ends, not at the first periodic check after it. A hidden
             // page waits for its return, which checks again.

@@ -281,7 +281,7 @@ pub struct PresenceRow {
     pub presence: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct PresenceRows {
     #[serde(default)]
     users: Vec<PresenceRow>,
@@ -814,34 +814,41 @@ impl ApiClient {
         }
     }
 
+    /// 在席の POST。認証の準備（トークンの更新を待つ間を含む）から応答の本文を読み終えるまでを、
+    /// [`PRESENCE_TIMEOUT`] の 1 つの期限で待つ（遅い更新で古い在席を出し続けない）。トークンの
+    /// 更新は、待つのをやめても続く（`TokenManager`）。
+    async fn presence_post<T: DeserializeOwned>(&self, path: &str, body: Value) -> Result<T> {
+        self.presence_post_within(path, body, PRESENCE_TIMEOUT)
+            .await
+    }
+
+    async fn presence_post_within<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Value,
+        timeout: std::time::Duration,
+    ) -> Result<T> {
+        tokio::time::timeout(timeout, async {
+            Ok(self
+                .send_with_timeout(Method::POST, path, Some(body), None)
+                .await?
+                .json()
+                .await?)
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("{path} did not answer within {timeout:?}"))?
+    }
+
     /// `POST /api/presence/heartbeat`。`remaining_seconds` は無操作 60 分までの残り（1..=3600）。
     pub async fn presence_heartbeat(&self, remaining_seconds: u32) -> Result<HeartbeatReply> {
         let body = json!({ "remaining_seconds": remaining_seconds });
-        Ok(self
-            .send_with_timeout(
-                Method::POST,
-                "/api/presence/heartbeat",
-                Some(body),
-                Some(PRESENCE_TIMEOUT),
-            )
-            .await?
-            .json()
-            .await?)
+        self.presence_post("/api/presence/heartbeat", body).await
     }
 
     /// `POST /api/presence/query`。最大 100 件。存在しない相手と閲覧できない相手は結果に含まれない。
     pub async fn query_presence(&self, targets: &[PresenceTarget]) -> Result<Vec<PresenceRow>> {
         let body = json!({ "users": targets });
-        let rows: PresenceRows = self
-            .send_with_timeout(
-                Method::POST,
-                "/api/presence/query",
-                Some(body),
-                Some(PRESENCE_TIMEOUT),
-            )
-            .await?
-            .json()
-            .await?;
+        let rows: PresenceRows = self.presence_post("/api/presence/query", body).await?;
         Ok(rows.users)
     }
 
@@ -1347,6 +1354,70 @@ mod tests {
     use super::*;
     use crate::http::ApiError;
     use crate::http::HttpError;
+
+    /// 認証の準備（トークンの更新）が終わらないトークン。
+    struct SlowBearer;
+
+    impl crate::http::BearerSource for SlowBearer {
+        fn bearer(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + '_>>
+        {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn presence_requests_count_waiting_for_credentials_against_their_deadline() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"users": []})))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let api = ApiClient::new(
+            reqwest::Client::new(),
+            &server.uri(),
+            Credentials::Bearer(std::sync::Arc::new(SlowBearer)),
+        );
+        let started = std::time::Instant::now();
+        let err = api
+            .presence_post_within::<PresenceRows>(
+                "/api/presence/query",
+                json!({"users": []}),
+                std::time::Duration::from_millis(200),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("did not answer"), "{err:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_slow_presence_answer_counts_against_the_same_deadline() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"presence": "active"}))
+                    .set_delay(std::time::Duration::from_secs(3)),
+            )
+            .mount(&server)
+            .await;
+        let started = std::time::Instant::now();
+        let err = client(&server)
+            .presence_post_within::<HeartbeatReply>(
+                "/api/presence/heartbeat",
+                json!({}),
+                std::time::Duration::from_millis(200),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{err:?}"
+        );
+    }
 
     fn client(server: &MockServer) -> ApiClient {
         ApiClient::new(

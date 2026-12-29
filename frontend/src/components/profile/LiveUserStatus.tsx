@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -138,11 +139,48 @@ function usePresenceHub(enabled: boolean, userId: string | null) {
   return { client, hub: enabled && userId && hub?.userId === userId ? hub : null };
 }
 
+/** One observer for every lamp: whether each avatar is on screen (clipped by scrolling panes). */
+const onScreen = new WeakMap<Element, (shown: boolean) => void>();
+let screenObserver: IntersectionObserver | null = null;
+function watchOnScreen(element: Element, report: (shown: boolean) => void) {
+  // Without the observer every lamp counts as on screen, as before.
+  if (typeof IntersectionObserver === "undefined") {
+    report(true);
+    return () => {};
+  }
+  screenObserver ??= new IntersectionObserver((entries) => {
+    for (const entry of entries) onScreen.get(entry.target)?.(entry.isIntersecting);
+  });
+  const observer = screenObserver;
+  onScreen.set(element, report);
+  observer.observe(element);
+  return () => {
+    observer.unobserve(element);
+    onScreen.delete(element);
+  };
+}
+
 function LivePresenceBadge({ userId, channelId }: { userId: string; channelId?: string }) {
   const hub = useContext(HubContext);
-  useEffect(() => hub?.retain(userId, channelId), [hub, userId, channelId]);
+  // The lamp itself is absent while unknown: the hidden marker finds its avatar to observe.
+  const marker = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (!hub) return;
+    const hold = hub.retain(userId, channelId);
+    const avatar = marker.current?.parentElement;
+    const unwatch = avatar ? watchOnScreen(avatar, hold.visible) : () => {};
+    return () => {
+      unwatch();
+      hold();
+    };
+  }, [hub, userId, channelId]);
   const presence = useSyncExternalStore(hub?.subscribe ?? noop, () => hub?.presenceOf(userId));
-  return <PresenceBadge presence={presence} />;
+  return (
+    <>
+      <span ref={marker} hidden />
+      <PresenceBadge presence={presence} />
+    </>
+  );
 }
 
 /**
@@ -301,14 +339,20 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     renderBadge: (userId: string, channelId?: string) => (
       <LivePresenceBadge userId={userId} channelId={channelId} />
     ),
-    onManualAway: (away: boolean) =>
-      void hub.setManualAway(away).then((reported) => {
+    onManualAway: (away: boolean, baseRev?: number) =>
+      void hub.setManualAway(away, baseRev).then((reported) => {
         // Auto is saved; only the immediate report of activity failed.
         if (!reported) toast.warning(t("userStatus.presenceFailed"));
       }, failed),
     manualAway: own.override === "away",
     pausedUntil: own.dndUntil,
-    onPause: (until: number | null) => void hub.pauseNotifications(until).catch(failed),
+    // Until the own settings are read, the pause is neither on nor off; opening the menu
+    // reads them again.
+    pauseKnown: Boolean(own.dndKnown),
+    settingsRev: own.rev,
+    onMenuOpen: () => hub.retryOwn(),
+    onPause: (until: number | null, baseRev?: number) =>
+      void hub.pauseNotifications(until, baseRev).catch(failed),
   };
   return (
     <HubContext.Provider value={hub}>

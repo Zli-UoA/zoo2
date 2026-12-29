@@ -376,6 +376,10 @@ pub(in crate::ui) struct OwnMenu {
     /// 保存中。メニューを閉じても応答が来るまで続け、その間は次の保存を送らない。
     pub(in crate::ui) busy: bool,
     pub(in crate::ui) error: Option<String>,
+    /// 開いた時点（読めていなければ最初に読めた時点、409 で今の設定を示した後はその時点）の
+    /// 本人の設定の版。保存の `base_rev` にする。開いている間に別の端末の保存を読んでいても、
+    /// 見ていた版から送るので、新しい設定（延ばした停止など）を黙って打ち消さず 409 になる。
+    pub(in crate::ui) rev: Option<i64>,
     seq: u64,
     /// テストで短くする保存の上限。None なら [`SAVE_TIMEOUT`]。
     pub(in crate::ui) save_timeout: Option<Duration>,
@@ -415,8 +419,9 @@ pub(in crate::ui) struct Own {
     pub(in crate::ui) rev: Option<i64>,
     /// 名簿 Shape の自分の行で、読み直しを決めた最後の版（同じ版で何度も読まない）。
     shape_rev: Option<i64>,
-    /// 受理された heartbeat の数と、取得中の本人の設定を読み始めた時点の数。
-    /// 読み始めた後に受理された heartbeat の在席を、古い設定の在席で上書きしない。
+    /// 受理された heartbeat と自分の点を不明にした回数の和と、取得中の本人の設定を読み始めた
+    /// 時点の数。読み始めた後の heartbeat の在席や不明（停止・失効・接続断）を、古い設定の在席で
+    /// 上書きしない。
     beats: u64,
     profile_beats: u64,
     /// 「アクティブに変更」の直後の heartbeat の結果を通知する（その世代の応答だけ）。
@@ -533,8 +538,10 @@ impl App {
     /// この端末の在席の報告が止まった・失効したとき。他の端末が動いているかもしれないので、
     /// 自分の点は不明にする。手動の離席は全端末で維持するので、離席のまま示す。
     fn forget_own_presence(&mut self) {
-        if self.own.manual_away != Some(true) {
+        if self.own.manual_away != Some(true) && self.own.presence.is_some() {
             self.own.presence = None;
+            // 不明は、取得中の本人の設定より新しい。その応答で点をまた付けない。
+            self.own.beats += 1;
         }
     }
 
@@ -687,6 +694,10 @@ impl App {
                     let keep_presence = self.own.beats != self.own.profile_beats;
                     self.own.apply_profile(profile, keep_presence);
                     self.own.remember(profile);
+                    // 読めないまま開いたメニューは、最初に読めた設定を示し始める。
+                    if self.mode == Mode::OwnMenu && self.own.menu.rev.is_none() {
+                        self.own.menu.rev = self.own.rev;
+                    }
                 }
                 // 起動と再開で読んだ設定から、OS のタイムゾーンを確かめる。
                 self.zone_read(profile);
@@ -713,7 +724,8 @@ impl App {
         }
     }
 
-    /// 画面に出している相手。`U` の詳細、サイドバーの 1 対 1 DM の順。
+    /// 画面に出している相手。`U` の詳細、サイドバーで見えている 1 対 1 DM、スクロールの外の DM の順。
+    /// 100 人を超えると、画面外の DM が見えている行の席を取らない。
     pub(in crate::ui) fn presence_targets(&self) -> Vec<PresenceTarget> {
         let mut dms: Vec<PresenceTarget> = Vec::new();
         for item in self.sidebar_items() {
@@ -744,6 +756,12 @@ impl App {
                 channel_id,
             });
         }
+        // 安定な並べ替え: 見えている行が先、それぞれの中はサイドバーの順。
+        dms.sort_by_key(|dm| {
+            !dm.channel_id
+                .as_ref()
+                .is_some_and(|id| self.sidebar_visible.contains(id))
+        });
         targets.extend(dms);
         batch(targets, &self.me.id)
     }
@@ -774,6 +792,7 @@ impl App {
         // 開いた時点の先頭の操作を選ぶ。別の端末で手動の離席が変わって先頭が入れ替わっても、
         // 見ていた操作と違うものを実行しない。
         self.own.menu.choice = self.own.actions(Timestamp::now()).first().copied();
+        self.own.menu.rev = self.own.rev;
         // 保存は読んだ本人の設定の版（`base_rev`）から送る。まだ読めていなければ読む。
         if self.own.profile.is_none() {
             self.load_own_profile();
@@ -835,7 +854,7 @@ impl App {
         menu.error = None;
         menu.seq += 1;
         let seq = menu.seq;
-        let base_rev = self.own.rev;
+        let base_rev = menu.rev.or(self.own.rev);
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         let now = Timestamp::now();
@@ -910,6 +929,8 @@ impl App {
                     self.learn_own_status(super::status::OwnStatus::from_profile(&profile));
                 }
                 if current {
+                    // 今の設定を示したので、選び直した操作はこの版から送る。
+                    self.own.menu.rev = self.own.rev;
                     self.own.menu.error = Some(OWN_CONFLICT_MESSAGE.to_owned());
                 } else {
                     self.notify(OWN_CONFLICT_MESSAGE);
@@ -1214,6 +1235,45 @@ mod tests {
         // 送信の再開も、次の本人の操作を待つ。
         assert_eq!(app.own.heartbeat.start(now), None);
         assert!(app.own.heartbeat.halted());
+    }
+
+    #[tokio::test]
+    async fn a_profile_read_from_before_the_own_lamp_was_cleared_does_not_light_it_again() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let active = || -> MyProfile {
+            serde_json::from_value(
+                json!({"presence":"active","presence_override":"auto","dnd_until":null}),
+            )
+            .unwrap()
+        };
+        // 送信の失敗が期限を越えて点を不明にした（接続断）後に、その前に始めた取得が届く。
+        let sent = SystemTime::now() - Duration::from_secs(200);
+        app.own.manual_away = Some(false);
+        app.own.presence = Some(Presence::Active);
+        app.own.heartbeat = Heartbeat::new(sent);
+        assert!(app.own.heartbeat.start(sent).is_some());
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        app.finish_heartbeat(0, Err(()));
+        assert_eq!(app.own.presence, None);
+        app.finish_own_profile(0, Ok(active()));
+        assert_eq!(app.own.presence, None);
+        // ほかの設定は使う。
+        assert_eq!(app.own.manual_away, Some(false));
+        assert!(app.own.profile.is_some());
+
+        // 無操作で送信が止まって点を不明にした後に届いた取得も同じ。
+        app.own.presence = Some(Presence::Active);
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        app.forget_own_presence();
+        app.finish_own_profile(0, Ok(active()));
+        assert_eq!(app.own.presence, None);
+        // 不明にする前に始めていない取得は、そのまま使う。
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        app.finish_own_profile(0, Ok(active()));
+        assert_eq!(app.own.presence, Some(Presence::Active));
     }
 
     #[tokio::test]
@@ -1769,6 +1829,52 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(patches(&server).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn own_menu_saves_from_the_revision_it_showed_and_keeps_a_newer_pause() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        let soon: Timestamp = (Timestamp::now() + 30.minutes())
+            .round(jiff::Unit::Second)
+            .unwrap();
+        let later: Timestamp = (Timestamp::now() + 2.hours())
+            .round(jiff::Unit::Second)
+            .unwrap();
+        let profile = |until: Timestamp, rev: i64| -> MyProfile {
+            serde_json::from_value(json!({
+                "id":"u1","presence_override":"auto","dnd_until":until.to_string(),"profile_rev":rev
+            }))
+            .unwrap()
+        };
+        let newer = json!({
+            "id":"u1","presence_override":"auto","dnd_until":later.to_string(),"profile_rev":6
+        });
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                "error":"profile_conflict","code":"profile_conflict","profile":newer
+            })))
+            .mount(&server)
+            .await;
+        // Paused for 30 minutes (revision 5) when the menu opens.
+        app.finish_own_profile(app.own.generation, Ok(profile(soon, 5)));
+        press(&mut app, KeyCode::Char('A'));
+        app.own.menu.choice = Some(OwnAction::Resume);
+        // Another device lengthens the pause to 2 hours, and this client reads it.
+        app.finish_own_profile(app.own.generation, Ok(profile(later, 6)));
+        assert_eq!(app.own.rev, Some(6));
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        // Sent from revision 5: the server refuses instead of cancelling the newer pause.
+        assert_eq!(
+            patches(&server).await,
+            vec![json!({"dnd_until":null,"base_rev":5})]
+        );
+        assert_eq!(app.own.dnd_at(Timestamp::now()), Some(later));
+        assert_eq!(app.own.menu.error.as_deref(), Some(OWN_CONFLICT_MESSAGE));
+        // Chosen again after the conflict showed the current settings: from that revision.
+        assert_eq!(app.own.menu.rev, Some(6));
     }
 
     #[tokio::test]

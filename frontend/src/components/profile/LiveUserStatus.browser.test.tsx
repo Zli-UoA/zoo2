@@ -4,12 +4,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { ApiError } from "../../lib/api/client";
-import { toast } from "sonner";
 import { LiveUserStatus } from "./LiveUserStatus";
 import { useStatusView } from "./status-context";
 
 type Call = [string, { method?: string; body?: Record<string, unknown> }?];
 const state = vi.hoisted(() => ({
+  /** The toasts shown, by kind and text. */
+  toasts: [] as [string, string][],
   rows: [] as Record<string, unknown>[],
   profile: {} as Record<string, unknown>,
   failPatch: false,
@@ -19,6 +20,8 @@ const state = vi.hoisted(() => ({
   synced: true,
   profileId: "",
   settings: false,
+  /** Users in a long scrolled list (only its first rows are on screen). */
+  list: [] as string[],
   outside: { status_emoji: "🌙", status_text: "", status_expires_at: null } as Record<
     string,
     string | null
@@ -33,6 +36,13 @@ const state = vi.hoisted(() => ({
   setDnd: vi.fn(),
   // The real collections context keeps one config object for the session.
   collections: { config: {} as Record<string, unknown> },
+}));
+vi.mock("sonner", () => ({
+  toast: {
+    warning: (text: string) => state.toasts.push(["warning", text]),
+    error: (text: string) => state.toasts.push(["error", text]),
+    info: (text: string) => state.toasts.push(["info", text]),
+  },
 }));
 vi.mock("../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => ({
@@ -84,6 +94,15 @@ function Slots() {
       {status?.account}
       {state.settings && <div data-testid="settings">{status?.settings}</div>}
       {state.profileId && <div data-testid="profile">{status?.profile(state.profileId)}</div>}
+      {state.list.length > 0 && (
+        <div style={{ height: 100, overflowY: "auto" }}>
+          {state.list.map((id) => (
+            <div key={id} data-testid={`row-${id}`} style={{ height: 40, position: "relative" }}>
+              {status?.badge(id)}
+            </div>
+          ))}
+        </div>
+      )}
     </>
   );
 }
@@ -183,6 +202,8 @@ describe("LiveUserStatus", () => {
     state.profileId = "";
     state.settings = false;
     localStorage.removeItem("zoo:time-zone:detected:me");
+    state.list = [];
+    state.toasts = [];
     state.collections = { config: {} };
     state.rows = [
       { id: "me", user_name: "alice", display_name: "Alice", status_text: "", status_emoji: "" },
@@ -219,6 +240,28 @@ describe("LiveUserStatus", () => {
     // Opening zoo reports activity with the time left until the idle limit.
     await waitFor(() => expect(calls("/api/presence/heartbeat").length).toBeGreaterThan(0));
     expect(calls("/api/presence/heartbeat")[0]![1]?.body).toEqual({ remaining_seconds: 3600 });
+  });
+
+  it("asks for the lamps on screen first when a long list mounts more than 100 users", async () => {
+    state.list = Array.from({ length: 30 }, (_, i) => `m${i}`);
+    const view = renderSlots();
+    await waitFor(() => expect(calls("/api/presence/query")).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // 100 more rows below the fold mount later (newer), while the top rows stay on screen.
+    state.list = Array.from({ length: 130 }, (_, i) => `m${i}`);
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    await waitFor(() => expect(calls("/api/presence/query")).toHaveLength(2), { timeout: 8_000 });
+    const asked = (
+      calls("/api/presence/query")[1]![1]?.body as { users: { user_id: string }[] }
+    ).users.map((u) => u.user_id);
+    expect(asked).toHaveLength(100);
+    expect(asked).toEqual(expect.arrayContaining(["m0", "m1"]));
   });
 
   it("keeps statuses and the own menu without presence while showing restored offline data", async () => {
@@ -320,11 +363,53 @@ describe("LiveUserStatus", () => {
     });
     other.close();
     await new Promise((resolve) => setTimeout(resolve, 50));
-    // The item under the pointer is still the one that was shown, and does what it said.
+    // The item under the pointer is still the one that was shown, and does what it said, from
+    // the revision it showed: the change made elsewhere meanwhile is not overwritten silently.
     expect(toggle.textContent).toContain("ログイン状態を");
     await userEvent.click(toggle);
     await waitFor(() => expect(patchBodies()).toHaveLength(1));
-    expect(patchBodies()[0]).toMatchObject({ presence: "away", base_rev: 2 });
+    expect(patchBodies()[0]).toMatchObject({ presence: "away", base_rev: 1 });
+  });
+
+  it("resumes from the revision the menu showed, so a longer pause saved meanwhile is kept", async () => {
+    const soon = new Date(Date.now() + 30 * 60_000).toISOString();
+    const later = new Date(Date.now() + 2 * 3600_000).toISOString();
+    state.profile = { ...state.profile, dnd_until: soon, profile_rev: 5 };
+    const newer = { ...state.profile, dnd_until: later, profile_rev: 6 };
+    answerPatches(new ApiError(409, "conflict", { error: "profile_conflict", profile: newer }));
+    renderSlots();
+    await waitFor(() => expect(state.get).toHaveBeenCalled());
+    await openMenu();
+    await userEvent.hover(await screen.findByRole("menuitem", { name: /通知.*オフ/ }));
+    const resume = await screen.findByRole("menuitem", { name: "通知を再開" });
+    // Another device lengthens the pause to 2 hours; this tab reads it (revision 6).
+    const other = new BroadcastChannel("zoo:presence:own:me");
+    other.postMessage({ kind: "profile", profile: newer });
+    other.close();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await userEvent.click(resume);
+    // Sent from revision 5 (what the menu showed): the server answers 409 instead of
+    // cancelling the newer pause, and the newer pause stays.
+    await waitFor(() => expect(patchBodies()).toHaveLength(1));
+    expect(patchBodies()[0]).toEqual({ dnd_until: null, base_rev: 5 });
+    await waitFor(() =>
+      expect(state.toasts).toEqual([["warning", expect.stringContaining("保存されている設定")]]),
+    );
+    await openMenu();
+    await userEvent.hover(await screen.findByRole("menuitem", { name: /通知.*オフ/ }));
+    expect(await screen.findByRole("menuitem", { name: "通知を再開" })).toBeInTheDocument();
+  });
+
+  it("does not claim notifications are on while the own settings are unread, and reads on opening", async () => {
+    state.get.mockRejectedValue(new Error("offline"));
+    renderSlots();
+    await waitFor(() => expect(state.get).toHaveBeenCalledTimes(1));
+    await openMenu();
+    const menu = await screen.findByRole("menu");
+    expect(menu.textContent).toContain("確認中");
+    expect(menu.textContent).not.toContain("オン");
+    // Opening the menu read them again.
+    await waitFor(() => expect(state.get).toHaveBeenCalledTimes(2));
   });
 
   it("keeps an automatic away from an older tab out of manual away", async () => {
@@ -706,6 +791,8 @@ describe("LiveUserStatus", () => {
   it("opens the editor only once the own status is known and retries a failed read", async () => {
     state.rows = [];
     state.ready = false;
+    // The first read fails, and so does the one the opened menu starts.
+    state.get.mockRejectedValueOnce(new Error("offline"));
     state.get.mockRejectedValueOnce(new Error("offline"));
     state.get.mockResolvedValueOnce({
       id: "me",
@@ -729,7 +816,7 @@ describe("LiveUserStatus", () => {
     );
     await userEvent.click(await screen.findByRole("button", { name: "再試行" }));
     expect(await screen.findByRole("textbox", { name: "ステータス" })).toHaveValue("休暇中");
-    expect(state.get).toHaveBeenCalledTimes(2);
+    expect(state.get).toHaveBeenCalledTimes(3);
   });
 
   it("does not start a second save after reopening while the first is in flight", async () => {
@@ -1001,15 +1088,11 @@ describe("LiveUserStatus", () => {
 
   it("applies the device time zone while automatic and says that everyone sees it", async () => {
     const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const info = vi.spyOn(toast, "info");
     state.profile = { ...state.profile, time_zone: null, time_zone_automatic: true };
     renderSlots();
     await waitFor(() => expect(patchBodies()).toEqual([{ time_zone: device }]));
     await waitFor(() =>
-      expect(info).toHaveBeenCalledWith(
-        expect.stringMatching(/zoo の全員に表示され/),
-        expect.anything(),
-      ),
+      expect(state.toasts).toEqual([["info", expect.stringMatching(/zoo の全員に表示され/)]]),
     );
     // Shown again (focus, visibility): unchanged, so nothing more is sent.
     window.dispatchEvent(new Event("focus"));
@@ -1101,5 +1184,25 @@ describe("LiveUserStatus", () => {
     rerender();
     await waitFor(() => expect(screen.getByTestId("profile").textContent).toContain("出張中"));
     expect(others().slice(1)).toEqual([["/api/users/far/profile", expect.anything()]]);
+  });
+
+  it("judges an outside profile's expiry again when the page wakes with a clock moved ahead", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const start = Date.now();
+    state.profileId = "far";
+    state.get.mockResolvedValue({
+      id: "far",
+      status_text: "出張中",
+      status_emoji: "🚄",
+      status_expires_at: new Date(start + 10 * 60_000).toISOString(),
+    });
+    renderSlots();
+    const profile = await screen.findByTestId("profile");
+    await waitFor(() => expect(profile.textContent).toContain("出張中"));
+    // The wall clock jumps past the expiry while asleep; the old timer has not fired yet.
+    vi.setSystemTime(start + 11 * 60_000);
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(profile.textContent).not.toContain("出張中");
+    expect(profile.textContent).toContain("未設定");
   });
 });

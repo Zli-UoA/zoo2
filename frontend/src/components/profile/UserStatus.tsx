@@ -144,7 +144,10 @@ export function StatusMenu({
   onManualAway,
   manualAway,
   pausedUntil,
+  pauseKnown = true,
+  settingsRev,
   onPause,
+  onMenuOpen,
   profileUrl,
 }: {
   member: StatusMember;
@@ -154,25 +157,43 @@ export function StatusMenu({
   onEdit: () => void;
   /** The AuthZ page for the name and icon. The rail's avatar opened it before this menu. */
   profileUrl?: string | null;
-  onManualAway?: (away: boolean) => void;
+  /** `baseRev`: the revision of the settings the menu showed when it opened. */
+  onManualAway?: (away: boolean, baseRev?: number) => void;
   /** Whether away is set by hand. Defaults to the shown presence (Storybook). */
   manualAway?: boolean;
   pausedUntil?: number | null;
-  onPause?: (until: number | null) => void;
+  /** Whether the pause is known (read); unknown shows neither on nor off. Defaults to true. */
+  pauseKnown?: boolean;
+  /**
+   * The revision of the shown settings (manual away, pause). Kept from the moment the menu opens
+   * and passed to the actions, so a change saved elsewhere meanwhile ends in a conflict instead of
+   * being overwritten by an action chosen from the older menu.
+   */
+  settingsRev?: number;
+  onPause?: (until: number | null, baseRev?: number) => void;
+  /** The menu opened (reads the own settings again if they are still unknown). */
+  onMenuOpen?: () => void;
 }) {
   const { t } = useTranslation();
   // The toggle follows the manual setting; an unknown lamp still offers going away.
   const live = {
     active: !(manualAway ?? member.presence === "away"),
     paused: pausedUntil != null && pausedUntil > now,
+    known: pauseKnown,
+    rev: settingsRev,
   };
   // While open, the items stay as they were when the menu opened, so a change from another
   // device (or a pause running out) does not swap the item under the pointer or the keyboard
   // highlight for another action. What they send is then at most a repeat of the current value.
   const [opened, setOpened] = useState<typeof live | null>(null);
-  const { active, paused } = opened ?? live;
+  const { active, paused, known, rev } = opened ?? live;
   return (
-    <DropdownMenu onOpenChange={(open) => setOpened(open ? live : null)}>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        setOpened(open ? live : null);
+        if (open) onMenuOpen?.();
+      }}
+    >
       <DropdownMenuTrigger
         render={<Button variant="ghost" size="icon-touch" />}
         aria-label={t("userStatus.menu", { name: member.name })}
@@ -206,7 +227,7 @@ export function StatusMenu({
         )}
         {(onManualAway || onPause) && <DropdownMenuSeparator />}
         {onManualAway && (
-          <DropdownMenuItem onClick={() => onManualAway(active)}>
+          <DropdownMenuItem onClick={() => onManualAway(active, rev)}>
             <span className="px-2 py-1.5 whitespace-normal">
               {active ? (
                 <Trans i18nKey="userStatus.setAway" components={{ strong: <strong /> }} />
@@ -223,14 +244,19 @@ export function StatusMenu({
                 {t("notifications.title")}
                 <span className="flex items-center gap-1.5 text-muted-foreground">
                   {paused && <BellOff />}
-                  {paused ? t("userStatus.off") : t("userStatus.on")}
+                  {!known
+                    ? t("userStatus.unknown")
+                    : paused
+                      ? t("userStatus.off")
+                      : t("userStatus.on")}
                 </span>
               </span>
             </DropdownMenuSubTrigger>
             <DropdownMenuSubContent>
-              {paused && (
+              {/* Unknown (the own settings could not be read yet): resuming is offered too. */}
+              {(paused || !known) && (
                 <>
-                  <DropdownMenuItem onClick={() => onPause(null)}>
+                  <DropdownMenuItem onClick={() => onPause(null, rev)}>
                     {t("userStatus.resume")}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
@@ -247,7 +273,7 @@ export function StatusMenu({
                 ).map(([minutes, label]) => (
                   <DropdownMenuItem
                     key={minutes}
-                    onClick={() => onPause(clock() + minutes * 60000)}
+                    onClick={() => onPause(clock() + minutes * 60000, rev)}
                   >
                     <span className="py-1">{label}</span>
                   </DropdownMenuItem>
@@ -685,11 +711,14 @@ function LoadedProfileStatus({
   userId,
   member,
   load,
+  now: shared,
   clock,
 }: {
   userId: string;
   member?: StatusMember;
   load: (userId: string, signal: AbortSignal) => Promise<ProfileRow>;
+  /** The shared status clock. It moves on wake-up, so the expiry is judged again then. */
+  now: number;
   clock: () => number;
 }) {
   const [row, setRow] = useState<ProfileRow | "loading" | "failed">("loading");
@@ -710,7 +739,7 @@ function LoadedProfileStatus({
   const loaded = typeof row === "object" ? row : null;
   const now = useExpiryClock(
     [member ? null : parseInstant(loaded?.status_expires_at)],
-    undefined,
+    shared,
     clock,
   );
   if (member) {
@@ -854,6 +883,9 @@ export function UserStatusProvider({
   manualAway,
   onPause,
   pausedUntil,
+  pauseKnown,
+  settingsRev,
+  onMenuOpen,
   zone,
   renderBadge,
   selfLoad,
@@ -880,11 +912,17 @@ export function UserStatusProvider({
   clock?: () => number;
   /** Rejects when saving fails; the editor stays open with the input. */
   onSave: (member: StatusMember) => Promise<void>;
-  onManualAway?: (away: boolean) => void;
+  onManualAway?: (away: boolean, baseRev?: number) => void;
   /** Whether away is set by hand; without it the own presence decides the toggle. */
   manualAway?: boolean;
-  onPause?: (until: number | null) => void;
+  onPause?: (until: number | null, baseRev?: number) => void;
   pausedUntil?: number | null;
+  /** Whether the pause is known; see `StatusMenu`. */
+  pauseKnown?: boolean;
+  /** The revision of the shown settings; see `StatusMenu`. */
+  settingsRev?: number;
+  /** The own menu opened. */
+  onMenuOpen?: () => void;
   /** Time zone setting shown only in Settings. */
   zone?: ZoneSetting;
   /** Live lamps that read presence themselves instead of from `members`. */
@@ -929,7 +967,10 @@ export function UserStatusProvider({
             onManualAway={onManualAway}
             manualAway={manualAway}
             pausedUntil={pausedUntil}
+            pauseKnown={pauseKnown}
+            settingsRev={settingsRev}
             onPause={onPause}
+            onMenuOpen={onMenuOpen}
             profileUrl={profileUrl}
           />
         ),
@@ -959,6 +1000,7 @@ export function UserStatusProvider({
               userId={id}
               member={member}
               load={loadProfile}
+              now={now}
               clock={clock}
             />
           );
