@@ -165,6 +165,7 @@ private final class PresenceStub: PresenceClient {
     var holdHeartbeat = false
     var releasedHeartbeats = 0
     var holdQuery = false
+    var holdPatch = false
     /// ほかの端末で手動の離席にしたときなど、サーバーの手動の離席。
     var manualAway = false
     private var dndUntil: Date?
@@ -186,6 +187,7 @@ private final class PresenceStub: PresenceClient {
 
     func updateOwnPresence(_ body: [String: JSONValue]) async throws -> OwnProfile {
         patches.append(body)
+        while holdPatch { try await Task.sleep(for: .milliseconds(10)) }
         if case .string(let presence)? = body["presence"] { manualAway = presence == "away" }
         switch body["dnd_until"] {
         case .string(let raw)?: dndUntil = ZooDate.parse(raw)
@@ -343,6 +345,29 @@ struct PresenceStoreTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(store.presence(of: "me") == nil)
         #expect(client.heartbeats.count == 1)
+    }
+
+    @Test("「アクティブに変更」の保存中に最後のシーンが切れたら、保存後も操作しても送らず、次に前面へ来たら送る")
+    func disconnectDuringSaveKeepsStopped() async throws {
+        let client = PresenceStub()
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { store.own.presence == .active }
+        #expect(await store.setManualAway(true) == .saved)
+        client.holdPatch = true
+        let change = Task { await store.setManualAway(false) }
+        try await until { client.patches.count == 2 }
+        store.sceneDisconnected()
+        client.holdPatch = false
+        #expect(await change.value == .savedWithoutReport)
+        store.recordActivity()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.heartbeats.count == 1)
+        #expect(store.own.manualAway == false)
+        #expect(store.presence(of: "me") == nil)
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 2 && store.presence(of: "me") == .active }
     }
 
     @Test("送信から 90 秒を過ぎて届いた成功では、アクティブに戻さない")

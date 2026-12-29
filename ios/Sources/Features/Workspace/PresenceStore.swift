@@ -103,6 +103,8 @@ final class PresenceStore {
     /// 最後のシーンが切断された。次に開かれるまで送らない。
     func sceneDisconnected() {
         guard !stopped else { return }
+        // 次にシーンが前面に来るまで、保存の応答や操作でも送信を再開しない。
+        started = false
         foreground = false
         stopHeartbeat()
         stopQuery()
@@ -240,7 +242,8 @@ final class PresenceStore {
     private func apply(_ profile: OwnProfile, keepPresence: Bool) {
         var next = own
         if !keepPresence || next.manualAway == nil {
-            next.presence = profile.presence
+            // この端末が送っていない間（シーンの切断後）は、自動判定の在席を出さない（手動の離席は出す）。
+            next.presence = started || profile.manualAway ? profile.presence : nil
             next.manualAway = profile.manualAway
         }
         next.dndUntil = profile.dndUntil
