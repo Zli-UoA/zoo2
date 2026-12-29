@@ -217,6 +217,7 @@ export function createCurrentUserStore(
   let canPublishViewer = viewerRecord === null || loginRecord === viewerRecord;
   let requestGeneration = 0;
   let zeeeRevision = 0;
+  let connectedProfileVersion = 0;
 
   const warningKey = (id: string) =>
     "zoo.zeee.revocation:" + JSON.stringify([config.apiBaseUrl, config.oidc?.issuer, id]);
@@ -225,6 +226,15 @@ export function createCurrentUserStore(
   let unsavedWarning: { key: string; value: string | null } | null = null;
   function readWarning(key: string) {
     return unsavedWarning?.key === key ? unsavedWarning.value : readStorageValue(key);
+  }
+  // Keep the attempt ID when another tab observes or dismisses a pending warning.
+  function warningStatus(value: string | null) {
+    if (value?.startsWith("0:pending:")) return "0";
+    if (value?.startsWith("1:pending:")) return "1";
+    return value;
+  }
+  function warningAttempt(value: string | null) {
+    return value && warningStatus(value) !== value ? value.slice(2) : value;
   }
   function inFlight(value: string | null) {
     return value === "pending" || value?.startsWith("pending:") === true;
@@ -258,8 +268,8 @@ export function createCurrentUserStore(
         return;
       }
       unsavedWarning = null;
-      const unknown = saved === "1" || awaitingProfile(saved);
-      if (me.zeee_connected && saved === "1") {
+      const unknown = warningStatus(saved) === "1" || awaitingProfile(saved);
+      if (me.zeee_connected && warningStatus(saved) === "1") {
         zeeeRevision += 1;
         setState({ ...state, me: { ...me, zeee_connected: false, zeeeRevocationUnknown: true } });
       } else if (!me.zeee_connected && Boolean(me.zeeeRevocationUnknown) !== unknown) {
@@ -292,6 +302,7 @@ export function createCurrentUserStore(
     const key = warningKey(me.id);
     const saved = readWarning(key);
     if (me.zeee_connected) {
+      connectedProfileVersion += 1;
       // A connected profile can still precede the DELETE commit, even in another tab.
       if (inFlight(saved)) {
         // Only a different grant can retire an attempt whose tab vanished without pagehide.
@@ -307,16 +318,21 @@ export function createCurrentUserStore(
       }
       if (saved === "unknown" && start.id === me.id && start.warning !== saved) return me;
       if (start.id === me.id && saved !== null && saved !== start.warning) {
-        return { ...me, zeee_connected: false, zeeeRevocationUnknown: saved === "1" };
+        return {
+          ...me,
+          zeee_connected: false,
+          zeeeRevocationUnknown: warningStatus(saved) === "1",
+        };
       }
       if (saved !== null) saveWarning(key, null);
     } else if (
-      saved === "1" ||
+      warningStatus(saved) === "1" ||
       awaitingProfile(saved) ||
       (saved === null && me.id === state.currentUserId && state.me?.zeeeRevocationUnknown)
     ) {
       // Keep the request ID until its response arrives, even if DELETE already committed.
-      if (awaitingProfile(saved) && !saved?.split(":")[2]) saveWarning(key, "1");
+      if (saved === "unknown" || saved === "pending") saveWarning(key, "1");
+      else if (inFlight(saved) && !saved?.split(":")[2]) saveWarning(key, `1:${saved}`);
       return { ...me, zeeeRevocationUnknown: true };
     }
     return me;
@@ -441,20 +457,29 @@ export function createCurrentUserStore(
       if (!state.me) return;
       const key = warningKey(state.me.id);
       // A reload can interrupt DELETE after the server has already removed the grant.
+      const profileVersion = connectedProfileVersion;
       const previous = readWarning(key);
       const grant = revision ?? state.me.zeee_revision ?? "";
-      const attempt = `pending:${crypto.randomUUID()}:${grant}${previous === "0" ? ":confirmed" : ""}`;
+      const attempt = `pending:${crypto.randomUUID()}:${grant}${warningStatus(previous) === "0" ? ":confirmed" : ""}`;
       saveWarning(key, attempt);
-      const current = () =>
-        state.me && warningKey(state.me.id) === key && readWarning(key) === attempt;
+      const sameUser = () => state.me && warningKey(state.me.id) === key;
       return {
         complete(confirmed) {
           syncAuthGeneration();
-          if (!current()) throw new Error("Zeee disconnect superseded");
+          const saved = readWarning(key);
+          const displayed = state.me?.zeee_revision;
+          // The initial screen may be stale. Only a later profile can supersede the preflight.
+          if (
+            !sameUser() ||
+            (connectedProfileVersion !== profileVersion && displayed && displayed !== grant) ||
+            warningAttempt(saved) !== attempt
+          )
+            throw new Error("Zeee disconnect superseded");
+          if (warningStatus(saved) === "0") return store.markZeeeDisconnected(undefined);
           return store.markZeeeDisconnected(confirmed ?? attempt.endsWith(":confirmed"));
         },
         failed(rejected) {
-          if (!current()) return;
+          if (!sameUser() || readWarning(key) !== attempt) return;
           // Even after pagehide or network loss, DELETE may still be waiting to commit.
           if (!rejected && grant) return;
           saveWarning(key, rejected && !inFlight(previous) ? previous : "unknown");
@@ -470,7 +495,9 @@ export function createCurrentUserStore(
       // or dismissal, but warn if the original response never reached this browser.
       const saved = readWarning(key);
       const unknown =
-        confirmed === undefined ? saved !== "0" && !saved?.endsWith(":confirmed") : !confirmed;
+        confirmed === undefined
+          ? warningStatus(saved) !== "0" && !saved?.endsWith(":confirmed")
+          : !confirmed;
       if (confirmed !== undefined || saved === null || saved === "unknown")
         saveWarning(key, unknown ? "1" : "0");
       setState({
@@ -486,7 +513,10 @@ export function createCurrentUserStore(
     },
     dismissZeeeWarning: () => {
       if (!state.me?.zeeeRevocationUnknown) return;
-      saveWarning(warningKey(state.me.id), "0");
+      const key = warningKey(state.me.id);
+      const saved = readWarning(key);
+      const attempt = warningAttempt(saved);
+      saveWarning(key, inFlight(attempt) ? `0:${attempt}` : "0");
       setState({ ...state, me: { ...state.me, zeeeRevocationUnknown: false } });
     },
     refresh: () => {

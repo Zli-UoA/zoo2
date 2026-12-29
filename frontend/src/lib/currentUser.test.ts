@@ -631,6 +631,61 @@ it("keeps a newer grant's pending record when the first DELETE succeeds late", a
   expect((await load()).getState().me?.zeeeRevocationUnknown).toBe(true);
 });
 
+it("keeps a different grant displayed by a refresh that began before DELETE", async () => {
+  offlineBrowser();
+  setTokenProvider(() => "token");
+  let revision = "a";
+  const store = createCurrentUserStore(OIDC_CONFIG, {
+    fetch: async () =>
+      jsonResponse({ ...userResponse("alice"), zeee_connected: true, zeee_revision: revision }),
+  });
+  await store.ensureLoaded();
+  revision = "b";
+  const refresh = store.refresh();
+  const attempt = store.beginZeeeDisconnect("a")!;
+  await refresh;
+  expect(store.getState().me?.zeee_revision).toBe("b");
+  expect(() => attempt.complete(true)).toThrow("superseded");
+  expect(store.getState().me?.zeee_revision).toBe("b");
+  expect(store.getState().me?.zeee_connected).toBe(true);
+});
+
+it.each([
+  ["a", true, false],
+  [undefined, true, false],
+  [undefined, false, true],
+] as const)(
+  "accepts a late success for grant %s (dismissed: %s, confirmed: %s)",
+  async (grant, dismiss, confirmed) => {
+    offlineBrowser();
+    setTokenProvider(() => "token");
+    const load = async (connected: boolean) => {
+      const store = createCurrentUserStore(OIDC_CONFIG, {
+        fetch: async () =>
+          jsonResponse({
+            ...userResponse("alice"),
+            zeee_connected: connected,
+            zeee_revision: connected ? grant : undefined,
+          }),
+      });
+      await store.ensureLoaded();
+      return store;
+    };
+    const first = await load(true);
+    const attempt = first.beginZeeeDisconnect(grant)!;
+    const other = await load(false);
+    expect(other.getState().me?.zeeeRevocationUnknown).toBe(true);
+    if (dismiss) {
+      const third = await load(false);
+      other.dismissZeeeWarning();
+      third.dismissZeeeWarning();
+    }
+    expect(attempt.complete(confirmed)).toBe(false);
+    expect(first.getState().me?.zeee_connected).toBe(false);
+    expect((await load(false)).getState().me?.zeeeRevocationUnknown).toBeFalsy();
+  },
+);
+
 it("accepts the matching confirmation after another tab observes the committed DELETE", async () => {
   offlineBrowser();
   setTokenProvider(() => "token");
