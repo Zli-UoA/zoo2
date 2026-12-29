@@ -605,6 +605,44 @@ struct UserStatusTests {
         #expect(workspace.statusNow == before)
     }
 
+    @Test("編集中に維持する期限が来たら、「現在の期限を維持」を選択肢から外し、「30分後」で保存する")
+    func keepFallsBackWhenItPasses() {
+        let keep = Self.expiry
+        let before = keep.addingTimeInterval(-1)
+        #expect(UserStatusExpiry.options(keep: keep, now: before).first == .keep)
+        #expect(UserStatusExpiry.keep.effective(keep: keep, now: before) == .keep)
+        #expect(!UserStatusExpiry.options(keep: keep, now: keep).contains(.keep))
+        #expect(UserStatusExpiry.keep.effective(keep: keep, now: keep) == .minutes30)
+        #expect(!UserStatusExpiry.options(keep: nil, now: before).contains(.keep))
+        // ほかの選択肢は変えない。
+        #expect(UserStatusExpiry.never.effective(keep: keep, now: keep) == .never)
+        #expect(UserStatusExpiry.custom.effective(keep: nil, now: keep) == .custom)
+    }
+
+    @Test("編集画面が登録した期限は、名簿の行になくても共有タイマーが判定し直し、閉じたら数えない")
+    func timerCoversEditorDeadlines() async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        // 別の端末が無期限で保存し、名簿には維持する期限も 409 の期限もない。
+        let keep = Date.now.addingTimeInterval(0.3)
+        let conflict = Date.now.addingTimeInterval(0.6)
+        let sheet = UUID()
+        workspace.showStatusDeadlines([keep, conflict], id: sheet)
+        try await waitUntil { workspace.statusNow >= keep }
+        #expect(workspace.statusNow >= keep)
+        try await waitUntil { workspace.statusNow >= conflict }
+        #expect(workspace.statusNow >= conflict)
+        #expect(OwnProfile(status: UserStatus(emoji: "", text: "会議中", expiresAt: conflict), rev: 2).status(at: workspace.statusNow) == nil)
+        workspace.hideStatusDeadlines(id: sheet)
+        // 閉じた後の期限では起こさない。
+        let closed = UUID()
+        let before = workspace.statusNow
+        workspace.showStatusDeadlines([Date.now.addingTimeInterval(0.3)], id: closed)
+        workspace.hideStatusDeadlines(id: closed)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(workspace.statusNow == before)
+    }
+
     @Test("表示中の一覧でも、名簿にいる人の行は名簿の値で数え、一覧が持つ古い行の期限では起こさない")
     func timerSkipsRowsTheRosterProvides() async throws {
         let client = PreviewChatClient()

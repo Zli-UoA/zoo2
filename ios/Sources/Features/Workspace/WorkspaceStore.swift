@@ -402,6 +402,25 @@ final class WorkspaceStore {
         scheduleStatusClock()
     }
 
+    /// 表示中の画面が持つ、名簿の行ではない期限（編集画面の「現在の期限を維持」と、409 で示した今の値の期限）。
+    /// 名簿が変わって共有タイマーの対象から外れても、表示している間は期限で描き直せるようにする。
+    @ObservationIgnored private var shownStatusDeadlines: [UUID: [Date]] = [:]
+
+    func showStatusDeadlines(_ deadlines: [Date], id: UUID) {
+        if deadlines.isEmpty {
+            hideStatusDeadlines(id: id)
+            return
+        }
+        guard shownStatusDeadlines[id] != deadlines else { return }
+        shownStatusDeadlines[id] = deadlines
+        scheduleStatusClock()
+    }
+
+    func hideStatusDeadlines(id: UUID) {
+        guard shownStatusDeadlines.removeValue(forKey: id) != nil else { return }
+        scheduleStatusClock()
+    }
+
     /// 今の時刻でステータスの期限を判定し直す（前面復帰時など）。
     func refreshStatusClock() {
         statusNow = Date()
@@ -423,6 +442,9 @@ final class WorkspaceStore {
         // 表示中の画面が名簿の外から持つ行は、名簿から読めないもの（名簿の値は上で数えた）だけを含める。
         for rows in shownStatusRows.values {
             for person in rows where people[person.id] == nil && directory?[person.id] == nil { consider(person) }
+        }
+        for at in shownStatusDeadlines.values.joined() where at > now {
+            if next.map({ at < $0 }) ?? true { next = at }
         }
         guard active, next != statusClockTarget else { return }
         statusClockTask?.cancel()
@@ -1830,7 +1852,7 @@ final class WorkspaceStore {
         channelWrites = [:]
         people = [:]
         directory = nil
-        statusClockTask?.cancel(); statusClockTask = nil; statusClockTarget = nil; shownStatusRows = [:]
+        statusClockTask?.cancel(); statusClockTask = nil; statusClockTarget = nil; shownStatusRows = [:]; shownStatusDeadlines = [:]
         ownStatus = OwnStatusTracker()
         ownStatusTask?.cancel(); ownStatusTask = nil; ownRowMissing = false; ownStatusFailed = false; ownStatusConfirmed = false
         directoryFailed = false
