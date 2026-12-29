@@ -1134,6 +1134,43 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aHeartbeatAnswerPastTheSecondsItSentDoesNotOverrideALaterAutomaticAway() = runTest {
+        val server = Server(this)
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // 最後の操作は 5 秒。60分の5秒前（3600 秒）の送信は残り 5 秒を申告する。その応答は遅い。
+        advanceTimeBy(5 * second)
+        hub.recordActivity()
+        advanceTimeBy(60 * minute - 5 * second - 1)
+        server.beatGate = CompletableDeferred()
+        runCurrent()
+        advanceTimeBy(1)
+        runCurrent()
+        val sent = server.beats().last()
+        assertEquals(60 * minute, sent.at)
+        assertEquals(5, sent.body!!.text("remaining_seconds").toInt())
+        // 直後に操作した（端末の無操作期限だけが延びる。送信中なので送らない）。
+        advanceTimeBy(500)
+        hub.recordActivity()
+        // 5 秒の延長が切れた後の読み込みは、自動の離席を返す。
+        advanceTimeBy(5_500)
+        server.effective = "away"
+        val read = async { hub.loadOwn(fresh = true) }
+        runCurrent()
+        read.await()
+        assertEquals(Presence.Away, hub.own.value.presence)
+        // 送信から 8 秒後に届いた先の heartbeat のアクティブの応答では、ランプを戻さない。
+        server.effective = "active"
+        advanceTimeBy(2_000)
+        server.beatGate!!.complete(Unit)
+        server.beatGate = null
+        runCurrent()
+        assertEquals(Presence.Away, hub.own.value.presence)
+        assertFalse(hub.own.value.manualAway)
+    }
+
+    @Test
     fun anAutomaticAwayReadBeforeTheHeartbeatAnswerLeavesTheLampActive() = runTest {
         val server = Server(this)
         // 自動の離席から始まる。GET は離席（自動）を返し、並行する heartbeat の応答は effective_presence でアクティブ。

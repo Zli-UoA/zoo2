@@ -369,6 +369,8 @@ class PresenceHub(
             forgetIfLapsed(at)
             return false
         }
+        // 実際に送った残り秒数（数え直したら減る）。応答は、送信からこの秒数とリースの短いほうの間だけ有効。
+        var sentSeconds = remaining
         val seq = ++beatSeq
         val gen = ownGen
         val pause = pauseGen
@@ -378,7 +380,7 @@ class PresenceHub(
         inflight = done
         // 認証ヘッダーを待つ間に画面が消えたり切断したりしたら、要求を始めない（サーバーのリースを延ばさない）。
         return try {
-            val result = withTimeoutOrNull(PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause) }
+            val result = withTimeoutOrNull(PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause) { sentSeconds = it } }
                 ?: error("Presence heartbeat timed out")
             if (stopped) return false
             lastSent = maxOf(lastSent ?: at, at)
@@ -390,7 +392,10 @@ class PresenceHub(
             }
             // 送った後に画面オフ・切断があった、または送信からリースを過ぎて届いた応答では、ランプを戻さない。
             // 応答待ちは15秒までで、送るたびに30秒の繰り返しを作り直すので、無操作で送るのをやめた後に応答は届かない。
-            val current = pause == pauseGen && interactive && online && now() - at <= PRESENCE_LEASE_MS
+            // 送った残り秒数を過ぎた応答も使わない（その後の操作で延びたのは端末の無操作期限だけで、サーバーの延長は
+            // 切れている。その後に読んだ自動の離席をアクティブで上書きしない）。
+            val valid = minOf(sentSeconds * 1_000L, PRESENCE_LEASE_MS)
+            val current = pause == pauseGen && interactive && online && now() - at <= valid
             val answer = (result as? JsonObject)?.takeIf { current && seq == beatSeq && gen == ownGen }
             // `presence` が離席なのは、手動で離席にしているとき（どの端末でも）だけ。ランプは書き込んだ時点の実効値
             // （`effective_presence`。自動の離席を含む）で、ない旧サーバーでは `presence` を使う。
@@ -424,7 +429,7 @@ class PresenceHub(
      * 確かめる。待つ間に60分を過ぎていたら送らない。残り秒数が減っていたら、その要求は始めず、数え直した値で作り直す
      * （本文は `beforeSend` の前に変換されるため）。
      */
-    private suspend fun sendHeartbeat(remaining: Int, pause: Int): JsonElement {
+    private suspend fun sendHeartbeat(remaining: Int, pause: Int, sent: (Int) -> Unit = {}): JsonElement {
         var seconds = remaining
         repeat(3) {
             val sending = seconds
@@ -440,6 +445,7 @@ class PresenceHub(
             }
             try {
                 val send = heartbeatSend
+                sent(sending)
                 return if (send != null) send(body, check) else {
                     check()
                     request("/api/presence/heartbeat", "POST", body)
