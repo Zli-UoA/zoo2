@@ -83,12 +83,16 @@ final class PresenceStore {
         case timedOut
         case failed
 
-        /// 409 と期限切れの文言。ステータスの保存と同じ文言を使う。結果の分からない保存があり得るので、
-        /// 409 では更新の原因（別の変更か、先の保存か）を決めつけず、期限切れでは結果を確かめられなかったことを示す。
+        /// 手動離席・通知の一時停止の保存の 409 の文言（Web・TUI・Android の本人メニューと同じ設定の文言）。
+        /// 更新の原因（ほかの端末か、結果の分からない先の保存か）は決めつけない。
+        static let conflictMessage = "保存されている設定が、表示していたものより新しくなっていました。今の設定を表示しています。もう一度選んでください。"
+
+        /// 409 と期限切れの文言。結果の分からない保存があり得るので、409 では更新の原因（別の変更か、先の保存か）を
+        /// 決めつけず、期限切れでは結果を確かめられなかったことを示す（ステータスの保存の期限切れと同じ文言）。
         /// ほかの結果は画面が決める。
         var message: String? {
             switch self {
-            case .conflict: ProfileConflict.message
+            case .conflict: Self.conflictMessage
             case .timedOut: UserStatusSaveMessage.timedOut
             case .saved, .savedWithoutReport, .failed: nil
             }
@@ -352,7 +356,8 @@ final class PresenceStore {
     /// 本人の設定を保存する。表示している設定の版を `base_rev` に添え（名簿で進んだ版ではない）、保存後の版を本人の記録へ渡す。
     /// 409 なら保存せず、返ったサーバーの今の本人のプロフィールを表示する。成功・409 とも、表示している設定より古い版は表示に使わない。
     private func save(_ body: [String: JSONValue]) async -> SaveResult {
-        guard !stopped, !saving else { return .failed }
+        // 本人のプロフィールを読むまでは保存しない（表示している設定の版を base_rev に添えられないため）。
+        guard !stopped, !saving, own.profileKnown else { return .failed }
         saving = true
         defer { saving = false }
         var body = body

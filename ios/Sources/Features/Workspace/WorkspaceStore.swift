@@ -119,7 +119,11 @@ final class WorkspaceStore {
         case "27-presence-menu":
             selectedTab = .profile
             // 通知を止めた状態の本人メニュー。期限は撮影日によらない遠い将来の固定の日時（2099-01-01T05:30:00Z）。
-            Task { _ = await presence.pauseNotifications(until: Date(timeIntervalSince1970: 4_070_928_600)) }
+            // 保存は本人のプロフィールを読んだ後にだけ送るので、先に読む。
+            Task {
+                await loadOwnProfile()
+                _ = await presence.pauseNotifications(until: Date(timeIntervalSince1970: 4_070_928_600))
+            }
         case "09-zap-catalog":
             selectedTab = .profile
             captureZapCatalog = true
@@ -602,6 +606,8 @@ final class WorkspaceStore {
         ownProfileReading = false
         guard ownProfileReadAgain, active else { return }
         ownProfileReadAgain = false
+        // 読んだ設定の版が、読んでいる間に名簿で知った版に追いついていれば、読み直さない。
+        if let requested = ownProfileRequestedRev, let known = presence.settingsRev, known >= requested { return }
         startOwnStatus()
     }
 
@@ -616,11 +622,18 @@ final class WorkspaceStore {
     }
 
     /// 名簿の本人の行の版。表示している在席・通知の設定の版より新しければ、本人のプロフィールを 1 回読む。
-    /// 読んでいる間に届いた分は、読み終えた後の 1 回にまとめる。同じ版では読み直さない。
+    /// 読んでいる間（セッションの最初の取得を含む）に届いた分は、読み終えた後に、読んだ版がそれより古いときだけ 1 回にまとめて読む。
+    /// 同じ版では読み直さない。
     private func ownProfileChanged(_ rev: Int64) {
-        guard active, let known = presence.settingsRev, rev > known, rev > (ownProfileRequestedRev ?? known) else { return }
+        guard active, rev > (ownProfileRequestedRev ?? .min) else { return }
+        if ownProfileReading {
+            ownProfileRequestedRev = rev
+            ownProfileReadAgain = true
+            return
+        }
+        guard let known = presence.settingsRev, rev > known else { return }
         ownProfileRequestedRev = rev
-        if ownProfileReading { ownProfileReadAgain = true } else { startOwnStatus() }
+        startOwnStatus()
     }
 
     /// 本人のプロフィールを読んでいるか。読んでいる間の読み直しの要求は `ownProfileReadAgain` にまとめる。

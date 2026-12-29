@@ -118,10 +118,11 @@ struct OwnPresenceSection: View {
                         .accessibilityIdentifier("notifications-pause-\(pause.rawValue)")
                 }
             }
-            if pausedUntil != nil {
-                Button("通知を再開", systemImage: "bell") { change(nil) }
-                    .accessibilityIdentifier("notifications-resume")
-            }
+            // 開いている間に期限が過ぎても項目が増減・移動しないよう、再開の項目は常に置き、止めていないときは選べなくする。
+            // 各項目は自分の操作だけを持つので、表示が変わっても別の操作に置き換わらない。
+            Button("通知を再開", systemImage: "bell") { change(nil) }
+                .disabled(pausedUntil == nil)
+                .accessibilityIdentifier("notifications-resume")
         } label: {
             notificationsLabel(notifications, pausedUntil: pausedUntil)
         }

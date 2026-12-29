@@ -430,6 +430,46 @@ struct UserStatusTests {
         #expect(result == .saved)
     }
 
+    @Test("セッションの最初の本人のプロフィールの取得中に名簿で新しい版が届いたら、その応答の後にもう 1 回読む")
+    func shapeRevDuringFirstRead() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        let reads = client.requests("ownStatus").count
+        client.heldKinds = ["ownStatus"]
+        let first = Task { await workspace.loadOwnProfile() }
+        try await waitUntil { client.requests("ownStatus").count == reads + 1 }
+        // 最初の取得の応答（読み始めた時点の版）が届く前に、別の端末が手動の離席にした。
+        client.previewManualAway = true
+        client.previewRev += 1
+        try await sync(workspace)
+        client.heldKinds = []
+        client.heldRequests.removeAll()
+        await first.value
+        try await waitUntil { workspace.presence.settingsRev == client.previewRev }
+        #expect(client.requests("ownStatus").count == reads + 2)
+        #expect(workspace.presence.settingsRev == client.previewRev)
+        #expect(workspace.presence.own.manualAway == true)
+    }
+
+    @Test("本人のプロフィールを読めなければ、在席・通知の一時停止を保存しない")
+    func presenceSaveNeedsOwnProfile() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        client.failingKinds.insert("ownStatus")
+        await workspace.loadOwnProfile()
+        #expect(workspace.ownProfileFailed)
+        #expect(!workspace.presence.own.profileKnown)
+        let result = await workspace.presence.pauseNotifications(.hour1)
+        #expect(result == .failed)
+        #expect(client.requests("updateOwnPresence").isEmpty)
+        // 読み直せたら、その版を添えて保存できる。
+        client.failingKinds.remove("ownStatus")
+        await workspace.loadOwnProfile()
+        #expect(workspace.presence.own.profileKnown)
+        let saved = await workspace.presence.pauseNotifications(.hour1)
+        #expect(saved == .saved)
+    }
+
     @Test("本人のプロフィールを読んでいる間に名簿の版が何度進んでも、読み終えた後の 1 回にまとめる")
     func shapeRevReadsAreCoalesced() async throws {
         let client = PreviewChatClient()

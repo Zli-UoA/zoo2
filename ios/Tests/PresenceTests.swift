@@ -423,6 +423,8 @@ struct PresenceStoreTests {
         let client = PresenceStub()
         let store = PresenceStore(client: client, userID: "me")
         defer { store.shutdown() }
+        // 保存は本人のプロフィールを読んだ後にだけ送る（版を返さない旧 API の応答として読む）。
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         store.sceneChanged(active: true)
         try await until { store.own.presence == .active }
         #expect(client.heartbeats == [3600])
@@ -452,6 +454,8 @@ struct PresenceStoreTests {
         var clock = at(0)
         let store = PresenceStore(client: client, userID: "me", now: { clock })
         defer { store.shutdown() }
+        // 保存は本人のプロフィールを読んだ後にだけ送る（版を返さない旧 API の応答として読む）。
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         store.sceneChanged(active: true)
         try await until { client.heartbeats.count == 1 && store.own.presence == .active }
         // 最後の成功から 90 秒を過ぎ、送信が止まっている。
@@ -470,7 +474,7 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "me") == .active)
     }
 
-    @Test("保存が期限切れなら結果を確かめられなかったと伝え、409 は前の失敗によらず原因を決めつけない同じ文言で伝える（ステータスの保存と同じ）")
+    @Test("保存が期限切れなら結果を確かめられなかったと伝え、409 は前の失敗によらず原因を決めつけない設定の文言で伝える（Web・TUI・Android の本人メニューと同じ）")
     func timedOutSaveThenConflict() async throws {
         let client = PresenceStub()
         client.rev = 3
@@ -489,7 +493,7 @@ struct PresenceStoreTests {
         // 同じ操作をやり直すと 409 になる。先の保存が届いていたのか、別の変更があったのかは決めつけない。
         let retry = await store.pauseNotifications(.hour1)
         #expect(retry == .conflict)
-        #expect(retry.message == ProfileConflict.message)
+        #expect(retry.message == PresenceStore.SaveResult.conflictMessage)
         #expect(store.settingsRev == 4)
         #expect(store.own.dndUntil != nil)
 
@@ -499,7 +503,7 @@ struct PresenceStoreTests {
         client.rev += 1
         let stale = await store.pauseNotifications(.hour1)
         #expect(stale == .conflict)
-        #expect(stale.message == ProfileConflict.message)
+        #expect(stale.message == PresenceStore.SaveResult.conflictMessage)
         #expect(PresenceStore.SaveResult.failed.message == nil)
     }
 
@@ -509,6 +513,8 @@ struct PresenceStoreTests {
         var clock = at(0)
         let store = PresenceStore(client: client, userID: "me", now: { clock })
         defer { store.shutdown() }
+        // 保存は本人のプロフィールを読んだ後にだけ送る（版を返さない旧 API の応答として読む）。
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         store.sceneChanged(active: true)
         try await until { client.heartbeats.count == 1 && store.own.presence == .active }
         #expect(await store.setManualAway(true) == .saved)
@@ -548,6 +554,8 @@ struct PresenceStoreTests {
         let client = PresenceStub()
         let store = PresenceStore(client: client, userID: "me")
         defer { store.shutdown() }
+        // 保存は本人のプロフィールを読んだ後にだけ送る（版を返さない旧 API の応答として読む）。
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         client.holdPatch = true
         let pausing = Task { await store.pauseNotifications(.hour1) }
         try await until { client.patches.count == 1 && store.saving }
@@ -564,11 +572,31 @@ struct PresenceStoreTests {
         #expect(client.patches.count == 2)
     }
 
+    @Test("本人のプロフィールを読むまでは、手動の離席・通知の一時停止を保存しない（base_rev を添えられないため）")
+    func savesOnlyAfterProfileRead() async throws {
+        let client = PresenceStub()
+        client.rev = 4
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        let away = await store.setManualAway(true)
+        let paused = await store.pauseNotifications(.hour1)
+        #expect(away == .failed && paused == .failed)
+        #expect(client.patches.isEmpty)
+        // 読んだ後は、その版を添えて保存する。
+        store.receive(OwnProfile(status: .empty, rev: 4), from: store.beginProfileRead())
+        let saved = await store.pauseNotifications(.hour1)
+        #expect(saved == .saved)
+        #expect(client.patches.count == 1)
+        #expect(client.patches.last?["base_rev"] == .number(4))
+    }
+
     @Test("通知の一時停止は期限を送り、再開は null を送る。在席は変えない")
     func pausesNotifications() async throws {
         let client = PresenceStub()
         let store = PresenceStore(client: client, userID: "me", now: { start })
         defer { store.shutdown() }
+        // 保存は本人のプロフィールを読んだ後にだけ送る（版を返さない旧 API の応答として読む）。
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         #expect(await store.pauseNotifications(.hour1) == .saved)
         #expect(client.patches == [["dnd_until": .string("2026-12-23T05:26:40Z")]])
         #expect(store.own.dndUntil == at(3600))
@@ -668,6 +696,8 @@ struct PresenceStoreTests {
         client.holdHeartbeat = true
         let store = PresenceStore(client: client, userID: "me")
         defer { store.shutdown() }
+        // 保存は本人のプロフィールを読んだ後にだけ送る（版を返さない旧 API の応答として読む）。
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         store.sceneChanged(active: true)
         try await until { client.heartbeats.count == 1 }
         let change = Task { await store.setManualAway(false) }
@@ -686,6 +716,8 @@ struct PresenceStoreTests {
         let client = PresenceStub()
         let store = PresenceStore(client: client, userID: "me")
         defer { store.shutdown() }
+        // 保存は本人のプロフィールを読んだ後にだけ送る（版を返さない旧 API の応答として読む）。
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         store.sceneChanged(active: true)
         try await until { store.own.presence == .active }
         #expect(await store.setManualAway(true) == .saved)
@@ -731,6 +763,8 @@ struct PresenceStoreTests {
         var clock = at(0)
         let store = PresenceStore(client: client, userID: "me", now: { clock })
         defer { store.shutdown() }
+        // 保存は本人のプロフィールを読んだ後にだけ送る（版を返さない旧 API の応答として読む）。
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         store.sceneChanged(active: true)
         try await until { client.heartbeats.count == 1 }
         clock = at(35)
@@ -953,6 +987,8 @@ struct PresenceStoreTests {
         var clock = at(0)
         let store = PresenceStore(client: client, userID: "me", now: { clock })
         defer { store.shutdown() }
+        // 保存は本人のプロフィールを読んだ後にだけ送る（版を返さない旧 API の応答として読む）。
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         store.sceneChanged(active: true)
         try await until { client.heartbeats.count == 1 }
         client.releasedHeartbeats = 1
@@ -991,6 +1027,8 @@ struct PresenceStoreTests {
         var clock = at(0)
         let store = PresenceStore(client: client, userID: "me", now: { clock })
         defer { store.shutdown() }
+        // 保存は本人のプロフィールを読んだ後にだけ送る（版を返さない旧 API の応答として読む）。
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         store.sceneChanged(active: true)
         try await until { store.presence(of: "me") == .active }
         #expect(await store.setManualAway(true) == .saved)
@@ -1014,6 +1052,8 @@ struct PresenceStoreTests {
         var clock = at(0)
         let store = PresenceStore(client: client, userID: "me", now: { clock })
         defer { store.shutdown() }
+        // 保存は本人のプロフィールを読んだ後にだけ送る（版を返さない旧 API の応答として読む）。
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         store.sceneChanged(active: true)
         try await until { store.presence(of: "me") == .active }
         // 最後の成功（0 秒）から 80 秒で押し、保存を待つ間に回線が切れ、92 秒に応答が届く。
@@ -1042,6 +1082,8 @@ struct PresenceStoreTests {
         var clock = at(0)
         let store = PresenceStore(client: client, userID: "me", now: { clock })
         defer { store.shutdown() }
+        // 保存は本人のプロフィールを読んだ後にだけ送る（版を返さない旧 API の応答として読む）。
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         store.sceneChanged(active: true)
         try await until { store.presence(of: "me") == .active }
         clock = at(80)
@@ -1087,6 +1129,8 @@ struct PresenceStoreTests {
         var clock = at(0)
         let store = PresenceStore(client: client, userID: "me", now: { clock })
         defer { store.shutdown() }
+        // 保存は本人のプロフィールを読んだ後にだけ送る（版を返さない旧 API の応答として読む）。
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         store.sceneChanged(active: true)
         try await until { client.heartbeats.count == 1 }
         // 80 秒に押し、保存を待つ間の 91 秒に 0 秒の送信の応答が届いて、期限で送信が止まる。
