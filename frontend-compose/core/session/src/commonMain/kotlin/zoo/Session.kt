@@ -233,6 +233,7 @@ class Session(
             val before = (users.connectionRows.value ?: users.displayRows.value)
                 .firstOrNull { it.text("id") == config.userId }?.userStatus()
             val body = JsonObject(status.payload() + listOfNotNull(baseRev?.let { "base_rev" to JsonPrimitive(it) }))
+            val zones = presence.zoneMark()
             val response = try {
                 // トークンの更新が遅くても、認証の準備から応答を読み終えるまでを15秒だけ待つ（保存は最後まで送る）。
                 awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false) {
@@ -241,11 +242,11 @@ class Session(
             } catch (failure: ApiException) {
                 val current = failure.profileConflict() ?: throw failure
                 userStatusClock.saved(current, before)
-                failure.conflictProfile()?.let(presence::adoptProfile)
+                failure.conflictProfile()?.let { presence.adoptProfile(it, sentZone = zones) }
                 throw UserStatusConflict(current)
             }
             // 手動の離席・通知の一時停止とその版も、同じ応答から受け取る。
-            presence.adoptProfile(response)
+            presence.adoptProfile(response, sentZone = zones)
             response.ownUserStatus().also { userStatusClock.saved(it, before) }
         }
     }

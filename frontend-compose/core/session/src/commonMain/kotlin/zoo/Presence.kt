@@ -175,8 +175,15 @@ class PresenceHub(
      * タイムゾーンの保存は版（`profile_rev`）を進めないので、版ではなく [zoneGen] で古い読み込みの値を捨てる。
      */
     val zone: StateFlow<OwnZone?> = zoneState.asStateFlow()
-    /** タイムゾーンを含む保存の応答ごとに進め、それより前に読み始めた読み込みの値で戻さない。 */
+    /**
+     * 保存の応答・読み込みからタイムゾーンを採るたびに進める。それより前に読み始めた読み込みの値で戻さず、それより前に
+     * 送った保存の応答のタイムゾーンも採らずに読み直す（タイムゾーンの保存は版を進めないので、応答の届く順では後に
+     * 確定した値が分からない）。
+     */
     private var zoneGen = 0
+
+    /** 保存を送る直前に取り、応答を [adoptProfile] に渡す（送る間にタイムゾーンが変わったかを知る）。 */
+    fun zoneMark(): Int = zoneGen
 
     private var started = false
     private var stopped = false
@@ -562,7 +569,13 @@ class PresenceHub(
             // 版が分かれば版で、分からなければ読む間に保存がなかったかで、古い読み込みが新しい値を戻さないようにする。
             val rev = profile.profileRev()
             // 知っている版より古い応答のタイムゾーンも使わない（待っている読み直しが新しい値を読む）。
-            if (rev == null || !olderThanKnown(rev)) profile.ownZone()?.let { if (zones == zoneGen) zoneState.value = it }
+            if (rev == null || !olderThanKnown(rev)) profile.ownZone()?.let {
+                if (zones == zoneGen) {
+                    // 応答を待っている保存は、そのタイムゾーンを採らずに読み直す（読み込みは 1 本ずつ）。
+                    zoneGen++
+                    zoneState.value = it
+                }
+            }
             val adopted = if (rev != null) !olderThanKnown(rev) else gen == ownGen
             if (adopted) {
                 // 読む間に受理された heartbeat の在席と手動の設定のほうが新しい。
@@ -591,15 +604,21 @@ class PresenceHub(
     /** 保存の応答（本人のプロフィール）を採用する。ステータスの保存の応答と 409 の現在値もここに渡す。 */
     fun adoptProfile(
         profile: JsonObject, keepPresence: Boolean = false, lampCleared: Boolean = false, zoneOnly: Boolean = false,
+        /** 保存を送る直前の [zoneMark]。保存の応答なら渡す。 */
+        sentZone: Int? = null,
     ): Boolean {
         if (stopped) return false
         // 知っている版より古い応答は、タイムゾーンを含めて使わない。
         val rev = profile.profileRev()
         if (rev != null && olderThanKnown(rev)) return false
-        // 保存は 1 件ずつ（[profileWrite]）なので、応答のタイムゾーンはそれまでのどの読み込みより新しい。
         profile.ownZone()?.let {
-            zoneGen++
-            zoneState.value = it
+            if (sentZone != null && sentZone != zoneGen) {
+                // 送る間にほかの読み込み・保存でタイムゾーンが変わった。どちらが後に確定したかは分からないので読み直す。
+                refreshOwn(fresh = true)
+            } else {
+                zoneGen++
+                zoneState.value = it
+            }
         }
         // タイムゾーンだけの保存は在席を変えないので、送信中の heartbeat の応答を無効にしない。
         if (!zoneOnly) ownGen++
@@ -672,23 +691,25 @@ class PresenceHub(
             loadOwn()
             if (!ownState.value.loaded) throw OwnProfileUnavailable()
         }
+        var sentZone = 0
         val profile = profileWrite.withLock {
             // 先の保存（ステータスを含む）の応答を待ってから、その版を送る。
             // 表示している在席・通知の設定を読んだ（保存した）ときの版を送る。名簿 Shape で先に知った新しい版は使わない
             // （別の変更が先に保存されていれば、古い画面からの保存は 409 になり、今の値を受け取る）。
             // [baseRev]（メニューを開いたときの版）があればそれを送り、開いた後のほかの端末の変更を 409 で知る。
             val payload = JsonObject(body + listOfNotNull((baseRev ?: ownRev)?.let { "base_rev" to JsonPrimitive(it) }))
+            sentZone = zoneGen
             try {
                 awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false) { request("/api/users/me/profile", "PATCH", payload) }
                     ?: error("Profile save timed out")
             } catch (failure: ApiException) {
                 val current = failure.conflictProfile() ?: throw failure
-                if (adoptProfile(current)) onProfile(current)
+                if (adoptProfile(current, sentZone = sentZone)) onProfile(current)
                 throw OwnProfileConflict()
             }
         } as? JsonObject ?: error("Unexpected profile response")
         // 応答より新しい版を先に受け取っていれば（読み込み・名簿・ほかの保存）、応答を表示にも副作用にも使わない。
-        if (!adoptProfile(profile)) return false
+        if (!adoptProfile(profile, sentZone = sentZone)) return false
         onProfile(profile)
         return true
     }
@@ -708,10 +729,12 @@ class PresenceHub(
         }
         var beats = 0
         var cleared = 0
+        var sentZone = 0
         val profile = try {
             profileWrite.withLock {
                 beats = beatsAccepted
                 cleared = lampsCleared
+                sentZone = zoneGen
                 // トークンの更新が遅くても15秒で失敗とする。版を送らない保存なので、期限後には送らない（後の手動の選択を
                 // 上書きしない）。
                 awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = true) { request("/api/users/me/profile", "PATCH", body) }
@@ -727,7 +750,8 @@ class PresenceHub(
         // 手動の離席・通知の一時停止・ステータスとその版も同じ応答から受け取る。ほかの端末の変更で版が進んでいれば、
         // その手動の離席も受け取る。保存中に受理された heartbeat の在席と、画面オフ・失効で不明にしたランプは戻さない。
         val lampCleared = cleared != lampsCleared || !interactive || !online
-        if (adoptProfile(profile, keepPresence = beats != beatsAccepted, lampCleared = lampCleared, zoneOnly = true)) {
+        if (adoptProfile(profile, keepPresence = beats != beatsAccepted, lampCleared = lampCleared, zoneOnly = true,
+                sentZone = sentZone)) {
             onProfile(profile)
         }
         return profile.ownZone()

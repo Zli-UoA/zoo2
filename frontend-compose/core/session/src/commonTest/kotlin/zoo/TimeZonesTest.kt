@@ -9,6 +9,8 @@ import kotlinx.coroutines.test.*
 import kotlinx.datetime.TimeZone
 import kotlinx.serialization.json.*
 
+private operator fun JsonObject.plus(other: JsonObject) = JsonObject(this as Map<String, JsonElement> + other)
+
 /** タイムゾーンの自動設定と現地時刻（docs/user-status.md の段階 4）。通信と端末の値は外部境界として差し替える。 */
 class TimeZonesTest {
     private val minute = 60_000L
@@ -527,6 +529,48 @@ class TimeZonesTest {
         runCurrent()
         assertEquals(0, patches)
         assertEquals(OwnZone("Asia/Tokyo", true), hub.zone.value)
+        hub.stop()
+    }
+
+    @Test
+    fun aSaveAnswerWhoseZoneWasReadMeanwhileIsNotUsedAndTheProfileIsReadAgain() = runTest {
+        var reads = 0
+        var server = obj("time_zone" to "Asia/Tokyo", "time_zone_automatic" to true)
+        val patchGate = CompletableDeferred<Unit>()
+        val hub = PresenceHub("me", backgroundScope, { path, method, _ ->
+            when {
+                path == "/api/presence/heartbeat" -> obj("presence" to "active")
+                method == "GET" -> {
+                    reads++
+                    obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3) + server
+                }
+                else -> {
+                    // 送った時点の値（Europe/Paris）で答えるが、届くのは別の端末の手動の選択を読んだ後。
+                    val answer = obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+                        "time_zone" to "Europe/Paris", "time_zone_automatic" to true)
+                    patchGate.await()
+                    answer
+                }
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(1, reads)
+        val save = async { hub.saveZone("Europe/Paris") }
+        runCurrent()
+        // 保存の応答を待つ間に、別の端末が手動で Asia/Kolkata にした値を読む。
+        server = obj("time_zone" to "Asia/Kolkata", "time_zone_automatic" to false)
+        hub.update(online = true, visible = false, interactive = true)
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(2, reads)
+        assertEquals(OwnZone("Asia/Kolkata", false), hub.zone.value)
+        patchGate.complete(Unit)
+        save.await()
+        runCurrent()
+        // どちらが後に確定したかは応答の順では分からないので、応答のゾーンを採らずに読み直す。
+        assertEquals(3, reads)
+        assertEquals(OwnZone("Asia/Kolkata", false), hub.zone.value)
         hub.stop()
     }
 
