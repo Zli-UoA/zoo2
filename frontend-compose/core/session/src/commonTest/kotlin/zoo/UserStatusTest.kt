@@ -112,7 +112,12 @@ class UserStatusTest {
     fun theEditorStateWaitsForTheOwnRowAndForSaves() = runTest {
         val rows = MutableStateFlow(listOf(user("a", "🍱", "昼休み", null)))
         val synced = MutableStateFlow<List<Row>?>(null)
-        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, synced, now = { 0L })
+        val answers = kotlinx.coroutines.channels.Channel<Result<OwnUserStatus>>()
+        var fetches = 0
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, synced, now = { 0L }) {
+            fetches++
+            answers.receive().getOrThrow()
+        }
         runCurrent()
         // 端末のキャッシュにも、今の接続で受け取った行にも本人がいない間は開かない。
         assertEquals(OwnUserStatusState(null, false), clock.own.value)
@@ -125,20 +130,39 @@ class UserStatusTest {
         synced.value = listOf(userAt(7, "会議中"))
         runCurrent()
         assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "会議中"), 7), false, synced = true), clock.own.value)
-        // 受け取った行に本人がいなければ、未設定として開ける。
+        assertEquals(0, fetches)
+        // 受け取った名簿に本人がいなければ（所属 0 件など）、版のない未設定では開かず、GET で版付きの値を読む。
         synced.value = emptyList()
         runCurrent()
+        assertEquals(OwnUserStatus(UserStatus.Empty, null), clock.own.value.current)
+        assertFalse(clock.own.value.editable)
+        assertEquals(1, fetches)
+        // 名簿の別の変更では読み直さない。
+        synced.value = listOf(user("a", "🍱", "昼休み", null))
+        runCurrent()
+        assertEquals(1, fetches)
+        // 失敗したら示し、読み直すまで開かない。
+        answers.send(Result.failure(IllegalStateException("offline")))
+        runCurrent()
+        assertTrue(clock.own.value.loadFailed)
+        assertFalse(clock.own.value.editable)
+        clock.retry()
+        runCurrent()
+        assertEquals(2, fetches)
+        assertFalse(clock.own.value.loadFailed)
+        answers.send(Result.success(OwnUserStatus(UserStatus("", "在宅勤務"), 9)))
+        runCurrent()
+        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "在宅勤務"), 9), false, synced = true), clock.own.value)
         assertTrue(clock.own.value.editable)
-        assertEquals(UserStatus.Empty, clock.own.value.current?.status)
 
         // 保存の応答を待つ間は開かず、応答の値で開く。
         val response = kotlinx.coroutines.CompletableDeferred<OwnUserStatus>()
         backgroundScope.launch { clock.saving { response.await().also { clock.saved(it, null) } } }
         runCurrent()
         assertFalse(clock.own.value.editable)
-        response.complete(OwnUserStatus(UserStatus("", "在宅"), 8))
+        response.complete(OwnUserStatus(UserStatus("", "在宅"), 10))
         runCurrent()
-        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "在宅"), 8), false, synced = true), clock.own.value)
+        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "在宅"), 10), false, synced = true), clock.own.value)
     }
 
     private class SavedStatus(scope: kotlinx.coroutines.CoroutineScope, before: Row) {

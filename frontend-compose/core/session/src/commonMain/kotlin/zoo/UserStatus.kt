@@ -2,12 +2,16 @@ package zoo
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -126,13 +130,19 @@ data class OwnUserStatus(val status: UserStatus, val rev: Long?) {
  * 本人のステータスの編集に使う状態。編集の可否と初期値を同じ値から決め、空の値で開かないようにする。
  * [current] は名簿の本人の行と保存の応答から決めた値（分かるまで null）、[saving] は応答を待っている保存があるか。
  */
-data class OwnUserStatusState(val current: OwnUserStatus? = null, val saving: Boolean = false, val synced: Boolean = false) {
+data class OwnUserStatusState(
+    val current: OwnUserStatus? = null,
+    val saving: Boolean = false,
+    val synced: Boolean = false,
+    /** 名簿に本人がいないときの `GET /api/users/me/profile` に失敗した。[UserStatusClock.retry] で読み直す。 */
+    val loadFailed: Boolean = false,
+) {
     /**
-     * 本人の値を今の接続で受け取り（[synced]）、先の保存の応答を待っていないときだけ編集を開く。
-     * 端末のキャッシュの行は版（`profile_rev`）がないことがあり、そこから開くと `base_rev` なしで保存して
-     * 別の端末で先に保存した値を 409 なしで上書きしてしまう。キャッシュの値は表示にだけ使う。
+     * 本人の値を今の接続か API で受け取り（[synced]）、その版（`profile_rev`）が分かり、先の保存の応答を待って
+     * いないときだけ編集を開く。版がないと `base_rev` なしで保存し、別の端末で先に保存した値を 409 なしで
+     * 上書きしてしまう。端末のキャッシュの行は版がないことがあるので表示にだけ使う。
      */
-    val editable: Boolean get() = current != null && synced && !saving
+    val editable: Boolean get() = current?.rev != null && synced && !saving
 }
 
 /** users の行、または本人のプロフィール応答の `profile_rev`。Shape は文字列、API は数値で届く。 */
@@ -203,9 +213,40 @@ class UserStatusClock(
     scope: CoroutineScope,
     synced: Flow<List<Row>?> = flowOf(null),
     private val now: () -> Long = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
+    /** 今の接続で受け取った名簿に本人がいない（所属 0 件など）ときに、本人の値と版を読む（`GET /api/users/me/profile`）。 */
+    fetch: (suspend () -> OwnUserStatus)? = null,
 ) {
     private val pending = MutableStateFlow<PendingStatuses?>(null)
     private val writes = MutableStateFlow(0)
+
+    private data class Fetched(val value: OwnUserStatus? = null, val failed: Boolean = false)
+    private val fetched = MutableStateFlow(Fetched())
+    private val attempts = MutableStateFlow(0)
+
+    init {
+        // 名簿に本人がいない間だけ、1 回読む（名簿の変更のたびには読まない）。失敗したら [retry] まで読まない。
+        if (fetch != null) scope.launch {
+            combine(synced.map { rows -> rows != null && rows.none { it.text("id") == selfId } }.distinctUntilChanged(),
+                attempts) { absent, _ -> absent }
+                .collectLatest { absent ->
+                    if (!absent) return@collectLatest fetched.update { Fetched() }
+                    fetched.update { it.copy(failed = false) }
+                    try {
+                        val value = fetch()
+                        fetched.value = Fetched(value)
+                    } catch (failure: CancellationException) {
+                        throw failure
+                    } catch (_: Exception) {
+                        fetched.update { it.copy(failed = true) }
+                    }
+                }
+        }
+    }
+
+    /** 本人の値の読み込みに失敗していれば、読み直す。 */
+    fun retry() {
+        if (fetched.value.failed) attempts.update { it + 1 }
+    }
 
     /** 受け取った本人の行のうち最も新しい版。これより古い版の行は、遅れて届いたものとして無視する。 */
     private var newestRow: OwnUserStatus? = null
@@ -219,14 +260,18 @@ class UserStatusClock(
 
     private class Resolved(val rows: List<Row>, val own: OwnUserStatusState)
 
-    private val resolved: StateFlow<Resolved> = combine(rows, synced, pending, writes) { list, network, own, saving ->
-        val row = (network ?: list).firstOrNull { it.text("id") == selfId }?.ownUserStatus()?.let(::newest)
+    private val resolved: StateFlow<Resolved> = combine(rows, synced, pending, writes, fetched) { list, network, own, saving, read ->
+        val listed = (network ?: list).firstOrNull { it.text("id") == selfId }?.ownUserStatus()
+        // 今の接続で受け取った名簿に本人がいなければ、API で読んだ値（版付き）を使う。
+        val row = (listed ?: read.value.takeIf { network != null })?.let(::newest)
         val settled = own?.settle(row)
         if (own != null && settled !== own) pending.compareAndSet(own, settled)
-        // 今の接続で受け取った行に本人がいなければ、未設定として扱う。
+        // 読み終わるまでは未設定として表示する（版がないので編集は開かない）。
         val current = settled?.latest ?: row ?: if (network != null) OwnUserStatus(UserStatus.Empty, null) else null
-        // 保存の応答（版付き）か、今の接続で受け取った行から決めた値だけを、編集の初期値にできる。
-        Resolved(list, OwnUserStatusState(current, saving > 0, synced = settled?.latest != null || network != null))
+        // 保存の応答、今の接続で受け取った行、API で読んだ値だけを、編集の初期値にできる。
+        val synced = settled?.latest != null || network != null
+        Resolved(list, OwnUserStatusState(current, saving > 0, synced,
+            loadFailed = network != null && listed == null && settled?.latest == null && read.failed))
     }.stateIn(scope, SharingStarted.Eagerly, Resolved(emptyList(), OwnUserStatusState()))
 
     /** 本人のステータスの編集の可否と初期値。 */

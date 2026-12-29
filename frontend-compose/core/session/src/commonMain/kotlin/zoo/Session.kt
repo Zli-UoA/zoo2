@@ -185,13 +185,19 @@ class Session(
     /** 名簿（users Shape）から読むステータス。アカウントで 1 つのタイマーが期限と復帰時に読み直す。 */
     private val userStatusClock by lazy {
         val users = repo.users
-        UserStatusClock(users.displayRows, config.userId, snapshotFlow { env.visible }, scope, users.connectionRows)
+        UserStatusClock(users.displayRows, config.userId, snapshotFlow { env.visible }, scope, users.connectionRows) {
+            // 所属 0 件などで名簿に本人がいないときだけ読む。編集に要る版（profile_rev）も返る。
+            (api.request("/api/users/me/profile") as JsonObject).ownUserStatus()
+        }
     }
+
+    /** 本人の値の読み込み（名簿に本人がいないとき）に失敗していれば、読み直す。 */
+    fun retryOwnUserStatus() = userStatusClock.retry()
     val userStatuses: StateFlow<UserStatuses> get() = userStatusClock.statuses
 
     /**
-     * 本人のステータスの編集の可否と初期値。既定の users Shape は本人の行を必ず返す（ゲストでも）ので、今の接続で
-     * 受け取った行か端末のキャッシュに本人の行が届くまでは開かない。受け取った行に本人がいなければ未設定とする。
+     * 本人のステータスの編集の可否と初期値。今の接続で受け取った行か保存の応答から、版（profile_rev）が分かるまでは
+     * 開かない。受け取った名簿に本人がいなければ GET /api/users/me/profile で読む。
      * 保存の応答を待つ間も開かず、応答の値（名簿に届くまで）から始める。
      */
     val ownUserStatus: StateFlow<OwnUserStatusState> get() = userStatusClock.own

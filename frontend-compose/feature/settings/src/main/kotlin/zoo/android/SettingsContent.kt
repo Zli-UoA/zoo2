@@ -38,13 +38,15 @@ interface SettingsContent : SettingsWindow {
             "account" -> page("settings.account",
                 SettingsGroup(account, buildList {
                     // 本人の現在値が分かるまでは、空の値で編集を開かないよう押せなくする。保存の応答を待つ間は、
-                    // 押すと応答を待ってから開く。端末のキャッシュの値しかない間は、編集に今の接続の行（版付き）が
-                    // 要るので同期中と示し、押すと同期を待ってから開く。
+                    // 押すと応答を待ってから開く。編集には版（profile_rev）付きの本人の値が要るので、端末のキャッシュの
+                    // 値しかない間や、名簿にいない本人の値を API で読む間は同期中と示し、押すと届いてから開く。
+                    // 読み込みに失敗したら示し、押すと読み直す。
                     val own = app.ownUserStatus.value
                     add(if (own.current != null) {
                         SettingsEntry.Destination("user-status", app.t("userStatus.update"), when {
                             own.saving -> app.t("userStatus.saving")
-                            !own.synced -> app.t("offline.syncing")
+                            own.loadFailed -> app.t("userStatus.loadFailed")
+                            !own.editable -> app.t("offline.syncing")
                             else -> statusSummary()
                         }, wrapValue = true)
                     } else SettingsEntry.Information("user-status", app.t("userStatus.update"), app.t("common.loading")))
