@@ -276,6 +276,33 @@ describe("LiveUserStatus", () => {
     expect(minutes).toBeLessThanOrEqual(30);
   });
 
+  it("follows a change made elsewhere after saving without an own roster row", async () => {
+    state.rows = state.rows.filter((row) => row.id !== "me");
+    renderSlots();
+    const openEditor = async () => {
+      await openMenu();
+      await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+      return screen.findByRole("textbox", { name: "ステータス" });
+    };
+    await userEvent.type(await openEditor(), "A");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    // Another tab saves a newer status; the shared own state reaches this tab.
+    const other = new BroadcastChannel("zoo:presence:own:me");
+    other.postMessage({
+      kind: "profile",
+      profile: { ...state.profile, status_text: "B", status_emoji: "", status_expires_at: null },
+    });
+    other.close();
+    await waitFor(async () => {
+      const input = await openEditor();
+      const value = input.getAttribute("value");
+      await userEvent.click(screen.getByRole("button", { name: "キャンセル" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(value).toBe("B");
+    });
+  });
+
   it("keeps the latest of consecutive saves until the roster reaches it", async () => {
     const own = (text: string) => ({ ...state.rows[0], status_text: text });
     state.rows[0] = own("A");

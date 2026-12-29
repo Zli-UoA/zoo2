@@ -25,6 +25,8 @@ describe("presence timing", () => {
     expect(shouldSend(now, lastSent - 10_000, lastSent)).toBe(false);
     // The first operation after waking resumes at once.
     expect(shouldSend(now, now - 100, lastSent)).toBe(true);
+    // An operation after the last send but before the sleep does not resume it either.
+    expect(shouldSend(now, lastSent + 20_000, lastSent)).toBe(false);
   });
 });
 
@@ -238,6 +240,41 @@ describe("PresenceHub", () => {
     operate();
     await vi.advanceTimersByTimeAsync(0);
     expect(env.count("/api/presence/heartbeat")).toBe(3);
+  });
+
+  it("stays stopped after a sleep that followed an operation, until the next operation", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(20_000);
+    env.fire(env.win, "keydown");
+    // The PC sleeps 20 s after the last send, past the lease; timers run late on waking.
+    vi.setSystemTime(Date.now() + 200_000);
+    const before = env.count("/api/presence/heartbeat");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(before);
+    expect(hub.getOwn().presence).toBeUndefined();
+    // The first operation in another tab resumes at once.
+    const key = "zoo:presence:activity:me";
+    const oldValue = env.store.get(key) ?? null;
+    env.store.set(key, String(Date.now()));
+    env.fire(env.win, "storage", { key, oldValue });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(before + 1);
+  });
+
+  it("shows the own presence as unknown when reports keep failing past the lease", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBe("active");
+    env.server.failBeat = true;
+    for (let t = 0; t < 6; t++) {
+      await vi.advanceTimersByTimeAsync(15_000);
+      env.fire(env.win, "keydown");
+    }
+    // Failures within the lease keep the lamp; past it the lamp goes.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(hub.getOwn().presence).toBeUndefined();
   });
 
   it("switches back to auto from a tab that does not send, and reports a failed send", async () => {

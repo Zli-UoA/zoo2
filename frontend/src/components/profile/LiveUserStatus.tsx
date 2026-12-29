@@ -103,10 +103,11 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     if (next !== saved) setSaved(next);
   }, [saved, selfRow]);
 
-  // Guests and users without channels are absent from the shared Shape; the hub's own
-  // profile covers them without another request.
-  const ownSource =
-    (saved?.owner === currentUserId ? saved.profiles.at(-1) : undefined) ?? selfRow ?? own.status;
+  // Guests and users without channels are absent from the shared Shape. The hub's own profile
+  // covers them without another request; it follows our saves, other tabs and each read, so
+  // pending saves would only hide a newer change made elsewhere.
+  const pending = saved?.owner === currentUserId ? saved.profiles.at(-1) : undefined;
+  const ownSource = selfRow ? (pending ?? selfRow) : hub ? own.status : pending;
   const sources = useMemo(() => {
     const list: (StatusRow & {
       id: string;
@@ -170,6 +171,8 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
           };
           if (hub) await hub.patchOwn(profile);
           else await client.request("/api/users/me/profile", { method: "PATCH", body: profile });
+          // Without an own row the hub already holds the saved profile.
+          if (hub && !selfRow) return;
           setSaved((prev) =>
             prev?.owner === currentUserId
               ? { ...prev, profiles: [...prev.profiles, profile] }

@@ -41,9 +41,10 @@ export function AppAvatar({
   const status = useStatusView();
   const FallbackIcon = isBot ? BotIcon : UserRoundIcon;
   return (
-    <Avatar size={size} className={className} title={title} aria-hidden={ariaHidden}>
+    // Hide only the picture: the presence lamp inside still reads its state aloud.
+    <Avatar size={size} className={className} title={title}>
       {isAvatarSource(src) ? <AvatarImage src={src} alt="" referrerPolicy="no-referrer" /> : null}
-      <AvatarFallback>
+      <AvatarFallback aria-hidden={ariaHidden}>
         {isBot || label === undefined ? (
           <FallbackIcon className="size-4" aria-hidden="true" />
         ) : (

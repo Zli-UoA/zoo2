@@ -33,13 +33,14 @@ export function remainingSeconds(now: number, lastActivity: number | null): numb
 
 /**
  * Whether a heartbeat may be sent now. After the lease ran out (sleep, a frozen page or a
- * long network gap) only a new operation resumes sending, so waking a device alone does not
- * show the user as active.
+ * long network gap) only an operation made after the lease ended resumes sending, so waking a
+ * device alone does not show the user as active, even when the last operation came shortly
+ * before the sleep.
  */
 export function shouldSend(now: number, lastActivity: number | null, lastSent: number | null) {
   if (remainingSeconds(now, lastActivity) <= 0) return false;
   if (lastSent === null || now - lastSent <= LEASE_MS) return true;
-  return lastActivity !== null && lastActivity > lastSent;
+  return lastActivity !== null && lastActivity > lastSent + LEASE_MS;
 }
 
 function parseTime(value: unknown): number | null {
@@ -181,6 +182,11 @@ export class PresenceHub {
     if (this.own.override === "away" || this.own.presence === undefined) return;
     this.setOwn({ presence: undefined });
     this.post({ kind: "presence", presence: null });
+  }
+
+  /** Failing to report past the lease (or before any report) leaves the own state unknown. */
+  private forgetIfLapsed(now: number) {
+    if (this.lastSent === null || now - this.lastSent > LEASE_MS) this.forgetOwnPresence();
   }
 
   start() {
@@ -363,7 +369,10 @@ export class PresenceHub {
       if (mode === "periodic" && this.lastSent !== null && now - this.lastSent < HEARTBEAT_MS)
         return false;
     }
-    if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      this.forgetIfLapsed(now);
+      return false;
+    }
     const seq = ++this.beatSeq;
     const gen = this.ownGen;
     // The next periodic send counts from this one.
@@ -392,6 +401,7 @@ export class PresenceHub {
       return true;
     } catch {
       // The server lease expires on its own; the next tick retries.
+      this.forgetIfLapsed(Date.now());
       return false;
     } finally {
       if (this.inflight === settled) this.inflight = null;
