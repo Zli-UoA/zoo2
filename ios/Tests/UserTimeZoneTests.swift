@@ -35,7 +35,8 @@ struct UserTimeZoneTests {
                 #expect(request.httpMethod == "PATCH")
                 #expect(request.timeoutInterval == 15)
                 // `base_rev` は送らない（タイムゾーンの保存は版を進めない）。
-                #expect(try JSONDecoder().decode([String: JSONValue].self, from: StubProtocol.body(request)) == body)
+                let sent = try JSONDecoder().decode([String: JSONValue].self, from: StubProtocol.body(request))
+                #expect(sent == body)
                 return (200, [:], Data(#"{"id":"u1","status_text":"","status_emoji":"","profile_rev":2,"time_zone":"Asia/Tokyo","time_zone_automatic":true}"#.utf8))
             }
         }
