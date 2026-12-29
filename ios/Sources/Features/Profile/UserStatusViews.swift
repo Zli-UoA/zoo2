@@ -257,7 +257,9 @@ struct UserStatusEditor: View {
     }
 }
 
-/// メンバーの詳細（アイコン・名前・ハンドル・ステータスの全文と期限）。名簿の値をそのまま使い、個別に取り直さない。
+/// メンバーの詳細（アイコン・名前・ハンドル・ステータスの全文と期限）。名簿（共有ユーザー・全件名簿）にいる人は名簿の値をそのまま使い、個別に取り直さない。
+/// 例外として、名簿の初回の同期の後も共有ユーザーと全件名簿のどちらにもいない人（表示中に外れた人を含む）だけ、
+/// `GET /api/users/{id}/profile` を 1 回読む（`WorkspaceStore.loadMemberProfile`。同じ人の取得は共有し、閉じたら捨てる）。
 struct MemberStatusView: View {
     let person: Person
     let workspace: WorkspaceStore
