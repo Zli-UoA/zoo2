@@ -650,6 +650,43 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "me") == .away)
     }
 
+    @Test("新しい手動の離席を取得で取り込んだ後に、古い「アクティブに変更」の保存の応答と、触れた時点の heartbeat の応答が届いても書き戻さない")
+    func newerProfileBeforeSaveAndHeartbeat() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+        #expect(await store.setManualAway(true) == .saved)
+        clock = at(200)
+        // 触れた時点の操作が止まっていた送信を再開する。その heartbeat の応答は保留する。
+        client.holdHeartbeat = true
+        client.releasedHeartbeats = 1
+        store.recordActivity()
+        try await until { client.heartbeats.count == 2 }
+        // 「アクティブに変更」はサーバーで確定したが、応答は保留する。
+        client.holdResponse = true
+        let change = Task { await store.setManualAway(false) }
+        try await until { client.patches.count == 2 }
+        // 1. ほかの端末の手動の離席（より新しい版）を取得で取り込む。
+        store.receive(OwnProfile(status: .empty, rev: 9, presence: .away, manualAway: true), from: store.beginProfileRead())
+        #expect(store.own.manualAway == true)
+        // 2. 古い版の保存の応答が届く（採用しない）。
+        client.holdResponse = false
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(store.own.manualAway == true)
+        // 3. 触れた時点の heartbeat の応答（active）が届く。
+        client.releasedHeartbeats = 2
+        let result = await change.value
+        #expect(result == .saved)
+        #expect(client.heartbeats.count == 2)
+        #expect(store.settingsRev == 9)
+        #expect(store.own.manualAway == true)
+        #expect(store.presence(of: "me") == .away)
+    }
+
     @Test("本人の設定の保存は 1 件ずつ送り、応答を待つ間の次の操作は送らない（メニューを閉じて開き直しても同じ共有の処理）")
     func savesOneAtATime() async throws {
         let client = PresenceStub()
@@ -761,6 +798,30 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "a") == nil)
         store.connectionChanged(online: true)
         try await until(seconds: 8) { store.presence(of: "a") == .active }
+    }
+
+    @Test("回線のない間は、照会の間隔が過ぎても、表示する相手が増えても照会せず、回線が戻ったら読み直す")
+    func offlineSkipsQueries() async throws {
+        let client = PresenceStub()
+        client.presences = ["a": .active, "b": .away]
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        store.retain("a", channelID: nil)
+        try await until { store.presence(of: "a") == .active }
+        let queries = client.queries.count
+        store.connectionChanged(online: false)
+        // 定期照会の間隔（30 秒）が過ぎ、表示する相手も増える。
+        clock = at(60)
+        store.retain("b", channelID: nil)
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(client.queries.count == queries)
+        #expect(store.presence(of: "a") == nil)
+        #expect(store.presence(of: "b") == nil)
+        store.connectionChanged(online: true)
+        try await until { store.presence(of: "a") == .active && store.presence(of: "b") == .away }
+        #expect(client.queries.count == queries + 1)
     }
 
     @Test("同じ相手を別のチャンネルで表示し、片方を閉じたら、残った表示のチャンネルで読み直す")

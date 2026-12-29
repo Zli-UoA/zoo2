@@ -257,6 +257,7 @@ final class PresenceStore {
         beatSequence += 1
         let sequence = beatSequence
         let generation = ownGeneration
+        let applied = profilesApplied
         let epoch = heartbeatEpoch
         let waiters = forced ? forcedWaiters : []
         if forced { forcedWaiters = [] }
@@ -278,7 +279,9 @@ final class PresenceStore {
             heartbeat.finish(sentAt: sentAt, ok: succeeded)
             if accepted {
                 beatsAccepted += 1
-                if sequence == beatSequence, generation == ownGeneration, let answer { applyHeartbeat(answer) }
+                // 送った後に本人の設定を保存したか、どの経路（取得・保存の応答・409）でも本人のプロフィールを取り込んでいたら、
+                // 応答の在席と手動の離席で表示を戻さない（送る前の設定に基づく応答かもしれないため）。
+                if sequence == beatSequence, generation == ownGeneration, applied == profilesApplied, let answer { applyHeartbeat(answer) }
             }
             waiters.forEach { $0.resume(returning: accepted) }
             pumpHeartbeat()
