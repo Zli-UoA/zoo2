@@ -1,12 +1,15 @@
 //! 自分のステータスの編集と、ユーザーの詳細（docs/user-status.md）。
 //!
 //! 保存は `PATCH /api/users/me/profile` の 1 回だけで、文・絵文字・期限を必ず一緒に送る。
-//! 表示は users Shape の行から作り、保存後の反映も Shape で受け取る。
+//! 表示は users Shape の行から作り、保存後の反映も Shape で受け取る。Shape に反映されるまでは、
+//! 保存の応答を次の編集の初期値にする（Web の LiveUserStatus と同じ）。
 
 use jiff::{Timestamp, ToSpan, Zoned, civil::DateTime, tz::TimeZone};
 use zoo2_client_core::mfm::resolve_emoji;
 
 use super::{App, AppEvent, Focus, KeyCode, KeyEvent, KeyModifiers, Mode};
+use crate::api::MyProfile;
+use crate::electric::ShapeId;
 use crate::ui::app::SidebarItem;
 
 /// 文と絵文字の上限（Unicode のスカラー値の数。サーバーと同じ）。
@@ -62,6 +65,57 @@ pub(in crate::ui) enum Field {
     Expiry,
 }
 
+/// 自分のステータス（保存した形のまま。期限は UTC）。編集の初期値と、保存前後の比較に使う。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnStatus {
+    emoji: String,
+    text: String,
+    expires_at: Option<DateTime>,
+}
+
+impl OwnStatus {
+    fn from_user(user: &zoo2_client_core::electric::rows::User) -> Self {
+        OwnStatus {
+            emoji: user.status_emoji.clone(),
+            text: user.status_text.clone(),
+            expires_at: user.status_expires_at,
+        }
+    }
+
+    /// `GET`・`PATCH /api/users/me/profile` の応答。読めない期限は、Shape の行と同じく出さない。
+    fn from_profile(profile: &MyProfile) -> Self {
+        let raw = profile
+            .status_expires_at
+            .as_deref()
+            .filter(|value| !value.is_empty());
+        let expires_at = raw.and_then(zoo2_client_core::notify::parse_timestamptz);
+        if raw.is_some() && expires_at.is_none() {
+            return OwnStatus::default();
+        }
+        OwnStatus {
+            emoji: profile.status_emoji.clone().unwrap_or_default(),
+            text: profile.status_text.clone().unwrap_or_default(),
+            expires_at,
+        }
+    }
+
+    /// `now`（UTC）の時点で見えるもの。期限切れなら空にする。
+    fn live(self, now: DateTime) -> Self {
+        if self.expires_at.is_some_and(|at| at <= now) {
+            OwnStatus::default()
+        } else {
+            self
+        }
+    }
+}
+
+/// 保存の応答と、保存した時点の自分の行。Shape の自分の行が `before` から変わるまで使う。
+#[derive(Debug)]
+struct Saved {
+    before: OwnStatus,
+    profile: OwnStatus,
+}
+
 #[derive(Debug, Default)]
 pub(in crate::ui) struct Editor {
     pub(in crate::ui) emoji: String,
@@ -74,6 +128,12 @@ pub(in crate::ui) struct Editor {
     pub(in crate::ui) error: Option<String>,
     /// 保存の番号。閉じたあとや、やり直したあとの古い応答を捨てる。
     seq: u64,
+    /// 最後に送った保存の番号。閉じたあとに届いた応答も、最新なら次の編集に使う。
+    sent: u64,
+    saved: Option<Saved>,
+    /// 自分のプロフィールの取得の番号と、取得中か（Shape に自分の行がないとき）。
+    fetch: u64,
+    fetching: bool,
 }
 
 /// 入力から端末の制御文字を除く（改行・タブは空白にする）。
@@ -89,12 +149,20 @@ fn clean(input: &str) -> String {
 }
 
 impl Editor {
-    fn open(&mut self, emoji: &str, text: &str, expires_at: Option<DateTime>) {
-        let seq = self.seq;
+    fn open(&mut self, status: OwnStatus) {
+        let OwnStatus {
+            emoji,
+            text,
+            expires_at,
+        } = status;
         *self = Editor {
-            emoji: clean(emoji),
-            text: clean(text),
-            seq,
+            emoji: clean(&emoji),
+            text: clean(&text),
+            seq: self.seq,
+            sent: self.sent,
+            saved: self.saved.take(),
+            fetch: self.fetch,
+            fetching: false,
             ..Editor::default()
         };
         if let Some(at) = expires_at {
@@ -190,22 +258,86 @@ pub(in crate::ui) fn now_utc() -> DateTime {
 }
 
 impl App {
-    /// 自分のステータスの編集を開く（Shape にある今の値から始める）。
+    /// 自分のステータスの編集を開く。保存した値が Shape に反映される前なら保存の応答から、
+    /// それ以外は Shape の自分の行から始める。Shape の同期前は開かない（空の値から始めると、
+    /// 本文だけを直して保存したときに、サーバーの絵文字と期限まで消してしまう）。
     pub(super) fn open_status_editor(&mut self) {
-        let status = self
-            .store
-            .user(&self.me.id)
-            .filter(|user| user.status_at(now_utc()).is_some())
-            .map(|user| {
-                (
-                    user.status_emoji.clone(),
-                    user.status_text.clone(),
-                    user.status_expires_at,
-                )
-            });
-        let (emoji, text, expires_at) = status.unwrap_or_default();
-        self.status_editor.open(&emoji, &text, expires_at);
+        self.settle_saved_status();
+        let now = now_utc();
+        let saved = self
+            .status_editor
+            .saved
+            .as_ref()
+            .map(|saved| saved.profile.clone());
+        let own = self.store.user(&self.me.id).map(OwnStatus::from_user);
+        let status = match (saved, own) {
+            (Some(saved), Some(_)) => saved,
+            (None, Some(own)) => own,
+            (_, None) if !self.store.is_synced(&ShapeId::Users) => {
+                self.notify("ユーザー一覧を読み込み中です。読み込み後に開いてください");
+                return;
+            }
+            // ゲストや、チャンネルに参加していないユーザーは共有の Shape にいない。保存の応答より
+            // 新しい値（別の端末での変更）もあり得るので、毎回読む。
+            (_, None) => return self.fetch_own_status(),
+        };
+        self.status_editor.open(status.live(now));
         self.mode = Mode::StatusEditor;
+    }
+
+    /// Shape にない自分のステータスを `GET /api/users/me/profile` で読み、編集を開く。
+    fn fetch_own_status(&mut self) {
+        let editor = &mut self.status_editor;
+        if editor.fetching {
+            return;
+        }
+        editor.fetching = true;
+        editor.fetch += 1;
+        let seq = editor.fetch;
+        let api = self.api.clone();
+        let tx = self.app_tx.clone();
+        tokio::spawn(async move {
+            let result = api.my_profile().await.map_err(|err| err.to_string());
+            let _ = tx.send(AppEvent::OwnStatusLoaded { seq, result });
+        });
+    }
+
+    pub(super) fn finish_own_status(&mut self, seq: u64, result: Result<MyProfile, String>) {
+        let editor = &mut self.status_editor;
+        if seq != editor.fetch {
+            return;
+        }
+        editor.fetching = false;
+        // 待つ間に別の画面へ移っていたら開かない。
+        let waiting = match &self.mode {
+            Mode::Normal => true,
+            Mode::UserDetail { user_id } => *user_id == self.me.id,
+            _ => false,
+        };
+        match result {
+            Ok(profile) if waiting => {
+                editor.open(OwnStatus::from_profile(&profile).live(now_utc()));
+                self.mode = Mode::StatusEditor;
+            }
+            Ok(_) => {}
+            Err(err) => self.notify(format!(
+                "ステータスを読み込めないため、編集を開けません: {err}"
+            )),
+        }
+    }
+
+    /// Shape の自分の行が保存前から変わったら（この保存・別の端末・期限切れの掃除のいずれでも）、
+    /// 保存の応答は使わない。
+    pub(super) fn settle_saved_status(&mut self) {
+        let Some(saved) = &self.status_editor.saved else {
+            return;
+        };
+        let Some(own) = self.store.user(&self.me.id).map(OwnStatus::from_user) else {
+            return;
+        };
+        if own != saved.before || own == saved.profile {
+            self.status_editor.saved = None;
+        }
     }
 
     /// 詳細を開くユーザー。選択中のメッセージの投稿者、1 対 1 DM の相手、自分の順に選ぶ。
@@ -313,20 +445,45 @@ impl App {
         editor.busy = true;
         editor.error = None;
         editor.seq += 1;
+        editor.sent = editor.seq;
         let seq = editor.seq;
+        let before = self
+            .store
+            .user(&self.me.id)
+            .map(OwnStatus::from_user)
+            .unwrap_or_default();
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         tokio::spawn(async move {
             let result = api
                 .update_status(&text, &emoji, expires_at)
                 .await
-                .map(|_| clear)
+                .map(|profile| (clear, OwnStatus::from_profile(&profile)))
                 .map_err(|err| err.to_string());
-            let _ = tx.send(AppEvent::StatusSaved { seq, result });
+            let _ = tx.send(AppEvent::StatusSaved {
+                seq,
+                before,
+                result,
+            });
         });
     }
 
-    pub(super) fn finish_status(&mut self, seq: u64, result: Result<bool, String>) {
+    pub(super) fn finish_status(
+        &mut self,
+        seq: u64,
+        before: OwnStatus,
+        result: Result<(bool, OwnStatus), String>,
+    ) {
+        let editor = &mut self.status_editor;
+        if seq == editor.sent
+            && let Ok((_, profile)) = &result
+        {
+            editor.saved = Some(Saved {
+                before,
+                profile: profile.clone(),
+            });
+            self.settle_saved_status();
+        }
         let editor = &mut self.status_editor;
         let current = seq == editor.seq && self.mode == Mode::StatusEditor;
         if !current {
@@ -337,7 +494,7 @@ impl App {
         }
         editor.busy = false;
         match result {
-            Ok(cleared) => {
+            Ok((cleared, _)) => {
                 self.mode = Mode::Normal;
                 self.notify(if cleared {
                     "ステータスを消しました"
@@ -516,6 +673,89 @@ mod tests {
             patches(&server).await[0],
             json!({"status_text":"","status_emoji":"","status_expires_at":null})
         );
+    }
+
+    #[tokio::test]
+    async fn status_editor_waits_for_the_roster_and_reads_the_profile_without_an_own_row() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        Mock::given(method("GET"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","status_text":"休暇中","status_emoji":"🌴",
+                "status_expires_at":"2099-01-01T00:00:00Z"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        // 同期前は、空の値から編集を始めない。
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.notice.as_ref().unwrap().0.contains("読み込み中"));
+
+        // 同期後も自分の行がない（ゲストなど）なら、自分のプロフィールを読んでから開く。
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![],
+                up_to_date: true,
+            },
+        ));
+        press(&mut app, KeyCode::Char('s'));
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.mode, Mode::Normal);
+        timeout(Duration::from_secs(5), async {
+            while app.mode != Mode::StatusEditor {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(app.status_editor.emoji, "🌴");
+        assert_eq!(app.status_editor.text, "休暇中");
+        assert!(matches!(app.status_editor.expiry(), Expiry::Keep(_)));
+    }
+
+    #[tokio::test]
+    async fn reediting_before_the_shape_catches_up_starts_from_the_saved_value() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        feed_me(
+            &mut app,
+            json!({"id":"u1","user_name":"alice","status_text":"A","status_emoji":"📅"}),
+        );
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","status_text":"B","status_emoji":"📅","status_expires_at":null
+            })))
+            .mount(&server)
+            .await;
+        press(&mut app, KeyCode::Char('s'));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Backspace);
+        app.on_terminal_event(Event::Paste("B".into()));
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert_eq!(app.mode, Mode::Normal);
+
+        // Shape はまだ A。開き直したら保存した B から始める（A で上書きしない）。
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status_editor.text, "B");
+        press(&mut app, KeyCode::Esc);
+
+        // 反映後に別の端末が C にしたら、Shape の C から始める。
+        feed_me(
+            &mut app,
+            json!({"id":"u1","user_name":"alice","status_text":"B","status_emoji":"📅"}),
+        );
+        feed_me(
+            &mut app,
+            json!({"id":"u1","user_name":"alice","status_text":"C","status_emoji":"📅"}),
+        );
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status_editor.text, "C");
     }
 
     #[tokio::test]
