@@ -989,6 +989,36 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "me") == .away)
     }
 
+    @Test("メニューを開いた後に別の端末の一時停止の変更を読み直しても、開いた時点の版を送り、409 なら新しい一時停止を保つ")
+    func menuSendsRevAtOpen() async throws {
+        let client = PresenceStub()
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        // 30 分の一時停止（版 4）を表示して、メニューを開く。
+        client.rev = 3
+        let thirty = try await client.updateOwnPresence(["dnd_until": .string(Date.now.addingTimeInterval(1800).ISO8601Format())])
+        store.receive(thirty, from: store.beginProfileRead())
+        #expect(store.settingsRev == 4)
+        let opened = store.shownSettings()
+        // 別の端末が 2 時間に変え（版 5）、この端末も読み直す。
+        let twoHours = Date.now.addingTimeInterval(7200)
+        let changed = try await client.updateOwnPresence(["dnd_until": .string(twoHours.ISO8601Format())])
+        store.receive(changed, from: store.beginProfileRead())
+        #expect(store.settingsRev == 5)
+        // 開いたメニューの「通知を再開」は、開いた時点の版 4 を送る。409 になり、2 時間の一時停止を保つ。
+        let result = await store.pauseNotifications(nil, shown: opened)
+        #expect(result == .conflict)
+        #expect(client.patches.last?["base_rev"] == .number(4))
+        let pausedUntil = try #require(store.own.notifications.pausedUntil)
+        #expect(abs(pausedUntil.timeIntervalSince(twoHours)) < 1)
+        #expect(store.settingsRev == 5)
+        // 手動の離席の切替も、示していた版を送る。
+        let toggle = await store.setManualAway(true, shown: opened)
+        #expect(toggle == .conflict)
+        #expect(client.patches.last?["base_rev"] == .number(4))
+        #expect(store.own.manualAway == false)
+    }
+
     @Test("通知の一時停止の保存の応答を待つ間に読み始めた取得が、その応答より新しい版を返したら使う")
     func newerReadAfterSave() async throws {
         let client = PresenceStub()

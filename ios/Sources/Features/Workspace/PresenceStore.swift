@@ -417,15 +417,26 @@ final class PresenceStore {
         refreshNotificationPause()
     }
 
-    /// 本人の設定を保存する。表示している設定の版を `base_rev` に添え（名簿で進んだ版ではない）、保存後の版を本人の記録へ渡す。
+    /// 画面が本人の設定を示した時点の版（本人メニューを開いたとき・ボタンを描いたとき）。保存の `base_rev` に送る。
+    struct ShownSettings: Equatable, Sendable {
+        fileprivate let rev: Int64?
+    }
+
+    /// 今表示している本人の設定の版。メニューを開いたときに記録し、その中の操作に渡す。
+    func shownSettings() -> ShownSettings { ShownSettings(rev: settingsRev) }
+
+    /// 本人の設定を保存する。`shown`（操作を選んだ画面が示していた設定の版。なければ今表示している設定の版）を `base_rev` に添え
+    /// （名簿で進んだ版ではない）、保存後の版を本人の記録へ渡す。メニューを開いた後に別の端末の変更を読み直していたら、
+    /// 開いた時点の版を送るので 409 になり、新しい設定を黙って上書きしない。
     /// 409 なら保存せず、返ったサーバーの今の本人のプロフィールを表示する。成功・409 とも、表示している設定より古い版は表示に使わない。
-    private func save(_ body: [String: JSONValue]) async -> SaveResult {
+    private func save(_ body: [String: JSONValue], shown: ShownSettings? = nil) async -> SaveResult {
         // 本人のプロフィールを読むまでは保存しない（表示している設定の版を base_rev に添えられないため）。
         guard !stopped, !saving, own.profileKnown else { return .failed }
         saving = true
         defer { saving = false }
         var body = body
-        if let settingsRev { body["base_rev"] = .number(Double(settingsRev)) }
+        let baseRev: Int64? = if let shown { shown.rev } else { settingsRev }
+        if let baseRev { body["base_rev"] = .number(Double(baseRev)) }
         do {
             let profile = try await client.updateOwnPresence(body)
             guard !stopped else { return .failed }
@@ -446,8 +457,8 @@ final class PresenceStore {
 
     /// 手動の離席（`true`）、または自動判定への復帰（「アクティブに変更」）。復帰はこの操作を起点に 60 分を数え直し、
     /// この端末から直ちに heartbeat を送る。
-    func setManualAway(_ away: Bool) async -> SaveResult {
-        if away { return await save(["presence": .string("away")]) }
+    func setManualAway(_ away: Bool, shown: ShownSettings? = nil) async -> SaveResult {
+        if away { return await save(["presence": .string("away")], shown: shown) }
         // ボタンに触れた時点の操作（画面の操作の検知が先に受け取る）が送信を再開していたら、その送信を使う。
         let resumed = resumedAt
         resumedAt = nil
@@ -455,7 +466,7 @@ final class PresenceStore {
         noteActivity()
         // 操作を始めた時点の本人の設定。保存の応答だけを採用し、ほかの設定を取り込んでいなければ、その後の表示の基準にする。
         let before = profilesApplied
-        let result = await save(["presence": .string("auto")])
+        let result = await save(["presence": .string("auto")], shown: shown)
         guard result == .saved else { return result }
         let baseline: Int? = lastSaveAdopted && profilesApplied == before + 1 ? profilesApplied : nil
         let reported = if let resumed { await reportAfterResume(since: resumed, baseline: baseline) } else { await reportNow() }
@@ -482,13 +493,14 @@ final class PresenceStore {
     }
 
     /// 通知を `pause` の長さだけ止める。`nil` なら再開する。在席とステータスは変えない。
-    func pauseNotifications(_ pause: NotificationPause?) async -> SaveResult {
-        await pauseNotifications(until: pause?.until(now()))
+    /// `shown` はメニューを開いた時点の設定の版（`shownSettings()`）。
+    func pauseNotifications(_ pause: NotificationPause?, shown: ShownSettings? = nil) async -> SaveResult {
+        await pauseNotifications(until: pause?.until(now()), shown: shown)
     }
 
     /// 通知を `until` まで止める。`nil` なら再開する。
-    func pauseNotifications(until: Date?) async -> SaveResult {
-        await save(["dnd_until": until.map { .string($0.ISO8601Format()) } ?? .null])
+    func pauseNotifications(until: Date?, shown: ShownSettings? = nil) async -> SaveResult {
+        await save(["dnd_until": until.map { .string($0.ISO8601Format()) } ?? .null], shown: shown)
     }
 
     /// 期限を過ぎた一時停止を消し、次の期限にタイマーを 1 つだけ合わせる（復帰時にも呼ぶ）。

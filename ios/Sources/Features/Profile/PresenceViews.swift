@@ -66,6 +66,8 @@ private struct PresenceTargetModifier: ViewModifier {
 struct OwnPresenceSection: View {
     let workspace: WorkspaceStore
     @State private var message: String?
+    /// 通知のメニューを開いた時点の設定の版。開いている間に別の端末の変更を読み直しても、選んだ操作はこの版を送る（違えば 409）。
+    @State private var menuShown: PresenceStore.ShownSettings?
 
     private var store: PresenceStore { workspace.presence }
 
@@ -91,7 +93,9 @@ struct OwnPresenceSection: View {
 
     /// 手動の離席と「アクティブに変更」の切替。
     private func awayToggle(_ own: OwnPresence) -> some View {
-        Button { toggleAway(own.manualAway) } label: {
+        // ボタンが今示している設定の版（表示が変わると描き直すので、押したときの表示と同じ版）。
+        let shown = store.shownSettings()
+        return Button { toggleAway(own.manualAway, shown: shown) } label: {
             HStack {
                 if own.manualAway == true {
                     Text("**アクティブ**に変更")
@@ -112,16 +116,20 @@ struct OwnPresenceSection: View {
     private func notificationsMenu(_ own: OwnPresence) -> some View {
         let notifications: NotificationState = own.notifications
         let pausedUntil: Date? = notifications.pausedUntil
+        let rendered = store.shownSettings()
         return Menu {
             Section("次の期間、通知を一時停止") {
                 ForEach(NotificationPause.allCases) { (pause: NotificationPause) in
-                    Button(pause.label) { change(pause) }
+                    Button(pause.label) { change(pause, shown: menuShown ?? rendered) }
                         .accessibilityIdentifier("notifications-pause-\(pause.rawValue)")
                 }
             }
+            // 開いた時点の版を記録し、閉じたら捨てる。
+            .onAppear { menuShown = store.shownSettings() }
+            .onDisappear { menuShown = nil }
             // 開いている間に期限が過ぎても項目が増減・移動しないよう、再開の項目は常に置き、止めていないときは選べなくする。
             // 各項目は自分の操作だけを持つので、表示が変わっても別の操作に置き換わらない。
-            Button("通知を再開", systemImage: "bell") { change(nil) }
+            Button("通知を再開", systemImage: "bell") { change(nil, shown: menuShown ?? rendered) }
                 .disabled(pausedUntil == nil)
                 .accessibilityIdentifier("notifications-resume")
         } label: {
@@ -158,11 +166,11 @@ struct OwnPresenceSection: View {
         Task { await workspace.loadOwnProfile() }
     }
 
-    private func toggleAway(_ manualAway: Bool?) {
+    private func toggleAway(_ manualAway: Bool?, shown: PresenceStore.ShownSettings) {
         guard let away = manualAway else { return }
         message = nil
         Task {
-            let result: PresenceStore.SaveResult = await store.setManualAway(!away)
+            let result: PresenceStore.SaveResult = await store.setManualAway(!away, shown: shown)
             switch result {
             case .saved: break
             case .savedWithoutReport: message = "自動判定に戻しましたが、在席を更新できませんでした。操作すると、もう一度送ります。"
@@ -180,10 +188,11 @@ struct OwnPresenceSection: View {
         }
     }
 
-    private func change(_ pause: NotificationPause?) {
+    private func change(_ pause: NotificationPause?, shown: PresenceStore.ShownSettings) {
         message = nil
+        menuShown = nil
         Task {
-            let result: PresenceStore.SaveResult = await store.pauseNotifications(pause)
+            let result: PresenceStore.SaveResult = await store.pauseNotifications(pause, shown: shown)
             switch result {
             case .saved, .savedWithoutReport: break
             case .conflict, .timedOut: message = result.message
