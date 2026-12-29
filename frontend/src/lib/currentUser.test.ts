@@ -633,6 +633,37 @@ it("keeps a new grant observed while the disconnect preflight was in flight", as
   expect(writes.mock.calls.some(([key]) => key.startsWith("zoo.zeee.revocation:"))).toBe(false);
 });
 
+it("does not treat a skipped offline preflight recheck as reconnection", async () => {
+  const { network } = offlineBrowser();
+  setTokenProvider(() => "token");
+  let revision = "a";
+  const profile = vi.fn(async () =>
+    jsonResponse({ ...userResponse("cached-user"), zeee_connected: true, zeee_revision: revision }),
+  );
+  const store = createCurrentUserStore(OIDC_CONFIG, { session: restoredSession(), fetch: profile });
+  await store.ensureLoaded();
+  const client = createApiClient({
+    baseUrl: "https://zoo.example",
+    telemetry: false,
+    fetch: async (_, init) => {
+      expect(init?.method).toBe("GET");
+      revision = "b";
+      await store.refresh();
+      network.onLine = false;
+      return jsonResponse({ ...userResponse("cached-user"), zeee_connected: false });
+    },
+  });
+  const result = await createChannelNotesApi(client, store).disconnectZeee();
+  expect(profile).toHaveBeenCalledTimes(2);
+  expect(result.reconnected).toBeFalsy();
+  expect(result.statusUnknown).toBe(true);
+  expect(store.getState().me?.zeeeStatusUnknown).toBe(true);
+  network.onLine = true;
+  await store.refresh();
+  expect(store.getState().me?.zeee_revision).toBe("b");
+  expect(store.getState().me?.zeeeStatusUnknown).toBeFalsy();
+});
+
 it("keeps a newer grant's pending record when the first DELETE succeeds late", async () => {
   offlineBrowser();
   setTokenProvider(() => "token");

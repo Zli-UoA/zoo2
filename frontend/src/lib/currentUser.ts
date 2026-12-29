@@ -146,6 +146,7 @@ export interface CurrentUserStore {
   /** 起動時の解決を開始する。2 回目以降は進行中の Promise を使い回す。 */
   ensureLoaded(): Promise<void>;
   refresh(): Promise<void>;
+  recheckZeeeConnection(): Promise<boolean | "connected" | "unknown">;
   beginZeeeDisconnect: (revision?: string) =>
     | {
         failed: (rejected: boolean) => void;
@@ -473,6 +474,35 @@ export function createCurrentUserStore(
         if (!listeners.size) watchWarning();
       };
     },
+    recheckZeeeConnection: async () => {
+      syncAuthGeneration();
+      if (!state.me) throw new Error("Zeee disconnect session changed");
+      const generation = authGeneration;
+      const key = warningKey(state.me.id);
+      const sameUser = () => state.me && warningKey(state.me.id) === key;
+      // Do not reuse a profile request that started before DELETE completed.
+      if (refreshing) await refreshing;
+      const beforeRefresh = connectedProfileVersion;
+      if (generation === getAuthSessionGeneration() && sameUser()) await store.refresh();
+      if (generation !== getAuthSessionGeneration() || !sameUser())
+        throw new Error("Zeee disconnect session changed");
+      const me = state.me;
+      if (me?.zeee_connected && connectedProfileVersion === beforeRefresh) {
+        // A failed or skipped refresh leaves the previous profile in place.
+        setState({
+          ...state,
+          me: {
+            ...me,
+            zeee_connected: undefined,
+            zeee_revision: undefined,
+            zeeeStatusUnknown: true,
+            zeeeRevocationUnknown: warningStatus(readWarning(key)) === "1",
+          },
+        });
+        return "unknown";
+      }
+      return me?.zeee_connected ? "connected" : !!me?.zeeeRevocationUnknown;
+    },
     beginZeeeDisconnect: (revision) => {
       syncAuthGeneration();
       if (!state.me) return;
@@ -495,32 +525,10 @@ export function createCurrentUserStore(
           const revoked = confirmed ?? attempt.endsWith(":confirmed");
           // Arrival order cannot tell an old profile from a new authorization.
           if (connectedProfileVersion !== profileVersion && displayed && displayed !== grant) {
-            const generation = authGeneration;
             zeeeRevision += 1;
             const result = `${dismissed || revoked ? "0" : "1"}:${attempt}`;
             saveWarning(key, result);
-            // Do not reuse a profile request that started before DELETE completed.
-            if (refreshing) await refreshing;
-            const beforeRefresh = connectedProfileVersion;
-            if (generation === getAuthSessionGeneration() && sameUser()) await store.refresh();
-            if (generation !== getAuthSessionGeneration() || !sameUser())
-              throw new Error("Zeee disconnect session changed");
-            const me = state.me;
-            if (me?.zeee_connected && connectedProfileVersion === beforeRefresh) {
-              // A failed or skipped refresh leaves the previous profile in place.
-              setState({
-                ...state,
-                me: {
-                  ...me,
-                  zeee_connected: undefined,
-                  zeee_revision: undefined,
-                  zeeeStatusUnknown: true,
-                  zeeeRevocationUnknown: warningStatus(readWarning(key)) === "1",
-                },
-              });
-              return "unknown";
-            }
-            return me?.zeee_connected ? "connected" : !!me?.zeeeRevocationUnknown;
+            return store.recheckZeeeConnection();
           }
           return store.markZeeeDisconnected(dismissed ? undefined : revoked);
         },

@@ -211,7 +211,7 @@ export function createChannelNotesApi(
   client: ApiClient,
   store?: Pick<
     CurrentUserStore,
-    "getState" | "refresh" | "beginZeeeDisconnect" | "markZeeeDisconnected"
+    "getState" | "recheckZeeeConnection" | "beginZeeeDisconnect" | "markZeeeDisconnected"
   >,
 ): ChannelNotesApi {
   return {
@@ -242,20 +242,14 @@ export function createChannelNotesApi(
         const displayed = store?.getState().me;
         if (store && displayed?.zeee_connected && displayed.zeee_revision !== initialRevision) {
           // A focus refresh may have already observed a newer authorization.
-          await store.refresh();
-          const current = store.getState();
-          if (
-            generation !== getAuthSessionGeneration() ||
-            current.me?.id !== viewer.id ||
-            current.error
-          )
-            throw new Error("Could not verify Zeee connection");
-          if (current.me.zeee_connected) {
+          const outcome = await store.recheckZeeeConnection();
+          if (outcome === "connected" || outcome === "unknown") {
             return {
               already_disconnected: true,
               revocation_confirmed: false,
-              reconnected: true,
-              showRevocationWarning: false,
+              reconnected: outcome === "connected",
+              statusUnknown: outcome === "unknown",
+              showRevocationWarning: !!store.getState().me?.zeeeRevocationUnknown,
             };
           }
         }

@@ -178,6 +178,70 @@ Execution Time: 0.474 ms
 
 両規模で同一行を取り合った場合にだけ待ちを検出した。`pg_stat_database.deadlocks` は両 DB とも 0 件だった。
 
+### Zeee の資格情報の保存と復元
+
+[access_or_rotate](../backend/src/routes/channel_notes/zeee/oauth.rs) の `WITH locked AS MATERIALIZED` から始まる 2 文を計測した。更新用トークンの交換 1 回につき、成功時は保存（save）、失敗時は復元または更新枠の解放（restore）のいずれか 1 文を実行する。復元は 429 を想定し、元の資格情報を渡した。初回認可の保存は対象外。
+
+全条件の計画は次のとおり。N は OAuth アカウント数。主キーで 1 行をロックし、ロック取得後に期限を判定する。期限内なら主キーでもう一度 1 行を探して更新する。計算量は O(log N)、実表の走査は計 2 行以下、更新・返却は最大 1 行。索引追加はなく、資格情報と更新枠の変更に伴う行版が生じる。
+
+```text
+Update on zeee_oauth_accounts
+  CTE locked
+    LockRows
+      Index Scan using zeee_oauth_accounts_pkey (identity_id, filter: revision)
+  InitPlan
+    CTE Scan on locked (filter: refreshing_until > clock_timestamp())
+  Index Scan using zeee_oauth_accounts_pkey (identity_id = InitPlan result)
+```
+
+PostgreSQL 16.15（Docker arm64、8 CPU、約 7.7 GiB、shared_buffers 128 MiB、work_mem 4 MiB）。ANALYZE 後にキャッシュを消さず、JIT を無効化。単独は custom、8 同時は generic。各接続で 30 回、同じ行に対して開始をそろえ、毎回ロールバックした。通常の更新枠による排他を外して競合させた SQL 単体の測定で、AuthZ 通信や API 全体の時間は含まない。時間は初回（接続 0）/ p50 / p95 / 最大、単位は ms。往復は EXPLAIN の結果受信まで。待ちの集計は前節と同じで 1 ms 未満の待ちは検出できない。
+
+| N | SQL | 同時数 | 最大論理ブロック | 計画 | 実行 | 往復 | 待ち検出試行数 | ロック待ち検出分 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 30 万 | save | 1 | 24 | 1.007/0.049/0.356/1.007 | 0.309/0.031/0.166/0.309 | 2.378/0.431/1.162/2.378 | 0 | 0/0/0/0 |
+| 30 万 | save | 8 | 51 | 0.366/0.012/0.050/0.656 | 0.959/1.693/3.705/5.133 | 2.007/2.414/4.458/6.038 | 100 | 0.000/0.000/3.266/5.068 |
+| 30 万 | restore | 1 | 30 | 1.001/0.079/0.277/1.001 | 0.784/0.062/0.194/0.784 | 3.145/0.670/1.923/3.145 | 0 | 0/0/0/0 |
+| 30 万 | restore | 8 | 36 | 0.430/0.022/0.071/0.723 | 0.981/2.124/5.123/16.378 | 2.044/2.950/6.142/18.311 | 111 | 0.000/0.000/4.467/15.837 |
+| 100 万 | save | 1 | 25 | 0.310/0.032/0.066/0.310 | 0.168/0.020/0.109/0.168 | 0.923/0.334/0.887/0.923 | 0 | 0/0/0/0 |
+| 100 万 | save | 8 | 45 | 0.564/0.011/0.058/0.564 | 1.776/1.356/3.350/5.078 | 2.920/2.097/4.127/5.535 | 69 | 0.000/0.000/2.803/4.001 |
+| 100 万 | restore | 1 | 25 | 0.725/0.035/0.223/0.725 | 0.672/0.022/0.111/0.672 | 2.207/0.363/1.694/2.207 | 0 | 0/0/0/0 |
+| 100 万 | restore | 8 | 35 | 0.379/0.012/0.046/0.773 | 4.439/1.583/3.816/4.990 | 6.416/2.180/4.566/6.416 | 95 | 3.689/0.000/3.369/4.943 |
+
+全 1,080 試行で返却 1 行、主キー索引の走査は各 1 行（loops と除外行を含む）。全件走査・ソート・一時書き出し・デッドロックは 0 件。最大論理ブロック数は親の hit + read。N が約 3.3 倍になっても、各条件の増加は最大 1 ブロックだった。接続（psql 起動から SELECT 1 完了まで）と PREPARE は接続ごとに 1 回。下表の単独値は 1 標本、8 同時は接続 0 / p50 / p95 / 最大。
+
+| N | SQL | 同時数 | 接続 | PREPARE |
+| --- | --- | ---: | ---: | ---: |
+| 30 万 | save | 1 | 41.629 | 2.045 |
+| 30 万 | save | 8 | 45.131/46.064/55.335/55.335 | 1.201/0.984/1.355/1.355 |
+| 30 万 | restore | 1 | 253.198 | 2.579 |
+| 30 万 | restore | 8 | 78.932/73.263/84.615/84.615 | 1.096/1.130/1.263/1.263 |
+| 100 万 | save | 1 | 23.543 | 0.737 |
+| 100 万 | save | 8 | 41.686/45.513/49.143/49.143 | 1.688/0.662/1.770/1.770 |
+| 100 万 | restore | 1 | 26.920 | 1.347 |
+| 100 万 | restore | 8 | 44.786/44.786/48.269/48.269 | 1.655/0.668/1.725/1.725 |
+
+#### 再現手順と期限切れの検証
+
+規模ごとに空の検証用 DB に `infra/db/schema.sql` を適用し、次の SQL を psql で実行する。100 万件は n を 1000000 に替える。実データやトークンは使わない。
+
+```sql
+\set n 300000
+BEGIN;
+SET LOCAL session_replication_role = replica;
+INSERT INTO users(id,user_name,display_name) SELECT 'u'||i,'u'||i,'u' FROM generate_series(1,:n) i;
+INSERT INTO user_identities(id,user_id,iss,sub) SELECT 'i'||i,'u'||i,'test',i FROM generate_series(1,:n) i;
+INSERT INTO zeee_oauth_accounts(identity_id,revision,credentials,refreshing_until)
+SELECT 'i'||i, md5(i::text)::uuid, CASE WHEN i>8 THEN repeat('x',256) END,
+       CASE WHEN i<=8 THEN now()+interval '2 hours' END FROM generate_series(1,:n) i;
+COMMIT;
+ANALYZE zeee_oauth_accounts;
+```
+
+1. `SET jit=off`、`SET plan_cache_mode=force_custom_plan`（8 同時は `force_generic_plan`）。上記の Rust 文字列をそのまま `PREPARE probe(...)` に渡す。引数型はすべて text。各試行で BEGIN、前節と同じ application_name の設定、`EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) EXECUTE probe(...)`、ROLLBACK を順に行う。save の引数は `repeat('t',256),'3600','i1',md5('1')`、restore は `'i1',md5('1'),repeat('t',256)`。
+2. 期限切れの試験では別途、接続 A で `UPDATE zeee_oauth_accounts SET refreshing_until=clock_timestamp()+interval '1 second' WHERE identity_id='i1'` をコミットし、すぐに `BEGIN; SELECT identity_id FROM zeee_oauth_accounts WHERE identity_id='i1' FOR UPDATE;` を実行する。
+3. 接続 B で同じ EXECUTE を開始する。約 150 ms 後、A から B の `pg_stat_activity.wait_event_type='Lock'`、`pg_blocking_pids` が空でないこと、対象行がまだ期限内であることを確認した。さらに 1 秒待って A をコミットした。
+4. 30 万件の save / restore は 1167.027 / 1165.900 ms、100 万件は 1168.583 / 1164.548 ms 待機した。4 条件とも返却 0 行、`credentials IS NULL`、更新枠は期限切れのままだった。期限後に資格情報が復活しないことを確認した。
+
 ## 再実行
 
 空の使い捨て DB を規模ごとに用意し、全 migration を適用してから実行する。fixture は COMMIT するため、同じ DB で再実行しない。fixture の大量投入は `session_replication_role=replica` を使うため、計測ロールにはこの設定（スーパーユーザー、または該当設定を GRANT されたロール）が必要である。
