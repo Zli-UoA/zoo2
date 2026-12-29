@@ -118,9 +118,32 @@ class AndroidNotificationsTest {
             assertTrue(f.rows().isEmpty(), "停止中と分かったら、保留した行も停止中の行も出さない")
             // 再開しても、停止中に届いた行は出さない。再開後の新着だけを出す。
             f.app.presence.adoptProfile(obj("presence_override" to "auto"))
-            f.notifications.update(listOf(row("held"), row("paused"), row("after")))
+            val after = obj(*row("after").map { it.key to it.value }.toTypedArray(),
+                "created_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(System.currentTimeMillis() + 1_000).toString())
+            f.notifications.update(listOf(row("held"), row("paused"), after))
             assertEquals(listOf(notificationTag("me", "after")), f.rows().filter {
                 it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag })
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun heldRowsThatArrivedBeforeAnExpiredPauseEndedNeverNotify() = runTest {
+        // 前回の起動で知った停止の終わり（00:30）。起動後のプロフィールは、期限を過ぎた停止を null で返す。
+        val pauseEnd = kotlinx.datetime.Instant.parse("2026-11-16T00:30:00Z").toEpochMilliseconds()
+        org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0).edit()
+            .putLong("https://zoo.test|me", pauseEnd).commit()
+        val f = Fixture(backgroundScope, profileLoaded = false)
+        try {
+            val later = obj(*row("later").map { it.key to it.value }.toTypedArray(), "created_at" to "2026-11-16T01:00:00Z")
+            f.notifications.update(listOf(row("during"), later))
+            assertTrue(f.rows().isEmpty())
+            f.app.presence.adoptProfile(obj("presence_override" to "auto"))
+            f.notifications.update(listOf(row("during"), later))
+            assertEquals(listOf(notificationTag("me", "later")), f.rows().filter {
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag },
+                "停止中（00:00）に届いた行は出さず、停止の後に届いた行だけを出す")
         } finally {
             f.close()
         }

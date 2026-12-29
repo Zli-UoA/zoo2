@@ -211,7 +211,11 @@ class Session(
         PresenceHub(config.userId, scope, { path, method, body -> api.request(path, method, body) },
             { kotlin.time.Clock.System.now().toEpochMilliseconds() }, ownProfileWrite, ::sharedChannelForGuest,
             knownRev = { userStatusClock.own.value.current?.rev },
-            onProfile = ::adoptPresenceSave)
+            onProfile = ::adoptPresenceSave,
+            heartbeatSend = { body, beforeSend ->
+                api.request("/api/presence/heartbeat", "POST", body, beforeSend = beforeSend,
+                    timeoutMillis = PRESENCE_HEARTBEAT_TIMEOUT_MS)
+            })
     }
     val presence: PresenceHub by presenceState
 

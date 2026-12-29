@@ -62,6 +62,11 @@ const val PRESENCE_MAX_TARGETS = 100
 const val PRESENCE_MAX_BACKOFF_MS = 5 * 60_000L
 /** 照会の応答をこれ以上待たず、失敗として扱う（共通の HTTP の上限 120 秒より短い）。 */
 const val PRESENCE_QUERY_TIMEOUT_MS = 15_000L
+/** heartbeat の応答をこれ以上待たず、失敗として扱う。応答のない送信が後の送信や「アクティブに変更」を止めないようにする。 */
+const val PRESENCE_HEARTBEAT_TIMEOUT_MS = 15_000L
+
+/** HTTP の要求を始める直前に、画面オフ・切断・終了が分かった（heartbeat を送らない）。 */
+private class HeartbeatSkipped : Exception("heartbeat skipped")
 /** 新しく表示した相手を、ほかの変化とまとめてから照会するまでの時間。 */
 private const val PRESENCE_BATCH_MS = 300L
 
@@ -119,6 +124,11 @@ class PresenceHub(
     private val knownRev: () -> Long? = { null },
     /** 手動の離席・通知の一時停止の保存の応答と、409 で受け取った現在値（ステータスの表示にも渡す）。 */
     private val onProfile: (JsonObject) -> Unit = {},
+    /**
+     * heartbeat の送信。[beforeSend] は本文の変換と認証ヘッダーの取得の後、HTTP の要求を始める直前に呼ぶ
+     * （[RequestApi.request] の `beforeSend`）。投げたら送らない。null なら [request] の前に呼ぶ。
+     */
+    private val heartbeatSend: (suspend (body: JsonObject, beforeSend: suspend () -> Unit) -> JsonElement)? = null,
 ) {
     private val ownState = MutableStateFlow(OwnPresence())
     val own: StateFlow<OwnPresence> = ownState.asStateFlow()
@@ -295,8 +305,19 @@ class PresenceHub(
         if (heartbeatLoop != null) armHeartbeat()
         val done = CompletableDeferred<Unit>()
         inflight = done
+        // 認証ヘッダーを待つ間に画面が消えたり切断したりしたら、要求を始めない（サーバーのリースを延ばさない）。
+        val stillSending: suspend () -> Unit = {
+            if (stopped || !started || !interactive || !online || pause != pauseGen) throw HeartbeatSkipped()
+        }
+        val body = buildJsonObject { put("remaining_seconds", remaining) }
         return try {
-            val result = request("/api/presence/heartbeat", "POST", buildJsonObject { put("remaining_seconds", remaining) })
+            val result = withTimeoutOrNull(PRESENCE_HEARTBEAT_TIMEOUT_MS) {
+                val send = heartbeatSend
+                if (send != null) send(body, stillSending) else {
+                    stillSending()
+                    request("/api/presence/heartbeat", "POST", body)
+                }
+            } ?: error("Presence heartbeat timed out")
             if (stopped) return false
             lastSent = maxOf(lastSent ?: at, at)
             beatsAccepted++
@@ -308,6 +329,8 @@ class PresenceHub(
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: HeartbeatSkipped) {
+            false
         } catch (_: Exception) {
             // サーバーのリースは自然に切れる。次の30秒で送り直す。
             forgetIfLapsed(now())
@@ -583,10 +606,21 @@ class PresenceHub(
             if (stopped || epoch != queryEpoch) return
             val seen = (result["users"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
                 .associate { it.text("user_id") to Presence.parse(it.text("presence")) }
+            // 照会中に同期で知ったチャンネルの削除・所属の解除・閲覧不可で、照会に使ったチャンネルを今は共有して
+            // いない相手は、変更前の答えを使わずランプを消し、今のチャンネルで読み直す。
+            val moved = chosen.filter { (id, channel) ->
+                channel != null && targets[id]?.pinned == channel && channelFor(id, listOf(channel)) != channel
+            }.map { it.first }.toSet()
+            for (id in moved) targets[id]?.pinned = null
+            if (moved.isNotEmpty()) dirty = true
             othersState.update { current ->
                 val updated = current.toMutableMap()
                 for ((id, channel) in chosen) {
                     val target = targets[id]
+                    if (id in moved) {
+                        updated.remove(id)
+                        continue
+                    }
                     // 照会中に使うチャンネルが変わった相手は、古いチャンネルの答えを捨てて読み直す。
                     if (target != null && target.pinned != channel) {
                         dirty = true

@@ -585,6 +585,83 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aHeartbeatIsNotStartedWhenTheScreenTurnsOffWhileItsHeadersArePrepared() = runTest {
+        val server = Server(this)
+        // 認証ヘッダーの取得を待たせる。要求を始める直前に beforeSend を呼ぶ（RequestApi.request と同じ順）。
+        var headers: CompletableDeferred<Unit>? = null
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                headers?.await()
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(1, server.beats().size)
+
+        headers = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        hub.update(online = true, visible = false, interactive = false)
+        headers.complete(Unit)
+        runCurrent()
+        assertEquals(1, server.beats().size, "画面オフの後は要求を始めない")
+        assertNull(hub.own.value.presence)
+    }
+
+    @Test
+    fun aHeartbeatWithoutAnAnswerForFifteenSecondsDoesNotBlockSettingActive() = runTest {
+        val server = Server(this)
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.setManualAway(true))
+        server.beatGate = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        val beats = server.beats().size
+        val result = async { hub.setManualAway(false) }
+        advanceTimeBy(15 * second - 1)
+        runCurrent()
+        assertFalse(result.isCompleted, "15秒までは先の送信の応答を待つ")
+        server.beatGate = null
+        advanceTimeBy(1)
+        runCurrent()
+        assertTrue(result.await())
+        assertEquals(beats + 1, server.beats().size, "先の送信が15秒で失敗したら、直ちに送る")
+        assertEquals(Presence.Active, hub.own.value.presence)
+    }
+
+    @Test
+    fun aGuestAnswerThroughAChannelNoLongerSharedClearsTheLampAndReadsAgain() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        val shared = mutableSetOf("list", "detail")
+        val hub = hub(server) { _, candidates -> candidates.firstOrNull { it in shared } }
+        hub.start(online = true, visible = true, interactive = true)
+        hub.retain("a", "list")
+        advanceTimeBy(300)
+        runCurrent()
+        hub.retain("a", "detail")
+        assertEquals(Presence.Active, hub.others.value["a"])
+
+        server.queryGate = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(mapOf("a" to "list"), server.queried(1))
+        // 照会中に、同期で相手が一覧のチャンネルから外れたと分かった。変更前の答えは使わない。
+        shared -= "list"
+        server.queryGate!!.complete(Unit)
+        server.queryGate = null
+        runCurrent()
+        assertNull(hub.others.value["a"])
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(mapOf("a" to "detail"), server.queried(2), "今も共有しているチャンネルで読み直す")
+        assertEquals(Presence.Active, hub.others.value["a"])
+    }
+
+    @Test
     fun stoppingTheSessionStopsSendingAndReading() = runTest {
         val server = Server(this)
         val hub = hub(server)
