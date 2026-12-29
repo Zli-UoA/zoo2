@@ -226,7 +226,10 @@ export class PresenceHub {
   private lastSavedAt = 0;
   /** `lastSavedAt` of the saves that may change presence (not time-zone-only saves). */
   private presenceSavedAt = 0;
-  /** When the last own read whose time zone was applied started: saves before it are in it. */
+  /**
+   * The `savedAt` of the latest save that had answered when the last own read whose time zone
+   * was applied started: that read already has those saves.
+   */
   private zoneReadFrom = 0;
   private lastSent: number | null = null;
   private lastActivityWrite = 0;
@@ -333,7 +336,7 @@ export class PresenceHub {
       // zone back.
       const older =
         message.savedAt !== undefined &&
-        (message.savedAt < this.lastSavedAt || message.savedAt < this.zoneReadFrom);
+        (message.savedAt < this.lastSavedAt || message.savedAt <= this.zoneReadFrom);
       const zoneOnly = message.zoneOnly === true;
       if (message.savedAt !== undefined) {
         this.lastSavedAt = Math.max(this.lastSavedAt, message.savedAt);
@@ -757,7 +760,9 @@ export class PresenceHub {
     const gen = this.ownGen;
     const zoneGen = this.zoneGen;
     const beats = this.beatsAccepted;
-    const readFrom = Date.now();
+    // Saves store their `savedAt` when they answer, before telling the other tabs, so every save
+    // that answered before this read has a `savedAt` up to this mark, and later ones above it.
+    const readFrom = this.savedMark();
     if (this.own.profileFailed) this.setOwn({ profileFailed: false });
     try {
       // Given up after the time limit like other requests, so a read asked for meanwhile (a
@@ -788,16 +793,19 @@ export class PresenceHub {
    * The answer time of a save, after every earlier save of the account (saves are serialized
    * across tabs, and storage carries the previous one even before its message arrives).
    */
-  private nextSavedAt() {
-    const key = `zoo:profile:saved:${this.userId}`;
-    let previous = this.lastSavedAt;
+  private savedMark() {
+    let mark = this.lastSavedAt;
     try {
-      const stored = Number(localStorage.getItem(key));
-      if (Number.isFinite(stored)) previous = Math.max(previous, stored);
+      const stored = Number(localStorage.getItem(`zoo:profile:saved:${this.userId}`));
+      if (Number.isFinite(stored)) mark = Math.max(mark, stored);
     } catch {
       // Without storage, the messages between tabs still order most saves.
     }
-    const savedAt = Math.max(Date.now(), previous + 1);
+    return mark;
+  }
+  private nextSavedAt() {
+    const key = `zoo:profile:saved:${this.userId}`;
+    const savedAt = Math.max(Date.now(), this.savedMark() + 1);
     try {
       localStorage.setItem(key, String(savedAt));
     } catch {

@@ -1112,8 +1112,10 @@ describe("PresenceHub", () => {
     env = setup({ channels });
     const saved = { presence_override: "auto", dnd_until: null, profile_rev: 3 } as const;
     env.server.profile = { ...saved, time_zone: "Europe/Paris", time_zone_automatic: false };
-    const before = Date.now();
-    await vi.advanceTimersByTimeAsync(1_000);
+    // The other tab's save answered in the same millisecond as this read starts, and was
+    // numbered after an earlier one (not by the clock): it is still before the read.
+    const before = Date.now() + 5;
+    env.store.set("zoo:profile:saved:me", String(before));
     const a = env.open();
     await vi.advanceTimersByTimeAsync(0);
     expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });

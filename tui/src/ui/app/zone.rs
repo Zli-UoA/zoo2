@@ -156,7 +156,13 @@ impl App {
         let sync = &mut self.own.zone;
         if sync.overlapped && sync.others == 0 && !sync.in_flight {
             sync.overlapped = false;
-            self.load_own_profile();
+            if self.own.profile_in_flight {
+                // A read already under way may have started before these saves (and is then not
+                // used for the zone): read once more after it.
+                self.own.profile_due = Some(Instant::now());
+            } else {
+                self.load_own_profile();
+            }
         }
     }
 
@@ -572,5 +578,60 @@ mod tests {
         assert!(app.own.profile_in_flight);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(gets().await, 1);
+    }
+
+    #[tokio::test]
+    async fn overlapping_saves_read_again_after_a_read_already_under_way() {
+        let Some(device) = device_zone() else {
+            return;
+        };
+        let server = MockServer::start().await;
+        let (mut app, mut events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.network = true;
+        app.own.profile_due = None;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    json!({"id":"u1","time_zone":device,"time_zone_automatic":true}),
+                ),
+            )
+            .mount(&server)
+            .await;
+        // An older read is under way while the two saves overlap.
+        app.zone_read_started();
+        app.own.profile_in_flight = true;
+        app.profile_save_started();
+        let profile: MyProfile =
+            serde_json::from_value(json!({"id":"u1","time_zone":null,"time_zone_automatic":true}))
+                .unwrap();
+        app.zone_read(&profile);
+        app.on_app_event(next_event(&mut events).await);
+        // The status answer arrives last and carries the zone from before the device moved.
+        let stale: MyProfile = serde_json::from_value(
+            json!({"id":"u1","time_zone":"Mars/Before","time_zone_automatic":true}),
+        )
+        .unwrap();
+        app.zone_saved(&stale);
+        app.profile_save_finished();
+        // The read under way is not used for the zone; another one is due after it.
+        assert!(app.own.profile_due.is_some());
+        let old_read: MyProfile = serde_json::from_value(
+            json!({"id":"u1","time_zone":"Mars/Before","time_zone_automatic":true}),
+        )
+        .unwrap();
+        app.own.profile_in_flight = false;
+        app.zone_read(&old_read);
+        // The next read starts after every answer, so its value (the server's) is used.
+        app.zone_read_started();
+        let fresh: MyProfile = serde_json::from_value(
+            json!({"id":"u1","time_zone":device,"time_zone_automatic":true}),
+        )
+        .unwrap();
+        app.zone_read(&fresh);
+        assert_eq!(
+            app.own.zone.zone.as_ref().and_then(|z| z.name.as_deref()),
+            Some(device.as_str())
+        );
     }
 }
