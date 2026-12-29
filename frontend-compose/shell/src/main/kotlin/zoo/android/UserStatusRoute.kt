@@ -78,6 +78,13 @@ internal fun needsStatusEmojiCatalog(shown: List<String>, emojiIndex: Map<String
 /** 出しているステータスの絵文字にアカウント絵文字（`:@username:`）があり、共有のアカウント一覧が要るか。 */
 internal fun needsStatusAccountProfiles(shown: List<String>): Boolean = shown.any { accountEmojiName(it) != null }
 
+/** メンバーの詳細のステータス欄の状態。名簿に行があれば分かる。なければ、名簿が追いつくまでは読み込み中か失敗とする。 */
+internal fun memberStatusLoad(listed: Boolean, synced: Boolean, failed: Boolean): MemberStatusLoad = when {
+    listed || synced -> MemberStatusLoad.Known
+    failed -> MemberStatusLoad.Failed
+    else -> MemberStatusLoad.Loading
+}
+
 /** 設定から開く本人の編集シートと、メンバー一覧から開く詳細のシート。 */
 @Composable
 internal fun UserStatusSheets(
@@ -114,6 +121,7 @@ internal fun UserStatusSheets(
                 editor.saving = true
                 editor.failed = false
                 editor.conflict = false
+                editor.alreadyCleared = false
                 session.scope.launch {
                     try {
                         session.saveUserStatus(status, editor.baseRev)
@@ -121,7 +129,9 @@ internal fun UserStatusSheets(
                     } catch (conflict: UserStatusConflict) {
                         // 保存されているプロフィールが、編集で読み込んだ版より新しかった（いつ・何で更新されたかは断定しない）。
                         // 入力を残したまま現在値と版を受け取り、確かめてから保存し直してもらう。
-                        editor.adopt(conflict.current.status, conflict.current.rev)
+                        // 解除を送っていたときは解除前の入力を残さず、今の値も未設定なら解除済みと示す。
+                        if (status.isEmpty) editor.adoptAfterClear(conflict.current.status, conflict.current.rev, System.currentTimeMillis())
+                        else editor.adopt(conflict.current.status, conflict.current.rev)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -134,10 +144,16 @@ internal fun UserStatusSheets(
             }
             if (detail != null) {
                 val row = usersById[detail.userId]
+                // Android の名簿（users Shape）は全員を含む（ゲストは共通のチャンネルの相手）。相手の行がまだなく、名簿が
+                // 今の接続で追いついていなければ「未設定」とせず読み込み中、同期に失敗していれば再読み込みを示す。
+                val users = session.repo.users
+                val synced by users.connectionRows.collectAsState()
+                val failure by users.error.collectAsState()
+                val load = memberStatusLoad(row != null, synced != null, failure != null)
                 val name = row?.dmUserName() ?: detail.item?.title ?: row?.text("user_name").orEmpty()
                 val handle = (row?.text("user_name") ?: detail.item?.detail)?.removePrefix("@")?.takeIf { it.isNotEmpty() }?.let { "@$it" }
                 UserDetailSheet(name, handle, row?.let { timelineAvatarUrl(session.config.apiBaseUrl, it) },
-                    display.statuses[detail.userId], colors,
+                    display.statuses[detail.userId], colors, load = load, retry = { users.refresh(reconnect = true) },
                     dismiss = { if (state.channelWindow.userDetail === detail) state.channelWindow.userDetail = null },
                     remove = detail.removal?.let { item ->
                         {

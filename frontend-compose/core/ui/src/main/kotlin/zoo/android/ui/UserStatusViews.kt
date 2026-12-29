@@ -165,6 +165,8 @@ class UserStatusEditorState(current: UserStatus, baseRev: Long? = null) {
     /** 409 で返った、保存されている今のステータス（期限は表示する時点で判定する）。入力に写すまで示す。 */
     var savedNow by mutableStateOf<UserStatus?>(null)
         private set
+    /** 解除を送って 409 になったが、保存されている今の値も未設定だった（先の解除が届いていたなど）。 */
+    var alreadyCleared by mutableStateOf(false)
     val draft: StatusDraft get() = StatusDraft(emoji, text, expiry)
 
     /**
@@ -175,7 +177,27 @@ class UserStatusEditorState(current: UserStatus, baseRev: Long? = null) {
         savedNow = status
         baseRev = rev
         failed = false
+        alreadyCleared = false
         conflict = true
+    }
+
+    /**
+     * 解除（空の値）を送って 409 になったときに、今保存されている値と版を受け取る。解除する前の入力は残さず空にする
+     * （残すと、そのまま「保存」したときに解除する前の値を新しい版で保存し直してしまう）。今の値を [now] で判定して
+     * 未設定なら、解除は済んでいるので [alreadyCleared] を示し、保存されている今のステータスは出さない。
+     */
+    fun adoptAfterClear(status: UserStatus, rev: Long?, now: Long) {
+        emoji = ""
+        text = ""
+        expiry = StatusExpiry.Never
+        if (status.activeAt(now).isEmpty) {
+            current = UserStatus.Empty
+            baseRev = rev
+            savedNow = null
+            failed = false
+            conflict = false
+            alreadyCleared = true
+        } else adopt(status, rev)
     }
 
     /** 保存されている今のステータスを入力に写す。期限は押した時点で判定し、過ぎていれば未設定とする。期限は維持する。 */
@@ -188,6 +210,7 @@ class UserStatusEditorState(current: UserStatus, baseRev: Long? = null) {
         savedNow = null
         conflict = false
         failed = false
+        alreadyCleared = false
     }
 }
 
@@ -302,6 +325,8 @@ fun UserStatusEditorSheet(
             if (state.conflict) Text(
                 androidLabel("userStatus.conflict", "保存されているプロフィールが、この編集で読み込んだものより新しくなっていました。現在の値を確かめて、もう一度保存してください。"),
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = 14.sp)
+            else if (state.alreadyCleared) Text(androidLabel("userStatus.alreadyCleared", "ステータスはすでに解除されています。"),
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.secondary, fontSize = 14.sp)
             else if (state.failed) Text(androidLabel("userStatus.saveFailed", "保存できませんでした。もう一度お試しください。"),
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = 14.sp)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap, Alignment.End),
@@ -374,6 +399,9 @@ private fun StatusSummary(status: UserStatus?, now: Long, colors: AndroidColors)
     }
 }
 
+/** メンバーの詳細のステータスが、名簿から分かったか。 */
+enum class MemberStatusLoad { Known, Loading, Failed }
+
 /** メンバーの詳細。名簿の値だけを表示し、プロフィールを個別に取得しない。 */
 @Composable
 fun UserDetailSheet(
@@ -381,6 +409,8 @@ fun UserDetailSheet(
     now: Long = System.currentTimeMillis(), remove: (() -> Unit)? = null,
     /** アバターに在席のランプを重ねる相手。[presenceChannelId] は相手を表示しているチャンネル。 */
     userId: String = "", presenceChannelId: String? = null,
+    /** 名簿から相手のステータスが分かったか。分かるまでは「未設定」と区別して、読み込み中か再読み込みを示す。 */
+    load: MemberStatusLoad = MemberStatusLoad.Known, retry: () -> Unit = {},
 ) {
     ActionSheet(colors, dismiss, Modifier.testTag("user-detail")) {
         // 文字の拡大や低い画面でも、全文・期限・末尾の削除まで届くようにスクロールさせる（編集シートと同じ）。
@@ -405,7 +435,17 @@ fun UserDetailSheet(
                 verticalArrangement = Arrangement.spacedBy(PopupDesign.actionGap),
             ) {
                 Text(androidLabel("userStatus.status", "ステータス"), color = colors.secondary, fontSize = UserStatusDesign.noteSize)
-                StatusSummary(status, now, colors)
+                when (load) {
+                    MemberStatusLoad.Known -> StatusSummary(status, now, colors)
+                    MemberStatusLoad.Loading -> Text(androidLabel("common.loading", "読み込み中…"), Modifier.testTag("user-detail-loading"),
+                        color = colors.secondary, fontSize = 16.sp)
+                    MemberStatusLoad.Failed -> Text(androidLabel("userStatus.loadFailed", "ステータスを読み込めませんでした。"),
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.secondary, fontSize = 16.sp)
+                }
+            }
+            if (load == MemberStatusLoad.Failed) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                TextAction(androidLabel("dms.reload", "再読み込み"), colors, style = TextActionStyle.Outlined,
+                    icon = UiIcon.Refresh, click = retry)
             }
             if (remove != null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 TextAction(androidLabel("android.members.removeTitle", "チャンネルから削除"), colors,
