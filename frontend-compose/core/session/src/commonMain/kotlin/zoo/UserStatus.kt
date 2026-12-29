@@ -117,7 +117,10 @@ fun liveUserStatuses(rows: List<Row>, now: Long, selfId: String = "", saved: Use
 }
 
 /** サーバーが返した本人のステータスと、その版（`profile_rev`。返さない旧サーバーでは null）。 */
-data class OwnUserStatus(val status: UserStatus, val rev: Long?)
+data class OwnUserStatus(val status: UserStatus, val rev: Long?) {
+    /** [now] の時点で期限を過ぎていれば空にする（版は保つ）。編集の初期値に使い、失効した内容を下書きに戻さない。 */
+    fun activeAt(now: Long): OwnUserStatus = copy(status = status.activeAt(now))
+}
 
 /**
  * 本人のステータスの編集に使う状態。編集の可否と初期値を同じ値から決め、空の値で開かないようにする。

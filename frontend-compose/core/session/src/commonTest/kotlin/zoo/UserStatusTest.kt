@@ -101,6 +101,14 @@ class UserStatusTest {
     }
 
     @Test
+    fun theEditorStartsFromTheValueActiveWhenItOpens() {
+        val expired = OwnUserStatus(UserStatus("🍱", "昼休み", base), 3)
+        // サーバーの清掃前に期限を過ぎた行は、版を保ったまま未設定として編集を始める。
+        assertEquals(OwnUserStatus(UserStatus.Empty, 3), expired.activeAt(base))
+        assertEquals(expired, expired.activeAt(base - 1))
+    }
+
+    @Test
     fun theEditorStateWaitsForTheOwnRowAndForSaves() = runTest {
         val rows = MutableStateFlow(listOf(user("a", "🍱", "昼休み", null)))
         val synced = MutableStateFlow<List<Row>?>(null)

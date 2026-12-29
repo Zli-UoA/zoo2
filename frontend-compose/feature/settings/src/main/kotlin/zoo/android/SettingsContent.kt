@@ -15,6 +15,8 @@ interface SettingsContent : SettingsWindow {
     fun callSettings(fullScreenAllowed: Boolean?): AndroidScreen.SettingsDetail
     /** 本人のステータスの編集シートを開く（設定の画面は移らない）。 */
     fun openStatusEditor()
+    /** 先の保存の応答を待っている、編集シートを開く待機を取り消す（アカウント設定から離れたとき）。 */
+    fun cancelStatusEditorOpening()
 
     /** 「ステータスを更新する」の現在値。カスタム・アカウント絵文字は本文があれば本文だけを示す。 */
     private fun statusSummary(): String {

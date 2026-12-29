@@ -131,6 +131,8 @@ fun rememberSettingsBinding(
         if (visit.page == "account") {
             session.userStatuses.collectAsState().value
             session.ownUserStatus.collectAsState().value
+            // 保存の応答を待って編集を開く待機は、この訪問の間だけ続ける。
+            DisposableEffect(Unit) { onDispose(state::cancelStatusEditorOpening) }
         }
         val keywords = if (visit.page == "notification-keywords") remember(session) { KeywordEditor(session) } else null
         val screen = when {
