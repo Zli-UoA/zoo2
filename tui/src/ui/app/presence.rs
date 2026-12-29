@@ -691,7 +691,19 @@ impl App {
                 // 読み始めた後に保存が確定していたら、版が古いので使わない（旧サーバーでは、
                 // 読み始めた後に本人メニューで保存していたら使わない）。
                 if self.own.fresh(profile, generation == self.own.generation) {
-                    let keep_presence = self.own.beats != self.own.profile_beats;
+                    // 読み始めた後に受理された heartbeat の在席は残す。ただし、表示している設定
+                    // より新しい版が手動の離席を終えていたら（別の端末で自動判定に戻した）、
+                    // その離席から来ていた点も古いので、読んだ在席を使う。手動の設定は版が新しい
+                    // かぎり、常に読んだものを使う（`apply_profile`）。
+                    let newer = match (profile.profile_rev, self.own.rev) {
+                        (Some(rev), Some(known)) => rev > known,
+                        (Some(_), None) => true,
+                        (None, _) => false,
+                    };
+                    let ended_away = newer
+                        && self.own.manual_away == Some(true)
+                        && profile.presence_override.as_deref() == Some("auto");
+                    let keep_presence = self.own.beats != self.own.profile_beats && !ended_away;
                     self.own.apply_profile(profile, keep_presence);
                     self.own.remember(profile);
                     // 読めないまま開いたメニューは、最初に読めた設定を示し始める。
@@ -1273,6 +1285,40 @@ mod tests {
         app.own.profile_in_flight = true;
         app.own.profile_beats = app.own.beats;
         app.finish_own_profile(0, Ok(active()));
+        assert_eq!(app.own.presence, Some(Presence::Active));
+    }
+
+    #[tokio::test]
+    async fn a_newer_read_shows_its_manual_setting_over_a_heartbeat_answered_meanwhile() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let profile = |presence: &str, manual: &str, rev: i64| -> MyProfile {
+            serde_json::from_value(
+                json!({"presence":presence,"presence_override":manual,"profile_rev":rev}),
+            )
+            .unwrap()
+        };
+        app.finish_own_profile(0, Ok(profile("active", "auto", 1)));
+        // A read starts, a heartbeat answers active (automatic), then the read answers with
+        // manual away set on another device (revision 2): manual away is shown.
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        answer_heartbeat(&mut app, Ok(beat("active", None)));
+        app.finish_own_profile(0, Ok(profile("away", "away", 2)));
+        assert_eq!(app.own.manual_away, Some(true));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+        // Back to automatic on another device (revision 3) while a heartbeat answered away (the
+        // manual away it saw): the lamp from that ended manual away is not kept.
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        answer_heartbeat(&mut app, Ok(beat("away", None)));
+        app.finish_own_profile(0, Ok(profile("active", "auto", 3)));
+        assert_eq!(app.own.manual_away, Some(false));
+        assert_eq!(app.own.presence, Some(Presence::Active));
+        // A newer read with the same automatic setting keeps the heartbeat's lamp.
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        answer_heartbeat(&mut app, Ok(beat("active", None)));
+        app.finish_own_profile(0, Ok(profile("away", "auto", 4)));
         assert_eq!(app.own.presence, Some(Presence::Active));
     }
 

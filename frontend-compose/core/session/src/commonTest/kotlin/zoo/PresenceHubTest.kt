@@ -1362,6 +1362,31 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aReadEndingTheManualAwayAfterTheLampWasClearedLeavesTheLampUnknown() = runTest {
+        val server = Server(this)
+        server.override = "away"
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.own.value.manualAway)
+        // ほかの端末が手動の離席を解除し、読み込みはそれ（アクティブ）を読んだが、応答を処理する前に端末が眠った。
+        server.override = "auto"
+        server.profileGate = CompletableDeferred()
+        val read = async { hub.loadOwn(fresh = true) }
+        runCurrent()
+        hub.update(online = true, visible = false, interactive = false)
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(Presence.Away, hub.own.value.presence, "手動の離席中は離席を示し続ける")
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        read.await()
+        assertFalse(hub.own.value.manualAway, "読み込みの解除を示す")
+        assertNull(hub.own.value.presence, "終わった手動の離席の離席も、不明にする前に読んだアクティブも示さない")
+    }
+
+    @Test
     fun aReadStartedBeforeFailedHeartbeatsLetTheLeaseLapseDoesNotBringBackItsActive() = runTest {
         val server = Server(this)
         val hub = hub(server)
@@ -1472,6 +1497,100 @@ class PresenceHubTest {
         runCurrent()
         slow = false
         assertEquals(beats, server.beats().size)
+    }
+
+    @Test
+    fun aNewerReadWithADifferentManualSettingWinsOverAHeartbeatAnsweredDuringIt() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(5L, hub.settingsRev)
+        assertFalse(hub.own.value.manualAway)
+        advanceTimeBy(25 * second)
+        // ほかの端末が手動の離席にした（版 6）。読み込みはそれを読むが、応答は遅い（読み込みの期限の内）。
+        server.override = "away"
+        server.rev = 6
+        server.profileGate = CompletableDeferred()
+        val read = async { hub.loadOwn(fresh = true) }
+        runCurrent()
+        // 読む間に、手動の離席の前に処理された heartbeat の応答（自動・アクティブ）が届いた。
+        server.override = "auto"
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(2, server.beats().size)
+        assertEquals(Presence.Active, hub.own.value.presence)
+        server.override = "away"
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        read.await()
+        assertEquals(6L, hub.settingsRev)
+        assertTrue(hub.own.value.manualAway, "新しい版の手動の離席を示す")
+        assertEquals(Presence.Away, hub.own.value.presence)
+    }
+
+    @Test
+    fun aNewerReadEndingTheManualAwayShowsTheReadsPresenceOverAHeartbeatAnsweredDuringIt() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        server.override = "away"
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.own.value.manualAway)
+        assertEquals(Presence.Away, hub.own.value.presence)
+        advanceTimeBy(25 * second)
+        // ほかの端末が手動の離席を解除した（版 6）。読み込みはそれを読むが、応答は遅い（読み込みの期限の内）。
+        server.override = "auto"
+        server.rev = 6
+        server.profileGate = CompletableDeferred()
+        val read = async { hub.loadOwn(fresh = true) }
+        runCurrent()
+        // 読む間に、解除の前に処理された heartbeat の応答（手動の離席）が届いた。
+        server.override = "away"
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(2, server.beats().size)
+        assertTrue(hub.own.value.manualAway)
+        server.override = "auto"
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        read.await()
+        assertEquals(6L, hub.settingsRev)
+        assertFalse(hub.own.value.manualAway, "新しい版の解除を示す")
+        assertEquals(Presence.Active, hub.own.value.presence, "終わった手動の離席から来た離席のランプを残さない")
+    }
+
+    @Test
+    fun aNewerReadWithTheSameManualSettingKeepsTheHeartbeatsAutomaticPresence() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        server.effective = "away"
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(Presence.Away, hub.own.value.presence)
+        advanceTimeBy(25 * second)
+        // ステータスだけの変更（版 6）を読む間に、heartbeat がアクティブを返した。手動の設定は同じ（自動）。
+        server.rev = 6
+        server.profileGate = CompletableDeferred()
+        val read = async { hub.loadOwn(fresh = true) }
+        runCurrent()
+        server.effective = "active"
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(2, server.beats().size)
+        assertEquals(Presence.Active, hub.own.value.presence)
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        read.await()
+        assertEquals(6L, hub.settingsRev)
+        assertEquals(Presence.Active, hub.own.value.presence, "読み込みの自動の離席で heartbeat のアクティブを戻さない")
+        assertFalse(hub.own.value.manualAway)
     }
 
     @Test
