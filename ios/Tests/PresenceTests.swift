@@ -470,7 +470,7 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "me") == .active)
     }
 
-    @Test("保存が期限切れなら結果を確かめられなかったと伝え、その後の 409 は先の保存が届いていた可能性を伝える（ステータスの保存と同じ文言）")
+    @Test("保存が期限切れなら結果を確かめられなかったと伝え、409 は前の失敗によらず原因を決めつけない同じ文言で伝える（ステータスの保存と同じ）")
     func timedOutSaveThenConflict() async throws {
         let client = PresenceStub()
         client.rev = 3
@@ -486,32 +486,61 @@ struct PresenceStoreTests {
         #expect(client.rev == 4)
         #expect(store.settingsRev == 3)
 
-        // 同じ操作をやり直すと 409 になる。別の変更が先にあったとは決めつけない。
+        // 同じ操作をやり直すと 409 になる。先の保存が届いていたのか、別の変更があったのかは決めつけない。
         let retry = await store.pauseNotifications(.hour1)
-        #expect(retry == .conflictAfterTimeout)
-        #expect(retry.message == UserStatusSaveMessage.conflictAfterTimeout)
+        #expect(retry == .conflict)
+        #expect(retry.message == ProfileConflict.message)
         #expect(store.settingsRev == 4)
         #expect(store.own.dndUntil != nil)
 
-        // 期限切れの後でなければ、これまでどおり別の変更が先にあったと伝える。
+        // 期限切れの後でなくても、409 は同じ文言で伝える。
         let resumed = await store.pauseNotifications(nil)
         #expect(resumed == .saved)
         client.rev += 1
         let stale = await store.pauseNotifications(.hour1)
         #expect(stale == .conflict)
         #expect(stale.message == ProfileConflict.message)
+        #expect(PresenceStore.SaveResult.failed.message == nil)
+    }
 
-        // 期限切れの後の 409 を伝えた後、保存できてからの 409 は通常の文言に戻る。
-        client.timeoutAfterCommit = true
-        let lost = await store.pauseNotifications(nil)
-        #expect(lost == .timedOut)
-        let afterLost = await store.setManualAway(true)
-        #expect(afterLost == .conflictAfterTimeout)
-        let away = await store.setManualAway(true)
-        #expect(away == .saved)
-        client.rev += 1
-        let staleAgain = await store.pauseNotifications(nil)
-        #expect(staleAgain == .conflict)
+    @Test("送信が止まった状態で「アクティブに変更」をタップすると、触れた時点の操作から保存の完了までに heartbeat を 1 回だけ送る")
+    func tapOnResumeSendsOnce() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+        #expect(await store.setManualAway(true) == .saved)
+        // 最後の成功から 90 秒を過ぎ、送信が止まっている。
+        clock = at(200)
+
+        // 1 回目: 触れた時点の操作（画面の操作の検知）が送信を再開し、その応答が保存より先に届く。
+        store.recordActivity()
+        try await until { client.heartbeats.count == 2 }
+        let first = await store.setManualAway(false)
+        #expect(first == .saved)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.heartbeats.count == 2)
+        #expect(store.presence(of: "me") == .active)
+
+        // 2 回目: 再び止まった後、触れた時点の送信の応答が、保存の後まで届かない。
+        #expect(await store.setManualAway(true) == .saved)
+        clock = at(400)
+        client.holdHeartbeat = true
+        client.releasedHeartbeats = 2
+        store.recordActivity()
+        try await until { client.heartbeats.count == 3 }
+        let change = Task { await store.setManualAway(false) }
+        try await until { client.patches.count == 4 }
+        try await Task.sleep(for: .milliseconds(100))
+        client.releasedHeartbeats = 3
+        let second = await change.value
+        #expect(second == .saved)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.heartbeats.count == 3)
+        #expect(store.presence(of: "me") == .active)
+        #expect(store.own.manualAway == false)
     }
 
     @Test("通知の一時停止は期限を送り、再開は null を送る。在席は変えない")

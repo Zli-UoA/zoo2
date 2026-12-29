@@ -79,26 +79,25 @@ final class PresenceStore {
         case savedWithoutReport
         /// 別の端末などの変更が先に保存されていた（409）。サーバーの今の値を表示し、保存していない。
         case conflict
-        /// 直前の保存が期限切れだった後の 409。先の保存が届いていたのか、別の変更があったのかは分からない。
-        case conflictAfterTimeout
         /// 期限（15 秒）までに応答がなかった。サーバーでは保存が確定しているかもしれない。
         case timedOut
         case failed
 
-        /// 409 と期限切れの文言。ステータスの保存（`UserStatusSaveMessage`）と同じ規則で、期限切れの後の 409 では
-        /// 別の変更が先にあったと決めつけず、期限切れでは結果を確かめられなかったことを示す。ほかの結果は画面が決める。
+        /// 409 と期限切れの文言。ステータスの保存と同じ文言を使う。結果の分からない保存があり得るので、
+        /// 409 では更新の原因（別の変更か、先の保存か）を決めつけず、期限切れでは結果を確かめられなかったことを示す。
+        /// ほかの結果は画面が決める。
         var message: String? {
             switch self {
             case .conflict: ProfileConflict.message
-            case .conflictAfterTimeout: UserStatusSaveMessage.conflictAfterTimeout
             case .timedOut: UserStatusSaveMessage.timedOut
             case .saved, .savedWithoutReport, .failed: nil
             }
         }
     }
 
-    /// 直前の本人の設定の保存が期限切れだったか。次の保存の 409 の伝え方を分ける。
-    @ObservationIgnored private var lastSaveTimedOut = false
+    /// 直近の本人の操作が、止まっていた送信を再開したならその時刻（その後の操作が再開しなければ `nil`）。
+    /// 「アクティブに変更」のボタンに触れた時点の操作が再開した送信を、保存の後の送信として使う。
+    @ObservationIgnored private var resumedAt: Date?
 
     init(client: any PresenceClient, userID: String, now: @escaping () -> Date = { Date() }) {
         self.client = client
@@ -175,7 +174,10 @@ final class PresenceStore {
     /// 本人の操作（タップ・スクロール・キー入力）。止めていた送信は、この操作で直ちに再開する。
     func recordActivity() {
         guard started, !stopped else { return }
-        if heartbeat.input(at: now()) || heartbeatTimer == nil { pumpHeartbeat() }
+        let at = now()
+        let restarted = heartbeat.input(at: at)
+        resumedAt = restarted ? at : nil
+        if restarted || heartbeatTimer == nil { pumpHeartbeat() }
     }
 
     /// 操作の時刻だけを記録し、送信は始めない（「アクティブに変更」の保存の前）。
@@ -360,33 +362,47 @@ final class PresenceStore {
             guard !stopped else { return .failed }
             // 応答を待つ間に新しい版を表示していたら（ほかの経路の応答や 409）、遅れた応答で表示と版を戻さない。
             adopt(profile)
-            lastSaveTimedOut = false
             onProfileSaved?(profile)
             return .saved
         } catch let conflict as ProfileConflict {
             guard !stopped else { return .failed }
             adopt(conflict.profile)
-            let afterTimeout = lastSaveTimedOut
-            lastSaveTimedOut = false
             onProfileConflict?(conflict.profile)
-            return afterTimeout ? .conflictAfterTimeout : .conflict
+            return .conflict
         } catch {
             if case ZooError.expiredSession = error, !stopped { onExpiredSession?() }
-            let timedOut = (error as? URLError)?.code == .timedOut
-            lastSaveTimedOut = timedOut
-            return timedOut ? .timedOut : .failed
+            return (error as? URLError)?.code == .timedOut ? .timedOut : .failed
         }
     }
 
     /// 手動の離席（`true`）、または自動判定への復帰（「アクティブに変更」）。復帰はこの操作を起点に 60 分を数え直し、
     /// この端末から直ちに heartbeat を送る。
     func setManualAway(_ away: Bool) async -> SaveResult {
-        // 押したときに 1 回だけ操作として記録する（保存の応答の時刻は操作に数えない）。ここでは送らず、
-        // 保存に成功した後の `reportNow` が今の期限で判定して 1 回だけ送る（止まっていた送信を、保存の前後で 2 回送らない）。
-        if !away { noteActivity() }
-        let result = await save(["presence": .string(away ? "away" : "auto")])
-        if away || result != .saved { return result }
-        return await reportNow() ? .saved : .savedWithoutReport
+        if away { return await save(["presence": .string("away")]) }
+        // ボタンに触れた時点の操作（画面の操作の検知が先に受け取る）が送信を再開していたら、その送信を使う。
+        let resumed = resumedAt
+        resumedAt = nil
+        // 押したときに 1 回だけ操作として記録する（保存の応答の時刻は操作に数えない）。ここでは送らない。
+        noteActivity()
+        let result = await save(["presence": .string("auto")])
+        guard result == .saved else { return result }
+        let reported = if let resumed { await reportAfterResume(since: resumed) } else { await reportNow() }
+        return reported ? .saved : .savedWithoutReport
+    }
+
+    /// 「アクティブに変更」の保存の後に、タップ 1 回で heartbeat を 1 回だけ送る。止まっていた送信を、ボタンに触れた
+    /// 時点の操作（`began`）が再開していたので、その送信の結果を待って使い、重ねて送らない。使えなければ `reportNow` で送る。
+    private func reportAfterResume(since began: Date) async -> Bool {
+        guard let attempt = heartbeat.lastAttempt, attempt >= began else { return await reportNow() }
+        if heartbeat.inFlight, let task = heartbeatTask { await task.value }
+        guard started, !stopped, online else { return false }
+        if let success = heartbeat.lastSuccess, success >= began, !heartbeat.lapsed(at: now()) {
+            // 自動判定に戻した後で、タップの後に送った heartbeat が受理されているので、アクティブと表示する
+            // （その応答は保存の前に届いたかもしれないので、応答の在席はそのまま使わない）。
+            applyHeartbeat(.active)
+            return true
+        }
+        return await reportNow()
     }
 
     /// 通知を `pause` の長さだけ止める。`nil` なら再開する。在席とステータスは変えない。
