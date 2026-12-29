@@ -160,7 +160,7 @@ class Session(
     /** 名簿（users Shape）から読むステータス。アカウントで 1 つのタイマーが期限と復帰時に読み直す。 */
     private val userStatusClock by lazy {
         val users = repo.users
-        UserStatusClock(users.displayRows, config.userId, snapshotFlow { env.visible }, scope, users.synchronizedRows)
+        UserStatusClock(users.displayRows, config.userId, snapshotFlow { env.visible }, scope, users.connectionRows)
     }
     val userStatuses: StateFlow<UserStatuses> get() = userStatusClock.statuses
 
@@ -183,7 +183,7 @@ class Session(
     suspend fun saveUserStatus(status: UserStatus, baseRev: Long?): OwnUserStatus = userStatusClock.saving {
         userStatusWrite.withLock {
             val users = repo.users
-            val before = (users.synchronizedRows.value ?: users.displayRows.value)
+            val before = (users.connectionRows.value ?: users.displayRows.value)
                 .firstOrNull { it.text("id") == config.userId }?.userStatus()
             val body = JsonObject(status.payload() + listOfNotNull(baseRev?.let { "base_rev" to JsonPrimitive(it) }))
             val response = try {
