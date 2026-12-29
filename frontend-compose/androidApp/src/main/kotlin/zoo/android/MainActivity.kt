@@ -10,6 +10,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
@@ -29,6 +32,9 @@ import zoo.android.ui.LocalEmbedPolicy
 import zoo.android.ui.rememberEmbedPolicy
 import zoo.android.ui.LocalNavigationTabs
 import zoo.android.ui.LocalNavigationRailPreference
+import zoo.android.ui.LocalReducedMotion
+import zoo.android.ui.windowReducedMotion
+import zoo.android.ui.contentArrival
 import zoo.android.ui.LocalUnreadNotificationCount
 import zoo.android.ui.ComposerFormatToolbarState
 import zoo.android.ui.LocalComposerFormatToolbar
@@ -288,9 +294,14 @@ class MainActivity : ConversationHostActivity() {
             onDispose { windowSession = null }
         }
         val sessionState by sessionStore.state.collectAsState()
+        val active by sessions.active.collectAsState()
         val current = sessionState.running
         val restoring = sessionState.phase == StartupPhase.Restoring
         val canRestore = sessionState.failure.retry
+        val retryLogin: (() -> Unit)? = if (canRestore && !restoring) {
+            { sessionStore.dispatch(StartupSessionIntent.Retry) }
+        } else null
+        val detailActions = sessionState.failure.detailActions(retryLogin)
         val restoreError = sessionState.failure.error
         val restoreDiagnostics = sessionState.failure.diagnostics
         val startupChannels = sessionState.cache?.channels
@@ -299,9 +310,19 @@ class MainActivity : ConversationHostActivity() {
         val savedHomeDisplay = sessionState.cache?.home
         val loginGeneration = sessions.generation
         BackHandler(current == null && (navigation.canGoBack || navigation.thread != null)) {
-            navigation.backFromStartup()
+            entries.backFromStartup(navigation, startupAccount)
         }
-        val startup = startupWindow.rememberInputs(scope, sessionStore, sessionState)
+        val zap = remember(current) { ZapPresentation() }
+        val startupReader = remember(startupChannels, language) {
+            startupChannels?.reader(language, AppTranslator(this@MainActivity))
+        }
+        var startupFrame by remember(startupChannels, language) { mutableStateOf<StartupFrame?>(null) }
+        val entry = entries.bind(sessions, sessionStore, navigation, zap,
+            works.zli.zoo.BuildConfig.REAUTH_HOST, ::openExternalBrowser, startupReader, displayedFrame = { startupFrame }) {
+            startupFrame = it
+        }
+        val opening = entry.opening(sessionState)
+        val startup = startupWindow.rememberInputs(scope, sessionStore, sessionState, entry)
         val inputStore = startup.store
         DisposableEffect(inputStore) {
             latestInputs = inputStore
@@ -329,9 +350,6 @@ class MainActivity : ConversationHostActivity() {
             controller.isAppearanceLightStatusBars = !windowDark
             controller.isAppearanceLightNavigationBars = !windowDark
         }
-        val zap = remember(current) { ZapPresentation() }
-        val entry = entries.bind(sessions, sessionStore, navigation, zap, works.zli.zoo.BuildConfig.REAUTH_HOST, ::openExternalBrowser)
-        val opening = entry.opening(sessionState)
         val content = entry.content?.takeIf { it.session === current }
         LaunchedEffect(current, sessionState.visible) {
             if (current != null && sessionState.visible && current === sessions.active.value &&
@@ -362,24 +380,38 @@ class MainActivity : ConversationHostActivity() {
 
         val startupTabs = remember(current) { preferences.navigationTabs() }
         val railPreference = rememberSaveable { mutableStateOf<Boolean?>(null) }
+        val reducedMotion = windowReducedMotion()
         CompositionLocalProvider(
+            LocalReducedMotion provides reducedMotion,
             LocalNavigationTabs provides (current?.platform?.tabs ?: startupTabs),
             LocalNavigationRailPreference provides railPreference,
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
+        // OS の起動画面・認証タブの復帰は OS に任せ、受け取った画面の描画だけをつなぐ。
+        val startupDestination = startupPage.takeIf { current == null && opening == null }
+        val arrival = Triple(entry.revision, sessionState.phase, (opening != null) to startupDestination)
+        Box(Modifier.fillMaxSize().contentArrival(arrival, enabled = !reducedMotion)) {
         if (opening != null) {
-            fun showSaved() {
-                val request = entry.request ?: return
-                val latest = sessionStore.state.value
-                val cache = latest.cache ?: return
-                if (latest.visible && navigation.visible && latest.phase == StartupPhase.Restoring &&
-                    cache.channels === startupChannels && sessions.acceptsStartupCache(cache.attempt)) {
-                    entries.dispatch(ActivityEntryIntent.ShowingCache(request, navigation))
-                }
-            }
-            OpeningContent(opening.page, windowDark, language, navigation,
-                cancel = { entries.dispatch(ActivityEntryIntent.Resolve(entry.request)) },
-                showSaved = if (opening.canShowSaved) ::showSaved else null)
+            val owner = (current ?: active)?.session
+            val preview = entry.preview?.forVisit(owner, navigation.visitId)?.takeIf { it.account == startupAccount }
+            val selectedPost = entry.post?.takeIf { it.first == startupAccount && entry.request?.opening == null }
+            OpeningContent(opening, windowDark, language, navigation,
+                cancel = { entries.dispatch(ActivityEntryIntent.Cancel(entry.request, sessionStore.state.value.cache, navigation.visitId)) },
+                cached = preview ?: startupFrame?.forVisit(owner, navigation.visitId)?.takeIf {
+                    it.post(navigation.visitId, selectedPost?.second) != null
+                },
+                restoredImages = restoredImages,
+                startupChannels = startupChannels,
+                restoring = restoring,
+                sessionActions = detailActions,
+                cachedLinkPreviews = startup.cachedLinkPreviews,
+                restoreLinkPreview = startup.restoreLinkPreview,
+                selectPage = { page ->
+                    if (entries.state.value.request === entry.request && entries.state.value.revision == entry.revision) {
+                        entries.dispatch(ActivityEntryIntent.Resolve(entry.request))
+                        navigation.navigate(page.path())
+                    }
+                })
         } else if (current == null) {
             shares.OfflinePicker(
                 picker, startupChannels, navigation, language, dark, restoring, sessionState.visible,
@@ -396,9 +428,7 @@ class MainActivity : ConversationHostActivity() {
                 selectedPage = startupPage,
                 selectPage = { startup.dispatch(AndroidUiAction.Navigate(it)) },
                 channelId = startup.target.channel,
-                dispatch = { action ->
-                    entries.dispatchFromCache(entry, inputStore, navigation, StartupInputIntent.Action(startup.target, action))
-                },
+                dispatch = startup.dispatch,
                 draft = startup.draft,
                 startupSends = startup.inputs.pending.filterIsInstance<StartupAction.Send>(),
                 searchText = startup.inputs.search,
@@ -409,13 +439,17 @@ class MainActivity : ConversationHostActivity() {
                 homeScroll = homeScroll,
                 startupChannels = startupChannels,
                 visit = navigation.visitId,
+                onFrame = { startupFrame = it },
+                initialFrame = entry.preview ?: startupFrame,
                 startupPostId = entry.post?.takeIf { it.first == startupAccount }?.second,
+                startupComposer = startup.inputs.composer(startup.target),
                 openStartupPost = startup.openPost,
                 channelListFilterState = channelListFilterState, collapsedThreadSections = collapsedThreadSections, threadId = navigation.thread,
                 focusedMessage = focusMessageId(navigation.current.path),
                 linkedThreadId = zoo.linkedThread(navigation.current.path),
                 restoredImages = restoredImages,
-                retry = if (canRestore && !restoring) ({ sessionStore.dispatch(StartupSessionIntent.Retry) }) else null,
+                retry = retryLogin,
+                detailActions = detailActions,
                 restoreDiagnostics = restoreDiagnostics,
                 connect = { connection, stage ->
                     if (sessions.active.value != null || sessions.generation != loginGeneration) throw CancellationException()
@@ -436,7 +470,7 @@ class MainActivity : ConversationHostActivity() {
             )
         } else CompositionLocalProvider(
             LocalActivityActions provides screen,
-            LocalUnreadNotificationCount provides { notificationBadgeCount(current.session) },
+            LocalUnreadNotificationCount provides { notificationBadgeCount(current.session, startupFrame?.inbox(current.session, navigation.visitId)) },
             LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) },
         ) {
             val platform = current.platform
@@ -449,6 +483,7 @@ class MainActivity : ConversationHostActivity() {
             // and the separate input acknowledgement must not recreate it.
             val startupActions = remember(current, inputStore) { handoff?.pending?.toMutableStateList() }
             ConnectedScreens(current.session, platform, current.phone.controller,
+                reducedMotion = reducedMotion,
                 shortcut = ShareShortcut(::recordConversation),
                 contentLink = content?.link,
                 consumeContentLink = { content?.let { entries.dispatch(ActivityEntryIntent.Consumed(it)) } },
@@ -461,12 +496,18 @@ class MainActivity : ConversationHostActivity() {
                 cachedLinkPreviews = startup.cachedLinkPreviews,
                 startupActions = startupActions,
                 startupEntry = entry,
+                startupFrame = startupFrame,
+                startupChannels = startupChannels,
+                startupPostDraft = handoff?.postDraft,
                 startupChannelDrafts = handoff?.drafts.orEmpty(),
                 startupRecoveredSends = handoff?.recovered.orEmpty(),
                 startupBubbleDraft = handoff?.bubble?.text.orEmpty(),
                 shareStartupBubbleDraft = startupPage == TopPage.Bubble && handoff?.bubbleEdit == navigation.revision,
                 startupSearchInput = handoff?.search?.takeIf { startupPage == TopPage.Search && it.isNotEmpty() },
-                consumeStartupInputs = { inputStore.dispatch(StartupInputIntent.Consumed) },
+                consumeStartupInputs = {
+                    startupFrame = null
+                    inputStore.dispatch(StartupInputIntent.Consumed)
+                },
                 homeScroll = homeScroll,
                 incoming = picker.incoming,
                 shareList = picker.list,
@@ -483,11 +524,12 @@ class MainActivity : ConversationHostActivity() {
                 callVideoView = { current.phone.videoView },
                 openPictureInPicture = if (packageManager.hasSystemFeature(
                     android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE,
-                )) { id -> PhonePictureInPictureActivity.open(this, current.phone, id) } else null,
+                )) { id -> PhonePictureInPictureActivity.open(this@MainActivity, current.phone, id) } else null,
             )
             unbackedKeysPrompt?.let { prompt ->
                 UnbackedKeysDialog(current.session, current.platform.env.dark, prompt.count) { prompt.answer.complete(it) }
             }
+        }
         }
         }
     }

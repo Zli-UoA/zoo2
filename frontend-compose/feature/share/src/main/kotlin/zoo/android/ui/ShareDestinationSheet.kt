@@ -1,5 +1,6 @@
 package zoo.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectableGroup
@@ -25,9 +26,38 @@ enum class ShareScope(val key: String, val label: String) {
     All("globalSearch.kinds.all", "すべて"), Channels("channels.title", "チャンネル"), Direct("android.share.scopeDirect", "DM")
 }
 
-class ShareDestinationListState(val list: LazyListState = LazyListState()) {
+class ShareDestinationListState internal constructor(private val sheet: ShareSheet) {
+    constructor() : this(ShareSheet())
+
+    val list = LazyListState()
     var query by mutableStateOf("")
     var scope by mutableStateOf(ShareScope.All)
+    internal var searchShown by mutableStateOf(false)
+
+    @Composable
+    internal fun present(
+        colors: AndroidColors, dismiss: () -> Unit, keepOpenOnDismiss: Boolean,
+        confirmation: Boolean = false,
+        content: @Composable ColumnScope.() -> Unit,
+    ) {
+        sheet.present(colors, dismiss, keepOpenOnDismiss to confirmation) {
+            // アカウントが替わったら、入力中の文字や選択、フォーカスを次の候補へ持ち越さない。
+            key(this@ShareDestinationListState) { content() }
+        }
+    }
+}
+
+// 一つの共有要求が表示する Dialog は一つ。接続時や転送の確認時にも開き直さない。
+internal class ShareSheet {
+    val present = movableContentOf {
+        colors: AndroidColors, dismiss: () -> Unit, presentation: Pair<Boolean, Boolean>, content: @Composable ColumnScope.() -> Unit ->
+        val (keepOpenOnDismiss, confirmation) = presentation
+        ActionSheet(colors, dismiss, skipPartial = true, keepOpenOnDismiss = keepOpenOnDismiss) {
+            // 一覧に戻るときは同じシートを使うため、Material の戻る操作による縮小を適用しない。
+            BackHandler(enabled = keepOpenOnDismiss, onBack = dismiss)
+            Column(Modifier.fillMaxWidth().selectionSize().selectionSlide(if (confirmation) 1 else 0), content = content)
+        }
+    }
 }
 
 /**
@@ -38,34 +68,38 @@ class ShareDestinationListState(val list: LazyListState = LazyListState()) {
 @Composable
 fun ShareDestinationSheet(
     language: String?,
-    text: String, imageCount: Int, sections: List<ChannelSection>, colors: AndroidColors, busy: Boolean, error: String?,
+    text: String, imageCount: Int, sections: List<ChannelSection>?, colors: AndroidColors, busy: Boolean, error: String?,
     cancel: () -> Unit, preview: @Composable () -> Unit = {}, allowCancelWhileBusy: Boolean = false,
     state: ShareDestinationListState = remember { ShareDestinationListState() }, allowSelection: Boolean = true,
     forwarding: Boolean = false, allowHome: Boolean = true,
     select: (String?) -> Unit,
 ) {
     val query = state.query
-    val searchable = sections.sumOf { it.channels.size } > 6
+    // 復元や候補の計算中に短いシートを開くと、検索欄や一覧が画面の外に残ることがある。
+    val preparing = sections == null
+    val choices = sections.orEmpty()
+    val searchable = state.searchShown || choices.sumOf { it.channels.size } > 6
+    if (searchable && !state.searchShown) SideEffect { state.searchShown = true }
     val term = query.trim().takeIf { searchable }.orEmpty()
-    val hasBothTypes = searchable && sections.any { it.channels.any(ChannelItem::direct) } &&
-        sections.any { section -> section.channels.any { !it.direct } }
+    val hasBothTypes = searchable && choices.any { it.channels.any(ChannelItem::direct) } &&
+        choices.any { section -> section.channels.any { !it.direct } }
     val scope = if (hasBothTypes) state.scope else ShareScope.All
     val homeLabel = androidLabel("home.navTitle", "ホーム")
     // ホームへ投稿できる共有内容なら、ホームを非表示タブにしていても共有先に表示する。
     val showHome = allowHome && !forwarding && allowSelection && scope == ShareScope.All && homeLabel.contains(term, ignoreCase = true)
-    val matches = remember(sections, term, scope) {
-        sections.map { section -> section.copy(channels = section.channels.filter {
+    val matches = remember(choices, term, scope) {
+        choices.map { section -> section.copy(channels = section.channels.filter {
             (scope == ShareScope.All || it.direct == (scope == ShareScope.Direct)) &&
                 (it.title.contains(term, ignoreCase = true) || it.handle?.contains(term, ignoreCase = true) == true)
         }) }.filter { it.channels.isNotEmpty() }
     }
     val list = state.list
     val canCancel = !busy || allowCancelWhileBusy
-    ActionSheet(colors, { if (canCancel) cancel() }, skipPartial = true) { ProvideAppTextStyle(language) {
-        LazyColumn(Modifier.fillMaxWidth().then(if (searchable) Modifier.fillMaxHeight() else Modifier)
+    state.present(colors, { if (canCancel) cancel() }, keepOpenOnDismiss = !canCancel) { ProvideAppTextStyle(language) {
+        LazyColumn(Modifier.fillMaxWidth().then(if (preparing || searchable) Modifier.fillMaxHeight() else Modifier)
             .imePadding().testTag("share-targets"), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
-                LoadingHeader(busy && !searchable, colors.foreground, Modifier.padding(horizontal = 16.dp)) {
+                LoadingHeader(preparing || (busy && !searchable), colors.foreground, Modifier.padding(horizontal = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (forwarding) androidLabel("messages.forwardDestinationLabel", "転送先") else androidLabel("android.share.title", "共有先"), Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.emphasis, fontSize = 22.sp)
                         UiIconButton(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary, cancel, enabled = canCancel, modifier = Modifier.size(36.dp))
@@ -109,7 +143,7 @@ fun ShareDestinationSheet(
                     ShareTarget(it.title, if (it.direct) UiIcon.Person else UiIcon.Channels, colors, busy, it.handle, encrypted = it.direct && it.encrypted) { select(it.id) }
                 }
             }
-            if (forwarding && sections.all { it.channels.isEmpty() }) {
+            if (forwarding && !preparing && choices.all { it.channels.isEmpty() }) {
                 item { Text(androidLabel("messages.forwardNoDestinations", "転送できるチャンネルまたは DM がありません"),
                     Modifier.padding(AndroidControlSize.textInset), color = colors.secondary) }
             } else if (term.isNotEmpty() && matches.isEmpty() && !showHome)

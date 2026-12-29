@@ -46,7 +46,7 @@ Zoo2 の Android 版は 14 の機能に分かれています。共通部品、�
 | 画像、動画、PDF、HTML、保存 | `:feature:media` の `MediaWindow`、`TimelineMediaBinding`、`DocumentPreviewStore` | `MediaPreviewAccessTest`、`DocumentPreviewCancelTest`、`WindowPreviewTest`、`AttachmentProviderTest`。閉じた後の復号と権限を失った対象の表示を止める |
 | 暗号化、端末失効、鍵の照合、QR | `:feature:encryption` の `EncryptionStore`、`VerificationStore`、`RevocationStore` と `:data:crypto` の端末鍵の実装 | `VerificationStoreTest`、`VerificationQrTest`、`RevocationStoreTest`、`E2eeDeviceManagerTest`。対象の端末と取引を照合する |
 | Zap の起動、WebView、コード読取 | `:feature:zap` の `ZapStore`、`ZapRuntimeStore`、`ZapWebBundle` | `ZapStoreTest`、`ZapWebBundleTest`、`ZapScanCodeTest`、`ZapDialogCaptureTest`。起動先、終了と再表示を確認する |
-| 起動、復元、複数ウィンドウ | `:feature:startup` の `StartupWindow`、`StartupSessionStore`、`StartupInputStore`、`ActivityEntryStore`、`BubbleStore` | `StartupSessionStoreTest`、`StartupInputStoreTest`、`ActivityEntryStoreTest`、`SharedSessionTest`、`AttachedWindowsTest`。同じログインに限って復元し、保存済みの画面で選んだ宛先を接続後も保つ。最後の画面が閉じたら監視を解く |
+| 起動、復元、複数ウィンドウ | `:feature:startup` の `StartupWindow`、`StartupSessionStore`、`StartupInputStore`、`ActivityEntryStore`、`BubbleStore` | `StartupSessionStoreTest`、`StartupInputStoreTest`、`ActivityEntryStoreTest`、`SharedSessionTest`、`AttachedWindowsTest`。同じログインに限って保存した内容を先に表示し、接続前に選んだ宛先を接続後も保つ。最後の画面が閉じたら監視を解く |
 | 画面間の移動、同期、表示キャッシュ | `:shell` の `ConnectedScreens`、`WindowBinding` と `:data:sync` の `Repository`、`:data:platform` の `DisplayDatabase` | `WindowStoreTest`、`PredictiveBackTest`、`RepositoryTest`、`DisplayDatabaseTest`。戻る操作、購読数、アカウント単位の保存を確認する |
 
 ## OS の入口
@@ -75,7 +75,7 @@ Zoo2 の Android 版は 14 の機能に分かれています。共通部品、�
 - `ConnectedScreenState` が扱っていた送信待ちと投稿を、会話の `ConversationOutbox` とホームの `PostComposer` に分けました。送信に失敗したときに戻す下書きや添付は、それぞれの入力先で判定します。画面をまたぐ下書きの引き継ぎは `WindowDraftTest` に残します。
 - 会話とスレッドのリアクション、編集、削除は `ConversationMessages` が実行します。平文の編集が成功したら、転送元の控えを失効させます。暗号化した会話では端末の暗号化処理を使います。ホームの投稿の書き込みと連合先の色の取得は `FeedController` が担当します。`shell` は操作を振り分け、対象画面と下書きが同じなら編集画面を閉じます。
 - `ConnectedScreens` から会話の履歴、既読と入力中の表示を `ConversationRoute` に移しました。チャンネル編集は `ChannelController`、投稿・プロフィールは `FeedController`、検索は `SearchWindow`、プレビューは `MediaWindow` が扱います。別の画面への操作は `shell` が機能ごとのインターフェースを通じて接続します。
-- 起動時に開くリンクや通知の優先順位は `ActivityEntryStore` が決めます。接続を待つ間は `shell` の `OpeningContent` が保存済みの画面への入口を表示します。ホームで選んだ投稿は `FeedController` が開きます。チャンネル一覧は `ChannelListBinding` が最新の参加状況で表示とタップの両方を制限します。
+- 起動時に開くリンクや通知の優先順位は `ActivityEntryStore` が決めます。`shell` の `OpeningContent` は宛先を確認できたら、保存した本文と添付を先に表示します。`ConnectedScreens` は同じ宛先で最新の内容を表示できるまで、その本文を引き継ぎます。ホームで選んだ投稿は `FeedController` が開きます。チャンネル一覧は `ChannelListBinding` が最新の参加状況で表示とタップの両方を制限します。
 - `MainActivity` から復元中の入力を `StartupWindow`、共有先の選択を `ShareEntry` に分けました。保存先を読む関数を渡すため、どちらの機能もデータ実装や相手の Store を直接参照しません。
 
 ## CI の対象を決める手順

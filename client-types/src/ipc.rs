@@ -294,6 +294,10 @@ pub struct DndState {
     pub user_id: String,
     /// RFC3339 の期限。再開したら `None`。
     pub dnd_until: Option<String>,
+    /// この値の本人のプロフィールの版（`profile_rev`）。アプリが知っている版より古ければ使わない。
+    /// 分からなければ `None`（受け取った順に使う）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_rev: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

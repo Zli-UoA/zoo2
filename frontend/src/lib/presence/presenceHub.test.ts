@@ -226,7 +226,7 @@ function setup({
   const fire = (target: EventTarget, type: string, props: Record<string, unknown> = {}) =>
     target.dispatchEvent(Object.assign(new Event(type), props));
   const maxBeats = () => maxInFlightBeats;
-  return { win, doc, server, calls, open, hubs, count, queried, fire, store, maxBeats };
+  return { win, doc, server, calls, open, hubs, count, queried, fire, store, maxBeats, client };
 }
 
 describe("PresenceHub", () => {
@@ -709,5 +709,110 @@ describe("PresenceHub", () => {
     expect(a.getOwn().dndUntil).toBe(until);
     expect(b.getOwn().dndUntil).toBe(until);
     expect(until - Date.now()).toBe(120 * 60_000);
+  });
+  it("does not send right after another tab's send whose message has not arrived yet", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    const sender = env.open();
+    const tab = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    expect(sender).toBeDefined();
+    await tab.setManualAway(true);
+    channels.flush();
+    await vi.advanceTimersByTimeAsync(29_000);
+    // "Set active" in the other tab is in flight when the periodic send comes due and waits.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    const reported = tab.setManualAway(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const before = env.count("/api/presence/heartbeat");
+    // The lock is released before the other tab's message is delivered.
+    answer();
+    await expect(reported).resolves.toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(before);
+    channels.flush();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(before + 1);
+  });
+
+  it("tells the other tabs to read the own profile again when a save's outcome is unknown", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    expect(b.getOwn().dndUntil).toBeNull();
+    // The server applies the pause, but the answer never comes back.
+    const until = Date.now() + 30 * 60_000;
+    env.server.patchDelay = new Promise(() => {});
+    const stuck = a.pauseNotifications(until);
+    const failed = expect(stuck).rejects.toBeDefined();
+    env.server.profile = { ...env.server.profile, dnd_until: new Date(until).toISOString() };
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    await failed;
+    channels.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    // The other tab, which saved nothing, shows the value the server has.
+    expect(b.getOwn().dndUntil).toBe(until);
+    expect(a.getOwn().dndUntil).toBe(until);
+  });
+
+  it("orders the own profile between tabs by revision, not by arrival", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const other = new channels.FakeChannel("zoo:presence:own:me");
+    const until = Date.now() + 60 * 60_000;
+    other.postMessage({
+      kind: "profile",
+      profile: {
+        presence_override: "auto",
+        dnd_until: new Date(until).toISOString(),
+        profile_rev: 7,
+      },
+    });
+    // An older save's message arrives later; it does not bring back the earlier value.
+    other.postMessage({
+      kind: "profile",
+      profile: { presence_override: "auto", dnd_until: null, profile_rev: 6 },
+      savedAt: Date.now() + 1,
+    });
+    channels.flush();
+    expect(a.getOwn().dndUntil).toBe(until);
+    expect(a.getOwn().rev).toBe(7);
+    // The next change is sent from that revision.
+    await a.pauseNotifications(null);
+    expect(env.calls.at(-1)?.[1]?.body).toEqual({ dnd_until: null, base_rev: 7 });
+  });
+
+  it("gives up a save without an answer so other tabs can save, and reads back the saved value", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    const reads = env.client.get.mock.calls.length;
+    env.server.patchDelay = new Promise(() => {});
+    const stuck = a.pauseNotifications(Date.now() + 30 * 60_000);
+    const failed = expect(stuck).rejects.toBeDefined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    env.server.patchDelay = Promise.resolve();
+    const next = b.pauseNotifications(null);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(env.count("/api/users/me/profile")).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await failed;
+    await next;
+    expect(env.count("/api/users/me/profile")).toBe(2);
+    // The tab whose save was left unknown shows the server's value again.
+    expect(env.client.get.mock.calls.length).toBeGreaterThan(reads);
   });
 });

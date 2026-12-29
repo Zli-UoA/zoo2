@@ -38,7 +38,10 @@
     "retry": "重试",
     "saving": "正在等待上一次保存…",
     "keepExpired": "当前期限已过。请重新选择清除时间。",
-    "conflict": "其他更改已先保存。请确认当前状态后再次保存。"
+    "conflict": "其他更改已先保存。请确认当前状态后再次保存。",
+    "savedNow": "当前已保存的状态",
+    "useSaved": "以此内容编辑",
+    "settingConflict": "另一项更改已先保存。现在显示当前设置，请重新选择。"
   },
   "integrationStatus": {
     "slackQueueDescription": "已到计划执行时间的任务。统计不考虑租约和提前唤醒信号。",
@@ -2566,7 +2569,6 @@
       "diagnosticsCopied": "已复制诊断日志",
       "tryAnyway": "仍然尝试",
       "browserHint": "在浏览器中完成认证后，将返回 Zoo。",
-      "showSaved": "查看已保存的页面",
       "retryAutoLogin": "重试自动登录"
     },
     "channels": {

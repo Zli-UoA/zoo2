@@ -62,6 +62,7 @@ class PhoneControllerTest {
         var phoneStreamTimeout = false
         var pendingAccept: CompletableDeferred<JsonElement>? = null
         var beforeRead: CompletableDeferred<Unit>? = null
+        var directoryReply: (() -> Row)? = null
         var streamEvent: (suspend (String, Row) -> Unit)? = null
         var phoneEvent: (suspend (String, Row) -> Unit)? = null
         var pendingInviteRequest: CompletableDeferred<Unit>? = null
@@ -75,7 +76,7 @@ class PhoneControllerTest {
             requests.add("$method $path")
             bodies[path] = body
             when {
-                path == "/api/sip/lines" -> { beforeRead?.await(); obj("enabled" to true, "lines" to JsonArray(listOf(line))) }
+                path == "/api/sip/lines" -> { beforeRead?.await(); directoryReply?.invoke() ?: obj("enabled" to true, "lines" to JsonArray(listOf(line))) }
                 path.endsWith("/connect") -> obj("data" to obj("revision" to revision, "session_id" to "phone-session", "peer_id" to "gateway-peer", "ice_servers" to JsonArray(emptyList())))
                 path.endsWith("/authorize") -> { check(authorize); obj("data" to obj("revision" to revision)) }
                 path.endsWith("/accept") -> pendingAccept?.await() ?: obj("ok" to true, "channel_id" to "dm")
@@ -1106,6 +1107,35 @@ class PhoneControllerTest {
         assertEquals(listOf("rtc.start", "rtc.event", "rtc.event"), f.commands)
         f.controller.close()
     }
+    @Test fun unconfirmedSipDirectoryPreservesLinesButRevocationOrConfirmedEmptyDisconnects() = runTest {
+        for (deny in listOf(true, false)) {
+            val f = Fixture(backgroundScope)
+            val phone = f.controller
+            phone.refresh()
+            runCurrent()
+            phone.connectSip("home")
+            runCurrent()
+            assertEquals("ready", phone.registration.status)
+            f.directoryReply = { obj("enabled" to true) }
+            phone.refresh()
+            runCurrent()
+            assertEquals(listOf(f.line), phone.lines)
+            assertTrue(phone.loadError)
+            assertEquals("ready", phone.registration.status)
+            f.directoryReply = {
+                if (deny) throw ApiException(403)
+                obj("enabled" to true, "lines" to JsonArray(emptyList()))
+            }
+            phone.refresh()
+            runCurrent()
+            assertTrue(phone.lines.isEmpty())
+            assertEquals(!deny, phone.loaded)
+            assertEquals(deny, phone.loadError)
+            assertEquals("offline", phone.registration.status)
+            phone.close()
+        }
+    }
+
     @Test fun directoryTimeoutIsVisibleAndCanBeRetried() = runTest {
         val f = Fixture(backgroundScope); f.beforeRead = CompletableDeferred(); f.controller.refresh(); runCurrent()
         advanceTimeBy(15_001); runCurrent(); assertTrue(f.controller.loadError); assertFalse(f.controller.loading)

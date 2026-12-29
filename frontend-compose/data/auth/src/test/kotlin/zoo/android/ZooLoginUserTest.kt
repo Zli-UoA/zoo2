@@ -9,6 +9,7 @@ import java.io.IOException
 import java.net.ConnectException
 import kotlin.test.Test
 import kotlin.test.assertContains
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -62,20 +63,22 @@ class ZooLoginUserTest {
     }
 
     @Test
-    fun unauthorizedResponseShowsHttpStatusAndClearsSavedAuthentication() = runTest {
-        val http = HttpClient(MockEngine {
-            respond("private response", HttpStatusCode.Unauthorized)
-        })
-        try {
-            var cleared = false
-            val failure = assertFailsWith<LoginFailure> {
-                fetchZooLoginUser(http, "https://zoo.example", emptyMap()) { cleared = true }
+    fun onlyAConfirmedAuthenticationFailureClearsTheLoginAndWithdrawsTheStartupDisplay() = runTest {
+        for (status in listOf(HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden, HttpStatusCode.ServiceUnavailable)) {
+            val http = HttpClient(MockEngine { respond("private response", status) })
+            try {
+                var cleared = false
+                val failure = assertFailsWith<ZooLoginApiFailure> {
+                    fetchZooLoginUser(http, "https://zoo.example", emptyMap()) { cleared = true }
+                }
+                assertEquals(status != HttpStatusCode.ServiceUnavailable, cleared)
+                assertEquals(cleared, failure.requiresLogin)
+                val message = loginDiagnosticLog(listOf(LoginStage.Restore, LoginStage.ZooApi), failure)
+                assertContains(message, "HTTP ${status.value}")
+                assertFalse(message.contains("private response"))
+            } finally {
+                http.close()
             }
-            assertTrue(cleared)
-            assertContains(loginDiagnosticLog(listOf(LoginStage.Restore, LoginStage.ZooApi), failure), "HTTP 401")
-            assertFalse(loginDiagnosticLog(listOf(LoginStage.Restore, LoginStage.ZooApi), failure).contains("private response"))
-        } finally {
-            http.close()
         }
     }
 

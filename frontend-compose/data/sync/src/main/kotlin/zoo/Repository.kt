@@ -69,9 +69,7 @@ class ZooApi(override val config: Config, override val platform: Platform, priva
                 if (failure is Exception) throw failure
                 throw IllegalStateException("HTTP transport failed", failure)
             }
-        if (onNoStore != null && response.headers.getAll(HttpHeaders.CacheControl).orEmpty().any { line ->
-                line.split(',').any { it.substringBefore('=').trim().equals("no-store", ignoreCase = true) }
-            }) onNoStore()
+        if (onNoStore != null && response.headers.prohibitsStorage) onNoStore()
         onResponse?.invoke(response.status.value, response.headers["ETag"])
         if (response.status.value == 304 && ifNoneMatch != null) return JsonNull
         if (response.status.value !in 200..299)
@@ -263,8 +261,7 @@ class ElectricTable(
     private val visibleRows = if (onDemand) MutableStateFlow(initialRows) else withOptimisticChanges(serverRows)
     override val rows = visibleRows.asStateFlow()
     // 409 で同期用の行を消しても、一覧と本文の参照表示には直前の名簿を使う。
-    private val listSnapshot = if (!onDemand && (name == "channels" || name == "channel_users" || name == "users"))
-        MutableStateFlow(initialRows) else null
+    private val listSnapshot = if (!onDemand) MutableStateFlow(initialRows) else null
     /** 表示専用。今の接続での参加確認には connectionRows を使う。 */
     override val displayRows = listSnapshot?.let { withOptimisticChanges(it).asStateFlow() } ?: rows
     override val loading = MutableStateFlow(onDemand || initialRows.isEmpty())
@@ -279,6 +276,24 @@ class ElectricTable(
      * 切断前の行を「今の状態」として使ってはいけない判定（送信待ちの照合など）に使う。
      */
     override val connectionRows: StateFlow<List<Row>?> = connectionSnapshot.asStateFlow()
+    private val savedList = MutableStateFlow(initialRows.takeIf { it.isNotEmpty() || !synchronize })
+    private val displayDenied = MutableStateFlow(false)
+
+    // 許可の判定は connectionRows のままにする。購読を増やさず、画面を組み立てる時だけ参照する。
+    override val displaySources: StateFlow<DisplaySources<List<Row>>> by lazy {
+        val confirmed = if (synchronize) connectionRows else replicatedRows
+        combine(savedList, confirmed, displayDenied, optimistic) { saved, current, denied, pending ->
+            fun valid() = displayDenied.value == denied && savedList.value === saved &&
+                confirmed.value === current && optimistic.value === pending
+            if (denied) DisplaySources(denied = true, valid = ::valid)
+            else if (pending.isEmpty()) DisplaySources(saved, current, valid = ::valid)
+            else withContext(messageContext) {
+                DisplaySources(saved?.let { mergePending(it, pending) }, current?.let { mergePending(it, pending) },
+                    valid = ::valid)
+            }
+        }.stateIn(tableScope, SharingStarted.Eagerly,
+            DisplaySources(savedList.value, confirmed.value, displayDenied.value))
+    }
     /**
      * 再接続（`refresh(reconnect = true)`）で、まだ今の接続の応答を受け取っていない間の印。再接続を始めたときの
      * `lastSyncedAt` を持つ。`forceDisconnectAndRefresh()` は、受け取らなかった応答（期限切れの handle の stale-retry など）
@@ -321,8 +336,9 @@ class ElectricTable(
     private var refetchEpoch = 0
     private val generation = MutableStateFlow(0)
     override val pageGeneration: StateFlow<Int> = generation.asStateFlow()
+    private var messageConnection = false
     private val batches = MutableStateFlow(
-        if (onDemand) MessageBatch(0, 0, initialRows, initialRows, emptyMap(), initialCachedPage, emptyMap())
+        if (onDemand) MessageBatch(0, 0, initialRows, initialRows, emptyMap(), initialCachedPage, emptyMap(), false)
         else MessageBatch(0, 0, emptyList(), emptyList(), emptyMap(), null, emptyMap())
     )
     override val messageBatch = batches.asStateFlow()
@@ -334,13 +350,14 @@ class ElectricTable(
         val confirmed = serverRows.value
         val pending = optimistic.value
         val rowsChanged = previous.confirmed !== confirmed || previous.pending !== pending
-        if (!rowsChanged && previous.pages === pages.value && previous.cachedMainPage === cachedPage.value &&
+        val connectionChanged = messageConnection != previous.connectionConfirmed
+        if (!connectionChanged && !rowsChanged && previous.pages === pages.value && previous.cachedMainPage === cachedPage.value &&
             previous.generation == generation.value) return
         val displayed = if (rowsChanged) mergePending(confirmed, pending) else previous.rows
-        val revision = if (loadingOnly && !rowsChanged && previous.cachedMainPage === cachedPage.value &&
+        val revision = if (loadingOnly && !connectionChanged && !rowsChanged && previous.cachedMainPage === cachedPage.value &&
             previous.generation == generation.value) previous.revision else previous.revision + 1
         batches.value = MessageBatch(generation.value, revision, confirmed, displayed,
-            pages.value, cachedPage.value, pending)
+            pages.value, cachedPage.value, pending, messageConnection)
         visibleRows.value = displayed
     }
     /** 取り直しのジョブと、まだ取り直していない範囲。must-refetch が続いても、範囲を引き継ぐ。 */
@@ -372,6 +389,7 @@ class ElectricTable(
     private var refreshJob: Job? = null
     private val subsetRequests = ShapeSubsetRequests()
     private val cacheKey = shapeCacheKey(config, name, params, onDemand)
+    private val listWrites = Mutex()
     /** on-demand に移す前の、全件入りの控え（添付・リアクションの別 Shape の分も）。読まずに消す。 */
     private val legacyCacheKeys =
         listOf(name, "attachments", "message_reactions").map { shapeCacheKey(config, it, params) }
@@ -543,6 +561,7 @@ class ElectricTable(
             if (scope == PageScope.Main) {
                 initialPageFailure.value = false
                 accepting.value = true
+                if (reconnectSync.value == null) messageConnection = true
                 acceptNow()
             } else if (scope is PageScope.Replies) {
                 if (accepting.value) acceptNow() else publishMessages()
@@ -781,6 +800,7 @@ class ElectricTable(
         liveRepliesAfterEmpty.value = emptyMap()
         readers.value.forEach { it.clear() }
         initialSyncCompleted.value = false
+        messageConnection = false
         connectionSnapshot.value = null
         // 新しい接続は、最初に追いついたときに確定する（前の接続の再接続の印は使わない）。
         reconnectSync.value = null
@@ -807,34 +827,39 @@ class ElectricTable(
             }
             val epoch = if (onDemand && persist) platform.channelGeneration(params.getValue("channel_id")) else 0L
             if (onDemand && persist) cacheAccessGeneration = epoch
-            if (onDemand && persist && readCache) {
+            val restoreEpoch = refetchEpoch
+            val restored = if (persist && readCache) launch restore@{
                 try {
-                    legacyCacheKeys.forEach { platform.removeCache(it) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {}
-            }
-            try {
-                (if (persist && readCache && serverRows.value.isEmpty()) platform.readCache(cacheKey) else null)?.let { raw ->
+                    if (onDemand) legacyCacheKeys.forEach { platform.removeCache(it) }
+                    if (if (onDemand) serverRows.value.isNotEmpty() else savedList.value != null) return@restore
+                    val raw = platform.readCache(cacheKey) ?: return@restore
+                    fun current() = restoreEpoch == refetchEpoch && !displayDenied.value && serverRows.value.isEmpty() &&
+                        successfulSnapshot.value == null && pages.value[PageScope.Main]?.loaded != true
                     if (onDemand) {
                         val cache = withContext(messageContext) { CachedFeed.decode(json.parseToJsonElement(raw)) }
+                        ensureActive()
+                        if (!current()) return@restore
                         cache.rows.forEach(::observeMessage)
                         serverRows.value = cache.rows
                         cachedPage.value = cache.page
                         publishMessages()
                     } else {
-                        serverRows.value = withContext(messageContext) {
-                            json.parseToJsonElement(raw).jsonArray.map { it.jsonObject }
-                        }
-                        listSnapshot?.value = serverRows.value
+                        val saved = withContext(messageContext) { json.parseToJsonElement(raw).confirmedRows() }
+                        ensureActive()
+                        // 他の表が未着なら、名簿全体の控えにはまだ必要。単表の確定済みデータは戻さない。
+                        if (restoreEpoch != refetchEpoch || displayDenied.value) return@restore
+                        savedList.value = saved
+                        if (!current()) return@restore
+                        serverRows.value = saved
+                        listSnapshot?.value = saved
                     }
                     loading.value = false
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    persistenceError.value = true
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                persistenceError.value = true
-            }
+            } else null
             val direct = config.shapeMode == "direct"
             val path =
                 if (direct) config.electricShapeUrl
@@ -914,8 +939,12 @@ class ElectricTable(
                     try {
                         if (persist) {
                             if (!onDemand) {
+                                // 保存と復元の順だけを保証する。Shape の受信・表示・失効は待たない。
+                                restored?.join()
                                 val raw = withContext(messageContext) { JsonArray(queued.rows).toString() }
-                                platform.writeCache(cacheKey, raw)
+                                listWrites.withLock {
+                                    if (!displayDenied.value && serverRows.value === queued.rows) platform.writeCache(cacheKey, raw)
+                                }
                                 continue
                             }
                             val (snapshot, encoded, newestOtherMessageAt) = withContext(messageContext) {
@@ -997,6 +1026,7 @@ class ElectricTable(
                 }
             }
             fun acceptSnapshot(rows: List<Row>) {
+                displayDenied.value = false
                 val before = serverRows.value
                 serverRows.value = rows
                 if (onDemand) {
@@ -1015,7 +1045,7 @@ class ElectricTable(
                     connectionSnapshot.update { synced -> if (synced != null) successfulSnapshot.value else null }
                     // 応答の状態は行を渡す前に更新されるので、ここで読む位置は、いま受け入れた行の位置。
                     acceptedOffset.value = source.status.value.offset
-                    snapshots.trySend(CachedFeed(rows))
+                    snapshots.trySend(CachedFeed(serverRows.value))
                 }
             }
             // 同じ一括応答の行とページ境界を受理する際に、Main で全行をリストに戻さない。
@@ -1059,6 +1089,7 @@ class ElectricTable(
                                 if (onDemand) {
                                     // 表示中の行は、取り直した範囲で置き換わるまで残す。
                                     accepting.value = false
+                                    messageConnection = false
                                     refetching.value = true
                                     // 先に世代を進めてから、進行中の取り直しを止める。止めたジョブの結果は、範囲にも
                                     // `refetching` にも触れない。まだ取っていない範囲は、次の取り直しへ引き継ぐ。
@@ -1143,7 +1174,20 @@ class ElectricTable(
             }
             subscribed.complete(Unit)
             // 再接続の確定。今の接続の応答を受け取り（204 を含む）、追いついた位置までの行を受け入れてから、今の接続の行として出す。
-            if (!onDemand) launch {
+            if (onDemand) launch {
+                combine(source.status, reconnectSync, ::Pair).collect { (status, pending) ->
+                    if (pending == null || status.lastSyncedAt == null || status.lastSyncedAt == pending.syncedBefore ||
+                        !status.isUpToDate || status.paused || status.error != null) return@collect
+                    // 204 には行の通知がない。200 のときも、行と既存の履歴窓への配信を終えてから確認する。
+                    try { source.awaitDelivery() }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { return@collect }
+                    if (status == source.status.value && reconnectSync.compareAndSet(pending, null) && accepting.value) {
+                        messageConnection = true
+                        publishMessages()
+                    }
+                }
+            } else launch {
                 combine(source.status, reconnectSync, acceptedOffset) { status, pending, offset ->
                     pending?.takeIf { reconnectAnswered(status, it.syncedBefore, offset) }
                 }.collect { pending ->
@@ -1346,12 +1390,28 @@ class ElectricTable(
 
     private fun reportShapeError(failure: Throwable) {
         error.value = failure
-        if (failure.deniesChannelShapeAccess()) tableScope.launch { onAccessDenied?.invoke() }
+        if (failure.deniesChannelShapeAccess() || failure is ShapeHttpException && failure.status == 401) {
+            displayDenied.value = true
+            if (!onDemand) {
+                savedList.value = null
+                connectionSnapshot.value = null
+                // 最終同期行と再開用の複製は同期プロトコルが所有する。表示と許可には使わない。
+                listSnapshot?.value = emptyList()
+                tableScope.launch {
+                    if (persist) try {
+                        listWrites.withLock { if (displayDenied.value) platform.removeCache(cacheKey) }
+                    }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { persistenceError.value = true }
+                }
+            } else tableScope.launch { onAccessDenied?.invoke() }
+        }
     }
 
     internal fun discardMessageDisplay() {
         close()
         accepting.value = false
+        messageConnection = false
         serverRows.value = emptyList()
         visibleRows.value = emptyList()
         optimistic.value = emptyMap()
@@ -1382,6 +1442,10 @@ class ElectricTable(
         if (reconnect) {
             connectionSnapshot.value = null
             reconnectSync.value = null
+            if (onDemand) {
+                messageConnection = false
+                publishMessages()
+            }
         }
         refreshJob = tableScope.launch {
             if (reconnect) {
@@ -1399,12 +1463,13 @@ class ElectricTable(
                 worker = startSync(readCache = false)
                 return@launch
             }
+            if (reconnect && onDemand && source != null) reconnectSync.value = ReconnectSync(source.status.value.lastSyncedAt)
             // A subset read pauses live and resumes it when the read is retried.
             if (reconnect && subsetRequests.reconnect()) return@launch
             if (source == null || source.isPaused() || (!reconnect && loading.value)) return@launch
             try {
                 // 確定は startSync の監視が行う（この接続の応答を受け入れてから。下の戻りだけでは決めない）。
-                if (reconnect) reconnectSync.value = ReconnectSync(source.status.value.lastSyncedAt)
+                if (reconnect && !onDemand) reconnectSync.value = ReconnectSync(source.status.value.lastSyncedAt)
                 source.forceDisconnectAndRefresh()
             } catch (e: CancellationException) {
                 throw e
@@ -1451,6 +1516,10 @@ class Repository(
     override val channels = ElectricTable("channels", config, platform, http, scope, synchronize = synchronize, initialRows = initialChannels)
     override val users = ElectricTable("users", config, platform, http, scope, synchronize = synchronize, initialRows = initialUsers)
     override val members = ElectricTable("channel_users", config, platform, http, scope, synchronize = synchronize, initialRows = initialMembers)
+    private val directories = WorkspaceDirectories(channels, members, users, platform, scope)
+    override val directory get() = directories.catalog
+    override val directorySources get() = directories.sources
+    override val conversationDirectory get() = directories.conversations
     override val notificationSettings = ElectricTable("channel_notification_settings", config, platform, http, scope, synchronize = synchronize)
     override val notifications = ElectricTable("notifications", config, platform, http, scope, synchronize = synchronize)
     private val dynamic = mutableMapOf<Pair<String, String>, ElectricTable>()
@@ -1518,7 +1587,7 @@ class Repository(
                 invalidateChannels(refused)
                 val publicDepartures = departures - refused
                 if (publicDepartures.isNotEmpty()) {
-                    for (id in publicDepartures) if (id !in departedMemberships) departedMemberships[id] = null
+                    departedMemberships = publicDepartures.associateWith { null } + departedMemberships
                     onSidebarChannelsChanged(publicDepartures)
                     withContext(NonCancellable) { accessStore.withLock { platform.forgetChannelMemberships(publicDepartures) } }
                 }
@@ -1577,7 +1646,8 @@ class Repository(
         }
 
     override var onSidebarChannelsChanged: (Set<String>) -> Unit = {}
-    private val departedMemberships = mutableMapOf<String, String?>()
+    // 表示変換のワーカーは不変な参照だけを読む。更新はセッション側でまとめて反映する。
+    @Volatile private var departedMemberships = emptyMap<String, String?>()
 
     override fun sidebarChannelExcluded(id: String): Boolean =
         id in channelsWithoutAccess.value || id in departedMemberships
@@ -1590,7 +1660,7 @@ class Repository(
     override suspend fun forgetChannelMembership(id: String, priorJoinedAt: String?) {
         withContext(NonCancellable) {
             accessStore.withLock {
-                departedMemberships[id] = priorJoinedAt
+                departedMemberships = departedMemberships + (id to priorJoinedAt)
                 onSidebarChannelsChanged(setOf(id))
                 platform.forgetChannelMemberships(setOf(id))
                 // The new membership may have reached the Shape while the leave request was in flight.
@@ -1600,7 +1670,8 @@ class Repository(
     }
 
     private fun confirmSidebarMemberships(memberships: List<Row>, newlyJoined: Set<String>) {
-        var restored = false
+        if (departedMemberships.isEmpty()) return
+        val restored = mutableSetOf<String>()
         for (row in memberships) {
             if (row.text("user_id") != config.userId) continue
             val id = row.text("channel_id")
@@ -1608,11 +1679,13 @@ class Repository(
             val joinedAt = row.text("joined_at")
             val previous = departedMemberships[id]
             if (id in newlyJoined || (previous != null && joinedAt.isNotBlank() && joinedAt != previous)) {
-                departedMemberships.remove(id)
-                restored = true
+                restored += id
             }
         }
-        if (restored) onSidebarChannelsChanged(emptySet())
+        if (restored.isNotEmpty()) {
+            departedMemberships = departedMemberships - restored
+            onSidebarChannelsChanged(emptySet())
+        }
     }
 
     /** A server denial also removes the previous confirmation, even if membership did not change. */
@@ -1744,6 +1817,7 @@ class Repository(
     }
 
     override fun close() {
+        directories.close()
         if (linked.isInitialized()) linked.value.close()
         (listOf(channels, users, members, notificationSettings, notifications) + dynamic.values).forEach { it.close() }
         dynamic.clear()

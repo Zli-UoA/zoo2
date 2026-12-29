@@ -117,9 +117,7 @@ fun android.content.SharedPreferences.navigationTabs(): NavigationTabs {
 private fun readInstanceColors(context: android.content.Context, account: ShareAccount): Map<String, Int> {
     val cache = DisplayCache(context, account)
     val saved = cache.read(instanceColorsCacheKey) ?: return emptyMap()
-    return Json.parseToJsonElement(saved).jsonObject.mapNotNull { (host, value) ->
-        (value as? JsonPrimitive)?.intOrNull?.takeIf { it in 0..0xffffff }?.let { host to it }
-    }.toMap()
+    return decodeInstanceColors(saved)
 }
 
 private fun linkPreviewCache(context: android.content.Context, accountDirectory: java.io.File) =
@@ -496,12 +494,14 @@ class AndroidPlatform(
     private fun pendingSend(value: Any?): JsonObject? =
         (value as? String)?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
 
-    override fun readRecentEmojis(): List<String> =
+    override val recentEmojis = RecentEmojis(::readRecentEmojis, ::writeRecentEmojis)
+
+    private fun readRecentEmojis(): List<String> =
         accountInput.getString("recent-emojis", null)?.let { saved ->
             runCatching { json.parseToJsonElement(saved).jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull } }.getOrNull()
         }.orEmpty()
 
-    override fun writeRecentEmojis(values: List<String>) {
+    private fun writeRecentEmojis(values: List<String>) {
         editInput().putString("recent-emojis", JsonArray(values.map(::JsonPrimitive)).toString()).apply()
     }
 
@@ -526,12 +526,17 @@ class AndroidPlatform(
     override suspend fun writeLinkPreview(url: String, value: String) =
         withContext(Dispatchers.IO) { linkPreviews.write(url, value) }
 
+    override suspend fun removeLinkPreview(url: String) =
+        withContext(Dispatchers.IO) { linkPreviews.delete(url) }
+
     override suspend fun updatePendingEncryption(key: String, token: String, id: String?) =
         withContext(Dispatchers.IO) { encryptionHistory.updatePendingEncryption(key, token, id) }
 
     override suspend fun readEncryptionHistory(key: String): String? = withContext(Dispatchers.IO) { encryptionHistory.read(key) }
 
     override suspend fun writeEncryptionHistory(key: String, value: String) = withContext(Dispatchers.IO) { encryptionHistory.mergeEncryptionHistory(key, json.parseToJsonElement(value).jsonArray) }
+
+    override val displayReads: DisplayReads get() = folders.store
 
     override suspend fun readCache(key: String): String? =
         withContext(Dispatchers.IO) { cache.read(key) }
@@ -955,16 +960,16 @@ class AndroidPlatform(
                     .apply()
                 "{}"
             }
-            "publicGet" -> {
+            "publicGet" -> withContext(Dispatchers.IO) {
                 val url = json.parseToJsonElement(payload).jsonObject.text("url")
                 require(Url(url).protocol == URLProtocol.HTTPS)
                 val response = http.get(url)
-                check(response.status.value in 200..299)
+                if (!response.status.isSuccess()) throw ApiException(response.status.value)
                 zoo.obj(
-                        "body" to response.bodyAsText(),
-                        "contentType" to response.headers["Content-Type"].orEmpty(),
-                    )
-                    .toString()
+                    "body" to response.bodyAsText(),
+                    "contentType" to response.headers[HttpHeaders.ContentType].orEmpty(),
+                    "noStore" to response.headers.prohibitsStorage,
+                ).toString()
             }
             "redirect" -> {
                 open(payload)

@@ -834,6 +834,197 @@ async fn notice_types(
     .collect())
 }
 
+/// 配信ワーカーを起動せず、送信トランザクションが確定した未読と端末ごとの配信予約を調べる。
+#[tokio::test]
+async fn warm_mentions_only_enqueue_devices_for_ordinary_recipients() -> anyhow::Result<()> {
+    // 並列テストの環境を変更せず、通常のテスト実行でも dedicated 経路を通す。
+    if !citadel_notify::push::worker::dedicated() {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "warm_mentions_only_enqueue_devices_for_ordinary_recipients",
+            ])
+            .env("ZOO_NOTIFY_MODE", "dedicated")
+            .status()?;
+        anyhow::ensure!(status.success());
+        return Ok(());
+    }
+    dotenvy::dotenv().ok();
+    dotenvy::from_filename("../.env").ok();
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let mut db = init_db(&config.database_url).await?;
+    let app = create_router(AppState::new(db.clone(), config));
+    let suffix = uuid::Uuid::new_v4().simple();
+    let sender = create_user(&app, &format!("sender-{suffix}")).await?;
+    let warm = create_user(&app, &format!("warm-{suffix}")).await?;
+    let ordinary = create_user(&app, &format!("normal-{suffix}")).await?;
+    create_user(&app, &format!("outside-{suffix}")).await?;
+    let channel = new_channel(&app, &sender).await?;
+    for user in [&warm, &ordinary] {
+        join_channel(&app, user, &channel).await?;
+        let mut tx = db.transaction().await?;
+        test_db::query(&mut tx, "
+            WITH devices AS (
+                INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES
+                  ($1,$1,'fcm:device:'||$1,now()),('web-'||$1,$1,'https://example.invalid/'||$1,now())
+            )
+            INSERT INTO apns_subscriptions(id,user_id,device_token,environment,revocation_hash,created_at)
+            SELECT env||$1,$1,$1,env,'dummy',now() FROM unnest(ARRAY['sandbox','production']) env
+            RETURNING to_json(id)::text", &[user]).await?;
+        tx.commit().await?;
+    }
+    set_level(&app, &warm, &channel, "mute").await?;
+    let id = uuid::Uuid::new_v4().to_string();
+    let post = format!("@@warm-{suffix} @normal-{suffix} @@outside-{suffix} @@sender-{suffix}");
+    for _ in 0..2 {
+        send_message(&app, &sender, &channel, &id, &post, None).await?;
+    }
+    let (status, body) = post_json(
+        &app,
+        &sender,
+        "PATCH",
+        &format!("/api/messages/{id}"),
+        json!({"content":format!("@warm-{suffix} @@normal-{suffix}")}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let inbox = inbox_with_providers(&mut db, &id).await?;
+    assert_eq!(
+        inbox,
+        [
+            json!([
+                ordinary,
+                "mention",
+                false,
+                false,
+                ["fcm", "production", "sandbox", "web"]
+            ]),
+            json!([warm, "mention", false, true, []]),
+        ]
+    );
+
+    // 公開チャンネルでは未参加の親投稿者とスレッド参加者にも reply が届く。
+    // 個人宛ての書き方で通知種別や対象を増やさず、端末への配信だけを選ぶ。
+    let public = new_channel(&app, &sender).await?;
+    let root = uuid::Uuid::new_v4().to_string();
+    send_message(&app, &warm, &public, &root, "root", None).await?;
+    join_channel(&app, &ordinary, &public).await?;
+    for route in [
+        format!("/api/threads/{root}/join"),
+        format!("/api/channels/{public}/leave"),
+    ] {
+        let (status, body) = post_json(&app, &ordinary, "POST", &route, json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    for (text, quiet, regular) in [
+        (
+            format!("**@@warm-{suffix}** @normal-{suffix} @@outside-{suffix}"),
+            &warm,
+            &ordinary,
+        ),
+        (
+            format!("@@warm-{suffix} @@normal-{suffix} @normal-{suffix} @@outside-{suffix}"),
+            &warm,
+            &ordinary,
+        ),
+        (
+            format!("@warm-{suffix} @@warm-{suffix} @@normal-{suffix} @@outside-{suffix}"),
+            &ordinary,
+            &warm,
+        ),
+    ] {
+        let reply = uuid::Uuid::new_v4().to_string();
+        send_message(&app, &sender, &public, &reply, &text, Some(&root)).await?;
+        assert_eq!(
+            inbox_with_providers(&mut db, &reply).await?,
+            [
+                json!([
+                    regular,
+                    "reply",
+                    false,
+                    false,
+                    ["fcm", "production", "sandbox", "web"]
+                ]),
+                json!([quiet, "reply", false, true, []]),
+            ],
+            "{text}"
+        );
+    }
+    Ok(())
+}
+
+async fn inbox_with_providers(db: &mut toasty::Db, id: &str) -> anyhow::Result<Vec<Value>> {
+    let mut tx = db.transaction().await?;
+    let inbox = test_db::query(
+        &mut tx,
+        "
+        SELECT json_build_array(n.user_id,n.notification_type,n.is_read,n.in_app_only,
+            ARRAY(SELECT job->>'provider' FROM notify_jobs
+                  WHERE job->>'id'=n.id AND job->>'recipient'=n.user_id ORDER BY 1))::text
+        FROM notification_events n WHERE n.message_id=$1 ORDER BY n.in_app_only",
+        &[id],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(inbox)
+}
+
+#[tokio::test]
+async fn home_replies_keep_one_mention_and_ordinary_delivery_wins_in_either_order()
+-> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    dotenvy::from_filename("../.env").ok();
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let mut db = init_db(&config.database_url).await?;
+    let app = create_router(AppState::new(db.clone(), config));
+    let name = format!("reader-{}", uuid::Uuid::new_v4().simple());
+    let reader = create_user(&app, &name).await?;
+    let sender = create_user(&app, &format!("writer-{}", uuid::Uuid::new_v4().simple())).await?;
+    let channel = new_channel(&app, &reader).await?;
+    join_channel(&app, &sender, &channel).await?;
+    set_level(&app, &reader, &channel, "all").await?;
+    let (status, root) = post_json(
+        &app,
+        &reader,
+        "POST",
+        "/api/home",
+        json!({"channel_id":channel, "content":"親投稿"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    for (content, quiet) in [
+        (format!("@@{name}"), true),
+        (format!("@@{name} @{name}"), false),
+        (format!("@{name} @@{name}"), false),
+        (format!("@@{name} @channel"), false),
+    ] {
+        let (status, reply) = post_json(
+            &app,
+            &sender,
+            "POST",
+            "/api/home",
+            json!({"in_reply_to":root["id"], "content":content}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::CREATED, "{reply}");
+        let mut tx = db.transaction().await?;
+        let inbox = test_db::query(
+            &mut tx,
+            "
+            SELECT json_build_array(user_id,notification_type,in_app_only)::text
+            FROM notification_events WHERE message_id=$1",
+            &[reply["id"].as_str().unwrap()],
+        )
+        .await?;
+        tx.commit().await?;
+        assert_eq!(inbox, [json!([reader, "mention", quiet])], "{content}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_notification_levels_all_mentions_mute() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();

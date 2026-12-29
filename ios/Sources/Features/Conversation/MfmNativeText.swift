@@ -8,7 +8,7 @@ struct MfmRenderKey: Equatable {
     let width: CGFloat
     let dark: Bool
     let emojis: [Emoji]
-    let mentions: [String: Bool]
+    let mentions: [String: MessageContent.ResolvedMention]
     let channels: [String: String]
     let restrictedMentions: Bool
     let revealed: Set<Int>
@@ -324,7 +324,13 @@ private final class MfmTextBuilder {
             if style.link == nil { style.link = key.channels[String(node.value.dropFirst())].flatMap(Self.safeURL) }
             return literal(node.value, style: style)
         case .mention:
-            let name = String(node.value.dropFirst())
+            let warm = node.value.hasPrefix("@@")
+            if warm && key.remoteHost != nil { return literal(node.value, style: style) }
+            let rawName = String(node.value.dropFirst(warm ? 2 : 1))
+            var name = rawName
+            if key.remoteHost != nil {
+                while name.hasSuffix(".") { name.removeLast() }
+            }
             let account = name.contains("@") ? name : name + (key.remoteHost.map { "@" + $0 } ?? "")
             if let separator = account.firstIndex(of: "@") {
                 if !key.restrictedMentions && style.link == nil {
@@ -332,10 +338,17 @@ private final class MfmTextBuilder {
                     let user = String(account[..<separator]).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
                     if host.range(of: #"^[A-Za-z0-9.-]+(?::\d+)?$"#, options: .regularExpression) != nil { style.link = Self.safeURL("https://\(host)/@\(user)") }
                 }
-            } else if let isSelf = key.mentions[name] {
+            } else if let match = key.mentions[name] {
                 style.bold = true
-                style.foreground = isSelf ? AppDesign.selectionForeground : AppDesign.link
-                style.background = isSelf ? AppDesign.selectionBackground : AppDesign.accentBackground
+                style.foreground = match.isSelf ? AppDesign.selectionForeground : AppDesign.link
+                style.background = match.isSelf ? AppDesign.selectionBackground : AppDesign.accentBackground
+                name = match.name
+            }
+            let suffix = rawName.count - name.count
+            if suffix > 0 {
+                let token = literal(String(node.value.dropLast(suffix)), style: style)
+                let punctuation = literal(String(node.value.suffix(suffix)), style: inherited)
+                return Text("\(token)\(punctuation)")
             }
             return literal(node.value, style: style)
         case .search:

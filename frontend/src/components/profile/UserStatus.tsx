@@ -46,7 +46,26 @@ export type StatusMember = {
   expiresAt: number | null;
   /** Unset time zones omit the local time row. */
   timeZone?: string;
+  /** The own profile revision this value comes from; saves send it as `base_rev`. */
+  rev?: number;
 };
+
+/** The status saved on the server, as answered (the editor judges the expiry when it shows it). */
+export type SavedStatus = { emoji: string; text: string; expiresAt: number | null };
+
+/**
+ * Another save landed first. `rev` is the current revision to save from after checking, and
+ * `current` the status saved now, shown next to the kept input.
+ */
+export class StatusConflictError extends Error {
+  constructor(
+    readonly rev: number,
+    readonly current: SavedStatus,
+  ) {
+    super("profile_conflict");
+    this.name = "StatusConflictError";
+  }
+}
 
 function Glyph({ emoji }: { emoji: string }) {
   const { catalog } = useKitchenCatalog(!!kitchenParts(emoji));
@@ -245,23 +264,42 @@ function StatusEditor({
   const { t } = useTranslation();
   const now = clock();
   const [picker, setPicker] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<"failed" | "conflict" | null>(null);
+  // The revision the editor opened with, not the one that arrives while editing: a change saved
+  // elsewhere meanwhile must make this save fail instead of being overwritten.
+  const [baseRev, setBaseRev] = useState(member.rev);
+  // The status saved elsewhere, shown after a conflict until the user copies it into the input.
+  const [conflict, setConflict] = useState<SavedStatus | null>(null);
+  // "Keep" means the deadline shown when editing started (or the one copied from a conflict),
+  // not whatever the own value becomes after a conflict.
+  const [kept, setKept] = useState(member.expiresAt);
+  // The shared clock follows the own value, which may no longer carry these deadlines (another
+  // device saved without one). Re-render when they pass so "keep" and the conflict panel update.
+  useExpiryClock([kept, conflict?.expiresAt ?? null], undefined, clock);
   // Keep the input when saving fails so the user can retry.
   const save = async (next: StatusMember) => {
-    setFailed(false);
+    setFailed(null);
     try {
-      await onSave(next);
-    } catch {
-      setFailed(true);
+      await onSave({ ...next, rev: baseRev });
+    } catch (error) {
+      if (error instanceof StatusConflictError) {
+        // The next save starts from the value now shown, after the user has checked it.
+        setBaseRev(error.rev);
+        setConflict(error.current);
+        setFailed("conflict");
+      } else {
+        setFailed("failed");
+      }
     }
   };
   const [emoji, setEmoji] = useState(member.emoji);
   const [text, setText] = useState(member.text);
 
   const [picked, setExpiry] = useState(member.expiresAt ? "keep" : "never");
+  const keepAt = kept !== null && kept > now ? kept : null;
   // If the current status expires while editing, "keep" disappears from the list. Save what the
   // list then shows (its first choice) instead of treating the missing deadline as "never".
-  const expiry = picked === "keep" && member.expiresAt === null ? "30" : picked;
+  const expiry = picked === "keep" && keepAt === null ? "30" : picked;
   const [custom, setCustom] = useState("");
   const tooLong = Array.from(text).length > 100;
   // Relative choices count from the given moment: rendering for the preview, submit for saving.
@@ -269,7 +307,7 @@ function StatusEditor({
     const end = new Date(at);
     end.setHours(24, 0, 0, 0);
     return expiry === "keep"
-      ? member.expiresAt
+      ? keepAt
       : expiry === "never"
         ? null
         : expiry === "today"
@@ -288,7 +326,7 @@ function StatusEditor({
         const at = clock();
         const next = expiryFrom(at);
         if (hasStatus && next !== null && !(next > at)) {
-          setFailed(true);
+          setFailed("failed");
           return;
         }
         void save({
@@ -346,7 +384,7 @@ function StatusEditor({
           value={expiry}
           onChange={(e) => setExpiry(e.target.value)}
         >
-          {member.expiresAt && <option value="keep">{t("userStatus.keep")}</option>}
+          {keepAt && <option value="keep">{t("userStatus.keep")}</option>}
           <option value="30">{t("userStatus.halfHour")}</option>
           <option value="60">{t("userStatus.hour")}</option>
           <option value="today">{t("userStatus.today")}</option>
@@ -366,8 +404,25 @@ function StatusEditor({
       <p className="text-xs text-muted-foreground">{t("userStatus.visibility")}</p>
       {failed && (
         <p role="alert" className="text-sm text-destructive">
-          {t("userStatus.saveFailed")}
+          {failed === "conflict" ? t("userStatus.conflict") : t("userStatus.saveFailed")}
         </p>
+      )}
+      {conflict && (
+        <SavedElsewhere
+          status={conflict}
+          now={now}
+          onUse={() => {
+            // Judge the expiry when copying, as shown: an expired status copies as unset.
+            const at = clock();
+            const live = conflict.expiresAt !== null && conflict.expiresAt <= at ? null : conflict;
+            setEmoji(live?.emoji ?? "");
+            setText(live?.text ?? "");
+            setKept(live?.expiresAt ?? null);
+            setExpiry(live?.expiresAt ? "keep" : "never");
+            setConflict(null);
+            setFailed(null);
+          }}
+        />
       )}
       <div className="flex flex-wrap justify-end gap-2">
         {(member.text || member.emoji) && (
@@ -392,6 +447,45 @@ function StatusEditor({
         </Button>
       </div>
     </form>
+  );
+}
+
+/** After a conflict: the status saved now, next to the kept input, with a way to start from it. */
+function SavedElsewhere({
+  status,
+  now,
+  onUse,
+}: {
+  status: SavedStatus;
+  now: number;
+  onUse: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const live = status.expiresAt !== null && status.expiresAt <= now ? null : status;
+  return (
+    <section
+      aria-label={t("userStatus.savedNow")}
+      className="space-y-2 rounded-lg bg-muted p-4 text-sm"
+    >
+      <h3 className="text-xs font-medium text-muted-foreground">{t("userStatus.savedNow")}</h3>
+      <div className="flex flex-wrap items-start gap-2 font-medium">
+        {live?.emoji && <Glyph emoji={live.emoji} />}
+        <span className="whitespace-pre-wrap wrap-anywhere">
+          {live?.text || (!live?.emoji && t("userStatus.unset"))}
+        </span>
+      </div>
+      {live?.expiresAt && (
+        <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Clock3 className="size-4" />
+          {t("userStatus.until", { time: localTime(live.expiresAt, i18n.language) })}
+        </p>
+      )}
+      <div className="flex justify-end">
+        <Button type="button" variant="outline" size="sm" onClick={onUse}>
+          {t("userStatus.useSaved")}
+        </Button>
+      </div>
+    </section>
   );
 }
 

@@ -145,11 +145,11 @@ class ChannelUnreadOnlyTest {
         ui.onNodeWithText("受付-連絡").assertIsDisplayed()
         checkOrder()
         val list = ui.onNodeWithTag("channel-list")
-        list.performTouchInput { swipeRight() }
+        list.performTouchInput { swipeRight(startX = width * .2f, endX = width * .8f) }
         ui.onNodeWithText("受付-当日").assertDoesNotExist()
         ui.onNodeWithText("記録").assertIsDisplayed()
         checkOrder()
-        list.performTouchInput { swipeLeft() }
+        list.performTouchInput { swipeLeft(startX = width * .8f, endX = width * .2f) }
         checkOrder()
     }
 
@@ -324,11 +324,14 @@ class ChannelUnreadOnlyTest {
         assertEqualFilterTargets()
         ui.onNodeWithText("プロジェクト").performClick()
         ui.onNodeWithText("リリース手順の見直し").assertDoesNotExist()
-        list.performTouchInput { swipeLeft() }
+        // システムの戻る領域から始めたスワイプはフィルターを変更しない。
+        list.performTouchInput { swipeLeft(startX = width - 2f, endX = width * .2f) }
+        ui.onNodeWithTag("channel-unread-only").assertIsNotSelected()
+        list.performTouchInput { swipeLeft(startX = width * .8f, endX = width * .2f) }
         ui.onNodeWithTag("channel-unread-only").assertIsSelected()
-        list.performTouchInput { swipeLeft() }
+        list.performTouchInput { swipeLeft(startX = width * .8f, endX = width * .2f) }
         filter.assertIsSelected()
-        list.performTouchInput { swipeRight() }
+        list.performTouchInput { swipeRight(startX = width * .2f, endX = width * .8f) }
         ui.onNodeWithTag("channel-unread-only").assertIsSelected()
         filter.performTouchInput { click(Offset(right - 1f, centerY)) }.assertIsSelected()
         ui.onNodeWithTag("navigation-rail").assertIsDisplayed()

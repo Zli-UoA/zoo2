@@ -38,7 +38,10 @@
     "retry": "Retry",
     "saving": "Waiting for the previous save…",
     "keepExpired": "The current expiry has passed. Choose when to clear the status again.",
-    "conflict": "Another change was saved first. Check the current status and save again."
+    "conflict": "Another change was saved first. Check the current status and save again.",
+    "savedNow": "Status saved now",
+    "useSaved": "Edit from this status",
+    "settingConflict": "Another change was saved first. Showing the current settings; please choose again."
   },
   "integrationStatus": {
     "slackQueueDescription": "Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.",
@@ -2566,7 +2569,6 @@
       "diagnosticsCopied": "Copied the diagnostic log",
       "tryAnyway": "Try anyway",
       "browserHint": "Finish authenticating in the browser to return to Zoo.",
-      "showSaved": "View saved screen",
       "retryAutoLogin": "Retry automatic login"
     },
     "channels": {

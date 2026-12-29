@@ -10,7 +10,12 @@ import { ChannelScreen } from "../chat/ChannelScreen";
 import { HomeScreen } from "../home/HomeScreen";
 import { appHandlers } from "../../../.storybook/app-fixtures";
 import { activityPubProfileInitial } from "../../../.storybook/preference-fixtures";
-import { UserStatusProvider, useDeviceZone, type StatusMember } from "./UserStatus";
+import {
+  StatusConflictError,
+  UserStatusProvider,
+  useDeviceZone,
+  type StatusMember,
+} from "./UserStatus";
 const channelId = "00000000-0000-4000-8000-000000000001";
 
 const cat = {
@@ -25,12 +30,16 @@ function Preview({
   manual = false,
   page = "channel",
   shipped = false,
+  conflict = false,
 }: {
   manual?: boolean;
   page?: "channel" | "profile" | "settings";
   /** Only the parts the product ships today: everything except time zones. */
   shipped?: boolean;
+  /** The first save meets a status saved first on another device (409 `profile_conflict`). */
+  conflict?: boolean;
 }) {
+  const [conflicted, setConflicted] = useState(false);
   const [pausedUntil, onPause] = useState<number | null>(null);
   const [manualZone, setManualZone] = useState<string | null>(null);
   const zone = useDeviceZone(manualZone);
@@ -62,9 +71,17 @@ function Preview({
       clock={() => now}
       pausedUntil={pausedUntil}
       onPause={onPause}
-      onSave={async (next) =>
-        setMembers((current) => current.map((m) => (m.id === next.id ? { ...m, ...next } : m)))
-      }
+      onSave={async (next) => {
+        if (conflict && !conflicted) {
+          setConflicted(true);
+          const saved = { emoji: "🚃", text: "移動中", expiresAt: now + 2 * 3600000 };
+          setMembers((current) =>
+            current.map((m, i) => (i === 0 ? { ...m, ...saved, rev: 2 } : m)),
+          );
+          throw new StatusConflictError(2, saved);
+        }
+        setMembers((current) => current.map((m) => (m.id === next.id ? { ...m, ...next } : m)));
+      }}
       onManualAway={(value) =>
         setMembers((current) =>
           current.map((m, i) => (i === 0 ? { ...m, presence: value ? "away" : "active" } : m)),
@@ -236,6 +253,31 @@ export const ShippedEdit: Story = {
     await openMenu(canvasElement);
     await userEvent.click(screen.getByRole("menuitem", { name: /ステータスを更新する/ }));
     await expect(await screen.findByRole("textbox", { name: "ステータス" })).toHaveValue("会議中");
+  },
+};
+/** Another device saved first: the kept input, the status saved now, and copying it in. */
+export const ShippedConflict: Story = {
+  tags: ["capture"],
+  args: { shipped: true, conflict: true },
+  play: async ({ canvasElement }) => {
+    const dialog = await editStatus(canvasElement);
+    const field = dialog.getByRole("textbox", { name: "ステータス" });
+    await userEvent.clear(field);
+    await userEvent.type(field, "会議中");
+    await userEvent.click(dialog.getByRole("button", { name: "保存" }));
+    const saved = await dialog.findByRole("region", { name: "保存されている今のステータス" });
+    await expect(saved).toHaveTextContent("移動中");
+    await expect(field).toHaveValue("会議中");
+  },
+};
+export const ShippedConflictCopied: Story = {
+  args: { shipped: true, conflict: true },
+  play: async (context) => {
+    await ShippedConflict.play!(context);
+    const dialog = within(screen.getByRole("dialog", { name: "ステータスを編集" }));
+    await userEvent.click(dialog.getByRole("button", { name: "この内容を編集する" }));
+    await expect(dialog.getByRole("textbox", { name: "ステータス" })).toHaveValue("移動中");
+    await expect(dialog.getByRole("combobox", { name: "ステータスの解除" })).toHaveValue("keep");
   },
 };
 export const ShippedSettings: Story = {

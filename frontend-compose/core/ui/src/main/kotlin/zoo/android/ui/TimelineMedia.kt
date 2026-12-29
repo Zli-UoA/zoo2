@@ -558,8 +558,10 @@ internal fun TimelineReactions(
     ) {
         entry.reactions.forEach { reaction ->
             val chip = if (reaction.canToggle && (!entry.canReact || sending)) reaction.copy(canToggle = false) else reaction
-            TimelineReactionChip(chip, colors) {
-                currentDispatch(AndroidUiAction.ActOnEntry(currentEntry, EntryOperation.React, reaction.value, reaction.imageId, removeReaction = reaction.selected))
+            key(reaction.value, reaction.imageId) {
+                TimelineReactionChip(chip, colors) {
+                    currentDispatch(AndroidUiAction.ActOnEntry(currentEntry, EntryOperation.React, reaction.value, reaction.imageId, removeReaction = reaction.selected))
+                }
             }
         }
         if (showAdd && entry.canReact) {
@@ -594,7 +596,7 @@ internal fun TimelineReactionChip(reaction: TimelineReaction, colors: AndroidCol
     Row(
         Modifier.alpha(if (reaction.canToggle) 1f else 0.55f).heightIn(min = 32.dp)
             .clip(ReactionShape)
-            .background(if (reaction.selected) colors.headerLight else colors.reactionUnselectedSurface)
+            .selectionBackground(reaction.selected, colors.headerLight, colors.reactionUnselectedSurface)
             .border(1.dp, if (reaction.selected) colors.reactionSelectedBoundary else colors.inputBoundary, ReactionShape)
             .semantics { selected = reaction.selected }
             .clickable(enabled = reaction.canToggle, role = Role.Button, onClick = toggle).padding(horizontal = 10.dp, vertical = 4.dp),

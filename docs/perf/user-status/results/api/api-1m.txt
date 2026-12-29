@@ -1,0 +1,48 @@
+== 1m c1 (pool 10)
+{"mode": "distinct", "clients": 1, "seconds": 30.1, "requests": 436, "rps": 14.5, "conflicts": 0, "errors": 0, "error_codes": [], "p50": 65.51, "p95": 89.46, "p99": 102.65, "max": 148.13} first(min/max)= (329.8, 329.8)
+auth: acquire mean=0.57 p50=0.56 p95=0.71 max=1.03, total mean=1.28 p50=1.23 p95=1.65 max=4.98
+patch: acquire mean=0.56 p50=0.55 p95=0.75 max=1.11, lock mean=0.71 p50=0.67 p95=0.93 max=4.7, update mean=59.08 p50=56.14 p95=77.93 max=307.15, profile mean=0.91 p50=0.87 p95=1.21 max=3.45, commit mean=4.43 p50=3.68 p95=9.18 max=18.56, total mean=65.76 p50=62.54 p95=86.5 max=318.61
+436 | 0.114 | 57.928 | 304.66 | UPDATE users SET display_name=COALESCE($2::jsonb->>$3,displa
+436 | 0.153 | 0.082 | 1.56 | SELECT json_build_object($2,u.id,$3,u.profile_rev,$4,u.displ
+436 | 0.142 | 0.080 | 0.35 | SELECT row_to_json(u)::text FROM users u WHERE id=$1 FOR UPD
+436 | 0.114 | 0.071 | 2.23 | SELECT json_build_object($2,EXISTS(SELECT $3 FROM users WHER
+1030 | 0.000 | 0.001 | 0.05 | BEGIN
+31 | 0.138 | 0.028 | 0.05 | SELECT json_build_object('attempts',attempts)::text FROM dis
+30 | 0.109 | 0.015 | 0.03 | UPDATE user_event_settings SET presence='away' WHERE presenc
+31 | 0.150 | 0.012 | 0.02 | SELECT json_build_object('attempts',attempts)::text FROM dis
+== 1m c16-distinct (pool 10)
+{"mode": "distinct", "clients": 16, "seconds": 30.2, "requests": 3467, "rps": 114.7, "conflicts": 0, "errors": 0, "error_codes": [], "p50": 133.35, "p95": 209.36, "p99": 236.18, "max": 295.02} first(min/max)= (76.2, 174.9)
+auth: acquire mean=27.32 p50=23.02 p95=64.44 max=101.31, total mean=28.06 p50=23.71 p95=65.33 max=102.22
+patch: acquire mean=27.96 p50=23.47 p95=66.53 max=101.67, lock mean=0.7 p50=0.62 p95=1.06 max=9.33, update mean=73.66 p50=72.95 p95=105.83 max=140.65, profile mean=0.88 p50=0.79 p95=1.25 max=11.45, commit mean=5.86 p50=4.7 p95=12.59 max=55.26, total mean=109.12 p50=103.83 p95=171.22 max=239.98
+3467 | 0.000 | 72.659 | 139.41 | UPDATE users SET display_name=COALESCE($2::jsonb->>'display_
+3467 | 0.000 | 0.104 | 4.40 | SELECT json_build_object('id',u.id,'profile_rev',u.profile_r
+3467 | 0.000 | 0.069 | 22.66 | SELECT json_build_object('disabled',EXISTS(SELECT 1 FROM use
+3467 | 0.000 | 0.069 | 0.34 | SELECT row_to_json(u)::text FROM users u WHERE id=$1 FOR UPD
+7101 | 0.000 | 0.000 | 0.02 | BEGIN
+3633 | 0.000 | 0.001 | 0.02 | COMMIT
+3467 | 0.000 | 0.000 | 0.02 | ROLLBACK
+29 | 0.000 | 0.023 | 0.03 | SELECT json_build_object('attempts',attempts)::text FROM dis
+== 1m c16-same (pool 10)
+{"mode": "same", "clients": 16, "seconds": 31.1, "requests": 408, "rps": 13.1, "conflicts": 0, "errors": 0, "error_codes": [], "p50": 776.64, "p95": 3066.53, "p99": 3782.41, "max": 3960.15} first(min/max)= (88.2, 4571.8)
+auth: acquire mean=224.04 p50=225.72 p95=361.61 max=496.19, total mean=224.68 p50=226.4 p95=362.19 max=497.01
+patch: acquire mean=220.89 p50=223.32 p95=359.05 max=459.77, lock mean=676.01 p50=230.32 p95=2588.49 max=4500.77, update mean=70.44 p50=68.87 p95=90.24 max=116.88, profile mean=0.93 p50=0.85 p95=1.16 max=23.72, commit mean=4.12 p50=3.33 p95=8.76 max=30.7, total mean=972.46 p50=542.73 p95=2860.73 max=4568.37
+408 | 0.000 | 674.747 | 4499.59 | SELECT row_to_json(u)::text FROM users u WHERE id=$1 FOR UPD
+408 | 0.000 | 69.168 | 115.62 | UPDATE users SET display_name=COALESCE($2::jsonb->>'display_
+408 | 0.000 | 0.101 | 0.24 | SELECT json_build_object('id',u.id,'profile_rev',u.profile_r
+408 | 0.000 | 0.052 | 0.23 | SELECT json_build_object('disabled',EXISTS(SELECT 1 FROM use
+958 | 0.000 | 0.000 | 0.01 | BEGIN
+21 | 0.000 | 0.020 | 0.03 | SELECT json_build_object('attempts',attempts)::text FROM dis
+31 | 0.000 | 0.012 | 0.03 | UPDATE user_event_settings SET presence='away' WHERE presenc
+550 | 0.000 | 0.001 | 0.00 | COMMIT
+== 1m c16-same-rev (pool 10)
+{"mode": "same-rev", "clients": 16, "seconds": 30.3, "requests": 4386, "rps": 144.7, "conflicts": 4105, "errors": 0, "error_codes": [], "p50": 68.12, "p95": 308.14, "p99": 527.61, "max": 2160.51} first(min/max)= (55.6, 55.6)
+auth: acquire mean=19.99 p50=3.86 p95=65.62 max=2076.36, total mean=20.72 p50=4.42 p95=66.21 max=2077.54
+patch: acquire mean=4.92 p50=4.05 p95=9.04 max=55.95, lock mean=10.68 p50=8.87 p95=20.36 max=182.59, update mean=55.62 p50=44.57 p95=114.41 max=275.02, profile mean=0.95 p50=0.79 p95=1.63 max=6.74, commit mean=18.27 p50=3.04 p95=135.57 max=357.42, total mean=90.52 p50=60.9 p95=262.87 max=581.61
+4386 | 0.000 | 55.942 | 2080.50 | SELECT row_to_json(u)::text FROM users u WHERE id=$1 FOR UPD
+281 | 0.000 | 54.361 | 273.91 | UPDATE users SET display_name=COALESCE($2::jsonb->>'display_
+4402 | 0.000 | 0.086 | 1.22 | SELECT json_build_object('id',u.id,'profile_rev',u.profile_r
+4402 | 0.000 | 0.036 | 0.27 | SELECT json_build_object('disabled',EXISTS(SELECT 1 FROM use
+8523 | 0.000 | 0.001 | 0.07 | ROLLBACK
+8977 | 0.000 | 0.000 | 0.08 | BEGIN
+28 | 0.000 | 0.033 | 0.10 | SELECT json_build_object('attempts',attempts)::text FROM dis
+32 | 0.000 | 0.019 | 0.10 | UPDATE user_event_settings SET presence='away' WHERE presenc

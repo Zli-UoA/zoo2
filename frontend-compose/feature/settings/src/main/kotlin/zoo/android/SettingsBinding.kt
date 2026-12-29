@@ -15,9 +15,9 @@ import zoo.*
 import zoo.android.ui.*
 
 private sealed interface SettingsRead {
-    data class Profile(val attempt: Int) : SettingsRead
+    data class Profile(val attempt: Int, val online: Boolean, val connection: Int) : SettingsRead
     data class Notifications(val version: Int, val locale: String) : SettingsRead
-    data class Keywords(val attempt: Int) : SettingsRead
+    data class Keywords(val attempt: Int, val connection: Int) : SettingsRead
     data object SearchEngine : SettingsRead
 }
 
@@ -25,6 +25,7 @@ private data class SettingsView(
     val visit: SettingsVisit,
     val visible: Boolean,
     val online: Boolean,
+    val connection: Int,
     val screen: AndroidScreen,
     val settingsVersion: Int,
     val locale: String,
@@ -34,9 +35,9 @@ private data class SettingsView(
     fun requests(): Set<SettingsRead> = when {
         !visible -> emptySet()
         visit.page == "notifications" -> setOf(SettingsRead.Notifications(settingsVersion, locale))
+        profileAttempt != null -> setOf(SettingsRead.Profile(profileAttempt, online, connection))
         !online -> emptySet()
-        profileAttempt != null -> setOf(SettingsRead.Profile(profileAttempt))
-        keywordAttempt != null -> setOf(SettingsRead.Keywords(keywordAttempt))
+        keywordAttempt != null -> setOf(SettingsRead.Keywords(keywordAttempt, connection))
         visit.page == "search-engine" -> setOf(SettingsRead.SearchEngine)
         else -> emptySet()
     }
@@ -70,9 +71,9 @@ class SettingsBinding(
 }
 
 internal class SessionProfile(private val app: Session) : PublicProfileAccess {
-    private fun Row.editor() = PublicProfile(text("display_name"), text("summary"), text("default_display_name").ifBlank { null })
-    override suspend fun read() = app.readPublicProfile().editor()
-    override suspend fun save(name: String, summary: String) = app.savePublicProfile(name, summary).editor()
+    override suspend fun read(online: Boolean, restore: Boolean, denied: () -> Unit, publish: (PublicProfile, DisplayOrigin) -> Unit) =
+        app.readPublicProfile(online, restore, denied, publish)
+    override suspend fun save(name: String, summary: String) = app.savePublicProfile(name, summary)
 }
 
 private fun ProfileEditor.screen(app: Session, online: Boolean) = AndroidScreen.EditChannel(
@@ -84,10 +85,11 @@ private fun ProfileEditor.screen(app: Session, online: Boolean) = AndroidScreen.
         app.t("activitypubSettings.description") + "\n" + app.t("activitypubSettings.nameHint"),
     offline = profile == null && !online,
     loading = profile == null && !failed && online,
-    loadFailed = profile == null && failed && online,
+    loadFailed = failed && !verified && online,
+    hasCachedValues = profile != null,
     notice = when {
         saved -> app.t("activitypubSettings.saved")
-        failed && profile != null -> app.t("common.writeError")
+        failed && verified -> app.t("common.writeError")
         else -> null
     },
     parent = TopPage.Settings,
@@ -139,18 +141,19 @@ fun rememberSettingsBinding(
             }
         }
         val keywords = if (visit.page == "notification-keywords") remember(session) { KeywordEditor(session) } else null
+        if (keywords != null) DisposableEffect(keywords) { onDispose(keywords.enter()) }
         val screen = when {
             profile != null -> profile.screen(session, env.online)
             keywords != null -> notificationKeywordSettings(keywords.state.copy(online = env.online)) { session.t(it) }
             visit.page in settingsDetails -> state.settingsDetail(env, state.deviceNotificationOptions)
             else -> state.category(visit.page, env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex())
         }
-        val view = SettingsView(visit, env.visible, env.online, screen, settingsVersion, env.locale,
-            profile?.takeIf { it.profile == null }?.attempt, keywords?.attempt)
+        val view = SettingsView(visit, env.visible, env.online, session.networkRevision, screen, settingsVersion, env.locale,
+            profile?.attempt, keywords?.attempt)
         val store = rememberScreenStore<SettingsView, AndroidUiAction, SettingsRead>(
             visit, view, SettingsView::requests, { read ->
                 if (visit.current(state) && session.scope.isActive) when (read) {
-                    is SettingsRead.Profile -> editor?.read(read.attempt)
+                    is SettingsRead.Profile -> editor?.read(read.attempt, read.online)
                     is SettingsRead.Keywords -> if (read.attempt == keywords?.attempt) keywords.read()
                     is SettingsRead.Notifications -> state.deviceNotificationOptions = notificationOptions(context, session)
                     SettingsRead.SearchEngine -> {

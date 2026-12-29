@@ -30,6 +30,7 @@ class ConnectedScreenState(
     searchScope: kotlinx.coroutines.CoroutineScope = app.scope,
     attachments: AttachmentActions = platform.attachments(),
     startupHomeTimeline: String? = null,
+    startupNotifications: CachedNotifications? = null,
 ) : SettingsWindow, ChannelHost, SettingsContent, ShareWindow, ConversationHost, FeedWindow {
     override var deviceNotificationOptions by mutableStateOf<List<SettingsEntry.Destination>>(emptyList())
     override val previewsOpen get() = previews.documentPreview != null || previews.mediaPreview != null
@@ -48,9 +49,9 @@ class ConnectedScreenState(
     val search = SearchWindow(app, navigation, searchScope)
     val previews = MediaWindow(app, platform, navigation, attachments, search)
 
-    val forwardedMessages = createForwardedMessages(app)
+    val forwardedMessages = app.forwardedMessages
     private val messages = ConversationMessages(app, forwardedMessages::invalidate)
-    override val inbox = NotificationInboxBinding(app)
+    override val inbox = NotificationInboxBinding(app, startupNotifications)
 
     override val interaction = InteractionSettingsBinding(platform)
     val photoBytes = mutableStateMapOf<String, ByteArray>()
@@ -136,7 +137,7 @@ class ConnectedScreenState(
     override var forwardingId by mutableStateOf<String?>(null)
     override var editing by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
         private set
-    fun openContentLink(link: ContentAppLink, zap: ZapPresentation) {
+    fun openContentLink(link: ContentAppLink, zap: ZapPresentation, origin: NavigationHistory.Origin? = null) {
         fun dismissOverlays() {
             zap.close()
             closePreviews()
@@ -149,7 +150,7 @@ class ConnectedScreenState(
             }
             is ContentAppLink.Channel -> {
                 dismissOverlays()
-                openChannelLink(link.target, null)
+                openChannelLink(link.target, null, origin)
             }
         }
     }
@@ -200,9 +201,7 @@ class ConnectedScreenState(
         if (active) linkEmojiDemandVersion++
     }
 
-    override val workspaceEmojiIndex by derivedStateOf {
-        workspaceEmojiImages(app.config.apiBaseUrl, app.workspaceEmojis)
-    }
+    override val workspaceEmojiIndex get() = app.workspaceEmojiIndex
 
     fun entry(
         row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),
@@ -358,7 +357,6 @@ class ConnectedScreenState(
     override fun forgetSearchPreviews(rows: List<Row>) = search.forgetSearchPreviews(rows)
 
     val listData = ListData(search.controls, search.links,
-        pins = channelWindow::pinSnapshot,
         people = feed::peopleForQuery,
         pendingDms = channelWindow::pendingMembers,
         pendingRows = { pendingDmRows.toList() })
@@ -519,7 +517,6 @@ class ConnectedScreenState(
             is AndroidScreen.Post -> { feed.replyDraft = text; feed.selectReply(cursor) }
             else -> outbox.putDraft(key, draft.copy(text = text, selection = cursor))
         }
-        inputMenu = null
     }
 
     private fun inputTool(tool: InputTool, screen: AndroidScreen, channel: Row?, key: String, rows: List<Row>) {
@@ -581,11 +578,12 @@ class ConnectedScreenState(
     }
 
     /** 本文のリンクと埋め込みカードから、アプリ内でチャンネル・メッセージへ移動する。 */
-    fun openChannelLink(target: ChannelLinkTarget, parentId: String?) {
+    fun openChannelLink(target: ChannelLinkTarget, parentId: String?, origin: NavigationHistory.Origin? = null) {
         overlay = null
         val next = parentId ?: target.threadId
         if (navigation.channelId == target.channelId) navigation.thread = next
-        navigation.navigate(channelLinkDestination(target, next, kotlin.time.Clock.System.now().toEpochMilliseconds()))
+        navigation.navigate(channelLinkDestination(target, next, kotlin.time.Clock.System.now().toEpochMilliseconds()),
+            origin = origin)
     }
 
     fun finishEditing() {
@@ -606,7 +604,7 @@ class ConnectedScreenState(
     }
 
     fun close() {
-        closePreviews()
+        previews.close()
         outbox.close()
         feed.close()
     }

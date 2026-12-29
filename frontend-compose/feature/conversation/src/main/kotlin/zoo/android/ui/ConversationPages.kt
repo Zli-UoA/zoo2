@@ -35,21 +35,35 @@ fun ColumnScope.OpeningConversationPage(
     back: () -> Unit,
     showLoadingDetail: Boolean = false,
 ) {
-    PageHeader(screen.title, colors, onBack = back)
+    // 復元中は設定を開けないが、見出しの大きさは接続後の会話とそろえる。
+    PageHeader(screen.title, colors, onBack = back, compactTitle = true)
+    screen.threadChannelName?.let { ThreadChannelName(it, screen.lockedTitle, colors) }
     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         LoadingStatus(screen.online, screen.failed, colors, screen.retry, screen.loadingDetail.takeIf { showLoadingDetail })
-        screen.showSaved?.let { SavedScreenAction(colors, it) }
+    }
+}
+
+@Composable
+private fun ThreadChannelName(name: String, locked: Boolean, colors: AndroidColors) {
+    val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
+    Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        .semantics { if (locked) stateDescription = encryptedLabel },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (locked) UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+        Text("# $name", Modifier.weight(1f, fill = false),
+            color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
 @Composable
 fun ColumnScope.ThreadPage(
     screen: AndroidScreen.Thread, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
-    foreground: Boolean = true, reducedMotion: Boolean = false, settingsAvailable: Boolean = true,
+    foreground: Boolean = true, reducedMotion: Boolean = LocalReducedMotion.current, settingsAvailable: Boolean = !screen.readOnly,
 ) {
     val back = { dispatch(AndroidUiAction.Back) }
     PageHeader(
-        androidLabel("threads.title", "スレッド"), colors, onBack = back,
+        androidLabel("threads.title", "スレッド"), colors, onBack = back, compactTitle = true,
         onOpen = if (settingsAvailable) ({ dispatch(AndroidUiAction.OpenSetting("thread-settings")) }) else null,
     ) {
         val headerAction = screen.headerAction
@@ -66,17 +80,10 @@ fun ColumnScope.ThreadPage(
             )
         }
     }
-    val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
-    Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-        .semantics { if (screen.lockedTitle) stateDescription = encryptedLabel },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (screen.lockedTitle) UiGlyph(UiIcon.ChannelLockKeyhole, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
-        Text("# ${screen.channelName}", Modifier.weight(1f, fill = false),
-            color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
+    ThreadChannelName(screen.channelName, screen.lockedTitle, colors)
     val entries = remember(screen.root, screen.replies) { listOf(screen.root) + screen.replies }
     TimelineWithInput(entries, screen.input, colors, dispatch,
+        conversationRoute = screen.previewPositionKey(),
         awaitingViewport = screen.awaitingViewport,
         focusMessage = screen.focusMessage,
         focusRequest = screen.focusRequest,
@@ -101,7 +108,7 @@ fun ColumnScope.ConversationPage(
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
     back: () -> Unit,
-    interaction: AndroidInteractionSettings = AndroidInteractionSettings(),
+    interaction: AndroidInteractionSettings = AndroidInteractionSettings(reducedMotion = LocalReducedMotion.current),
     foreground: Boolean = true,
     showLoadingDetail: Boolean = false,
 ) {
@@ -132,7 +139,7 @@ fun ColumnScope.ConversationPage(
                 reducedMotion = interaction.reducedMotion)
         },
         sharedState = headerState,
-        motionMillis = if (interaction.reducedMotion) 0 else ChannelConversationDesign.scrollMotionMillis,
+        reducedMotion = interaction.reducedMotion,
         bodyModifier = { height, headerProgress -> Modifier.conversationSurface(colors, height, headerProgress) },
     ) { headerHeight, headerVisible ->
         if (preview != null && active) SideEffect {

@@ -2,19 +2,23 @@
 //!
 //! 保存は `PATCH /api/users/me/profile` の 1 回だけで、文・絵文字・期限を必ず一緒に送る。
 //! 表示は users Shape の行から作り、保存後の反映も Shape で受け取る。Shape に反映されるまでは、
-//! 保存の応答を次の編集の初期値にする（Web の LiveUserStatus と同じ）。
+//! 保存の応答を次の編集の初期値にする（Web の LiveUserStatus と同じ）。どの保存が反映されたかは、
+//! 値ではなくサーバーが付ける `profile_rev` で判定し、保存には編集を始めた版を `base_rev` で送る。
 
 use jiff::{Timestamp, ToSpan, Zoned, civil::DateTime, tz::TimeZone};
 use zoo2_client_core::mfm::resolve_emoji;
 
 use super::{App, AppEvent, Focus, KeyCode, KeyEvent, KeyModifiers, Mode};
-use crate::api::MyProfile;
+use crate::api::{MyProfile, ProfileConflict};
 use crate::electric::ShapeId;
 use crate::ui::app::SidebarItem;
 
 /// 保存の応答を待つ上限。過ぎたら失敗として入力を残し、もう一度保存できるようにする（Web と同じ）。
 /// 待つのをやめた要求は捨てるので、遅れて届いた応答が古い値を戻すことはない。
 const SAVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// `PgUp`・`PgDn` で動かす行数。
+const STATUS_SCROLL_ROWS: isize = 4;
 
 /// 文と絵文字の上限（Unicode のスカラー値の数。サーバーと同じ）。
 pub(in crate::ui) const STATUS_MAX_CHARS: usize = 100;
@@ -69,12 +73,13 @@ pub(in crate::ui) enum Field {
     Expiry,
 }
 
-/// 自分のステータス（保存した形のまま。期限は UTC）。編集の初期値と、保存前後の比較に使う。
+/// 自分のステータス（保存した形のまま。期限は UTC）と、その値の `profile_rev`。編集の初期値に使う。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnStatus {
     emoji: String,
     text: String,
     expires_at: Option<DateTime>,
+    rev: i64,
 }
 
 impl OwnStatus {
@@ -83,6 +88,7 @@ impl OwnStatus {
             emoji: user.status_emoji.clone(),
             text: user.status_text.clone(),
             expires_at: user.status_expires_at,
+            rev: user.profile_rev,
         }
     }
 
@@ -93,56 +99,68 @@ impl OwnStatus {
             .as_deref()
             .filter(|value| !value.is_empty());
         let expires_at = raw.and_then(zoo2_client_core::notify::parse_timestamptz);
+        let rev = profile.profile_rev.unwrap_or(0);
         if raw.is_some() && expires_at.is_none() {
-            return OwnStatus::default();
+            return OwnStatus {
+                rev,
+                ..OwnStatus::default()
+            };
         }
         OwnStatus {
             emoji: profile.status_emoji.clone().unwrap_or_default(),
             text: profile.status_text.clone().unwrap_or_default(),
             expires_at,
+            rev,
         }
     }
 
-    /// `now`（UTC）の時点で見えるもの。期限切れなら空にする。
-    fn live(self, now: DateTime) -> Self {
+    #[cfg(test)]
+    pub(in crate::ui) fn for_test(emoji: &str, text: &str, expires_at: Option<DateTime>) -> Self {
+        OwnStatus {
+            emoji: emoji.into(),
+            text: text.into(),
+            expires_at,
+            rev: 0,
+        }
+    }
+
+    /// 表示用の絵文字・本文・期限（UTC）。
+    pub(in crate::ui) fn parts(&self) -> (&str, &str, Option<DateTime>) {
+        (&self.emoji, &self.text, self.expires_at)
+    }
+
+    /// `now`（UTC）の時点で見えるもの。期限切れなら空にする（版は残す）。
+    pub(in crate::ui) fn live(self, now: DateTime) -> Self {
         if self.expires_at.is_some_and(|at| at <= now) {
-            OwnStatus::default()
+            OwnStatus {
+                rev: self.rev,
+                ..OwnStatus::default()
+            }
         } else {
             self
         }
     }
-}
 
-/// まだ Shape に反映されていない保存の応答（保存の番号の順）と、その前の自分の行。
-#[derive(Debug)]
-struct Saved {
-    before: OwnStatus,
-    pending: Vec<(u64, OwnStatus)>,
-}
-
-impl Saved {
-    fn latest(&self) -> Option<&OwnStatus> {
-        self.pending.last().map(|(_, profile)| profile)
-    }
-
-    fn record(&mut self, seq: u64, profile: OwnStatus) {
-        let at = self.pending.partition_point(|(other, _)| *other < seq);
-        self.pending.insert(at, (seq, profile));
-    }
-
-    /// Shape の自分の行に合わせる。自分の保存が届いたら、それまでの応答を捨てて後の保存を残す
-    /// （A→B→C と続けて保存して B が先に届いても、C を残す）。保存前の行とも、どの応答とも違えば
-    /// 別の端末か期限切れの掃除による変更なので、すべて捨てる。残りがあれば true。
-    fn settle(&mut self, own: &OwnStatus) -> bool {
-        if let Some(index) = self.pending.iter().rposition(|(_, saved)| saved == own) {
-            self.pending.drain(..=index);
-            self.before = own.clone();
-        } else if *own != self.before {
-            self.pending.clear();
+    /// 版の新しい方。同じ版なら `self`（Shape の行を先に渡す。期限切れの清掃は版を変えないため）。
+    fn newer(self, other: Option<OwnStatus>) -> OwnStatus {
+        match other {
+            Some(other) if other.rev > self.rev => other,
+            _ => self,
         }
-        !self.pending.is_empty()
     }
 }
+
+/// 保存の失敗。
+#[derive(Debug)]
+pub enum SaveError {
+    /// 409 `profile_conflict`。先に別の保存が確定していた。今の自分のプロフィール。
+    Conflict(MyProfile),
+    Failed(String),
+}
+
+/// 先に別の保存が確定していたときの知らせ（Web の `userStatus.conflict` と同じ）。
+const CONFLICT_MESSAGE: &str =
+    "別の変更が先に保存されていました。現在の値を確かめて、もう一度保存してください。";
 
 #[derive(Debug, Default)]
 pub(in crate::ui) struct Editor {
@@ -160,8 +178,18 @@ pub(in crate::ui) struct Editor {
     pub(in crate::ui) error: Option<String>,
     /// 保存の番号。閉じたあとや、やり直したあとの古い応答を捨てる。
     seq: u64,
-    /// 閉じたあとに届いた応答も、次の編集に使う。
-    saved: Option<Saved>,
+    /// サーバーが答えたうちで最も新しい自分のプロフィール（保存の応答と、409 で届いた今の値）。
+    /// Shape の自分の行がこの版に届くまで、次の編集の初期値にする。最も新しいものだけを持てば
+    /// よい（それ以上の版の行が届けば、それまでの保存はすべて反映済み）。閉じたあとの応答も使う。
+    known: Option<OwnStatus>,
+    /// 編集を始めた値の版。保存で `base_rev` として送る。
+    base_rev: i64,
+    /// 409 で届いた、サーバーに今保存されている値。入力の下に示し、`Ctrl+R` で入力に写す。
+    pub(in crate::ui) conflict: Option<OwnStatus>,
+    /// 狭い端末での表示位置の調整（行数。`PgUp`・`PgDn`）。0 なら既定の位置。
+    pub(in crate::ui) scroll: isize,
+    /// 最後に描いたときの既定の先頭行・先頭行・先頭行の上限（`PgUp`・`PgDn` を範囲内に収める）。
+    pub(in crate::ui) drawn: std::cell::Cell<(usize, usize, usize)>,
     /// Shape に自分の行がなく、本人のプロフィールの取得（在席と共有）を待っているか。
     fetching: bool,
     /// テストで短くする保存の上限。None なら [`SAVE_TIMEOUT`]。
@@ -186,12 +214,14 @@ impl Editor {
             emoji,
             text,
             expires_at,
+            rev,
         } = status;
         *self = Editor {
             emoji: clean(&emoji),
             text: clean(&text),
             seq: self.seq,
-            saved: self.saved.take(),
+            known: self.known.take(),
+            base_rev: rev,
             // 開いたら、それより前に始めた取得の応答は使わない（待つのをやめる）。
             fetching: false,
             save_timeout: self.save_timeout,
@@ -304,24 +334,16 @@ impl App {
             self.notify("ユーザー一覧を読み込み中です。読み込み後に開いてください");
             return;
         }
-        self.settle_saved_status();
         let now = now_utc();
-        let saved = self
-            .status_editor
-            .saved
-            .as_ref()
-            .and_then(Saved::latest)
-            .cloned();
-        let own = self.store.user(&self.me.id).map(OwnStatus::from_user);
-        let status = match (saved, own) {
-            (Some(saved), Some(_)) => saved,
-            (None, Some(own)) => own,
-            // ゲストや、チャンネルに参加していないユーザーは共有の Shape にいない。この端末で
-            // 保存した値、なければ在席の処理が読んだ本人のプロフィール（起動時と前面への復帰時に
-            // 読む）から始める。どちらもなければ、その取得を 1 つだけ待つ。
-            (Some(saved), None) => saved,
-            (None, None) => match &self.own.profile {
-                Some(profile) => OwnStatus::from_profile(profile),
+        let known = self.status_editor.known.clone();
+        let status = match self.store.user(&self.me.id).map(OwnStatus::from_user) {
+            Some(own) => own.newer(known),
+            // ゲストや、チャンネルに参加していないユーザーは共有の Shape にいない。在席の処理が
+            // 読んだ本人のプロフィール（起動時と前面への復帰時に読む）と保存の応答のうち、版の
+            // 新しい方から始める。読めていなければ、その取得を 1 つだけ待つ。別の端末での後の
+            // 変更は、保存が 409 になって分かる。
+            None => match &self.own.profile {
+                Some(profile) => OwnStatus::from_profile(profile).newer(known),
                 None => return self.fetch_own_status(),
             },
         };
@@ -356,7 +378,8 @@ impl App {
         };
         match result {
             Ok(profile) if waiting => {
-                editor.open(OwnStatus::from_profile(&profile).live(now_utc()));
+                let status = OwnStatus::from_profile(&profile).newer(editor.known.clone());
+                editor.open(status.live(now_utc()));
                 self.mode = Mode::StatusEditor;
             }
             Ok(_) => {}
@@ -366,27 +389,13 @@ impl App {
         }
     }
 
-    /// Shape に自分の行がないとき、保存の後に読んだ本人のプロフィールが届いたら、保存の応答は
-    /// 使わない（別の端末での後の変更を、古い応答で隠さない）。
-    pub(super) fn drop_saved_status_without_row(&mut self) {
-        if self.store.user(&self.me.id).is_none() {
-            self.status_editor.saved = None;
-        }
-    }
-
-    /// Shape の自分の行に合わせて、反映済み・上書き済みの保存の応答を捨てる（[`Saved::settle`]）。
-    pub(super) fn settle_saved_status(&mut self) {
-        let Some(own) = self.store.user(&self.me.id).map(OwnStatus::from_user) else {
-            return;
-        };
+    /// サーバーが答えた自分のプロフィールを覚える（版の新しい方だけを残す）。
+    fn learn_own_status(&mut self, status: OwnStatus) {
         let editor = &mut self.status_editor;
-        if editor
-            .saved
-            .as_mut()
-            .is_some_and(|saved| !saved.settle(&own))
-        {
-            editor.saved = None;
-        }
+        editor.known = Some(match editor.known.take() {
+            Some(known) => known.newer(Some(status)),
+            None => status,
+        });
     }
 
     /// 詳細を開くユーザー。選択中のメッセージの投稿者、1 対 1 DM の相手、自分の順に選ぶ。
@@ -433,12 +442,30 @@ impl App {
             self.mode = Mode::Normal;
             return;
         }
+        // 狭い端末で枠に入らない行（409 の後の今の値や、下書き）を見る。
+        let step = match key.code {
+            KeyCode::PageUp => Some(-STATUS_SCROLL_ROWS),
+            KeyCode::PageDown => Some(STATUS_SCROLL_ROWS),
+            _ => None,
+        };
+        if let Some(step) = step {
+            let (anchor, first, last) = editor.drawn.get();
+            let next = first.saturating_add_signed(step).min(last);
+            editor.scroll = next as isize - anchor as isize;
+            return;
+        }
         if editor.busy {
             return;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
             KeyCode::Char('d') if ctrl => self.save_status(true),
+            // 409 の後に示した今の値を入力に写す。期限は押した時点で判定し、切れていれば未設定。
+            KeyCode::Char('r') if ctrl => {
+                if let Some(current) = editor.conflict.take() {
+                    editor.open(current.live(now_utc()));
+                }
+            }
             KeyCode::Enter => self.save_status(false),
             KeyCode::Tab | KeyCode::Down => editor.step_field(true),
             KeyCode::BackTab | KeyCode::Up => editor.step_field(false),
@@ -494,52 +521,50 @@ impl App {
         editor.error = None;
         editor.seq += 1;
         let seq = editor.seq;
-        let before = self
-            .store
-            .user(&self.me.id)
-            .map(OwnStatus::from_user)
-            .unwrap_or_default();
+        // 編集を始めた値の版。待つのをやめた保存が実は確定していても、次の保存は 409 になり、
+        // 黙って上書きしない。
+        let base_rev = editor.base_rev;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         let limit = editor.save_timeout.unwrap_or(SAVE_TIMEOUT);
         tokio::spawn(async move {
-            let result =
-                match tokio::time::timeout(limit, api.update_status(&text, &emoji, expires_at))
-                    .await
-                {
-                    Ok(saved) => saved
-                        .map(|profile| (clear, OwnStatus::from_profile(&profile)))
-                        .map_err(|err| err.to_string()),
-                    Err(_) => Err("応答がありません。もう一度保存してください".into()),
-                };
-            let _ = tx.send(AppEvent::StatusSaved {
-                seq,
-                before,
-                result,
-            });
+            let saving = api.update_status(&text, &emoji, expires_at, base_rev);
+            let result = match tokio::time::timeout(limit, saving).await {
+                Ok(Ok(profile)) => Ok((clear, profile)),
+                Ok(Err(err)) => Err(match err.downcast_ref::<ProfileConflict>() {
+                    Some(conflict) => SaveError::Conflict(conflict.profile.clone()),
+                    None => SaveError::Failed(err.to_string()),
+                }),
+                Err(_) => Err(SaveError::Failed(
+                    "応答がありません。もう一度保存してください".into(),
+                )),
+            };
+            let _ = tx.send(AppEvent::StatusSaved { seq, result });
         });
     }
 
-    pub(super) fn finish_status(
-        &mut self,
-        seq: u64,
-        before: OwnStatus,
-        result: Result<(bool, OwnStatus), String>,
-    ) {
-        if result.is_ok() {
-            self.note_status_saved();
-        }
-        let editor = &mut self.status_editor;
-        if let Ok((_, profile)) = &result {
-            editor
-                .saved
-                .get_or_insert_with(|| Saved {
-                    before,
-                    pending: Vec::new(),
-                })
-                .record(seq, profile.clone());
-            self.settle_saved_status();
-        }
+    pub(super) fn finish_status(&mut self, seq: u64, result: Result<(bool, MyProfile), SaveError>) {
+        let result = match result {
+            Ok((cleared, profile)) => {
+                // 応答は本人のプロフィール全体（在席の設定と通知の一時停止を含む）。
+                self.learn_own_profile(&profile);
+                self.learn_own_status(OwnStatus::from_profile(&profile));
+                Ok(cleared)
+            }
+            Err(SaveError::Conflict(profile)) => {
+                self.learn_own_profile(&profile);
+                let current = OwnStatus::from_profile(&profile);
+                // 今の値を自分の値にし、入力は残す。次の保存はこの版から（確認してから保存し直す）。
+                // 今の値は入力の横に示す（本文や絵文字を見ずに保存し直して、戻してしまわないように）。
+                self.status_editor.base_rev = current.rev;
+                self.status_editor.conflict = Some(current.clone());
+                // 今の値が見える既定の位置に戻す。
+                self.status_editor.scroll = 0;
+                self.learn_own_status(current);
+                Err(CONFLICT_MESSAGE.to_owned())
+            }
+            Err(SaveError::Failed(err)) => Err(format!("保存できませんでした: {err}")),
+        };
         let editor = &mut self.status_editor;
         if seq != editor.seq {
             return;
@@ -548,7 +573,7 @@ impl App {
         if self.mode != Mode::StatusEditor {
             match result {
                 Ok(_) => self.notify("ステータスを保存しました"),
-                Err(err) => self.notify(format!("ステータスを保存できませんでした: {err}")),
+                Err(err) => self.notify(format!("ステータス: {err}")),
             }
             let waiting = match &self.mode {
                 Mode::Normal => true,
@@ -561,7 +586,7 @@ impl App {
             return;
         }
         match result {
-            Ok((cleared, _)) => {
+            Ok(cleared) => {
                 self.mode = Mode::Normal;
                 self.notify(if cleared {
                     "ステータスを消しました"
@@ -569,7 +594,7 @@ impl App {
                     "ステータスを保存しました"
                 });
             }
-            Err(err) => editor.error = Some(format!("保存できませんでした: {err}")),
+            Err(err) => editor.error = Some(err),
         }
     }
 }
@@ -654,7 +679,8 @@ mod tests {
         Mock::given(method("PATCH"))
             .and(path("/api/users/me/profile"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id":"u1","status_text":"会議中","status_emoji":"📅","status_expires_at":null
+                "id":"u1","status_text":"会議中","status_emoji":"📅","status_expires_at":null,
+                "profile_rev":1
             })))
             .mount(&server)
             .await;
@@ -682,7 +708,9 @@ mod tests {
         assert_eq!(requests.len(), 2);
         let body = &requests[1];
         let object = body.as_object().unwrap();
-        assert_eq!(object.len(), 3, "{body}");
+        assert_eq!(object.len(), 4, "{body}");
+        // 編集を始めた値の版（まだ一度も保存していないので 0）。
+        assert_eq!(body["base_rev"], 0);
         assert_eq!(body["status_text"], "会議中");
         assert_eq!(body["status_emoji"], "📅");
         let at: Timestamp = body["status_expires_at"].as_str().unwrap().parse().unwrap();
@@ -697,11 +725,13 @@ mod tests {
         feed_me(
             &mut app,
             json!({"id":"u1","user_name":"alice","status_text":"休暇中","status_emoji":"🌴",
-                "status_expires_at":"2099-01-01 00:00:00+00"}),
+                "status_expires_at":"2099-01-01 00:00:00+00","profile_rev":"3"}),
         );
         Mock::given(method("PATCH"))
             .and(path("/api/users/me/profile"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"u1"})))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"id":"u1","profile_rev":4})),
+            )
             .mount(&server)
             .await;
         press(&mut app, KeyCode::Char('s'));
@@ -738,7 +768,7 @@ mod tests {
         assert_eq!(app.mode, Mode::Normal);
         assert_eq!(
             patches(&server).await[0],
-            json!({"status_text":"","status_emoji":"","status_expires_at":null})
+            json!({"status_text":"","status_emoji":"","status_expires_at":null,"base_rev":3})
         );
     }
 
@@ -834,48 +864,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reediting_before_the_shape_catches_up_starts_from_the_saved_value() {
-        let server = MockServer::start().await;
-        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
-        feed_me(
-            &mut app,
-            json!({"id":"u1","user_name":"alice","status_text":"A","status_emoji":"📅"}),
-        );
-        Mock::given(method("PATCH"))
-            .and(path("/api/users/me/profile"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id":"u1","status_text":"B","status_emoji":"📅","status_expires_at":null
-            })))
-            .mount(&server)
-            .await;
-        press(&mut app, KeyCode::Char('s'));
-        press(&mut app, KeyCode::Tab);
-        press(&mut app, KeyCode::Backspace);
-        app.on_terminal_event(Event::Paste("B".into()));
-        press(&mut app, KeyCode::Enter);
-        settle(&mut app, &mut events).await;
-        assert_eq!(app.mode, Mode::Normal);
-
-        // Shape はまだ A。開き直したら保存した B から始める（A で上書きしない）。
-        press(&mut app, KeyCode::Char('s'));
-        assert_eq!(app.status_editor.text, "B");
-        press(&mut app, KeyCode::Esc);
-
-        // 反映後に別の端末が C にしたら、Shape の C から始める。
-        feed_me(
-            &mut app,
-            json!({"id":"u1","user_name":"alice","status_text":"B","status_emoji":"📅"}),
-        );
-        feed_me(
-            &mut app,
-            json!({"id":"u1","user_name":"alice","status_text":"C","status_emoji":"📅"}),
-        );
-        press(&mut app, KeyCode::Char('s'));
-        assert_eq!(app.status_editor.text, "C");
-    }
-
-    #[tokio::test]
-    async fn without_an_own_row_a_profile_read_after_saving_replaces_the_saved_value() {
+    async fn without_an_own_row_a_newer_profile_read_replaces_the_saved_value() {
         let server = MockServer::start().await;
         let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
         app.on_shape(ShapeEvent::Batch(
@@ -889,7 +878,7 @@ mod tests {
         Mock::given(method("GET"))
             .and(path("/api/users/me/profile"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id":"u1","status_text":"A","status_emoji":"","presence_override":"auto"
+                "id":"u1","status_text":"A","status_emoji":"","presence_override":"auto","profile_rev":0
             })))
             .up_to_n_times(1)
             .mount(&server)
@@ -897,7 +886,7 @@ mod tests {
         Mock::given(method("PATCH"))
             .and(path("/api/users/me/profile"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id":"u1","status_text":"B","status_emoji":"","status_expires_at":null
+                "id":"u1","status_text":"B","status_emoji":"","status_expires_at":null,"profile_rev":1
             })))
             .mount(&server)
             .await;
@@ -920,11 +909,11 @@ mod tests {
         assert_eq!(app.status_editor.text, "B");
         press(&mut app, KeyCode::Esc);
 
-        // 別の端末が C にした後、前面への復帰で読み直したら、保存の応答ではなく C から始める。
+        // 別の端末が C にした後（版 2）、前面への復帰で読み直したら、保存の応答（版 1）ではなく C から始める。
         Mock::given(method("GET"))
             .and(path("/api/users/me/profile"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id":"u1","status_text":"C","status_emoji":"","presence_override":"auto"
+                "id":"u1","status_text":"C","status_emoji":"","presence_override":"auto","profile_rev":2
             })))
             .mount(&server)
             .await;
@@ -944,6 +933,44 @@ mod tests {
         .unwrap();
         press(&mut app, KeyCode::Char('s'));
         assert_eq!(app.status_editor.text, "C");
+    }
+
+    #[tokio::test]
+    async fn reediting_before_the_shape_catches_up_starts_from_the_saved_value() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        let row = |text: &str, rev: i64| {
+            json!({"id":"u1","user_name":"alice","status_text":text,"status_emoji":"📅",
+                "profile_rev":rev.to_string()})
+        };
+        feed_me(&mut app, row("A", 0));
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","status_text":"B","status_emoji":"📅","status_expires_at":null,
+                "profile_rev":1
+            })))
+            .mount(&server)
+            .await;
+        press(&mut app, KeyCode::Char('s'));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Backspace);
+        app.on_terminal_event(Event::Paste("B".into()));
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert_eq!(app.mode, Mode::Normal);
+
+        // Shape はまだ A。開き直したら保存した B から始める（A で上書きしない）。
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status_editor.text, "B");
+        press(&mut app, KeyCode::Esc);
+
+        // 反映後に別の端末が C にしたら、Shape の C から始め、その版から保存する。
+        feed_me(&mut app, row("B", 1));
+        feed_me(&mut app, row("C", 2));
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status_editor.text, "C");
+        assert_eq!(app.status_editor.base_rev, 2);
     }
 
     #[tokio::test]
@@ -970,16 +997,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn consecutive_saves_keep_the_latest_until_the_shape_reaches_it() {
+    async fn saves_settle_by_revision_even_when_a_save_returns_to_the_earlier_value() {
         let server = MockServer::start().await;
         let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
-        let row = |text: &str| json!({"id":"u1","user_name":"alice","status_text":text});
-        feed_me(&mut app, row("A"));
-        for text in ["B", "C"] {
+        let row = |text: &str, rev: i64| json!({"id":"u1","user_name":"alice","status_text":text,"profile_rev":rev.to_string()});
+        feed_me(&mut app, row("A", 0));
+        // A → B → A と保存する（2回目で保存前と同じ値に戻る）。
+        for (text, rev) in [("B", 1), ("A", 2)] {
             Mock::given(method("PATCH"))
                 .and(path("/api/users/me/profile"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                    "id":"u1","status_text":text,"status_emoji":"","status_expires_at":null
+                    "id":"u1","status_text":text,"status_emoji":"","status_expires_at":null,
+                    "profile_rev":rev
                 })))
                 .up_to_n_times(1)
                 .mount(&server)
@@ -991,20 +1020,123 @@ mod tests {
             settle(&mut app, &mut events).await;
             assert_eq!(app.mode, Mode::Normal);
         }
+        let bases: Vec<Value> = patches(&server)
+            .await
+            .iter()
+            .map(|body| body["base_rev"].clone())
+            .collect();
+        assert_eq!(bases, [json!(0), json!(1)]);
         let reopen = |app: &mut App| {
             press(app, KeyCode::Char('s'));
             let text = app.status_editor.text.clone();
             press(app, KeyCode::Esc);
             text
         };
-        // 1回目の保存の B が先に届いても、後から保存した C から始める。
-        feed_me(&mut app, row("B"));
-        assert_eq!(reopen(&mut app), "C");
-        feed_me(&mut app, row("C"));
-        assert_eq!(reopen(&mut app), "C");
-        // C の反映後は Shape に従う（別の端末での D）。
-        feed_me(&mut app, row("D"));
+        // 1回目の保存の B（版 1）が届いても、後の A（版 2）から始める。
+        feed_me(&mut app, row("B", 1));
+        assert_eq!(reopen(&mut app), "A");
+        feed_me(&mut app, row("A", 2));
+        assert_eq!(reopen(&mut app), "A");
+        // 反映後は Shape に従う（別の端末での D）。
+        feed_me(&mut app, row("D", 3));
         assert_eq!(reopen(&mut app), "D");
+    }
+
+    #[tokio::test]
+    async fn a_conflicting_save_keeps_the_input_and_saves_again_from_the_current_revision() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        feed_me(
+            &mut app,
+            json!({"id":"u1","user_name":"alice","status_text":"A","profile_rev":"0"}),
+        );
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                "error":"profile_conflict","code":"profile_conflict",
+                "profile":{"id":"u1","status_text":"別端末","status_emoji":"","profile_rev":5}
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","status_text":"B","status_emoji":"","profile_rev":6
+            })))
+            .mount(&server)
+            .await;
+        press(&mut app, KeyCode::Char('s'));
+        app.status_editor.text = "B".into();
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert_eq!(app.mode, Mode::StatusEditor);
+        assert_eq!(app.status_editor.text, "B");
+        assert_eq!(app.status_editor.error.as_deref(), Some(CONFLICT_MESSAGE));
+        // サーバーの今の値を入力の横に示す。
+        let shown = app.status_editor.conflict.clone().unwrap();
+        assert_eq!(shown.parts().1, "別端末");
+
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert_eq!(app.mode, Mode::Normal);
+        let bases: Vec<Value> = patches(&server)
+            .await
+            .iter()
+            .map(|body| body["base_rev"].clone())
+            .collect();
+        assert_eq!(bases, [json!(0), json!(5)]);
+    }
+
+    #[tokio::test]
+    async fn ctrl_r_copies_the_status_saved_elsewhere_into_the_input_after_a_conflict() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        feed_me(
+            &mut app,
+            json!({"id":"u1","user_name":"alice","status_text":"A","profile_rev":"0"}),
+        );
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                "error":"profile_conflict",
+                "profile":{"id":"u1","status_text":"移動中","status_emoji":"🚃",
+                    "status_expires_at":"2099-01-01T00:00:00Z","profile_rev":5}
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","status_text":"移動中","status_emoji":"🚃","profile_rev":6
+            })))
+            .mount(&server)
+            .await;
+        press(&mut app, KeyCode::Char('s'));
+        app.status_editor.text = "会議中".into();
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert!(app.status_editor.conflict.is_some());
+
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('r'),
+            KeyModifiers::CONTROL,
+        )));
+        assert!(app.status_editor.conflict.is_none());
+        assert!(app.status_editor.error.is_none());
+        assert_eq!(app.status_editor.emoji, "🚃");
+        assert_eq!(app.status_editor.text, "移動中");
+        // 期限は写した値の期限を維持する。
+        assert!(matches!(app.status_editor.expiry(), Expiry::Keep(_)));
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert_eq!(app.mode, Mode::Normal);
+        let second = &patches(&server).await[1];
+        assert_eq!(second["base_rev"], 5);
+        assert_eq!(second["status_text"], "移動中");
+        assert_eq!(second["status_emoji"], "🚃");
+        assert_eq!(second["status_expires_at"], "2099-01-01T00:00:00Z");
     }
 
     #[tokio::test]
@@ -1020,7 +1152,8 @@ mod tests {
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(json!({
-                        "id":"u1","status_text":"B","status_emoji":"📅","status_expires_at":null
+                        "id":"u1","status_text":"B","status_emoji":"📅","status_expires_at":null,
+                        "profile_rev":1
                     }))
                     .set_delay(Duration::from_millis(300)),
             )
@@ -1060,7 +1193,9 @@ mod tests {
             .and(path("/api/users/me/profile"))
             .respond_with(
                 ResponseTemplate::new(200)
-                    .set_body_json(json!({"id":"u1","status_text":"B","status_emoji":""}))
+                    .set_body_json(
+                        json!({"id":"u1","status_text":"B","status_emoji":"","profile_rev":1}),
+                    )
                     .set_delay(Duration::from_millis(600)),
             )
             .mount(&server)

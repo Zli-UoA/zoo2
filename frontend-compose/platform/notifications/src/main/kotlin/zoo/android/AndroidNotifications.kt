@@ -8,7 +8,6 @@ import android.os.Build
 import android.net.Uri
 import android.graphics.Bitmap
 import android.os.Bundle
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -16,6 +15,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import zoo.*
 import zoo.android.ui.ConversationBubbleDesign
@@ -147,7 +147,8 @@ class AndroidNotifications(
     private val errors = mutableMapOf<String, String>()
     private val avatars = linkedMapOf<String, NotificationAvatar>()
     private val avatarJobs = mutableMapOf<String, Job>()
-    private val pictures = linkedMapOf<String, Bitmap?>()
+    private val pictures = linkedMapOf<String, Bitmap>()
+    private val requestedPictures = mutableMapOf<String, String>()
     private val pendingPictures = linkedSetOf<String>()
     private val pictureJobs = mutableMapOf<String, Job>()
     private val avatarSlots = Semaphore(2)
@@ -174,10 +175,9 @@ class AndroidNotifications(
         dismiss = { dismiss(it) },
     )
     private val observer: Job
-    private val pictureAccessObserver: Job
+    private val stopPictureObserver: () -> Unit
     private val pictureVersions = mutableMapOf<String, Long>()
-    private data class PostedPicture(val attachmentId: String, val accessVersion: Long)
-    private val postedPictures = mutableStateMapOf<String, PostedPicture>()
+    private val postedPictures = mutableMapOf<String, String>()
 
     init {
         active = this
@@ -188,8 +188,9 @@ class AndroidNotifications(
         DeliveryChannel.entries.forEach { it.register(context, manager) }
         observer = app.scope.launch {
             launch { observeSensitiveChannels() }
+            launch { recheckPictures() }
             if (Build.VERSION.SDK_INT >= 30 && binding != null) launch {
-                combine(app.repo.channels.synchronizedRows, app.repo.members.synchronizedRows,
+                combine(app.repo.channels.connectionRows, app.repo.members.connectionRows,
                     app.recordedEncryptedIds(), snapshotFlow { app.canAdminister }) { channels, members, encryptedIds, canAdminister ->
                     if (channels == null || members == null) return@combine null
                     val joined = joinedConversations(channels, members, app.config.userId)
@@ -205,28 +206,44 @@ class AndroidNotifications(
                     if (affected.isNotEmpty()) updateSummaries()
                 }
             }
+            // 端末通知は今回の同期結果だけを使う。履歴の復元で鳴らさず、失効した通知はすぐに消す。
+            val table = app.repo.notifications
+            val denied = app.repo.channelsWithoutAccess
             // 本人のプロフィールを読んだら、保留していた新着を判断する。
             launch { app.presence.own.collect(::trackPause) }
-            combine(app.repo.notifications.synchronizedRows, app.presence.own.map { it.loaded }.distinctUntilChanged()) { rows, _ -> rows }
-                .collectLatest(::update)
-        }
-        pictureAccessObserver = app.scope.launch {
-            snapshotFlow {
-                postedPictures.filterValues {
-                    app.attachmentLinks.accessVersion(it.attachmentId) != it.accessVersion
+            val loaded = app.presence.own.map { it.loaded }.distinctUntilChanged()
+            combine(table.connectionRows, table.displaySources, denied, loaded) { rows, source, blocked, _ ->
+                Triple(rows, source, blocked)
+            }.collectLatest { (rows, source, blocked) ->
+                if (denied.value !== blocked) return@collectLatest
+                // 通知の再同期を待っている間にも、退出が確認された会話の通知は残さない。
+                if (blocked.isNotEmpty()) dismissBlocked(blocked)
+                val visible = when {
+                    source.denied -> emptyList()
+                    rows == null -> return@collectLatest
+                    blocked.isEmpty() -> rows
+                    else -> app.prepareDisplay { rows.filterNot { it.text("channel_id") in blocked } }
                 }
-            }.collect { revoked ->
-                for ((notificationId, picture) in revoked) {
-                    if (postedPictures[notificationId] != picture) continue
-                    val id = picture.attachmentId
-                    if (pictureVersions[id] == picture.accessVersion) {
-                        pictureVersions.remove(id)
-                        pictures.remove(id)
-                    }
-                    shown[notificationId]?.let { post(it, refreshSummary = false, suppressPicture = true) }
+                if (source.valid() && rows === table.connectionRows.value && denied.value === blocked) update(visible)
+            }
+        }
+        stopPictureObserver = app.attachmentLinks.onRevoked { id ->
+            if (!closed && pictureVersions[id] != app.attachmentLinks.accessVersion(id)) {
+                pictureVersions.remove(id)
+                pictures.remove(id)
+                postedPictures.filterValues { it == id }.keys.forEach { notice ->
+                    shown[notice]?.let { post(it, refreshSummary = false, suppressPicture = true) }
                 }
             }
         }
+    }
+
+    private fun dismissBlocked(blocked: Set<String>) {
+        val removed = unread.filterValues { it.text("channel_id") in blocked }.keys
+        if (removed.isEmpty()) return
+        unread = unread - removed
+        removed.forEach { dismiss(it, refreshSummary = false) }
+        updateSummaries()
     }
 
     internal fun update(rows: List<Row>?) {
@@ -290,7 +307,7 @@ class AndroidNotifications(
         val binding = store.identity().binding
         if (binding != null && pushReplyPending(binding, row.text("id"))) return false
         val id = row.text("channel_id")
-        val channel = app.repo.channels.rows.value.find { it.text("id") == id }
+        val channel = app.repo.channels.displayRows.value.find { it.text("id") == id }
         // 行の `encrypted` だけでなく、これまでに暗号化と確認したチャンネルも平文で返信しない。
         return channel != null && id !in app.repo.channelsWithoutAccess.value &&
             !app.isEncryptedChannel(id) && !channel.present("archive_at") &&
@@ -366,7 +383,7 @@ class AndroidNotifications(
     // 通知より後にチャンネルの設定が届いた場合も、表示中の画像を取り除く。
     private suspend fun observeSensitiveChannels() {
         var sensitive = emptySet<String>()
-        app.repo.channels.rows.collect { channels ->
+        app.repo.channels.displayRows.collect { channels ->
             val current = channels.filter { it.flag("is_nsfw") }.mapTo(mutableSetOf()) { it.text("id") }
             val added = current - sensitive
             sensitive = current
@@ -381,13 +398,13 @@ class AndroidNotifications(
     private fun isSensitive(row: Row): Boolean {
         val id = row.text("channel_id")
         return row.nested("display_data").nested("channel").flag("is_nsfw") ||
-            app.repo.channels.rows.value.any { it.text("id") == id && it.flag("is_nsfw") }
+            app.repo.channels.displayRows.value.any { it.text("id") == id && it.flag("is_nsfw") }
     }
 
     private fun previewImage(row: Row): Row? {
         if (row.text("notification_type") in setOf("reaction", "dm")) return null
         val id = row.text("channel_id")
-        val channel = app.repo.channels.rows.value.find { it.text("id") == id } ?: return null
+        val channel = app.repo.channels.displayRows.value.find { it.text("id") == id } ?: return null
         if (channel.flag("is_dm") || channel.flag("is_nsfw") || channel.flag("is_private")) return null
         return notificationPreviewImage(
             notificationCachedMessage(channel, row.text("message_id"), app.repo.cachedMessages(id)),
@@ -417,7 +434,7 @@ class AndroidNotifications(
     ) {
         if (!allowed()) return
         val id = row.text("id")
-        if (id !in shown) return
+        if (id !in shown || row.text("channel_id") in app.repo.channelsWithoutAccess.value) return
         val kind = row.text("notification_type")
         val channelId = notificationChannel(row)
         // Push で端末が復号した本文が同じ通知に出ていれば、それを残す（サーバーは暗号化チャンネルの本文を持たない。#510）。
@@ -440,7 +457,7 @@ class AndroidNotifications(
             !app.attachmentLinks.isDenied(it) && pictureVersions[it] == app.attachmentLinks.accessVersion(it)
         }
         val picture = pictureId?.let(pictures::get)
-        val self = app.repo.users.rows.value.find { it.text("id") == app.config.userId }
+        val self = app.repo.users.displayRows.value.find { it.text("id") == app.config.userId }
             ?.let(::author)?.ifEmpty { null } ?: "Zoo"
         val builder = messageNotification(context, "zoo.$channelId", row)
             .setContentText(error ?: body)
@@ -520,7 +537,7 @@ class AndroidNotifications(
                 batch?.put(tag, child)
                 removedChildren.remove(id)
                 if (error == null && picture != null && pictureId != null) {
-                    postedPictures[id] = PostedPicture(pictureId, app.attachmentLinks.accessVersion(pictureId))
+                    postedPictures[id] = pictureId
                 } else {
                     postedPictures.remove(id)
                 }
@@ -528,27 +545,43 @@ class AndroidNotifications(
         }
         if (refreshSummary) updateSummaries()
         if (!hideAvatars && kind != "reaction") loadAvatar(row)
-        if (error == null && image != null) loadPicture(image.text("id"))
+        if (error == null && image != null) {
+            val attachment = image.text("id")
+            requestedPictures[id] = attachment
+            loadPicture(attachment)
+        } else requestedPictures.remove(id)
     }
 
-    private fun loadPicture(id: String) {
-        if (closed || id.isBlank() || id in pictures || id in pictureJobs) return
+    private suspend fun recheckPictures() {
+        snapshotFlow { app.networkRevision to app.env.online }.drop(1).collect { (_, online) ->
+            val active = pictureJobs.values.toList()
+            pictureJobs.clear()
+            pendingPictures.clear()
+            active.forEach { it.cancel() }
+            if (online) requestedPictures.values.toSet()
+                .forEach { loadPicture(it, refresh = true) }
+        }
+    }
+
+    private fun loadPicture(id: String, refresh: Boolean = false) {
+        pendingPictures.remove(id)
+        if (closed || id.isBlank() || (!refresh && id in pictures) || id in pictureJobs ||
+            id !in requestedPictures.values) return
         if (pictureJobs.size >= 2) {
             pendingPictures.add(id)
             return
         }
-        pendingPictures.remove(id)
         val job = app.scope.launch(start = CoroutineStart.LAZY) {
-            fun show(bitmap: Bitmap?) {
+            fun show(bitmap: Bitmap) {
                 if (closed) return
                 pictures[id] = bitmap
-                if (bitmap != null) pictureVersions[id] = app.attachmentLinks.accessVersion(id)
+                pictureVersions[id] = app.attachmentLinks.accessVersion(id)
                 while (pictures.size > 8) {
                     val oldest = pictures.keys.first()
                     pictures.remove(oldest)
                     pictureVersions.remove(oldest)
                 }
-                shown.values.filter { previewImage(it)?.text("id") == id }.toList()
+                requestedPictures.filterValues { it == id }.keys.mapNotNull(shown::get)
                     .forEach { post(it, refreshSummary = false) }
             }
 
@@ -557,26 +590,42 @@ class AndroidNotifications(
 
             val access = app.attachmentLinks
             val version = access.accessVersion(id)
+            val connection = app.networkRevision
             val key = "$id:original"
-            val cached = if (access.isDenied(id)) null else try {
-                app.platform.cachedAttachmentPreview(key)?.let { decode(it) }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { null }
-            if (cached != null && !access.isDenied(id) && access.accessVersion(id) == version) show(cached)
-            val bitmap = try {
+            fun current() = !closed && connection == app.networkRevision && version == access.accessVersion(id)
+            val restored = CompletableDeferred<Bitmap?>()
+            val read = DisplayRead(saved = {
+                var saved = pictures[id]?.takeIf { pictureVersions[id] == version }
+                try {
+                    if (access.isDenied(id)) null
+                    else {
+                        if (saved == null) saved = app.platform.cachedAttachmentPreview(key)?.let { decode(it) }
+                        saved
+                    }
+                } finally {
+                    restored.complete(saved)
+                }
+            }, latest = {
                 withTimeoutOrNull(8_000) {
-                    val url = access.get(id, force = true)
-                    val authorizedVersion = access.accessVersion(id)
-                    val image = if (cached != null && authorizedVersion == version) cached
-                    else decode(app.image(url, signedAttachment = true, cacheKey = key))
-                    image.takeIf { !access.isDenied(id) && access.accessVersion(id) == authorizedVersion }
+                    val url = access.getLinks(id, force = true).original
+                    // 認可は控えを待たずに始める。同じ添付の読み出しとデコードは重ねない。
+                    restored.await() ?: decode(app.image(url, signedAttachment = true, cacheKey = key))
+                } ?: error("Notification picture timed out")
+            })
+            try {
+                read.collect(::current, refresh = app.env.online) { bitmap, _ ->
+                    if (!access.isDenied(id) && bitmap !== pictures[id]) show(bitmap)
                 }
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { null }
-            val visible = bitmap ?: cached?.takeIf { !access.isDenied(id) && access.accessVersion(id) == version }
-            if (visible !== pictures[id] || id !in pictures) show(visible)
-            pictureJobs.remove(id)
-            pendingPictures.firstOrNull()?.let(::loadPicture)
+            catch (_: Exception) { /* 一時障害では表示済みの画像を保つ。 */ }
+            finally {
+                if (pictureJobs[id] === coroutineContext[Job]) {
+                    pictureJobs.remove(id)
+                    while (pictureJobs.size < 2 && pendingPictures.isNotEmpty()) {
+                        loadPicture(pendingPictures.first(), refresh = true)
+                    }
+                }
+            }
         }
         pictureJobs[id] = job
         job.start()
@@ -654,6 +703,7 @@ class AndroidNotifications(
         }
         removedChildren += id
         shown.remove(id)
+        requestedPictures.remove(id)
         postedPictures.remove(id)
         errors.remove(id)
         if (refreshSummary) updateSummaries()
@@ -698,13 +748,15 @@ class AndroidNotifications(
         closed = true
         actions.close()
         observer.cancel()
-        pictureAccessObserver.cancel()
+        stopPictureObserver()
+        requestedPictures.clear()
         pictureVersions.clear()
         avatarJobs.values.forEach { it.cancel() }
         avatarJobs.clear()
-        pictureJobs.values.forEach { it.cancel() }
+        val pending = pictureJobs.values.toList()
         pictureJobs.clear()
         pendingPictures.clear()
+        pending.forEach { it.cancel() }
         pictures.clear()
         avatars.clear()
         // Push と同じロックの中で、今出ている通知を読んでから出し直す（あいだに Push が出した復号した本文を上書きしない）。

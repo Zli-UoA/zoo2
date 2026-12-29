@@ -7,7 +7,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -24,14 +23,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -68,7 +65,7 @@ fun ColumnScope.ChannelPage(
     screen: AndroidScreen.Channels,
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
-    reducedMotion: Boolean = false,
+    reducedMotion: Boolean = LocalReducedMotion.current,
     sessionActions: (@Composable () -> Unit)? = null,
     channelListFilterState: MutableState<ChannelListFilter>? = null,
     collapsedThreadSections: MutableState<ArrayList<String>>? = null,
@@ -102,26 +99,7 @@ fun ColumnScope.ChannelPage(
         }
     }
     ChannelControls(filter, availableFilters, colors, ::selectFilter, dispatch)
-    val swipeDirection = if (androidx.compose.ui.platform.LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
-    val chooseFilter by rememberUpdatedState<(ChannelListFilter) -> Unit>(::selectFilter)
-    val filterSwipe = Modifier.pointerInput(filter, availableFilters, swipeDirection) {
-        val distance = ChannelListDesign.filterSwipeDistance.toPx()
-        var drag = 0f
-        detectHorizontalDragGestures(
-            onDragStart = { drag = 0f },
-            onDragEnd = {
-                if (kotlin.math.abs(drag) >= distance) {
-                    val next = if (drag * swipeDirection < 0) {
-                        availableFilters.firstOrNull { it.ordinal > filter.ordinal }
-                    } else {
-                        availableFilters.lastOrNull { it.ordinal < filter.ordinal }
-                    }
-                    next?.let(chooseFilter)
-                }
-            },
-            onHorizontalDrag = { _, delta -> drag += delta },
-        )
-    }
+    val filterSwipe = Modifier.swipeSelection(availableFilters, filter, ::selectFilter)
     val keepChannels = setOf(screen.selected, screen.openChannelId)
     val filteringUnread = filter == ChannelListFilter.Unread
     val sections = remember(filter, screen.sections, keepChannels) {
@@ -139,7 +117,8 @@ fun ColumnScope.ChannelPage(
         val joined = screen.sections.firstOrNull { it.kind == ChannelSectionKind.Joined }
         val visible = sections.firstOrNull { it.kind == ChannelSectionKind.Joined }
         if (joined == null || visible == null || screen.themeTopics.isEmpty()) emptyList()
-        else themeTopicFolders(joined.channels, screen.themeTopics, visible.channels)
+        else joined.folders?.visible(visible.channels)
+            ?: themeTopicFolders(joined.channels, screen.themeTopics, visible.channels)
     }
     val hasJoinedThreads = filteringThreads && sections.any { section -> section.channels.any { it.threads.isNotEmpty() } }
     // スレッドだけに絞った結果が空でも、失敗した取得の再試行や次ページを開ける。
@@ -147,27 +126,31 @@ fun ColumnScope.ChannelPage(
         section.kind != ChannelSectionKind.DirectMessages && section.kind.name !in collapsedSections &&
             section.channels.any { !it.direct }
     }
+    // 絞り込みの切り替えを、同じ一覧内での大量の並べ替えとして扱わない。
+    fun rowKey(id: String) = if (filter == ChannelListFilter.All) id else "${filter.name}:$id"
     fun LazyListScope.channelRows(channels: List<ChannelItem>, inFolder: Boolean = false) {
         val channelIndent = if (inFolder) ChannelListDesign.hierarchyIndent else 0.dp
         channels.forEachIndexed { channelIndex, channel ->
             val lastChannel = !inFolder || channelIndex == channels.lastIndex
-            item(key = channel.id) {
-                val motion = if (reducedMotion) Modifier else Modifier.animateItem()
+            item(key = rowKey(channel.id)) {
+                val motion = selectionPlacement(reducedMotion)
                 ChannelListRow(
                     channel, colors, selected = channel.id == screen.selected, indent = channelIndent,
                     modifier = motion.channelGroupSurface(colors, first = !inFolder,
                         last = lastChannel && channel.threads.isEmpty()),
                 ) { dispatch(AndroidUiAction.OpenChannel(channel.id)) }
             }
-            itemsIndexed(channel.threads, key = { _, thread -> "thread:${thread.id}" }) { index, thread ->
-                val motion = if (reducedMotion) Modifier else Modifier.animateItem()
+            itemsIndexed(channel.threads, key = { _, thread -> rowKey("thread:${thread.id}") }) { index, thread ->
+                val motion = selectionPlacement(reducedMotion)
                 ChannelThreadRow(channel.id, thread, colors, dispatch, current = thread.id == screen.selected,
                     modifier = motion.channelGroupSurface(colors, last = lastChannel && index == channel.threads.lastIndex),
                     indent = channelIndent + ChannelListDesign.hierarchyIndent)
             }
         }
     }
-    LazyColumn(Modifier.weight(1f).then(filterSwipe).testTag("channel-list"), state = visibleScroll, contentPadding = PaddingValues(
+    LazyColumn(Modifier.weight(1f).then(filterSwipe)
+        .contentArrival(filter, enabled = !reducedMotion && LocalPageActive.current).testTag("channel-list"),
+        state = visibleScroll, contentPadding = PaddingValues(
         horizontal = ChannelListDesign.inset, vertical = ChannelListDesign.gap,
     )) {
         if (filteringUnread && sections.isEmpty()) item(key = "channels:unread-empty") {
@@ -188,9 +171,9 @@ fun ColumnScope.ChannelPage(
             val sectionKey = section.kind.name
             val dm = section.kind == ChannelSectionKind.DirectMessages
             val expanded = sectionKey !in collapsedSections
-            item(key = "channel-section:$sectionKey") {
+            item(key = rowKey("channel-section:$sectionKey")) {
                 ChannelSectionHeader(section.label, colors, expanded, reducedMotion,
-                    modifier = if (reducedMotion) Modifier else Modifier.animateItem(),
+                    modifier = selectionPlacement(reducedMotion),
                     unread = !expanded && section.channels.any(ChannelItem::hasUnreadActivity),
                     onCreateDm = if (dm) { { dispatch(AndroidUiAction.CreateDm) } } else null,
                 ) {
@@ -208,9 +191,8 @@ fun ColumnScope.ChannelPage(
                             val visibleChannels = if (folderOpen) entry.channels else entry.channels.filter {
                                 it.hasUnreadActivity || it.id == screen.openChannelId || (filteringUnread && it.id in keepChannels)
                             }
-                            item(key = folderKey) {
-                                // 消える見出しを元の位置に重ねず、残る項目だけを移動する。
-                                val motion = if (reducedMotion) Modifier else Modifier.animateItem(fadeOutSpec = null)
+                            item(key = rowKey(folderKey)) {
+                                val motion = selectionPlacement(reducedMotion)
                                 ChannelSectionHeader(entry.topic.name, colors, folderOpen, reducedMotion, onCreateDm = null,
                                     modifier = motion.channelGroupSurface(colors, first = true, last = visibleChannels.isEmpty()),
                                     icon = UiIcon.Folder, unread = entry.channels.any(ChannelItem::hasUnreadActivity),
@@ -319,7 +301,7 @@ private fun ChannelTreeRow(
         modifier.fillMaxWidth().padding(horizontal = ChannelListDesign.selectionInset)
             .heightIn(min = AndroidControlSize.target)
             .clip(ChannelListDesign.selectionShape)
-            .then(if (selected) Modifier.background(colors.headerLight) else Modifier)
+            .selectionBackground(selected, colors.headerLight)
             .clickable(role = Role.Button, onClick = onOpen)
             .semantics {
                 this.selected = selected

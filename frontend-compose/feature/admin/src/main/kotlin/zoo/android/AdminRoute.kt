@@ -20,11 +20,12 @@ import zoo.android.ui.*
 internal fun AdminRoute(page: AdminPage, app: Session, visible: Boolean, platform: ScreenPlatform, registry: ThemeTopicRegistry,
     topics: TopicRegistry?, users: List<Row>, channels: List<Row>, back: () -> Unit,
     navigate: (TopPage) -> Unit) =
-    AdminRoute(page, app, visible, platform, registry, topics, users, channels, back, { true }, navigate)
+    AdminRoute(page, app, visible, platform, registry, topics, remember(users) { DisplaySources(current = users) },
+        channels, back, { true }, navigate)
 
 @Composable
 internal fun AdminRoute(page: AdminPage, app: Session, visible: Boolean, platform: ScreenPlatform, registry: ThemeTopicRegistry,
-    topics: TopicRegistry?, users: List<Row>, channels: List<Row>, back: () -> Unit,
+    topics: TopicRegistry?, users: DisplaySources<List<Row>>?, channels: List<Row>, back: () -> Unit,
     current: () -> Boolean, navigate: (TopPage) -> Unit) {
     if (!app.canAdminister) return
     key(app, page) {
@@ -49,7 +50,7 @@ private fun AdminContent(model: AdminPanel, colors: AndroidColors, back: () -> U
     val page = model.page
     val mapping = page == AdminPage.Slack && model.state.mapping != null
     val goBack: () -> Unit = if (mapping) ({ model.dispatch(AdminIntent.ShowMapping(null)) }) else back
-    if (mapping) androidx.activity.compose.BackHandler(onBack = goBack)
+    if (mapping) androidx.activity.compose.BackHandler(enabled = LocalPageActive.current, onBack = goBack)
     SettingsFrame(page.title { app.t(it) }, colors, onBack = goBack, actions = {
         UiIconButton(UiIcon.Refresh, app.t("attachments.retry"), colors.foreground, { model.dispatch(AdminIntent.Refresh) }, enabled = model.canRefresh)
     }) {
@@ -118,6 +119,7 @@ internal fun AdminToggle(title: String, value: Boolean, colors: AndroidColors, e
 @Composable
 internal fun AdminConfirm(app: Session, colors: AndroidColors, title: String, description: String,
     destructive: Boolean, dismiss: () -> Unit, confirm: () -> Unit) {
+    if (!LocalPageActive.current) return
     ZooDialog(colors, onDismissRequest = dismiss, title = { Text(title) }, text = { Text(description) },
         destructive = destructive, dismissButton = { DialogAction(app.t("common.cancel"), UiIcon.Close, click = dismiss) },
         confirmButton = { DialogAction(title, UiIcon.Check) { dismiss(); confirm() } })
@@ -134,7 +136,8 @@ private fun FormActions(model: AdminPanel, colors: AndroidColors, valid: Boolean
 @Composable
 private fun RoleList(model: AdminPanel, colors: AndroidColors) {
     val app = model.app
-    val admins = model.shared.admins ?: return
+    val roles = model.state.roles ?: return
+    val admins = roles.admins
     var target by remember { mutableStateOf<Pair<AdminPerson, Boolean>?>(null) }
     val people = model.state.people
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(SettingsDesign.inset),
@@ -145,7 +148,7 @@ private fun RoleList(model: AdminPanel, colors: AndroidColors) {
             Text(user.name + " · @" + user.username, color = colors.foreground, fontWeight = AndroidWeights.emphasis)
             Text(app.t(if (admin) "settings.admin" else "settings.member"), color = colors.secondary)
             TextAction(app.t(if (admin) "settings.removeAdmin" else "settings.makeAdmin"), colors,
-                !model.busy && id !in model.shared.protectedAdmins && (!admin || admins.size > 1),
+                !model.busy && roles === app.roleSources.current && id !in roles.protected && (!admin || admins.size > 1),
                 TextActionStyle.Neutral, icon = UiIcon.Person) { target = user to !admin }
         }
     }
