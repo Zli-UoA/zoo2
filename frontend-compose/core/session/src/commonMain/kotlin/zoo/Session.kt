@@ -271,9 +271,10 @@ class Session(
                 override fun read() = platform.readDetectedTimeZone()
                 override fun write(zone: String) = platform.writeDetectedTimeZone(zone)
             },
-            scope, { kotlin.time.Clock.System.now().toEpochMilliseconds() }, foreground = { env.visible },
+            scope, foreground = { env.visible }, online = { env.online },
             // 初めて自動で設定したら、全員に公開され、地域を推測できることを伝える（Web・TUI と同じ文）。
-            onFirst = { zone -> toast = t("userStatus.zoneApplied", "zone" to zone) })
+            // 長い文なので Web と同じく 15 秒示す。
+            onFirst = { zone -> showToast(t("userStatus.zoneApplied", "zone" to zone), durationMillis = 15_000L) })
     }
 
     /**
@@ -1078,7 +1079,12 @@ class Session(
         presence.start(env.online, env.visible, env.interactive)
         timeZones.start()
         // 前面に戻したら、端末のタイムゾーンを読み直す（端末の中だけで確かめ、変わったときだけ送る）。
-        scope.launch { snapshotFlow { env.visible }.drop(1).collect { if (it) timeZones.check() } }
+        // オンラインに戻ったときも同じ（オフラインの間は送らない）。
+        scope.launch {
+            snapshotFlow { env.visible to env.online }.drop(1).collect { (visible, online) ->
+                if (visible && online) timeZones.check()
+            }
+        }
         // 名簿の本人の版が進んだら（ほかの端末の変更）、名簿にない手動の離席と通知の一時停止を読み直す。
         scope.launch {
             repo.users.connectionRows.map { rows -> rows?.firstOrNull { it.text("id") == config.userId }?.profileRev() }

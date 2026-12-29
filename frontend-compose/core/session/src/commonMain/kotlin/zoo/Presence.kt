@@ -578,7 +578,7 @@ class PresenceHub(
     private fun olderThanKnown(rev: Long): Boolean = latestRev()?.let { rev < it } ?: false
 
     /** 保存の応答（本人のプロフィール）を採用する。ステータスの保存の応答と 409 の現在値もここに渡す。 */
-    fun adoptProfile(profile: JsonObject): Boolean {
+    fun adoptProfile(profile: JsonObject, keepPresence: Boolean = false): Boolean {
         if (stopped) return false
         // 保存は 1 件ずつ（[profileWrite]）なので、応答のタイムゾーンはそれまでのどの読み込みより新しい。版とは別に扱う。
         profile.ownZone()?.let {
@@ -588,7 +588,7 @@ class PresenceHub(
         val rev = profile.profileRev()
         if (rev != null && olderThanKnown(rev)) return false
         ownGen++
-        applyProfile(profile, keepPresence = false)
+        applyProfile(profile, keepPresence = keepPresence)
         return true
     }
 
@@ -673,20 +673,30 @@ class PresenceHub(
      * 本人のタイムゾーンを保存する（docs/user-status.md）。[automatic] を付けると自動・手動を名前と一緒に切り替え、
      * 付けなければ端末の検出で、サーバーは自動のときだけ反映する（手動の値を遅れて届いた検出で上書きしない）。
      * 版の対象ではないので `base_rev` は送らない。ほかの保存と 1 件ずつにし、[USER_STATUS_SAVE_TIMEOUT_MS] で応答が
-     * なければ失敗とする。未知の名前と固定オフセットは 400（[ApiException]）。止めた後の応答は使わない（null）。
+     * なければ失敗とする。未知の名前と固定オフセットは 400（[ApiException]）。結果の分からない失敗（応答がない・
+     * 通信の失敗）の後は本人のプロフィールを読み直す（タイムゾーンの保存は版を進めないので、名簿からは分からない）。
+     * 止めた後の応答は使わない（null）。
      */
     suspend fun saveZone(name: String, automatic: Boolean? = null): OwnZone? {
         val body = buildJsonObject {
             put("time_zone", name)
             automatic?.let { put("time_zone_automatic", it) }
         }
-        val profile = profileWrite.withLock {
-            withTimeoutOrNull(USER_STATUS_SAVE_TIMEOUT_MS) { request("/api/users/me/profile", "PATCH", body) }
-                ?: error("Time zone save timed out")
-        } as? JsonObject ?: error("Unexpected profile response")
+        val profile = try {
+            profileWrite.withLock {
+                withTimeoutOrNull(USER_STATUS_SAVE_TIMEOUT_MS) { request("/api/users/me/profile", "PATCH", body) }
+                    ?: error("Time zone save timed out")
+            } as? JsonObject ?: error("Unexpected profile response")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (!stopped && !(failure is ApiException && failure.status in 400..499)) refreshOwn(fresh = true)
+            throw failure
+        }
         if (stopped) return null
-        // 手動の離席・通知の一時停止・ステータスとその版も同じ応答から受け取る（版は進んでいない）。
-        if (adoptProfile(profile)) onProfile(profile)
+        // 手動の離席・通知の一時停止・ステータスとその版も同じ応答から受け取る（版は進んでいない）。タイムゾーンの保存は
+        // 在席を変えないので、ランプと手動の離席は今の値を保つ（画面オフ・失効で不明にしたランプを戻さない）。
+        if (adoptProfile(profile, keepPresence = true)) onProfile(profile)
         return profile.ownZone()
     }
 

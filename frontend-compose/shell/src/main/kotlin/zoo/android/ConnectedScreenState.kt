@@ -162,30 +162,38 @@ class ConnectedScreenState(
         val zone = app.presence.zone.value ?: return
         if (zone.automatic == automatic) return
         if (automatic) return saveZone(null)
-        // 今の値（なければ端末の値）をそのまま手動の値にし、保存できたら、その値を選択中にした一覧を開く。
-        val current = zone.name ?: app.repo.platform.deviceTimeZone() ?: "UTC"
-        saveZone(current) { zonePicker = current }
+        val current = zone.name
+        // アカウントに値がない（端末の値をサーバーが受け付けなかったなど）ときは、送らずに一覧を開き、選んだ値を手動で
+        // 保存する。端末の値を手動の値として送り直して、同じ 400 で手動にできなくなることを避ける。
+        if (current == null) {
+            zonePicker = app.repo.platform.deviceTimeZone() ?: "UTC"
+            return
+        }
+        // 今の値をそのまま手動の値にし、保存できたら、その値を選択中にした一覧を開く。応答の前にアカウントの設定から
+        // 離れていたら開かない（次に開いたときに古い一覧を出さない）。
+        val visit = SettingsVisit(this)
+        saveZone(current) { saved -> if (visit.current(this)) zonePicker = saved?.name ?: current }
     }
     override fun openZonePicker() {
         val zone = app.presence.zone.value ?: return
         if (zone.automatic) return
         zonePicker = zone.name ?: app.repo.platform.deviceTimeZone() ?: "UTC"
     }
-    /** 一覧で選んだ手動のタイムゾーン。今の値と同じなら送らない。 */
+    /** 一覧で選んだ手動のタイムゾーン。手動で同じ値なら送らない。自動のあいだに選んだら手動にする。 */
     fun chooseZone(name: String) {
         zonePicker = null
         val zone = app.presence.zone.value ?: return
-        if (zone.automatic || zone.name == name) return
+        if (!zone.automatic && zone.name == name) return
         saveZone(name)
     }
     /** [name] が null なら自動に戻す（端末の値を送る）。止めた後（ログアウト・アカウントの切り替え）の失敗は示さない。 */
-    private fun saveZone(name: String?, saved: () -> Unit = {}) {
+    private fun saveZone(name: String?, saved: (OwnZone?) -> Unit = {}) {
         if (savingZone) return
         savingZone = true
         app.scope.launch {
             try {
-                app.timeZones.choose(name)
-                if (!app.timeZones.isStopped) saved()
+                val zone = app.timeZones.choose(name)
+                if (!app.timeZones.isStopped) saved(zone)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {

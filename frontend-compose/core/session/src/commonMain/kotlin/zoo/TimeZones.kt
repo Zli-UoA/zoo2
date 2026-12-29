@@ -68,10 +68,11 @@ interface DetectedZoneStore {
 /**
  * 自動のあいだ、端末のタイムゾーンをアカウントの設定に合わせる（docs/user-status.md）。
  *
- * - 端末の値は [check] のとき（起動・前面への復帰・ACTION_TIMEZONE_CHANGED）に読み直し、[zoneAction] が Send の
- *   ときだけ [save] で送る。位置情報や IP からは推測しない。
+ * - 端末の値は [check] のとき（起動・前面への復帰・オンラインへの復帰・ACTION_TIMEZONE_CHANGED）に読み直し、
+ *   オンラインで [zoneAction] が Send のときだけ [save] で送る。位置情報や IP からは推測しない。
  * - 400（サーバーが知らない名前）は、端末の値が変わるまで送らない。ほかの失敗は [TIME_ZONE_RETRY_MS] 後に 1 回だけ
- *   送り直す。そのとき背面なら送らず、前面に戻ったときの [check] に任せる。
+ *   送り直し、それまでは送らない。待つ時間は壁時計ではなく coroutine の待機で数える（タイムゾーンをまたぐと時計も
+ *   合わせ直されるため）。送り直すときに背面かオフラインなら送らず、前面・オンラインに戻ったときの [check] に任せる。
  * - 手動のあいだは送らない（送ってもサーバーは手動の値を変えない）。
  * - [stop]（ログアウト・アカウントの切り替え）の後は送らず、失敗も知らせない。
  *
@@ -84,16 +85,18 @@ class DeviceZoneSync(
     private val device: () -> String?,
     private val store: DetectedZoneStore,
     private val scope: CoroutineScope,
-    private val now: () -> Long,
     /** アプリが前面か。送り直しは前面のときだけにする。 */
     private val foreground: () -> Boolean,
+    /** オンラインか。オフラインでは送らない（失敗として送り直しを待たせない）。 */
+    private val online: () -> Boolean = { true },
     /** アカウントに値がなく、この端末の値を初めて自動で設定したとき（全員に公開されることを伝える）。 */
     private val onFirst: (zone: String) -> Unit = {},
 ) {
     private var started = false
     private var stopped = false
     private var sending = false
-    private var failedAt: Long? = null
+    /** 送れなかった後、送り直すまでの間。 */
+    private var cooling = false
     private var retry: Job? = null
     private var watch: Job? = null
 
@@ -103,7 +106,16 @@ class DeviceZoneSync(
     fun start() {
         if (started || stopped) return
         started = true
-        watch = scope.launch { zone.collect { if (it?.automatic == true) check() } }
+        watch = scope.launch {
+            zone.collect {
+                if (it?.automatic == true) check()
+                else {
+                    // 手動になったら、待っている送り直しもやめる。
+                    retry?.cancel()
+                    cooling = false
+                }
+            }
+        }
     }
 
     fun stop() {
@@ -114,7 +126,7 @@ class DeviceZoneSync(
 
     /** 端末のタイムゾーンを読み直し、必要なら送る。 */
     fun check() {
-        if (stopped || sending) return
+        if (stopped || sending || cooling || !online()) return
         val current = zone.value ?: return
         if (!current.automatic) return
         // 端末が値を返さなければ、最後の有効な値を保つ。
@@ -124,14 +136,12 @@ class DeviceZoneSync(
             ZoneAction.Keep -> return store.write(detected)
             ZoneAction.Send -> Unit
         }
-        failedAt?.let { if (now() - it < TIME_ZONE_RETRY_MS) return }
         sending = true
         val first = current.name == null
         scope.launch {
             try {
                 val saved = save(detected, null)
                 if (stopped) return@launch
-                failedAt = null
                 store.write(detected)
                 if (first && saved?.name == detected) onFirst(detected)
             } catch (cancelled: CancellationException) {
@@ -142,10 +152,11 @@ class DeviceZoneSync(
                     // サーバーが知らない名前。端末の設定が変わるまで送らない。
                     store.write(detected)
                 } else {
-                    failedAt = now()
+                    cooling = true
                     retry?.cancel()
                     retry = scope.launch {
                         delay(TIME_ZONE_RETRY_MS)
+                        cooling = false
                         if (foreground()) check()
                     }
                 }

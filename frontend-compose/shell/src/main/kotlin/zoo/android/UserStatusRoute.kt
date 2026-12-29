@@ -130,6 +130,7 @@ internal fun rememberMemberStatus(
     val synced by users.connectionRows.collectAsState()
     val failure by users.error.collectAsState()
     val ownZone by session.presence.zone.collectAsState()
+    val ownStatus by session.ownUserStatus.collectAsState()
     val self = detail != null && detail.userId == session.config.userId
     val listed = detail != null && usersById[detail.userId] != null
     val source = memberStatusSource(listed, synced != null, failure != null)
@@ -167,8 +168,13 @@ internal fun rememberMemberStatus(
             ProfileRead.Failed -> MemberStatusLoad.Failed
             is ProfileRead.Done -> MemberStatusLoad.Known
         }, loaded?.timeZone) { requested += 1 }
-        // 名簿にいない本人も、本人のプロフィール（在席の処理が読む 1 本の読み込み）の値を使う。
-        self -> MemberStatusView(display.statuses[detail.userId], MemberStatusLoad.Known, ownZone?.name) {}
+        // 名簿にいない本人も、本人のプロフィール（在席の処理が読む 1 本の読み込み）の値を使う。読めるまでは読み込み中、
+        // 失敗したら再読み込みを示す（「未設定」と区別する）。
+        self -> when {
+            ownStatus.loadFailed -> MemberStatusView(null, MemberStatusLoad.Failed, ownZone?.name, session::retryOwnUserStatus)
+            ownStatus.current == null -> MemberStatusView(null, MemberStatusLoad.Loading, ownZone?.name) {}
+            else -> MemberStatusView(display.statuses[detail.userId], MemberStatusLoad.Known, ownZone?.name) {}
+        }
         source == MemberStatusSource.RosterFailed -> MemberStatusView(null, MemberStatusLoad.Failed) { users.refresh(reconnect = true) }
         else -> MemberStatusView(null, MemberStatusLoad.Loading) {}
     }

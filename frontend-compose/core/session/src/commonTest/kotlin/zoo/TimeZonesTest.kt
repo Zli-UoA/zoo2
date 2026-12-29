@@ -42,9 +42,8 @@ class TimeZonesTest {
 
     private fun TestScope.sync(
         account: Account, store: Store, device: () -> String?, foreground: () -> Boolean = { true },
-        first: MutableList<String> = mutableListOf(),
-    ) = DeviceZoneSync(account.zone, account::save, device, store, backgroundScope, { testScheduler.currentTime },
-        foreground, first::add)
+        first: MutableList<String> = mutableListOf(), online: () -> Boolean = { true },
+    ) = DeviceZoneSync(account.zone, account::save, device, store, backgroundScope, foreground, online, first::add)
 
     @Test
     fun theActionSendsOnlyWhenTheDeviceChangedOrTheAccountHasNone() {
@@ -197,6 +196,45 @@ class TimeZonesTest {
     }
 
     @Test
+    fun offlineNothingIsSentAndTheReturnChecksAgain() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        var online = false
+        val sync = sync(account, store, { "Europe/Paris" }, online = { online })
+        sync.start()
+        sync.check()
+        runCurrent()
+        assertTrue(account.sent.isEmpty())
+        // オンラインに戻ったときの確認で送る（失敗として 1 分待たせない）。
+        online = true
+        sync.check()
+        runCurrent()
+        assertEquals(listOf<Pair<String, Boolean?>>("Europe/Paris" to null), account.sent)
+    }
+
+    @Test
+    fun switchingToManualCancelsAPendingRetry() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        var device = "Europe/Paris"
+        val sync = sync(account, store, { device })
+        account.fail = IllegalStateException("offline")
+        sync.start()
+        runCurrent()
+        account.fail = null
+        sync.choose("Asia/Tokyo")
+        runCurrent()
+        advanceTimeBy(5 * minute)
+        runCurrent()
+        assertEquals(listOf<Pair<String, Boolean?>>("Europe/Paris" to null, "Asia/Tokyo" to false), account.sent)
+        // 自動に戻すと、端末の値をすぐに送る（送り直しの待ちは残っていない）。
+        device = "America/New_York"
+        sync.choose(null)
+        runCurrent()
+        assertEquals("America/New_York" to true, account.sent.last())
+    }
+
+    @Test
     fun eachAccountKeepsItsOwnDetectionAndAStoppedAccountSendsNothing() = runTest {
         val first = Account("Asia/Tokyo")
         val second = Account("Asia/Tokyo")
@@ -318,6 +356,58 @@ class TimeZonesTest {
         readGate!!.complete(Unit)
         runCurrent()
         assertEquals(OwnZone("Asia/Kolkata", false), hub.zone.value)
+        hub.stop()
+    }
+
+    @Test
+    fun aZoneSaveWithoutAnAnswerFailsAfterFifteenSecondsAndRereadsTheProfile() = runTest {
+        var reads = 0
+        var patches = 0
+        val hub = PresenceHub("me", backgroundScope, { path, method, _ ->
+            when {
+                path == "/api/presence/heartbeat" -> obj("presence" to "active")
+                method == "GET" -> {
+                    reads++
+                    obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+                        "time_zone" to "Asia/Tokyo", "time_zone_automatic" to true)
+                }
+                else -> {
+                    patches++
+                    awaitCancellation()
+                }
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(1, reads)
+        val save = async { runCatching { hub.saveZone("Europe/Paris") } }
+        advanceTimeBy(USER_STATUS_SAVE_TIMEOUT_MS + 1)
+        runCurrent()
+        assertTrue(save.await().isFailure)
+        assertEquals(1, patches)
+        // 届いたかが分からないので、本人の設定を読み直す（タイムゾーンの保存は版を進めず、名簿からは分からない）。
+        assertEquals(2, reads)
+        hub.stop()
+    }
+
+    @Test
+    fun aZoneSaveDoesNotBringBackALampClearedWhileTheScreenWasOff() = runTest {
+        val hub = PresenceHub("me", backgroundScope, { path, method, _ ->
+            when {
+                path == "/api/presence/heartbeat" -> obj("presence" to "active")
+                else -> obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+                    "time_zone" to if (method == "GET") "Asia/Tokyo" else "Europe/Paris", "time_zone_automatic" to true)
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(Presence.Active, hub.own.value.presence)
+        // 画面を消すと、この端末は送れないので自分のランプは不明にする。その間の ACTION_TIMEZONE_CHANGED の保存の
+        // 応答（サーバーの実効値はアクティブ）で戻さない。
+        hub.update(online = true, visible = false, interactive = false)
+        assertNull(hub.own.value.presence)
+        assertEquals(OwnZone("Europe/Paris", true), hub.saveZone("Europe/Paris"))
+        assertNull(hub.own.value.presence)
         hub.stop()
     }
 }

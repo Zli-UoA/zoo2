@@ -1,14 +1,18 @@
 package zoo.android.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -42,11 +46,14 @@ fun filterTimeZones(zones: List<String>, query: String): List<String> {
 @Composable
 fun TimeZonePickerSheet(
     current: String, colors: AndroidColors, enabled: Boolean, choose: (String) -> Unit, dismiss: () -> Unit,
-    now: Long = System.currentTimeMillis(), zones: List<String> = remember(current) { timeZoneChoices(current) },
+    now: Long = remember { System.currentTimeMillis() }, zones: List<String> = remember(current) { timeZoneChoices(current) },
 ) {
     val title = androidLabel("userStatus.zone", "タイムゾーン")
     var query by remember { mutableStateOf("") }
     val shown = remember(zones, query) { filterTimeZones(zones, query) }
+    val list = rememberLazyListState()
+    // 絞り込みを変えたら、一覧の先頭から見せる（下までスクロールしてから検索しても、合う行を隠さない）。
+    LaunchedEffect(query) { list.requestScrollToItem(0) }
     SelectionSheet(colors, dismiss, Modifier.semantics { paneTitle = title }.testTag("time-zone-picker"), maxWidth = Dp.Unspecified) { finish ->
         Column(Modifier.fillMaxWidth().padding(horizontal = PopupDesign.inset),
             verticalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
@@ -54,7 +61,9 @@ fun TimeZonePickerSheet(
                 fontWeight = AndroidWeights.emphasis)
             SearchInput(query, { query = it }, androidLabel("android.settings.timeZoneSearch", "タイムゾーンを検索"), colors)
         }
-        LazyColumn(Modifier.fillMaxWidth().selectableGroup(),
+        if (shown.isEmpty()) Text(androidLabel("globalSearch.filters.noMatches", "見つかりません"),
+            Modifier.fillMaxWidth().padding(PopupDesign.inset), color = colors.secondary)
+        LazyColumn(Modifier.fillMaxWidth().selectableGroup(), state = list,
             contentPadding = PaddingValues(start = PopupDesign.inset, end = PopupDesign.inset, top = PopupDesign.actionGap,
                 bottom = PopupDesign.inset)) {
             items(shown, key = { it }) { zone ->
@@ -62,7 +71,10 @@ fun TimeZonePickerSheet(
                 val offset = remember(zone, now) { zoneClock(now, zone)?.offset.orEmpty() }
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
-                        .selectable(chosen, enabled = enabled, role = Role.RadioButton) { finish { choose(zone) } },
+                        .clip(RoundedCornerShape(UserStatusDesign.fieldCorner))
+                        .then(if (chosen) Modifier.background(colors.mentionBackground) else Modifier)
+                        .selectable(chosen, enabled = enabled, role = Role.RadioButton) { finish { choose(zone) } }
+                        .padding(horizontal = PopupDesign.gap),
                     horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
