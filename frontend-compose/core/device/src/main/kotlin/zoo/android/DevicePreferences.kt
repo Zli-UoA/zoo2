@@ -41,10 +41,16 @@ data class SavedHomeDisplay(
     val home: SavedHome?,
     val instanceColors: Map<String, Int>,
 ) {
-    // このウィンドウで実際に描いた投稿だけを、接続後の最初の変換まで引き継ぐ。
-    var displayed: List<zoo.android.ui.TimelineItem>? = null
+    // 同じ窓で変換済みの行だけを、同じ表示言語で引き継ぐ。
+    private class Shown(val locale: String, val rows: List<zoo.android.ui.TimelineItem>)
+    @Volatile private var shown: Shown? = null
+
+    fun displayed(locale: String) = shown?.takeIf { it.locale == locale }?.rows
+    fun present(locale: String, rows: List<zoo.android.ui.TimelineItem>) {
+        shown = Shown(locale, rows)
+    }
+    fun clear() { shown = null }
 }
 
-const val instanceColorsCacheKey = "activitypub-instance-colors"
 /** ログアウトの確認で、終わっていない失効があることを知らせる（鍵の件数の代わりに渡す値）。 */
 const val REVOCATION_PENDING_PROMPT = Int.MIN_VALUE

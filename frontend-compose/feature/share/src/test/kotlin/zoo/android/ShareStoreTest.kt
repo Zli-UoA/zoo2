@@ -110,6 +110,8 @@ class ShareStoreTest {
         val joined = listOf(obj("user_id" to "me", "channel_id" to "room"))
         assertSame(channel, shareDestination("room", listOf(channel), joined, "me", false, emptySet()))
         assertNull(shareDestination("room", listOf(channel), emptyList(), "me", false, emptySet()))
+        val left = obj("user_id" to "me", "channel_id" to "room", "deleted_at" to "now")
+        assertNull(shareDestination("room", listOf(channel), listOf(left), "me", false, emptySet()))
         val restricted = obj("id" to "room", "posting_policy" to "managers", "created_user_id" to "owner")
         assertNull(shareDestination("room", listOf(restricted), joined, "me", false, emptySet()))
     }

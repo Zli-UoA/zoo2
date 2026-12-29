@@ -18,9 +18,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
@@ -69,8 +73,18 @@ fun ColumnScope.SearchPage(
     }
     val ready = state.text.trim() == state.query
     val problem = state.problem
-    // A refresh may briefly remove every hit. It must not clamp the saved position to its spinner.
-    val displayedScroll = if (state.directory == null && (!ready || state.loading)) remember { LazyListState() } else scroll
+    // 取得済みの同じ検索なら、更新中も本文と読書位置をそのまま使う。
+    val awaitingFirstPage = !ready || state.loading && !state.loaded
+    val displayedScroll = if (state.directory == null && awaitingFirstPage) remember { LazyListState() } else scroll
+    val resultsMode = when {
+        state.awaitingSession || state.text.isBlank() -> "recent"
+        state.directory != null -> if (state.candidates.isEmpty()) "directory-empty" else "directory"
+        awaitingFirstPage -> "loading"
+        problem != null || state.error && !state.loaded -> "error"
+        state.results.isEmpty() && state.candidates.isEmpty() -> "empty"
+        else -> "results"
+    }
+    val reducePlacement = LocalReducedMotion.current || !LocalPageActive.current
     Column(
         Modifier.align(Alignment.CenterHorizontally).widthIn(max = SearchDesign.maxWidth).fillMaxWidth(),
     ) {
@@ -81,7 +95,7 @@ fun ColumnScope.SearchPage(
         }
         sessionActions?.invoke()
         LazyColumn(
-            Modifier.fillMaxSize().testTag("global-search-results"),
+            Modifier.fillMaxSize().contentArrival(resultsMode, enabled = !reducePlacement).testTag("global-search-results"),
             displayedScroll,
             contentPadding = PaddingValues(bottom = SearchDesign.sectionGap),
         ) {
@@ -110,9 +124,11 @@ fun ColumnScope.SearchPage(
                     }
                     items(state.recent, key = { "recent:${it.text}" }) { recent ->
                         val scope = recent.directory?.let { directoryLabel(it) } ?: searchTypeLabel(recent.type)
-                        SearchChoice(recent.text, scope, UiIcon.Refresh, colors) {
-                            focus.clearFocus()
-                            dispatch(AndroidUiAction.RepeatSearch(recent))
+                        Box(selectionPlacement(reducePlacement)) {
+                            SearchChoice(recent.text, scope, UiIcon.Refresh, colors) {
+                                focus.clearFocus()
+                                dispatch(AndroidUiAction.RepeatSearch(recent))
+                            }
                         }
                     }
                 }
@@ -134,9 +150,11 @@ fun ColumnScope.SearchPage(
                             candidate.privateChannel -> UiIcon.ChannelLock
                             else -> UiIcon.ChannelHash
                         }
-                        SearchChoice(candidate.title, listOfNotNull(kind, candidate.detail).joinToString(" · "), icon, colors) {
-                            focus.clearFocus()
-                            dispatch(AndroidUiAction.OpenSearchCandidate(candidate.directory, candidate.id))
+                        Box(selectionPlacement(reducePlacement)) {
+                            SearchChoice(candidate.title, listOfNotNull(kind, candidate.detail).joinToString(" · "), icon, colors) {
+                                focus.clearFocus()
+                                dispatch(AndroidUiAction.OpenSearchCandidate(candidate.directory, candidate.id))
+                            }
                         }
                     }
                 }
@@ -145,7 +163,7 @@ fun ColumnScope.SearchPage(
                         SearchMessage(androidLabel("globalSearch.empty", "見つかりませんでした。"), colors)
                     }
                 } else when {
-                    !ready || state.loading -> item("search-loading") {
+                    awaitingFirstPage -> item("search-loading") {
                         SearchLoading(colors, Modifier.fillMaxWidth())
                     }
                     problem != null -> item("search-problem") { SearchMessage(problemText(problem), colors) }
@@ -160,14 +178,16 @@ fun ColumnScope.SearchPage(
                             SearchHeading(androidLabel("android.search.contentResults", "メッセージとファイル"), colors)
                         }
                         items(state.results, key = { it.key }) { item ->
-                            SearchResult(item, colors, highlight,
-                                open = {
-                                    focus.clearFocus()
-                                    dispatch(AndroidUiAction.OpenSearchResult(item.key))
-                                },
-                                openMedia = { dispatch(AndroidUiAction.OpenSearchMedia(item.key, revealedSensitive = item.media?.sensitive == true)) })
+                            Box(selectionPlacement(reducePlacement)) {
+                                SearchResult(item, colors, highlight,
+                                    open = {
+                                        focus.clearFocus()
+                                        dispatch(AndroidUiAction.OpenSearchResult(item.key))
+                                    },
+                                    openMedia = { dispatch(AndroidUiAction.OpenSearchMedia(item.key, revealedSensitive = item.media?.sensitive == true)) })
+                            }
                         }
-                        if (state.results.isEmpty() && !state.canLoadOlder && !state.error && state.candidates.isEmpty()) {
+                        if (state.results.isEmpty() && !state.canLoadOlder && !state.error && !state.loading && state.candidates.isEmpty()) {
                             item("search-empty") { SearchMessage(androidLabel("globalSearch.empty", "見つかりませんでした。"), colors) }
                         } else item("search-footer") {
                             Box(Modifier.padding(horizontal = SearchDesign.inset)) { SearchFooter(state, colors, dispatch) }
@@ -232,9 +252,10 @@ private fun SearchScopeChip(
     Surface(
         selected = selected, onClick = click,
         modifier = Modifier.bringIntoViewRequester(bringIntoView).testTag("search-scope-$tag").semantics { role = Role.Tab },
-        shape = shape, color = if (selected) colors.headerLight else colors.inputSurface, contentColor = colors.foreground,
+        shape = shape, color = Color.Transparent, contentColor = colors.foreground,
     ) {
-        Box(Modifier.heightIn(min = SearchDesign.scopeHeight)
+        Box(Modifier.selectionBackground(selected, colors.headerLight, colors.inputSurface)
+            .heightIn(min = SearchDesign.scopeHeight)
             .padding(horizontal = SearchDesign.scopeInset, vertical = SearchDesign.gap),
             contentAlignment = Alignment.Center) {
             Text(label, color = colors.foreground, fontSize = SearchDesign.scopeText,
@@ -274,8 +295,11 @@ private fun SearchChoice(title: String, detail: String?, icon: UiIcon, colors: A
 private fun SearchField(text: String, colors: AndroidColors, submit: () -> Unit, change: (String) -> Unit) {
     val focus = remember { FocusRequester() }
     // Returning from an opened result keeps the words and should not reopen the keyboard.
-    val focusOnOpen = remember { text.isEmpty() }
-    LaunchedEffect(Unit) { if (focusOnOpen) runCatching { focus.requestFocus() } }
+    var focusOnOpen by remember { mutableStateOf(text.isEmpty()) }
+    if (focusOnOpen && LocalPageInteractive.current) LaunchedEffect(Unit) {
+        focusOnOpen = false
+        if (text.isEmpty()) runCatching { focus.requestFocus() }
+    }
     val placeholder = androidLabel("android.search.workspaceHint", "ワークスペースを検索")
     SearchInput(text, change, placeholder, colors, Modifier.focusRequester(focus).testTag("global-search-field"), submit, global = true)
 }
@@ -340,6 +364,10 @@ private fun SearchFooter(state: SearchScreenState, colors: AndroidColors, dispat
                 .replace("{{month}}", month),
             color = colors.foreground, textAlign = TextAlign.Center,
         )
+        if (month.isNotEmpty() && state.results.isNotEmpty()) Text(
+            androidLabel("globalSearch.searchedUntil", "{{month}} まで検索しました").replace("{{month}}", month),
+            color = colors.secondary, fontSize = 13.sp,
+        )
         when {
             state.error -> {
                 Text(androidLabel("globalSearch.loadError", "検索できませんでした。"), color = colors.secondary, fontSize = 13.sp)
@@ -347,19 +375,9 @@ private fun SearchFooter(state: SearchScreenState, colors: AndroidColors, dispat
                     dispatch(AndroidUiAction.RetrySearch)
                 }
             }
-            state.canLoadOlder -> {
-                if (month.isNotEmpty() && state.results.isNotEmpty()) Text(
-                    androidLabel("globalSearch.searchedUntil", "{{month}} まで検索しました").replace("{{month}}", month),
-                    color = colors.secondary, fontSize = 13.sp,
-                )
-                if (state.loadingOlder) SearchLoading(colors)
-                else TextAction(androidLabel("globalSearch.searchOlder", "さらに古い結果を検索"), colors,
-                    style = TextActionStyle.Neutral, icon = UiIcon.Search) { dispatch(AndroidUiAction.LoadOlderResults) }
-            }
-            month.isNotEmpty() && state.results.isNotEmpty() -> Text(
-                androidLabel("globalSearch.searchedUntil", "{{month}} まで検索しました").replace("{{month}}", month),
-                color = colors.secondary, fontSize = 13.sp,
-            )
+            state.loading || state.loadingOlder -> SearchLoading(colors)
+            state.canLoadOlder -> TextAction(androidLabel("globalSearch.searchOlder", "さらに古い結果を検索"), colors,
+                style = TextActionStyle.Neutral, icon = UiIcon.Search) { dispatch(AndroidUiAction.LoadOlderResults) }
         }
     }
 }

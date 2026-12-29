@@ -1,4 +1,4 @@
-import { MENTION_PATTERN } from "./mentions";
+import { mentionTokens, mfmUrlEnd } from "./mentions";
 import type { MegolmCiphertext, MessageDisplayData } from "../../../lib/electric/types";
 import type { TFunction } from "i18next";
 import { DEFAULT_LOCALE, INTL_LOCALES, type Locale } from "../../../lib/i18n/locale";
@@ -112,12 +112,20 @@ function trimUrlEnd(candidate: string): string {
  * 本文を素のテキストと URL の断片に分ける。文字列の連結だけで組み立てるため、
  * 描画側で React が値をエスケープし、`href` は常に `http(s)` で始まる。
  */
-export function messageTextSegments(content: string): MessageTextSegment[] {
+export function messageTextSegments(
+  content: string,
+  hasExactName?: (name: string) => boolean,
+): MessageTextSegment[] {
   const segments: MessageTextSegment[] = [];
   let cursor = 0;
   for (const match of content.matchAll(URL_PATTERN)) {
     const start = match.index ?? 0;
-    const url = trimUrlEnd(match[0]);
+    // [資料](https://example.org)~~@@alice~~ では、行の強調にもリンクの後の宛先を残す。
+    const candidate = match[0];
+    const end = candidate.includes("@@")
+      ? mfmUrlEnd(candidate, candidate.indexOf("://") + 3)
+      : candidate.length;
+    const url = trimUrlEnd(candidate.slice(0, end));
     if (!url || !URL_HAS_HOST.test(url)) {
       continue;
     }
@@ -136,10 +144,10 @@ export function messageTextSegments(content: string): MessageTextSegment[] {
     if (part.kind !== "text") return [part];
     const result: MessageTextSegment[] = [];
     let position = 0;
-    for (const match of part.value.matchAll(MENTION_PATTERN)) {
-      const start = match.index + match[1]!.length;
-      const token = match[2]!.replace(/\.+$/, "");
-      if (token.length < 2) continue;
+    for (const { start, token: original, raw, trimmed } of mentionTokens(part.value)) {
+      const exact = raw !== trimmed && !/^(channel|here)$/i.test(trimmed) && hasExactName?.(raw);
+      const token = exact ? original : original.replace(/\.+$/, "");
+      if (!exact && !trimmed) continue;
       if (start > position) result.push({ kind: "text", value: part.value.slice(position, start) });
       result.push({ kind: "mention", value: token });
       position = start + token.length;

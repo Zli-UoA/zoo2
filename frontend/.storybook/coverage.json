@@ -168,7 +168,15 @@
     },
     {
       "file": "src/components/chat/ChannelScreen.stories.tsx",
-      "states": ["Default", "PrivateChannel", "Archived", "Mobile", "CommandCompletion", "Nsfw"]
+      "states": [
+        "Default",
+        "WarmMentionChoices",
+        "PrivateChannel",
+        "Archived",
+        "Mobile",
+        "CommandCompletion",
+        "Nsfw"
+      ]
     },
     {
       "file": "src/components/chat/notes/ChannelNotesScreen.stories.tsx",
@@ -308,6 +316,7 @@
         "Disabled",
         "Multiline",
         "MentionSuggestions",
+        "WarmMention",
         "Mobile",
         "CommandSuggestions",
         "WithAttachments",
@@ -422,6 +431,7 @@
       "states": [
         "Default",
         "SelectedDestination",
+        "WarmMention",
         "CiphertextDestination",
         "EncryptionCheckFailed",
         "ForwardReply",

@@ -69,6 +69,70 @@ class GlobalSearchControllerTest {
             .toString()
 
     @Test
+    fun anOldResponseAfterReconnectCannotReplaceOrDenyTheVisiblePage() = runTest {
+        for (denied in listOf(false, true)) {
+            val obsolete = CompletableDeferred<Unit>()
+            val fresh = CompletableDeferred<Unit>()
+            var requests = 0
+            val session = app {
+                when (++requests) {
+                    1 -> respond(page(listOf("visible"), null, null))
+                    2 -> {
+                        obsolete.await()
+                        if (denied) respond("{}", HttpStatusCode.Forbidden)
+                        else respond(page(listOf("obsolete"), null, null))
+                    }
+                    else -> { fresh.await(); respond(page(listOf("fresh"), null, null)) }
+                }
+            }
+            val search = GlobalSearchController(session)
+            search.search("会議")
+            runCurrent()
+            search.refresh()
+            runCurrent()
+            session.update(session.env, reconnect = true)
+            obsolete.complete(Unit)
+            runCurrent()
+            assertEquals(listOf("visible"), search.items.map { it.text("id") })
+            assertFalse(search.error)
+            fresh.complete(Unit)
+            runCurrent()
+            assertEquals(listOf("fresh"), search.items.map { it.text("id") })
+            assertEquals(3, requests)
+            session.close()
+        }
+    }
+
+    @Test
+    fun windowsShareTheRequestButClosingOneDoesNotDiscardTheOtherResult() = runTest {
+        val release = CompletableDeferred<Unit>()
+        var requests = 0
+        val session = app {
+            if (++requests == 1) {
+                release.await()
+                respond(page(listOf("hit"), "next", null))
+            } else respond("{}", HttpStatusCode.Forbidden)
+        }
+        val first = GlobalSearchController(session)
+        val second = GlobalSearchController(session)
+        first.search("会議")
+        second.search("会議")
+        runCurrent()
+        first.setVisible(false)
+        release.complete(Unit)
+        runCurrent()
+        assertEquals(1, requests)
+        assertFalse(first.loaded)
+        assertEquals("hit", second.items.single().text("id"))
+        second.loadOlder()
+        runCurrent()
+        assertTrue(second.error)
+        assertFalse(second.loaded)
+        assertNull(second.nextCursor)
+        session.close()
+    }
+
+    @Test
     fun hiddenWindowResumesOnlyTheInterruptedCursorAndKeepsItsFirstPage() = runTest {
         val cursors = mutableListOf<String?>()
         val session = app { request ->
@@ -267,7 +331,17 @@ class GlobalSearchControllerTest {
     @Test
     fun refreshSearchesTheSameWordsAgainAndStaleResultsAreReloadedOnReopen() = runTest {
         var served = 0
-        val app = app { respond(page(listOf("r${++served}"), null, "2025-12")) }
+        val second = CompletableDeferred<Unit>()
+        val app = app {
+            when (++served) {
+                2 -> {
+                    second.await()
+                    respond("{}", HttpStatusCode.ServiceUnavailable)
+                }
+                3 -> respond(page(emptyList(), null, null))
+                else -> respond(page(listOf("r$served"), "more", "2025-12"))
+            }
+        }
         val search = GlobalSearchController(app, backgroundScope)
         search.search("会議")
         runCurrent()
@@ -277,15 +351,29 @@ class GlobalSearchControllerTest {
         assertEquals(1, served, "The same words alone do not search again")
         search.refresh()
         runCurrent()
-        assertEquals(listOf("r2"), search.items.map { it.text("id") })
+        assertTrue(search.loading && search.loaded)
+        assertEquals(listOf("r1"), search.items.map { it.text("id") })
+        second.complete(Unit)
+        runCurrent()
+        assertTrue(search.error)
+        assertEquals(listOf("r1"), search.items.map { it.text("id") })
+        assertEquals("more", search.nextCursor)
+        search.retry()
+        runCurrent()
+        assertTrue(search.loaded)
+        assertTrue(search.items.isEmpty())
+        assertNull(search.nextCursor)
 
         val fetched = kotlin.time.Clock.System.now().toEpochMilliseconds()
         search.refreshIfStale(fetched + GlobalSearchController.REUSE_MS - 60_000)
         runCurrent()
-        assertEquals(2, served)
+        assertEquals(3, served)
         search.refreshIfStale(fetched + GlobalSearchController.REUSE_MS + 60_000)
         runCurrent()
-        assertEquals(listOf("r3"), search.items.map { it.text("id") })
+        assertEquals(listOf("r4"), search.items.map { it.text("id") })
+        search.search("会議", GlobalSearchType.Files)
+        assertFalse(search.loaded)
+        assertTrue(search.items.isEmpty())
         app.close()
     }
 

@@ -5,6 +5,8 @@ import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** The notification feed is shared by the rail count and its screen. */
 class ActivityPubNotificationsState(
@@ -20,6 +22,19 @@ class ActivityPubNotificationsState(
     var accessRevision by mutableIntStateOf(0)
         private set
     val items: List<Row> get() = if (enabled) loadedItems else emptyList()
+
+    internal class Head(val items: List<Row>, val unread: Int, val cursor: String?, val access: Int)
+    private fun emptyHead() = Head(emptyList(), 0, null, accessRevision)
+    private val heads = MutableStateFlow(DisplaySources<Head>(current = if (enabled) null else emptyHead()))
+    internal val displaySources = heads.asStateFlow()
+
+    private var confirmedConnection: Int? = null
+
+    private fun publish() {
+        val page = Head(items, unreadCount, nextCursor, accessRevision)
+        heads.value = if (enabled && (showingSaved || confirmedConnection != app.networkRevision))
+            DisplaySources(saved = page) else DisplaySources(current = page)
+    }
 
     private var showingSaved = false
     private var restoreAttempted = false
@@ -90,9 +105,35 @@ class ActivityPubNotificationsState(
         }
     }
 
+    /** 接続前に開いた一覧の控えも同じ失効処理に含める。確認済みの空や別の窓の新しい結果は上書きしない。 */
+    fun restoreStartup(inbox: PreparedInbox) {
+        val window = inbox.source.window
+        if (closed || !enabled || restoreAttempted || showingSaved || accessRevision != window.access ||
+            window.origin != DisplayOrigin.Saved || !app.activityPubAccess.acceptsStartupPosts ||
+            window.federated.isEmpty()) return
+        loadedItems = window.federated
+        loadedUnreadCount = window.unread
+        showingSaved = true
+        publish()
+    }
+
     fun ensureLoaded() {
         if (enabled && (!started || !startedOnline && app.env.online && app.env.visible) &&
             request?.isActive != true) refresh()
+    }
+
+    internal fun reconnect() {
+        if (closed || !started || !enabled) return
+        confirmedConnection = null
+        heads.value = DisplaySources(saved = heads.value.saved)
+        generation++
+        request?.cancel()
+        request = null
+        queuedMore?.cancel()
+        queuedMore = null
+        loadingMore = false
+        startedOnline = false
+        ensureLoaded()
     }
 
     fun refresh(): Job {
@@ -105,11 +146,8 @@ class ActivityPubNotificationsState(
         return app.scope.launch(start = CoroutineStart.LAZY) {
             do {
                 deferred = false
-                restore(ticket)
-                if (ticket == generation && app.env.online && app.env.visible) {
-                    startedOnline = true
-                    fetch(append = false, ticket = ticket)
-                }
+                startedOnline = app.env.online && app.env.visible
+                fetch(append = false, ticket = ticket)
             } while (ticket == generation && deferred && !closed && enabled && app.env.visible && app.env.online)
         }.also { request = it; it.start() }
     }
@@ -134,39 +172,12 @@ class ActivityPubNotificationsState(
         }.also { request = it; it.start() }
     }
 
-    private var revokedWhileRestoring: MutableSet<String>? = null
-
-    private suspend fun restore(ticket: Int) {
-        if (restoreAttempted) return
-        val revoked = mutableSetOf<String>()
-        revokedWhileRestoring = revoked
-        try {
-            val diskGeneration = app.platform.activityPubDisplayGeneration()
-            val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.notifications, displayDispatcher)
-            if (ticket != generation) return
-            restoreAttempted = true
-            if (!saved.containsKey("items")) return
-            val (discarded, kept) = saved.array("items").rows().partition {
-                it.text("post_id") in revoked || it.text("target_post_id") in revoked
-            }
-            loadedItems = kept
-            val unread = saved["unread_count"]?.jsonPrimitive?.intOrNull ?: 0
-            loadedUnreadCount = (unread - discarded.count { !it.flag("is_read") }).coerceAtLeast(0)
-            savedHead = SavedHead(loadedItems, loadedUnreadCount, diskGeneration)
-            headRevision++
-            showingSaved = true
-            loadingHead = false
-        } finally {
-            if (revokedWhileRestoring === revoked) revokedWhileRestoring = null
-        }
-    }
-
     private var revokedWhileFetching: MutableSet<String>? = null
 
     /** 取得・既読・失効の重なりを解決してから、一覧とページ境界を一度に反映する。 */
     private class Page(
         val rows: List<Row>, val cursor: String?, val gap: Gap?, val head: SavedHead?,
-        val positions: Map<String, Int>, val removed: Boolean,
+        val positions: Map<String, Int>,
     )
 
     private fun mergePage(
@@ -216,60 +227,89 @@ class ActivityPubNotificationsState(
                 reconciled["unread_count"]?.jsonPrimitive?.intOrNull ?: 0, diskGeneration)
         }
         val positions = rows.mapIndexed { index, row -> row.text("id") to index }.toMap()
-        return Page(rows, cursor, gap, head, positions, previous.any { it.text("id") !in positions })
+        return Page(rows, cursor, gap, head, positions)
     }
+
+    private class Response(val body: Row, val check: Set<String> = emptySet(), val checked: List<Row> = emptyList())
 
     private suspend fun fetch(append: Boolean, ticket: Int) {
         val confirmed = if (append) null else mutableSetOf<String>().also { readsDuringHead = it }
         val revoked = mutableSetOf<String>().also { revokedWhileFetching = it }
-        fun active() = ticket == generation && !closed && enabled && app.env.online && app.env.visible
+        val online = app.env.online && app.env.visible
+        val connection = app.networkRevision
+        if (!append && online) {
+            confirmedConnection = null
+            heads.value = DisplaySources(saved = heads.value.saved)
+        }
+        fun active() = ticket == generation && !closed && enabled &&
+            (!online || app.env.online && app.env.visible && app.networkRevision == connection)
         try {
-            val diskGeneration = app.platform.activityPubDisplayGeneration()
+            val diskGeneration = app.activityPubAccess.generation()
             if (!active()) return
             val suffix = if (append) loadedNextCursor?.let { "?before=${it.encodeURLParameter()}" }.orEmpty() else ""
-            val response = app.readActivityPub("/api/activitypub/notifications$suffix", diskGeneration).objectOrEmpty()
-            if (!active()) return
-            val headIds = response.array("items").rows().mapTo(mutableSetOf()) { it.text("id") }
-            val check = if (append) emptySet() else visibleIds.toSet() - headIds
-            val checked = if (check.isEmpty()) emptyList() else app.api.request(
-                "/api/activitypub/notifications/entries", "POST", obj("entries" to JsonArray(check.map(::JsonPrimitive))),
-            ).objectOrEmpty()["items"]?.rows().orEmpty()
-            while (active()) {
-                val previous = loadedItems
-                val saved = showingSaved
-                val cursor = loadedNextCursor
-                val missing = gap
-                val read = confirmed.orEmpty().toSet()
-                val denied = revoked.toSet()
-                val page = withContext(displayDispatcher) {
-                    mergePage(response, append, diskGeneration, previous, saved, cursor, missing, check,
-                        checked, read, denied)
+            val request = DisplayRead(
+                saved = if (append || restoreAttempted) null else ({
+                    val saved = app.platform.readActivityPubDisplay(ActivityPubDisplay.notifications, displayDispatcher)
+                    if (saved["items"] is JsonArray) Response(saved) else null
+                }),
+                latest = {
+                    val response = app.readActivityPub("/api/activitypub/notifications$suffix", diskGeneration).jsonObject
+                    val ids = visibleIds
+                    val check = withContext(displayDispatcher) {
+                        val incoming = response.getValue("items").confirmedRows()
+                        require(incoming.all { it.text("id").isNotEmpty() })
+                        if (append || !response.present("next_cursor")) emptySet()
+                        else ids.toSet() - incoming.map { it.text("id") }.toSet()
+                    }
+                    // 先頭に含まれなかった表示中の行だけ照合する。この照会には先頭の結果が必要。
+                    val checked = if (check.isEmpty() || !active()) emptyList() else app.readEntries(
+                        "/api/activitypub/notifications/entries", obj("entries" to JsonArray(check.map(::JsonPrimitive))), diskGeneration,
+                    )
+                    Response(response, check, checked)
+                },
+            )
+            request.collect(::active, refresh = online) { result, origin ->
+                val saved = origin == DisplayOrigin.Saved
+                while (active()) {
+                    val previous = loadedItems
+                    val replacingSaved = showingSaved
+                    val cursor = loadedNextCursor
+                    val missing = gap
+                    val read = confirmed.orEmpty().toSet()
+                    val denied = revoked.toSet()
+                    val page = withContext(displayDispatcher) {
+                        mergePage(result.body, append, diskGeneration, previous, replacingSaved, cursor, missing,
+                            result.check, result.checked, read, denied)
+                    }
+                    if (!active()) return@collect
+                    // 表示変換の間の既読・削除だけを反映し直す。HTTP は再実行しない。
+                    if (previous !== loadedItems || confirmed.orEmpty().size != read.size || revoked.size != denied.size) continue
+                    loadedItems = page.rows
+                    positions = page.positions
+                    loadedNextCursor = page.cursor
+                    gap = page.gap
+                    if (append || loadedNextCursor == null) loadedAppendError = false
+                    loadError = false
+                    restoreAttempted = true
+                    showingSaved = saved
+                    if (!saved && !append) confirmedConnection = connection
+                    if (page.head != null) {
+                        loadingHead = false
+                        loadedUnreadCount = page.head.count
+                        savedHead = page.head
+                        headRevision++
+                    }
+                    publish()
+                    if (!saved && page.head != null) saveHead()
+                    break
                 }
-                if (!active()) return
-                // 表示変換の間の既読・削除だけを反映し直す。HTTP は再実行しない。
-                if (previous !== loadedItems || confirmed.orEmpty().size != read.size || revoked.size != denied.size) continue
-                if (page.removed) accessRevision++
-                loadedItems = page.rows
-                positions = page.positions
-                loadedNextCursor = page.cursor
-                gap = page.gap
-                if (append || loadedNextCursor == null) loadedAppendError = false
-                loadError = false
-                showingSaved = false
-                if (page.head != null) {
-                    loadedUnreadCount = page.head.count
-                    savedHead = page.head
-                    headRevision++
-                    saveHead()
-                }
-                break
             }
         } catch (e: CancellationException) {
             throw e
         } catch (failure: Exception) {
             if (active()) {
                 if (append) loadedAppendError = true else loadError = true
-                if (!append && (failure as? ApiException)?.status in listOf(403, 404, 410)) {
+                if (failure.deniesDisplayAccess) {
                     accessRevision++
                     positions = emptyMap()
                     loadedItems = emptyList()
@@ -277,7 +317,10 @@ class ActivityPubNotificationsState(
                     loadedNextCursor = null
                     gap = null
                     showingSaved = false
+                    confirmedConnection = connection
+                    restoreAttempted = true
                     savedHead = null
+                    publish()
                     app.platform.revokeActivityPubDisplay(setOf(ActivityPubDisplay.notifications))
                 }
             }
@@ -290,23 +333,29 @@ class ActivityPubNotificationsState(
         }
     }
 
+    private val stopAccess = app.activityPubAccess.observe { change ->
+        when (change) {
+            is ActivityPubAccess.Removal.Post -> discardPost(change.id)
+            is ActivityPubAccess.Removal.Actor, is ActivityPubAccess.Removal.Timeline -> Unit
+            ActivityPubAccess.Removal.Audience -> {
+                val reload = started && !closed && enabled
+                discardWindow()
+                if (reload) ensureLoaded()
+            }
+        }
+    }
+
     fun discardPost(id: String) {
-        revokedWhileRestoring?.add(id)
         revokedWhileFetching?.add(id)
         val removed = loadedItems.filter { it.text("post_id") == id || it.text("target_post_id") == id }
         if (removed.isEmpty()) return
+        // 読み取りは続ける。同じ取得中の応答にも削除を反映し、残りの通知を更新する。
         accessRevision++
-        generation++
-        request?.cancel()
-        request = null
-        queuedMore?.cancel()
-        queuedMore = null
-        loadingHead = false
-        loadingMore = false
         savedHead = null
         loadedItems = loadedItems - removed.toSet()
         positions = loadedItems.mapIndexed { index, row -> row.text("id") to index }.toMap()
         loadedUnreadCount = (loadedUnreadCount - removed.count { !it.flag("is_read") }).coerceAtLeast(0)
+        publish()
     }
 
     internal suspend fun acknowledge(ids: Set<String>) = confirmReads(ids)
@@ -319,6 +368,7 @@ class ActivityPubNotificationsState(
         readsDuringHead?.addAll(ids)
         if (changed.isNotEmpty()) loadedItems = loadedItems.map { if (it.text("id") in changed) JsonObject(it + ("is_read" to JsonPrimitive(true))) else it }
         loadedUnreadCount = if (allInMemory) 0 else (loadedUnreadCount - changed.size).coerceAtLeast(0)
+        if (restoreAttempted) publish()
         diskWrites.withLock { app.platform.acknowledgeActivityPubDisplay(ids, allThroughVersion, changed) }
     }
 
@@ -327,7 +377,7 @@ class ActivityPubNotificationsState(
         val selected = ids?.toSet() ?: loadedItems.mapTo(mutableSetOf()) { it.text("id") }
         val epoch = visibilityEpoch
         val startedHead = headRevision
-        val allThroughVersion = if (ids == null) app.platform.activityPubDisplayGeneration() else null
+        val allThroughVersion = if (ids == null) app.activityPubAccess.generation() else null
         app.api.request("/api/activitypub/notifications/read", "POST",
             if (ids == null) obj() else obj("ids" to JsonArray(selected.map(::JsonPrimitive))))
         if (epoch == visibilityEpoch) {
@@ -349,9 +399,14 @@ class ActivityPubNotificationsState(
     fun homeVisibilityChanged() {
         if (closed) return
         if (enabled) {
+            heads.value = DisplaySources()
             refresh()
             return
         }
+        discardWindow()
+    }
+
+    private fun discardWindow() {
         generation++
         visibilityEpoch++
         accessRevision++
@@ -367,6 +422,7 @@ class ActivityPubNotificationsState(
         loadedItems = emptyList()
         loadedUnreadCount = 0
         showingSaved = false
+        confirmedConnection = null
         savedHead = null
         restoreAttempted = true
         loadedNextCursor = null
@@ -378,6 +434,7 @@ class ActivityPubNotificationsState(
         gap = null
         started = false
         startedOnline = false
+        publish()
     }
 
     fun invalidate() {
@@ -386,6 +443,7 @@ class ActivityPubNotificationsState(
 
     fun close() {
         closed = true
+        stopAccess()
         foreground.cancel()
         updates.close()
         queuedMore?.cancel()

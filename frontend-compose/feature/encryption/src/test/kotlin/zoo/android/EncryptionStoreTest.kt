@@ -49,6 +49,81 @@ class EncryptionStoreTest {
         assertSame(current, removed.single())
     }
 
+    @Test fun failedDeviceRefreshKeepsNamesButCannotAuthorizeDeletionAndDenialDropsThem() = runTest {
+        val device = EncryptionDevice("other", "以前のブラウザ", "")
+        var calls = 0
+        val store = EncryptionStore(backgroundScope, object : EncryptionOperations {
+            override suspend fun perform(command: EncryptionCommand): EncryptionResult {
+                check(command == EncryptionCommand.Load)
+                return when (++calls) {
+                    1 -> EncryptionResult.Loaded(EncryptionSummary(KeyStatus.Unlocked, listOf(device)))
+                    2 -> throw zoo.ApiException(503)
+                    3 -> throw zoo.ApiException(403)
+                    else -> EncryptionResult.Loaded(EncryptionSummary(KeyStatus.Locked, emptyList()))
+                }
+            }
+            override fun close() {}
+        })
+        store.dispatch(EncryptionIntent.Active(true))
+        runCurrent()
+        store.dispatch(EncryptionCommand.Load)
+        runCurrent()
+        assertSame(device, store.state.value.summary?.devices?.single())
+        assertTrue(store.state.value.failed)
+        store.dispatch(EncryptionIntent.SelectDevice(device, true))
+        assertNull(store.state.value.remove)
+        store.dispatch(EncryptionCommand.Load)
+        runCurrent()
+        assertNull(store.state.value.summary)
+        assertTrue(store.state.value.failed)
+        store.dispatch(EncryptionCommand.Load)
+        runCurrent()
+        assertTrue(assertNotNull(store.state.value.summary).devices.isEmpty())
+        assertEquals(KeyStatus.Locked, store.state.value.status)
+        assertEquals(4, calls)
+        store.close()
+    }
+
+    @Test fun anotherWindowAndANewNetworkSupersedeTheSlowDeviceList() = runTest {
+        val old = EncryptionDevice("old", "removed", "")
+        val added = EncryptionDevice("new", "verified", "")
+        val other = EncryptionDevice("other", "remains", "")
+        val changes = zoo.crypto.DeviceChange(1, setOf(old.id))
+        val late = CompletableDeferred<Unit>()
+        val refresh = CompletableDeferred<Unit>()
+        var calls = 0
+        val store = EncryptionStore(backgroundScope, object : EncryptionOperations {
+            override suspend fun perform(command: EncryptionCommand): EncryptionResult {
+                val rows = when (++calls) {
+                    1 -> listOf(old, other)
+                    2 -> withContext(NonCancellable) { late.await(); throw zoo.ApiException(403) }
+                    3 -> { refresh.await(); listOf(added) }
+                    else -> error("unexpected")
+                }
+                return EncryptionResult.Loaded(EncryptionSummary(KeyStatus.Unlocked, rows))
+            }
+            override fun close() {}
+        })
+        store.dispatch(EncryptionIntent.Active(true))
+        runCurrent()
+        store.dispatch(EncryptionIntent.Active(true, 0, changes))
+        runCurrent()
+        assertSame(other, store.state.value.summary?.devices?.single())
+        assertFalse(store.state.value.enabled)
+        store.dispatch(EncryptionIntent.Active(true, 1, changes))
+        refresh.complete(Unit)
+        runCurrent()
+        late.complete(Unit)
+        runCurrent()
+        assertSame(added, store.state.value.summary?.devices?.single())
+        assertTrue(store.state.value.enabled)
+        store.dispatch(EncryptionIntent.Active(true, 1, zoo.crypto.DeviceChange(2, denied = true)))
+        assertNull(store.state.value.summary)
+        assertFalse(store.state.value.enabled)
+        assertEquals(3, calls)
+        store.close()
+    }
+
     @Test fun pendingRecoveryKeyIsNotSavedBeforeConfirmationOrShownAfterConflict() = runTest {
         var saves = 0
         val store = EncryptionStore(backgroundScope, object : EncryptionOperations {

@@ -85,6 +85,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 import zoo.ApiException
+import zoo.DisplayRead
 import zoo.Row
 import zoo.RequestApi
 import zoo.android.ui.AndroidColors
@@ -132,12 +133,16 @@ private sealed interface ZapRuntimeRead {
     data object Start : ZapRuntimeRead
     data class Appearance(val document: Int, val dark: Boolean, val language: String) : ZapRuntimeRead
     data class Foreground(val document: Int, val active: Boolean) : ZapRuntimeRead
+    data class Confirm(val document: Int, val connection: Int) : ZapRuntimeRead
 }
 
-private data class ZapWindow(val document: Int, val active: Boolean, val dark: Boolean, val language: String) {
+private data class ZapWindow(
+    val document: Int, val active: Boolean, val dark: Boolean, val language: String, val confirm: Int?,
+) {
     fun requests(): Set<ZapRuntimeRead> = when {
         document == 0 -> if (active) setOf(ZapRuntimeRead.Start) else emptySet()
-        active -> setOf(ZapRuntimeRead.Appearance(document, dark, language), ZapRuntimeRead.Foreground(document, true))
+        active -> setOfNotNull(ZapRuntimeRead.Appearance(document, dark, language),
+            ZapRuntimeRead.Foreground(document, true), confirm?.let { ZapRuntimeRead.Confirm(document, it) })
         else -> setOf(ZapRuntimeRead.Foreground(document, false))
     }
 }
@@ -269,7 +274,8 @@ internal fun ZapRuntime(
     val grants = remember { mutableSetOf<String>() }
     val calls = remember { ZapCalls() }
     val previewStorage = remember { java.util.concurrent.atomic.AtomicReference("{}") }
-    var wasBackgrounded by remember { mutableStateOf(false) }
+    val connection = session?.networkRevision ?: 0
+    var confirmed by remember(document) { mutableStateOf<Int?>(connection) }
     var previousNotice by remember { mutableStateOf(-10000L) }
     val photoPicker = remember { ZapPhotoPicker() }
     var locationResult by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
@@ -563,7 +569,8 @@ internal fun ZapRuntime(
         }
     }
 
-    val window = ZapWindow(frame.document, active, dark, language)
+    val confirm = connection.takeIf { !preview && session?.env?.online != false && it != confirmed }
+    val window = ZapWindow(frame.document, active, dark, language, confirm)
     rememberScreenStore<ZapWindow, Nothing, ZapRuntimeRead>(runtime, window, ZapWindow::requests, { read ->
         when (read) {
             ZapRuntimeRead.Start -> {
@@ -575,16 +582,16 @@ internal fun ZapRuntime(
             ))
             is ZapRuntimeRead.Foreground -> {
                 controls.send(obj("type" to "visibility", "visible" to read.active))
-                if (!read.active) wasBackgrounded = true
-                else if (wasBackgrounded && !preview) {
-                    try {
-                        check("runtime")
-                        wasBackgrounded = false
-                    } catch (denied: ApiException) {
-                        if (denied.status in setOf(401, 403, 404) && isCurrent()) failure()
-                    } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { /* 再接続中もローカルのページを表示する。 */ }
-                }
+                if (!read.active) confirmed = null
+            }
+            is ZapRuntimeRead.Confirm -> {
+                try {
+                    DisplayRead { check("runtime") }.collect({
+                        foreground && isCurrent() && runtime.state.value.document == read.document &&
+                            (session?.networkRevision ?: 0) == read.connection
+                    }, onDenied = { failure() }) { _, _ -> confirmed = read.connection }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { /* 一時的な障害なら、この起動で検証したページを表示し続ける。 */ }
             }
         }
     }) { _, _ -> }

@@ -89,13 +89,17 @@ internal suspend fun applyCachedReaction(
     val bitmap = try {
         withContext(Dispatchers.IO) {
             val directory = accountCacheDirectory(context, base, user)
-            val catalog = if (key.startsWith("apub:")) emptyList() else
-                session?.workspaceEmojis?.takeIf { it.isNotEmpty() } ?: run {
+            val owner = session?.takeIf { it.config.apiBaseUrl == base && it.config.userId == user }
+            val images = when {
+                key.startsWith("apub:") -> emptyMap()
+                owner?.workspaceEmojiRestored == true -> owner.workspaceEmojiIndex
+                else -> {
                     val saved = DisplayCache(context, ShareAccount(base, user)).read("emoji-catalog:v1:$base:$user") ?: return@withContext null
-                    json.parseToJsonElement(saved).objectOrEmpty().array("emojis").rows()
+                    workspaceEmojiImages(base, json.parseToJsonElement(saved).objectOrEmpty().array("emojis").rows())
                 }
-            val url = timelineReactionEmoji(base, key, workspaceEmojiImages(base, catalog)).second ?: return@withContext null
-            session?.cachedImageBitmap(url)?.asAndroidBitmap()?.let { return@withContext customReactionIcon(it) }
+            }
+            val url = timelineReactionEmoji(base, key, images).second ?: return@withContext null
+            owner?.cachedImageBitmap(url)?.asAndroidBitmap()?.let { return@withContext customReactionIcon(it) }
             val source = normalizedImageSource(base, url)?.toString() ?: return@withContext null
             AndroidImageCache.readPublicImage(accountImageDirectory(context, base, user),
                 maxBytes = readImageCacheSize(context, directory.name) * BytesPerMiB,

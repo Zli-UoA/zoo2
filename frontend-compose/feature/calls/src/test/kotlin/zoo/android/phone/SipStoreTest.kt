@@ -5,6 +5,8 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.JsonArray
+import zoo.DisplaySources
+import zoo.android.SipDirectories
 import zoo.android.sipDirectory
 import zoo.obj
 import zoo.phone.*
@@ -18,6 +20,34 @@ class SipStoreTest {
         writing = false, writeError = false, busy = false, inCall = false, registration = SipRegistration(), connectionError = null)
 
     private fun SipStore.command(intent: SipIntent) = SipCommand(state.value.visit, state.value.operation, intent)
+
+    @Test fun sharedLinesWaitForTheCurrentMemberNamesButRemovalsDoNotWait() {
+        val original = SipLines(true, listOf(shared))
+        val current = SipLines(true, listOf(obj("id" to "shared", "name" to "Support", "shared" to true,
+            "can_connect" to true, "can_manage" to true)))
+        val prior = listOf(obj("id" to "a", "display_name" to "旧名"))
+        val people = listOf(obj("id" to "a", "display_name" to "新名"))
+        for (linesFirst in listOf(true, false)) {
+            val display = SipDirectories(shared = true)
+            fun prepare(lines: SipLines?, users: List<zoo.Row>?) = assertNotNull(
+                display.prepare(DisplaySources(original, lines), DisplaySources(prior, users)) { true },
+            )
+            val initial = prepare(null, null)
+            assertEquals("Office", initial.lines.single().name)
+            assertFalse(initial.current())
+            val partial = if (linesFirst) prepare(current, null) else prepare(null, people)
+            assertEquals("Office" to "旧名", partial.lines.single().name to partial.members["a"])
+            assertFalse(partial.current())
+            val complete = prepare(current, people)
+            assertEquals("Support" to "新名", complete.lines.single().name to complete.members["a"])
+            assertTrue(complete.current())
+            val removed = prepare(SipLines(true, emptyList()), null)
+            assertTrue(removed.lines.isEmpty())
+            assertFalse(removed.current())
+            assertTrue(prepare(null, null).lines.isEmpty())
+            assertNull(display.prepare(DisplaySources(denied = true), DisplaySources(current = people)) { true })
+        }
+    }
 
     @Test fun administrationRechecksTheLineAfterARefreshAndRejectsOldConfirmations() = runTest {
         val rows = MutableStateFlow(sipDirectory(listOf(shared), emptyList(), shared = true))

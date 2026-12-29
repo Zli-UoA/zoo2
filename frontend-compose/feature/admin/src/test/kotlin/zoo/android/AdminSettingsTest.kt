@@ -40,17 +40,26 @@ class AdminSettingsTest {
     private var failPut = false
     private var conflictOnInstall = false
     private var failAdminRead = false
+    private var denyAdminRead = false
+    private var roleBody = """{"user_ids":["me","alice"],"protected_user_ids":["alice"]}"""
+    private var appStatus = HttpStatusCode.OK
+    private var appBody: String? = null
     private val started = CompletableDeferred<Unit>()
     private val http = HttpClient(MockEngine { request ->
         val key = "${request.method.value} ${request.url.encodedPath}"
         requests.add(key)
+        if (key == "GET /api/apps") {
+            if (appStatus != HttpStatusCode.OK) return@MockEngine respondError(appStatus)
+            appBody?.let { return@MockEngine respond(it) }
+        }
+        if (denyAdminRead && key == "GET /api/users/admins") return@MockEngine respondError(HttpStatusCode.Forbidden)
         if (failAdminRead && key == "GET /api/users/admins") return@MockEngine respondError(HttpStatusCode.ServiceUnavailable)
         blockRead?.let {
             started.complete(Unit)
             it.await()
         }
         val body = when (key) {
-            "GET /api/users/admins" -> """{"user_ids":["me","alice"],"protected_user_ids":["alice"]}"""
+            "GET /api/users/admins" -> roleBody
             "PATCH /api/users/me/admin" -> """{"is_admin":false}"""
             "GET /api/workspace/default-channels" -> """{"channel_ids":["1"],"channels":[{"id":"1","channel_name":"general"},{"id":"2","channel_name":"dev"}]}"""
             "PATCH /api/workspace/default-channels" -> {
@@ -136,6 +145,61 @@ class AdminSettingsTest {
         apps.dispatch(AdminIntent.App(selected, install = true))
         page(AdminPage.Integrations).load()
         assertEquals(listOf("GET /api/users/admins", "GET /api/apps", "PATCH /api/users/me/admin"), requests.toList())
+    }
+
+    @Test fun temporaryAdminReadFailurePreservesRolesButDenialRevokesBootstrapPermissions() = runBlocking {
+        assertTrue(app.refreshAdmins())
+        failAdminRead = true
+        assertFalse(app.refreshAdmins())
+        assertTrue(app.canAdminister)
+        assertEquals(setOf("alice"), app.protectedAdmins)
+        denyAdminRead = true
+        assertFalse(app.refreshAdmins())
+        assertFalse(app.canAdminister)
+        assertTrue(app.admins.orEmpty().isEmpty() && app.protectedAdmins.isEmpty())
+        page(AdminPage.Integrations).load()
+        assertFalse("GET /api/integrations/status" in requests)
+    }
+
+    @Test fun rolePanelNeverCombinesNewPermissionsWithPreviousNamesOrTheOtherWayAround() {
+        val model = page(AdminPage.Roles)
+        fun names(name: String) = listOf(obj("id" to "alice", "display_name" to name, "user_name" to "alice"))
+        val old = names("前回")
+        val fresh = names("今回")
+        var users by mutableStateOf(DisplaySources(current = old))
+        runBlocking { assertTrue(app.refreshAdmins()) }
+        val frames = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Boolean>>()
+        activity.setContent {
+            val panel = rememberAdminPanel(model, app, true, platform, users, emptyList(), null, false)
+            val data = panel.state
+            val frame = data.people.singleOrNull()?.name.orEmpty() to ("alice" in data.roles?.admins.orEmpty())
+            SideEffect {
+                if ((frames.isNotEmpty() || frame.first.isNotEmpty()) && frames.lastOrNull() != frame) frames.add(frame)
+            }
+        }
+        ui.waitUntil(5_000) { ui.waitForIdle(); frames.isNotEmpty() }
+        ui.runOnIdle {
+            app.update(app.env, reconnect = true)
+            users = DisplaySources(saved = old)
+        }
+        roleBody = """{"user_ids":["me"],"protected_user_ids":[]}"""
+        runBlocking { assertTrue(app.refreshAdmins()) }
+        ui.waitForIdle()
+        assertEquals(listOf("前回" to true), frames.toList())
+        ui.runOnIdle { users = DisplaySources(saved = old, current = fresh) }
+        ui.waitUntil(5_000) { ui.waitForIdle(); frames.lastOrNull() == "今回" to false }
+        ui.runOnIdle {
+            app.update(app.env, reconnect = true)
+            users = DisplaySources(saved = fresh, current = emptyList())
+        }
+        failAdminRead = true
+        runBlocking { assertFalse(app.refreshAdmins()) }
+        ui.waitForIdle()
+        assertEquals(listOf("前回" to true, "今回" to false), frames.toList())
+        failAdminRead = false
+        runBlocking { assertTrue(app.refreshAdmins()) }
+        ui.waitUntil(5_000) { ui.waitForIdle(); frames.lastOrNull()?.first == "" }
+        assertEquals(listOf("前回" to true, "今回" to false, "" to false), frames.toList())
     }
 
     @Test fun resumedSettingsRetryMissingRolesAndHiddenWindowSkipsDetailReads() {
@@ -265,6 +329,57 @@ class AdminSettingsTest {
         waitForRequest(history, 6)
         ui.onNodeWithText(app.t("common.writeError")).assertIsDisplayed()
         assertEquals(1, requests.count { it.endsWith("/uploaded") })
+    }
+
+    @Test fun incompleteAdminResponsesKeepTheDocumentButDenialDropsEveryOpenCopy() = runBlocking {
+        val left = page(AdminPage.Apps)
+        val right = page(AdminPage.Apps)
+        left.load()
+        right.load()
+        val document = left.state.value.data as AdminDocument.Apps
+        val selected = document.apps.single()
+        left.dispatch(AdminIntent.ShowApp(selected))
+        right.dispatch(AdminIntent.ShowApp(selected))
+        appStatus = HttpStatusCode.ServiceUnavailable
+        left.load()
+        assertEquals(document, left.state.value.data)
+        appStatus = HttpStatusCode.OK
+        appBody = "{}"
+        left.load()
+        assertEquals(document, left.state.value.data)
+        appStatus = HttpStatusCode.Forbidden
+        left.load()
+        assertTrue(app.canAdminister)
+        for (model in listOf(left, right)) {
+            assertNull(model.state.value.data)
+            assertNull(model.state.value.selectedApp)
+            model.dispatch(AdminIntent.App(selected, install = true))
+        }
+        assertFalse(requests.any { it.startsWith("POST") })
+        appStatus = HttpStatusCode.OK
+        appBody = "[]"
+        left.load()
+        assertEquals(AdminDocument.Apps(emptyList()), left.state.value.data)
+        assertNull(right.state.value.data)
+    }
+
+    @Test fun approvingAnAppKeepsTheListUntilTheFollowUpIsReady() = runBlocking {
+        val model = page(AdminPage.Apps)
+        model.load()
+        val document = model.state.value.data as AdminDocument.Apps
+        val selected = document.apps.single()
+        model.dispatch(AdminIntent.ShowApp(selected))
+        model.dispatch(AdminIntent.App(selected, install = true))
+        val approved = withTimeout(5000) { model.state.first { !it.writing && it.revision > 0 } }
+        assertEquals(document, approved.data)
+        assertNull(approved.selectedApp)
+        model.dispatch(AdminIntent.ShowApp(selected))
+        model.dispatch(AdminIntent.App(selected, install = true))
+        assertFalse(model.state.value.writing)
+        assertEquals(1, requests.count { it.startsWith("POST") })
+        appBody = "[]"
+        model.load()
+        assertEquals(AdminDocument.Apps(emptyList()), model.state.value.data)
     }
 
     @Test fun conflictRefreshesAdminListAndRetainsError() {

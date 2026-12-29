@@ -107,6 +107,20 @@ export const MentionSuggestions: Story = {
   }),
 };
 
+export const WarmMention: Story = {
+  globals: { viewport: { value: "mobile" } },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const field = await canvas.findByRole("textbox");
+    await userEvent.type(field, "@@al");
+    await expect(canvas.getByRole("option", { name: /@@alice/ })).toBeVisible();
+    await expect(canvas.getAllByRole("option")).toHaveLength(1);
+    await userEvent.keyboard("{Enter}@bo{Enter}");
+    await expect(field).toHaveValue("@@alice @bob ");
+    await expect(field).toHaveFocus();
+  }),
+};
+
 export const Mobile: Story = {
   globals: { viewport: { value: "mobile" } },
   args: {

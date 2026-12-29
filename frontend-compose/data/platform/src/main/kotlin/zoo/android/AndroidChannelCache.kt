@@ -35,7 +35,8 @@ class StartupChannels(
     private val initialLabels = context.localeText(initialLanguage)
     override val rowsById by lazy { saved.channels.associateBy { it.text("id") } }
     override val initialIndex by lazy {
-        StartupIndex(saved.sections(account, initialLanguage, includeSelfDmRow = true, translate = initialLabels))
+        StartupIndex(saved.sections(account, initialLanguage, includeSelfDmRow = true, translate = initialLabels),
+            folders.topics)
     }
 
     private val directory = accountCacheDirectory(context, account.server, account.userId)
@@ -135,27 +136,33 @@ class AndroidChannelCache(
     override suspend fun notifications(
         locale: String,
         users: Collection<Row>?,
+        canOpenChannel: (String) -> Boolean,
         translate: (String, Map<String, String>) -> String,
     ): CachedNotifications = withContext(startupDisplayDispatcher) {
-        val (raw, people) = withContext(Dispatchers.IO) {
-            cache.read(shapeCacheKey(config, "notifications")) to (users ?: rows("users"))
-        }
-        val notifications = runCatching {
-            raw?.let { json.parseToJsonElement(it).jsonArray.map { item -> item.jsonObject } }.orEmpty()
-        }.getOrDefault(emptyList())
+        // 保存済みの両方の通知と表示名を同じ一覧として渡す。既に読んだ利用者は再取得しない。
+        val (local, saved) = DisplayRead.parallel(
+            {
+                DisplayRead.parallel(
+                    { withContext(Dispatchers.IO) { rows("notifications") } },
+                    { users ?: withContext(Dispatchers.IO) { rows("users") } },
+                )
+            },
+            { activityPubSnapshot(ActivityPubDisplay.notifications) },
+        )
+        val (notifications, people) = local
         val dateTime = DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm", Locale.forLanguageTag(locale))
             .withZone(ZoneId.systemDefault())
-        val saved = activityPubSnapshot(ActivityPubDisplay.notifications)
         val federated = saved.array("items").rows()
-        val items = cachedNotificationDisplays(notifications, people.toList(), translate, { timestamp ->
+        val unread = (saved["unread_count"] as? JsonPrimitive)?.intOrNull ?: 0
+        val prepared = cachedNotificationPage(notifications, people.toList(), translate, { timestamp ->
             timestampMillis(timestamp)?.let { dateTime.format(Instant.ofEpochMilli(it)) } ?: timestamp
-        }, federated).map {
-            it.copy(target = it.target?.takeIf { path -> path.startsWith("post:") },
+        }, federated, unread)
+        val items = prepared.items.map {
+            it.copy(target = it.target?.takeIf { path -> path.startsWith("post:") || canOpenChannel(path) },
                 followActor = null, followActivity = null, reactionContext = null).inboxItem()
         }
-        val unread = (saved["unread_count"] as? JsonPrimitive)?.intOrNull ?: 0
         CachedNotifications(items, unreadMentionsByChannel(notifications),
-            unifiedUnreadCount(notifications, federated, unread))
+            unifiedUnreadCount(notifications, federated, unread), InboxPage(prepared, items))
     }
 
     private suspend fun activityPubSnapshot(key: String): Row {
@@ -265,7 +272,7 @@ class AndroidChannelCache(
             }
         }
         if (focusedMessage != null) {
-            return focusedConversation(channel, focusedMessage, title, users, locale, viewportScope, translate)
+            return focusedConversation(channel, focusedMessage, title, users, locale, viewportScope, threadId, translate)
         }
         return if (threadId != null) thread(channel, threadId, title, users, locale, viewportScope, translate)
         else conversation(channel, title, users, locale, viewportScope, snapshot, translate)
@@ -273,14 +280,24 @@ class AndroidChannelCache(
 
     suspend fun focusedConversation(
         channel: Row, target: String, title: String, users: Map<String, Row>,
-        locale: String, viewportScope: CoroutineScope, translate: (String) -> String,
+        locale: String, viewportScope: CoroutineScope, threadId: String? = null, translate: (String) -> String,
     ): AndroidScreen? {
         val saved = withContext(Dispatchers.IO) {
             cache.readFocusedConversation(channel.text("id"), ConversationSlot.Focus(target))
         } ?: return null
         val encrypted = withContext(Dispatchers.IO) { isEncrypted(channel) }
         val window = decodeDisplayHistory(saved.raw) ?: return null
-        val focus = target.takeIf { window.rows.any { row -> row.text("id") == target } } ?: return null
+        val focused = window.rows.firstOrNull { it.text("id") == target } ?: return null
+        // 返信が未保存でも、通常の履歴に残る親だけで指定のスレッドを開ける。
+        if (threadId != null) when (val scope = window.scope) {
+            PageScope.Main -> {
+                if (target != threadId) return null
+                val root = conversationEntries(listOf(focused), users, locale, translate, encrypted).single()
+                return AndroidScreen.Thread(title, root, emptyList(), InputState(), focusMessage = target,
+                    historicalWindow = true, lockedTitle = channel.isDmChannel() && encrypted)
+            }
+            is PageScope.Replies -> if (scope.rootId != threadId) return null
+        }
         val slot = saved.slot
         val rememberViewport = if (slot is ConversationSlot.Replies) {
             saveViewport(saved.viewport, viewportScope) { position ->
@@ -296,7 +313,7 @@ class AndroidChannelCache(
                     channel.text("id"), title, channel.text("description"),
                     withConversationDividers(entries, null, java.time.ZoneId.systemDefault(), date, translate("messages.new")),
                     InputState(), lockedTitle = channel.isDmChannel() && encrypted,
-                    historicalWindow = true, focusMessage = focus, onViewport = rememberViewport,
+                    historicalWindow = true, focusMessage = target, onViewport = rememberViewport,
                     channelDetails = cachedChannelHeader(channel, encrypted, translate),
                 )
             }
@@ -305,7 +322,7 @@ class AndroidChannelCache(
                     conversationEntries(listOf(it), users, locale, translate, encrypted).single()
                 } ?: thread(channel, scope.rootId, title, users, locale, translate = translate)?.root ?: return null
                 AndroidScreen.Thread(title, root, conversationEntries(window.rows, users, locale, translate, encrypted),
-                    InputState(), focusMessage = focus, historicalWindow = true,
+                    InputState(), focusMessage = target, historicalWindow = true,
                     lockedTitle = channel.isDmChannel() && encrypted,
                     initialViewport = saved.viewport,
                     onViewport = rememberViewport)
