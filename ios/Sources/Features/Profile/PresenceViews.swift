@@ -57,7 +57,7 @@ private struct PresenceTargetModifier: ViewModifier {
             store.retain(target.userID, channelID: target.channelID)
             // 表示している間は待ち、消えたら（取り消されたら）対象から外す。
             while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
-            store.release(target.userID)
+            store.release(target.userID, channelID: target.channelID)
         }
     }
 }
@@ -94,10 +94,10 @@ struct OwnPresenceSection: View {
                     if store.saving { ProgressView() }
                 }
             }
-            .disabled(own.manualAway == nil || store.saving)
+            .disabled(!own.profileKnown || store.saving)
             .accessibilityIdentifier("presence-toggle")
             // 開いたときに本人の設定を読めていなければ、読み直す（取得中なら、その取得を待つ）。
-            .task { if store.own.manualAway == nil { await workspace.loadOwnProfile() } }
+            .task { if !store.own.profileKnown { await workspace.loadOwnProfile() } }
             Menu {
                 Section("次の期間、通知を一時停止") {
                     ForEach(NotificationPause.allCases) { pause in
@@ -124,14 +124,14 @@ struct OwnPresenceSection: View {
                 }
                 .contentShape(Rectangle())
             }
-            .disabled(own.manualAway == nil || store.saving)
+            .disabled(!own.profileKnown || store.saving)
             .accessibilityLabel("通知")
             .accessibilityValue(pausedUntil.map { "オフ、\(UserStatusFormat.until($0, now: .now))" } ?? "オン")
             .accessibilityIdentifier("presence-notifications")
             if let message {
                 Text(message).font(.footnote).foregroundStyle(.red).accessibilityIdentifier("presence-error")
             }
-            if own.manualAway == nil, workspace.ownProfileFailed {
+            if !own.profileKnown, workspace.ownProfileFailed {
                 Button("再読み込み") { Task { await workspace.loadOwnProfile() } }
                     .accessibilityIdentifier("presence-reload")
             }

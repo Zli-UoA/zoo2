@@ -27,6 +27,9 @@ struct OwnPresence: Equatable, Sendable {
     var manualAway: Bool?
     /// 通知を止めている期限。止めていなければ `nil`。
     var dndUntil: Date?
+    /// 本人のプロフィール（取得か保存の応答）を受け取ったか。受け取るまで通知の状態は分からない
+    /// （heartbeat の応答は手動の離席を伝えるが、通知の一時停止は伝えない）。
+    var profileKnown = false
 
     /// ランプに出す在席。手動の離席中は、送信が止まっても離席のまま示す。
     var shown: Presence? { manualAway == true ? .away : presence }
@@ -96,7 +99,9 @@ struct HeartbeatSchedule: Equatable, Sendable {
     func lapsed(at now: Date) -> Bool {
         guard let lastInput else { return true }
         if halted || Self.elapsed(lastInput, now) >= Self.idleLimit { return true }
-        return lastSuccess.map { Self.elapsed($0, now) > Self.lease } ?? false
+        // 期限の切れた成功より後に操作していれば、その操作から送り直せる（遅れて届いた古い送信の成功で止めない）。
+        guard let lastSuccess, lastInput <= lastSuccess.addingTimeInterval(Self.lease) else { return false }
+        return Self.elapsed(lastSuccess, now) > Self.lease
     }
 
     /// 本人の操作（アプリを開く・タップ・キー入力）。止めていた（止めるはずだった）なら数え直し、
@@ -192,6 +197,14 @@ struct PresenceQuerySchedule: Equatable, Sendable {
         delay = ok ? Self.interval : min(Self.maxDelay, delay * 2)
         next = now.addingTimeInterval(delay)
         return true
+    }
+
+    /// 照会を取り消す（非表示・切断）。進行中の照会の応答は捨て、失敗には数えない。
+    mutating func abort() {
+        guard inFlight else { return }
+        inFlight = false
+        sequence += 1
+        asked = []
     }
 
     /// 前面に戻ったら、待たずに読み直す（失敗で延ばした間隔は保つ）。

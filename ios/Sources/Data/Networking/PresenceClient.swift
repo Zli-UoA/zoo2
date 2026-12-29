@@ -25,9 +25,18 @@ private struct PresenceAnswer: Decodable {
 }
 
 extension NativeChatClient {
+    /// 在席の通信は 15 秒で応答がなければ失敗にする（遅い応答で次の送信・照会を長く止めない）。
+    private func presenceRequest(_ path: String, method: String, body: [String: JSONValue]) async throws -> Data {
+        var request = try await api.request(path, method: method, body: body)
+        request.timeoutInterval = 15
+        let (data, response) = try await api.transport.send(request, timeout: .seconds(15))
+        try HTTPTransport.check(data, response)
+        return data
+    }
+
     func sendHeartbeat(remainingSeconds: Int) async throws -> Presence? {
-        let data = try await api.data("api/presence/heartbeat", method: "POST",
-                                      body: ["remaining_seconds": .number(Double(remainingSeconds))])
+        let data = try await presenceRequest("api/presence/heartbeat", method: "POST",
+                                             body: ["remaining_seconds": .number(Double(remainingSeconds))])
         return try JSONDecoder().decode(HeartbeatAnswer.self, from: data).presence.flatMap { Presence(rawValue: $0) }
     }
 
@@ -37,7 +46,7 @@ extension NativeChatClient {
             if let channelID = target.channelID { row["channel_id"] = .string(channelID) }
             return .object(row)
         }
-        let data = try await api.data("api/presence/query", method: "POST", body: ["users": .array(users)])
+        let data = try await presenceRequest("api/presence/query", method: "POST", body: ["users": .array(users)])
         var result: [String: Presence] = [:]
         for row in try JSONDecoder().decode(PresenceAnswer.self, from: data).users {
             if let presence = Presence(rawValue: row.presence) { result[row.user_id] = presence }
@@ -46,7 +55,7 @@ extension NativeChatClient {
     }
 
     func updateOwnPresence(_ body: [String: JSONValue]) async throws -> OwnProfile {
-        let data = try await api.data("api/users/me/profile", method: "PATCH", body: body)
+        let data = try await presenceRequest("api/users/me/profile", method: "PATCH", body: body)
         return try JSONDecoder().decode(OwnProfile.self, from: data)
     }
 }

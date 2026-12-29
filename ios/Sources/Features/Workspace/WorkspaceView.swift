@@ -202,8 +202,11 @@ struct WorkspaceView: View {
         .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidChangeNotification)) { _ in
             workspace.presence.recordActivity()
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { _ in
-            workspace.presence.sceneDisconnected()
+        .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { notification in
+            // ほかのウィンドウ（シーン）が残っていれば送信を続け、最後のシーンが切れたときだけ止める。
+            let disconnected = notification.object as? UIScene
+            let remaining = UIApplication.shared.connectedScenes.contains { $0 !== disconnected && $0 is UIWindowScene }
+            if !remaining { workspace.presence.sceneDisconnected() }
         }
     }
 

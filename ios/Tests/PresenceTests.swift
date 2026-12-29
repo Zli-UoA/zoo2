@@ -67,6 +67,21 @@ struct HeartbeatScheduleTests {
         #expect(schedule.halted)
     }
 
+    @Test("送信中に期限が切れて操作した後、古い送信の成功が届いても止めず、その操作から送り直す")
+    func lateSuccessAfterNewOperation() {
+        var schedule = HeartbeatSchedule()
+        _ = schedule.input(at: at(0))
+        _ = schedule.start(at: at(0))
+        schedule.finish(sentAt: at(0), ok: true)
+        #expect(schedule.start(at: at(30)) == 3570)
+        // 応答を待つ間に期限が切れ、本人が操作する。
+        #expect(schedule.input(at: at(125)))
+        #expect(schedule.start(at: at(125)) == nil)
+        schedule.finish(sentAt: at(30), ok: true)
+        #expect(!schedule.lapsed(at: at(126)))
+        #expect(schedule.start(at: at(126)) == 3599)
+    }
+
     @Test("「アクティブに変更」は間隔を待たず、送信中ならその完了後に、その操作から数えた残り秒数で送る")
     func forcedSendAfterInFlight() {
         var schedule = HeartbeatSchedule()
@@ -105,6 +120,18 @@ struct PresenceQueryScheduleTests {
         #expect(due <= at(6))
     }
 
+    @Test("取り消した照会の応答は捨て、失敗に数えず、復帰後は待たずに読み直す")
+    func abortDiscardsAnswer() throws {
+        var schedule = PresenceQuerySchedule()
+        let first = try #require(schedule.start(at: at(0), targets: one))
+        schedule.abort()
+        #expect(!schedule.finish(at: at(1), sequence: first, ok: true))
+        #expect(schedule.delay == PresenceQuerySchedule.interval)
+        schedule.wake()
+        let due = try #require(schedule.due(for: one))
+        #expect(due <= at(1))
+    }
+
     @Test("失敗したら間隔を倍にして 5 分まで延ばし、その間は相手が増えても前面に戻っても待つ。成功で 30 秒に戻る")
     func backoff() throws {
         var schedule = PresenceQuerySchedule()
@@ -134,17 +161,25 @@ private final class PresenceStub: PresenceClient {
     var patches: [[String: JSONValue]] = []
     var presences: [String: Presence] = [:]
     var heartbeatError: (any Error)?
-    private var manualAway = false
+    /// 真の間は応答を返さない（取り消されたら失敗する）。heartbeat は送った順に `releasedHeartbeats` 件目までを返す。
+    var holdHeartbeat = false
+    var releasedHeartbeats = 0
+    var holdQuery = false
+    /// ほかの端末で手動の離席にしたときなど、サーバーの手動の離席。
+    var manualAway = false
     private var dndUntil: Date?
 
     func sendHeartbeat(remainingSeconds: Int) async throws -> Presence? {
         heartbeats.append(remainingSeconds)
+        let index = heartbeats.count - 1
+        while holdHeartbeat, index >= releasedHeartbeats { try await Task.sleep(for: .milliseconds(10)) }
         if let heartbeatError { throw heartbeatError }
         return manualAway ? .away : .active
     }
 
     func queryPresence(_ targets: [PresenceTarget]) async throws -> [String: Presence] {
         queries.append(targets)
+        while holdQuery { try await Task.sleep(for: .milliseconds(10)) }
         let ids = Set(targets.map(\.userID))
         return presences.filter { ids.contains($0.key) }
     }
@@ -164,8 +199,8 @@ private final class PresenceStub: PresenceClient {
 @MainActor
 @Suite("在席の共有処理", .timeLimit(.minutes(1)))
 struct PresenceStoreTests {
-    private func until(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+    private func until(seconds: Int = 5, _ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         try #require(condition(), "期待する状態に遷移する")
     }
@@ -188,7 +223,7 @@ struct PresenceStoreTests {
         #expect(await store.setManualAway(false) == .saved)
         #expect(client.patches.last == ["presence": .string("auto")])
         #expect(client.heartbeats.count == 2)
-        #expect(store.own == OwnPresence(presence: .active, manualAway: false, dndUntil: nil))
+        #expect(store.own == OwnPresence(presence: .active, manualAway: false, dndUntil: nil, profileKnown: true))
 
         // 自動判定には戻したが、この端末から在席を送れなかったときは、そのことを分けて返す。
         _ = await store.setManualAway(true)
@@ -227,13 +262,103 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "a") == .active)
         #expect(store.presence(of: "b") == .away)
         // 表示を終えた相手は不明にする。
-        store.release("a")
+        store.release("a", channelID: "c1")
         #expect(store.presence(of: "a") == nil)
 
         store.sceneChanged(active: false)
         store.retain("c", channelID: nil)
         try await Task.sleep(for: .milliseconds(600))
         #expect(client.queries.count == 1)
+    }
+
+    @Test("同じ相手を別のチャンネルで表示し、片方を閉じたら、残った表示のチャンネルで読み直す")
+    func channelPerRegistration() async throws {
+        let client = PresenceStub()
+        client.presences = ["a": .active]
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        store.retain("a", channelID: "c1")
+        store.retain("a", channelID: "c2")
+        try await until { store.presence(of: "a") != nil }
+        #expect(client.queries.last == [PresenceTarget(userID: "a", channelID: "c2")])
+        store.release("a", channelID: "c2")
+        #expect(store.presence(of: "a") == nil)
+        try await until(seconds: 8) { store.presence(of: "a") != nil }
+        #expect(client.queries.last == [PresenceTarget(userID: "a", channelID: "c1")])
+        store.release("a", channelID: "c1")
+        #expect(store.presence(of: "a") == nil)
+    }
+
+    @Test("非表示にしたら進行中の照会を取り消して応答を使わず、前面に戻ったら読み直す")
+    func backgroundAbortsQuery() async throws {
+        let client = PresenceStub()
+        client.presences = ["a": .active]
+        client.holdQuery = true
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        store.retain("a", channelID: nil)
+        try await until { client.queries.count == 1 }
+        store.sceneChanged(active: false)
+        client.holdQuery = false
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(store.presence(of: "a") == nil)
+        store.sceneChanged(active: true)
+        try await until { store.presence(of: "a") == .active }
+        #expect(client.queries.count == 2)
+    }
+
+    @Test("本人のプロフィールを読むまでは通知の状態を不明とし、読み始めた後に受けた heartbeat の手動の離席を古い値で戻さない")
+    func profileAfterHeartbeat() async throws {
+        let client = PresenceStub()
+        client.manualAway = true
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        let read = store.beginProfileRead()
+        store.sceneChanged(active: true)
+        try await until { store.own.manualAway == true }
+        #expect(!store.own.profileKnown)
+        let pausedUntil = Date.now.addingTimeInterval(3600)
+        store.receive(OwnProfile(status: .empty, presence: .active, manualAway: false, dndUntil: pausedUntil), from: read)
+        #expect(store.own.profileKnown)
+        #expect(store.own.dndUntil == pausedUntil)
+        #expect(store.presence(of: "me") == .away)
+    }
+
+    @Test("「アクティブに変更」の送信待ちで最後のシーンが切れたら、待ちを終え、切断前の送信の応答を使わない")
+    func disconnectEndsForcedWait() async throws {
+        let client = PresenceStub()
+        client.holdHeartbeat = true
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 }
+        let change = Task { await store.setManualAway(false) }
+        try await until { !client.patches.isEmpty }
+        try await Task.sleep(for: .milliseconds(50))
+        store.sceneDisconnected()
+        #expect(await change.value == .savedWithoutReport)
+        client.holdHeartbeat = false
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(store.presence(of: "me") == nil)
+        #expect(client.heartbeats.count == 1)
+    }
+
+    @Test("送信から 90 秒を過ぎて届いた成功では、アクティブに戻さない")
+    func lateSuccessIsIgnored() async throws {
+        let client = PresenceStub()
+        client.holdHeartbeat = true
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 }
+        clock = at(100)
+        client.releasedHeartbeats = 1
+        // 古い成功は使わず、次の送信（応答待ち）に進む。
+        try await until { client.heartbeats.count == 2 }
+        #expect(store.presence(of: "me") == nil)
     }
 
     @Test("101 人以上を表示しても、最近表示した 100 人だけを照会する")
@@ -261,6 +386,8 @@ struct PresenceAPITests {
         harness.stub { request in
             let body = try JSONDecoder().decode([String: JSONValue].self, from: StubProtocol.body(request))
             #expect(request.httpMethod == "POST")
+            // 遅い応答で次の送信・照会を長く止めない。
+            #expect(request.timeoutInterval == 15)
             switch request.url?.path {
             case "/api/presence/heartbeat":
                 #expect(body == ["remaining_seconds": .number(3540)])

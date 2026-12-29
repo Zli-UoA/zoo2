@@ -32,6 +32,11 @@ final class PresenceStore {
     @ObservationIgnored private var heartbeatTimer: Task<Void, Never>?
     @ObservationIgnored private var queryTimer: Task<Void, Never>?
     @ObservationIgnored private var dndTimer: Task<Void, Never>?
+    /// 送信中の heartbeat と照会。シーンの切断・サインアウトで取り消し、非表示では照会を取り消す。
+    @ObservationIgnored private var heartbeatTask: Task<Void, Never>?
+    @ObservationIgnored private var queryTask: Task<Void, Never>?
+    /// 送信の判定を作り直すたびに進める（シーンの切断・サインアウト）。それより前に送った heartbeat の応答は使わない。
+    @ObservationIgnored private var heartbeatEpoch = 0
     /// 「アクティブに変更」の直後の送信の結果を待つ呼び出し。
     @ObservationIgnored private var forcedWaiters: [CheckedContinuation<Bool, Never>] = []
     /// 最新の heartbeat の番号。古い応答の在席は表示しない。
@@ -42,10 +47,13 @@ final class PresenceStore {
     @ObservationIgnored private var beatsAccepted = 0
 
     private struct Target {
-        var channelID: String?
-        var refs: Int
+        /// 表示中の登録ごとの共有チャンネル（ゲストの照会に使う。`nil` はチャンネルなしの登録）。
+        var registrations: [String?]
         /// 最後に表示した順番。上限を超えたときは、最近表示した相手を優先する。
         var order: Int
+
+        /// 照会に使うチャンネル（最後に登録したもの）。
+        var channelID: String? { registrations.compactMap { $0 }.last }
     }
 
     /// 本人のプロフィールを読み始めた時点の状態（`beginProfileRead()`）。
@@ -82,7 +90,8 @@ final class PresenceStore {
         started = true
         foreground = active
         guard active else {
-            queryTimer?.cancel(); queryTimer = nil
+            // 非表示の間は照会しない。進行中の照会も取り消し、その応答は復帰後の表示に使わない。
+            stopQuery()
             return
         }
         refreshNotificationPause()
@@ -95,9 +104,8 @@ final class PresenceStore {
     func sceneDisconnected() {
         guard !stopped else { return }
         foreground = false
-        heartbeatTimer?.cancel(); heartbeatTimer = nil
-        queryTimer?.cancel(); queryTimer = nil
-        heartbeat = HeartbeatSchedule()
+        stopHeartbeat()
+        stopQuery()
         forgetOwnPresence()
     }
 
@@ -110,13 +118,29 @@ final class PresenceStore {
     /// サインアウト・アカウント切替。以後の応答は捨てる。
     func shutdown() {
         stopped = true
-        heartbeatTimer?.cancel(); heartbeatTimer = nil
-        queryTimer?.cancel(); queryTimer = nil
+        stopHeartbeat()
+        stopQuery()
         dndTimer?.cancel(); dndTimer = nil
-        resumeForcedWaiters(false)
         targets = [:]
         others = [:]
         own = OwnPresence()
+    }
+
+    /// 送信を取り消し、判定を作り直す。進行中の応答は捨て、「アクティブに変更」の待ちには失敗を返す。
+    private func stopHeartbeat() {
+        heartbeatTimer?.cancel(); heartbeatTimer = nil
+        heartbeatTask?.cancel(); heartbeatTask = nil
+        heartbeatEpoch += 1
+        beatSequence += 1
+        heartbeat = HeartbeatSchedule()
+        resumeForcedWaiters(false)
+    }
+
+    /// 照会を取り消す。進行中の照会の応答は捨て、失敗には数えない。
+    private func stopQuery() {
+        queryTimer?.cancel(); queryTimer = nil
+        queryTask?.cancel(); queryTask = nil
+        query.abort()
     }
 
     // MARK: - 自分の在席
@@ -144,28 +168,28 @@ final class PresenceStore {
         beatSequence += 1
         let sequence = beatSequence
         let generation = ownGeneration
+        let epoch = heartbeatEpoch
         let waiters = forced ? forcedWaiters : []
         if forced { forcedWaiters = [] }
-        Task { [weak self] in
-            guard let self else { return }
+        let client = self.client
+        heartbeatTask = Task { [weak self] in
             var answer: Presence?
-            var ok = false
-            do {
-                answer = try await client.sendHeartbeat(remainingSeconds: remaining)
-                ok = true
-            } catch {
-                if case ZooError.expiredSession = error, !stopped { onExpiredSession?() }
-            }
-            guard !stopped else {
+            var failure: (any Error)?
+            do { answer = try await client.sendHeartbeat(remainingSeconds: remaining) } catch { failure = error }
+            guard let self, !self.stopped, epoch == self.heartbeatEpoch else {
                 waiters.forEach { $0.resume(returning: false) }
                 return
             }
-            heartbeat.finish(sentAt: sentAt, ok: ok)
-            if ok {
+            heartbeatTask = nil
+            if let failure, case ZooError.expiredSession = failure { onExpiredSession?() }
+            // 送信から 90 秒を過ぎて届いた成功は、サーバーの期限がもう切れているので、アクティブに戻さない。
+            let accepted = failure == nil && self.now().timeIntervalSince(sentAt) <= HeartbeatSchedule.lease
+            heartbeat.finish(sentAt: sentAt, ok: accepted)
+            if accepted {
                 beatsAccepted += 1
                 if sequence == beatSequence, generation == ownGeneration, let answer { applyHeartbeat(answer) }
             }
-            waiters.forEach { $0.resume(returning: ok) }
+            waiters.forEach { $0.resume(returning: accepted) }
             pumpHeartbeat()
         }
     }
@@ -212,11 +236,15 @@ final class PresenceStore {
         apply(profile, keepPresence: read.beats != beatsAccepted)
     }
 
+    /// `keepPresence`: 読み始めた後に受理された heartbeat の在席と手動の離席（ほかの端末の変更を含む）を保つ。
     private func apply(_ profile: OwnProfile, keepPresence: Bool) {
         var next = own
-        if !keepPresence { next.presence = profile.presence }
-        next.manualAway = profile.manualAway
+        if !keepPresence || next.manualAway == nil {
+            next.presence = profile.presence
+            next.manualAway = profile.manualAway
+        }
         next.dndUntil = profile.dndUntil
+        next.profileKnown = true
         if next != own { own = next }
         refreshNotificationPause()
     }
@@ -272,32 +300,41 @@ final class PresenceStore {
 
     // MARK: - 相手の在席
 
-    /// `userID` のランプを表示する間、在席を読み続ける。表示を終えたら `release` を呼ぶ。
+    /// `userID` のランプを表示する間、在席を読み続ける。表示を終えたら、同じ `channelID` で `release` を呼ぶ。
     func retain(_ userID: String, channelID: String?) {
         guard userID != self.userID, !stopped else { return }
         targetOrder += 1
         if var target = targets[userID] {
-            target.refs += 1
+            let before = target.channelID
+            target.registrations.append(channelID)
             target.order = targetOrder
-            if let channelID { target.channelID = channelID }
             targets[userID] = target
+            if target.channelID != before { channelChanged(userID) }
             return
         }
-        targets[userID] = Target(channelID: channelID, refs: 1, order: targetOrder)
+        targets[userID] = Target(registrations: [channelID], order: targetOrder)
         // 一覧の行が続けて現れる間は、少し待ってまとめて読む。
         pumpQuery(startNow: false)
     }
 
-    func release(_ userID: String) {
-        guard var target = targets[userID] else { return }
-        target.refs -= 1
-        if target.refs > 0 {
-            targets[userID] = target
+    func release(_ userID: String, channelID: String?) {
+        guard var target = targets[userID], let index = target.registrations.firstIndex(of: channelID) else { return }
+        let before = target.channelID
+        target.registrations.remove(at: index)
+        guard !target.registrations.isEmpty else {
+            targets[userID] = nil
+            // 次に表示したときに古い値を見せない。
+            if others[userID] != nil { others[userID] = nil }
             return
         }
-        targets[userID] = nil
-        // 次に表示したときに古い値を見せない。
+        targets[userID] = target
+        if target.channelID != before { channelChanged(userID) }
+    }
+
+    /// 照会に使うチャンネルが変わった。前のチャンネルで読んだ値は使わず、読み直す。
+    private func channelChanged(_ userID: String) {
         if others[userID] != nil { others[userID] = nil }
+        pumpQuery(startNow: false)
     }
 
     /// 照会する相手（最近表示した順に、上限まで）。
@@ -324,18 +361,21 @@ final class PresenceStore {
     }
 
     private func runQuery(_ sequence: Int, _ chosen: [PresenceTarget]) {
-        Task { [weak self] in
-            guard let self else { return }
+        let client = self.client
+        queryTask = Task { [weak self] in
             var result: [String: Presence]?
-            do { result = try await client.queryPresence(chosen) } catch {
-                if case ZooError.expiredSession = error, !stopped { onExpiredSession?() }
-            }
-            guard !stopped, query.finish(at: now(), sequence: sequence, ok: result != nil) else { return }
+            var failure: (any Error)?
+            do { result = try await client.queryPresence(chosen) } catch { failure = error }
+            // 取り消した照会（非表示・切断・サインアウト）の応答は使わない。
+            guard let self, !self.stopped, self.query.finish(at: self.now(), sequence: sequence, ok: result != nil) else { return }
+            queryTask = nil
+            if let failure, case ZooError.expiredSession = failure { onExpiredSession?() }
             let asked = Set(chosen.map(\.userID))
-            // 今は表示していない相手と、上限から外れた相手は不明にする。失敗したら、古い値より不明を示す。
+            // 今は表示していない相手と、上限から外れた相手は不明にする。照会の後にチャンネルが変わった相手も、
+            // 前のチャンネルで読んだ値は使わない。失敗したら、古い値より不明を示す。
             var next = others.filter { targets[$0.key] != nil && asked.contains($0.key) }
             for target in chosen {
-                if let presence = result?[target.userID], targets[target.userID] != nil {
+                if let presence = result?[target.userID], let current = targets[target.userID], current.channelID == target.channelID {
                     next[target.userID] = presence
                 } else {
                     next[target.userID] = nil
