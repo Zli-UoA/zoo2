@@ -301,6 +301,48 @@ describe("PresenceHub", () => {
     expect(hub.presenceOf("u100")).toBe("away");
   });
 
+  it("asks the users on screen first when more than 100 are mounted", async () => {
+    env = setup();
+    const hub = env.open();
+    const holds = [];
+    for (let i = 0; i < 150; i++) {
+      env.server.others[`u${i}`] = "active";
+      holds.push(hub.retain(`u${i}`));
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    // Only the first rows of a long list are on screen; they were mounted first (oldest).
+    for (let i = 0; i < 10; i++) holds[i]!.visible(true);
+    await vi.advanceTimersByTimeAsync(6_000);
+    let asked = env.queried().map((u) => u.user_id);
+    expect(asked).toHaveLength(100);
+    for (let i = 0; i < 10; i++) expect(asked).toContain(`u${i}`);
+    expect(hub.presenceOf("u0")).toBe("active");
+    const before = env.count("/api/presence/query");
+
+    // Scrolling: u20 comes into view, left out of the last query; it is asked soon.
+    expect(asked).not.toContain("u20");
+    holds[20]!.visible(true);
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(env.count("/api/presence/query")).toBe(before + 1);
+    asked = env.queried().map((u) => u.user_id);
+    expect(asked).toContain("u20");
+    expect(hub.presenceOf("u20")).toBe("active");
+
+    // A row already asked coming into view does not query again before the schedule.
+    holds[149]!.visible(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.count("/api/presence/query")).toBe(before + 1);
+
+    // Another retainer of the same user still on screen keeps it first after one leaves.
+    const second = hub.retain("u20");
+    second.visible(true);
+    holds[20]!.visible(false);
+    for (let i = 0; i < 10; i++) holds[i]!.visible(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    asked = env.queried().map((u) => u.user_id);
+    expect(asked.slice(0, 2).sort()).toEqual(["u149", "u20"]);
+  });
+
   it("sends at most one heartbeat per 30 seconds, also without storage", async () => {
     env = setup({ storage: false });
     env.open();
@@ -597,6 +639,44 @@ describe("PresenceHub", () => {
     releaseOther();
   });
 
+  it("reads the own settings again after a failed first read: on a newer revision and online", async () => {
+    env = setup();
+    let failRead = true;
+    env.client.get.mockImplementation(async () => {
+      if (failRead) throw new Error("offline");
+      return env.server.profile;
+    });
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(1);
+    expect(hub.getOwn().dndKnown).toBeFalsy();
+    // A newer Shape revision reads again once, even without a known revision.
+    hub.noteRevision(3);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    hub.noteRevision(3);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    // Coming back online reads again while still unknown.
+    failRead = false;
+    env.server.profile = {
+      ...env.server.profile,
+      dnd_until: "2099-01-01T00:00:00Z",
+      profile_rev: 3,
+    };
+    env.fire(env.win, "online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(3);
+    expect(hub.getOwn()).toMatchObject({
+      dndKnown: true,
+      dndUntil: Date.parse("2099-01-01T00:00:00Z"),
+    });
+    // Known: opening the menu reads nothing more.
+    hub.retryOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(3);
+  });
+
   it("reads the own profile before a change, so the change carries its revision", async () => {
     env = setup();
     env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 3 };
@@ -723,6 +803,41 @@ describe("PresenceHub", () => {
     vi.setSystemTime(Date.now() + LEASE_MS + 5_000);
     answer();
     await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBeUndefined();
+    finishRead();
+    await read;
+    expect(hub.getOwn().presence).toBeUndefined();
+  });
+
+  it("keeps the own lamp unknown when a read from before the lamp was cleared answers after it", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBe("active");
+    // Closed to the tray while a read of the own profile (active) is in flight.
+    let finishRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    let read = hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    hub.setHiddenToTray(true);
+    expect(hub.getOwn().presence).toBeUndefined();
+    finishRead();
+    await read;
+    expect(hub.getOwn().presence).toBeUndefined();
+    // Its other settings are still adopted.
+    expect(hub.getOwn().dndKnown).toBe(true);
+
+    // Shown again; then reports fail past the lease while another read is in flight.
+    hub.setHiddenToTray(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBe("active");
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    read = hub.loadOwn();
+    env.server.failBeat = true;
+    for (let t = 0; t < 8; t++) {
+      await vi.advanceTimersByTimeAsync(15_000);
+      env.fire(env.win, "keydown");
+    }
     expect(hub.getOwn().presence).toBeUndefined();
     finishRead();
     await read;

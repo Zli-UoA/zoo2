@@ -19,10 +19,11 @@ internal fun rememberPresenceDisplay(session: Session, usersById: Map<String, Ro
     val retain = remember(hub) {
         { userId: String, channelId: String? -> if (userId in currentBots) ({}) else hub.retain(userId, channelId) }
     }
-    return remember(others, own.presence, bots, retain) {
+    val shown = remember(hub) { { userId: String, lamp: Any, visible: Boolean -> hub.shown(userId, lamp, visible) } }
+    return remember(others, own.presence, bots, retain, shown) {
         val presence = others.filterKeys { it !in bots }.toMutableMap()
         own.presence?.let { presence[session.config.userId] = it }
-        PresenceDisplay(presence, retain)
+        PresenceDisplay(presence, retain, shown)
     }
 }
 

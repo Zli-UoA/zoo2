@@ -23,6 +23,7 @@
     "removeEmoji": "Remove emoji",
     "menu": "Menu for {{name}}",
     "update": "Update your status",
+    "unknown": "Checking…",
     "on": "On",
     "off": "Off",
     "pause": "Pause notifications for…",

@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -243,7 +242,11 @@ class PresenceHub(
     private class Target(var at: Long) {
         val channels = mutableListOf<String?>()
         var pinned: String? = null
+        /** 画面に見えているランプ（開いているプロフィールを含む）。1 つでもあれば先に照会する。 */
+        val shownBy = mutableSetOf<Any>()
     }
+    /** 直前の照会に入れた相手。 */
+    private var lastQueried: Set<String> = emptySet()
     private val targets = LinkedHashMap<String, Target>()
     private var queryTimer: Job? = null
     /** 進行中の照会。非表示・切断で取り消し、[queryEpoch] を進めてその間にまたがった結果を捨てる。 */
@@ -395,7 +398,7 @@ class PresenceHub(
         inflight = done
         // 認証ヘッダーを待つ間に画面が消えたり切断したりしたら、要求を始めない（サーバーのリースを延ばさない）。
         return try {
-            val result = withTimeoutOrNull(PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause) { seconds, checkedAt ->
+            val result = awaitWithin(scope, PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause) { seconds, checkedAt ->
                 sentSeconds = seconds
                 sentAt = checkedAt
             } }
@@ -546,7 +549,7 @@ class PresenceHub(
         try {
             // 応答のない読み込みで、待っている読み直しや保存の前の読み込みを止めない（期限を過ぎたら失敗とし、
             // 待っている読み直しへ進む）。
-            val profile = withTimeoutOrNull(PRESENCE_PROFILE_READ_TIMEOUT_MS) { request("/api/users/me/profile", "GET", null) }
+            val profile = awaitWithin(scope, PRESENCE_PROFILE_READ_TIMEOUT_MS) { request("/api/users/me/profile", "GET", null) }
                 as? JsonObject ?: return
             if (stopped) return
             // 読む間にタイムゾーンを保存していれば、その応答のほうが新しい（タイムゾーンの保存では版が進まない）。
@@ -644,7 +647,7 @@ class PresenceHub(
      * 返った現在値を受け取って [OwnProfileConflict] を投げる。[USER_STATUS_SAVE_TIMEOUT_MS] で応答がなければ失敗とする
      * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
      */
-    private suspend fun patchOwn(body: JsonObject): Boolean {
+    private suspend fun patchOwn(body: JsonObject, baseRev: Long? = null): Boolean {
         // 最初の保存の前に本人の設定を読み、その版を base_rev に送る。読めなければ保存しない。
         if (!ownState.value.loaded) {
             loadOwn()
@@ -654,9 +657,10 @@ class PresenceHub(
             // 先の保存（ステータスを含む）の応答を待ってから、その版を送る。
             // 表示している在席・通知の設定を読んだ（保存した）ときの版を送る。名簿 Shape で先に知った新しい版は使わない
             // （別の変更が先に保存されていれば、古い画面からの保存は 409 になり、今の値を受け取る）。
-            val payload = JsonObject(body + listOfNotNull(ownRev?.let { "base_rev" to JsonPrimitive(it) }))
+            // [baseRev]（メニューを開いたときの版）があればそれを送り、開いた後のほかの端末の変更を 409 で知る。
+            val payload = JsonObject(body + listOfNotNull((baseRev ?: ownRev)?.let { "base_rev" to JsonPrimitive(it) }))
             try {
-                withTimeoutOrNull(USER_STATUS_SAVE_TIMEOUT_MS) { request("/api/users/me/profile", "PATCH", payload) }
+                awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false) { request("/api/users/me/profile", "PATCH", payload) }
                     ?: error("Profile save timed out")
             } catch (failure: ApiException) {
                 val current = failure.conflictProfile() ?: throw failure
@@ -710,8 +714,9 @@ class PresenceHub(
      * 手動の離席、または自動判定に戻す。自動に戻したときはこの操作から60分を数え直し、この端末から直ちに送る。
      * その送信が失敗したら false（自動の設定は保存済み）。保存に失敗したら例外。
      */
-    suspend fun setManualAway(away: Boolean): Boolean {
-        val adopted = patchOwn(buildJsonObject { put("presence", if (away) "away" else "auto") })
+    suspend fun setManualAway(away: Boolean, baseRev: Long? = null): Boolean {
+        // [baseRev] は行・メニューを描いたときの版。描いた後のほかの端末の変更は 409 で知る。
+        val adopted = patchOwn(buildJsonObject { put("presence", if (away) "away" else "auto") }, baseRev)
         // 古い版の応答（その後に別の変更を受け取った）では、自動に戻した後の送信もしない。
         if (away || !adopted) return true
         lastActivity = now()
@@ -723,14 +728,14 @@ class PresenceHub(
      * 保存中は新着の判断を保留し（[OwnPresence.pauseUnsettled]）、結果が分からなければ（応答がない・失敗）本人の設定を
      * 読み直して、読めるまで保留を続ける。応答（409 の現在値を含む）を受け取れば、その値で判断する。
      */
-    suspend fun pauseNotifications(until: Long?) {
+    suspend fun pauseNotifications(until: Long?, baseRev: Long? = null) {
         pauseSaves++
         markPauseUnsettled()
         var unknown = false
         try {
             patchOwn(buildJsonObject {
                 put("dnd_until", until?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString() })
-            })
+            }, baseRev)
         } catch (cancelled: CancellationException) {
             unknown = true
             throw cancelled
@@ -799,6 +804,20 @@ class PresenceHub(
     }
 
     /**
+     * [userId] のランプ [lamp]（表示箇所ごとの鍵）が画面に見えているか。見えている相手は上限を超えるときに先に照会し、見えてきた
+     * 相手が直前の照会に入っていなければ読む（追加の照会は5秒に1回まで）。
+     */
+    fun shown(userId: String, lamp: Any, visible: Boolean) {
+        if (stopped) return
+        val target = targets[userId] ?: return
+        if (!visible) {
+            target.shownBy.remove(lamp)
+            return
+        }
+        if (target.shownBy.add(lamp) && target.shownBy.size == 1 && userId !in lastQueried) scheduleQuery(PRESENCE_BATCH_MS)
+    }
+
+    /**
      * [delay] 後（前回の照会から [PRESENCE_MIN_QUERY_GAP_MS] 以上あけて）に照会する。予定済みの照会が後なら早める。
      * [wake]（前面に戻した、オンラインに戻った）は失敗後の待機を打ち切る。新しい相手は待機を待つ。
      */
@@ -856,11 +875,14 @@ class PresenceHub(
         // heartbeat が失敗してから次に届くまで（接続が切れている間）は、照会の期限が来ても対象が増えても照会しない。
         if (stopped || !visible || !online || linkDown || targets.isEmpty()) return
         val epoch = queryEpoch
-        val sorted = targets.entries.sortedByDescending { it.value.at }
+        // 上限を超えるときは、画面に見えている相手を先にし、残りを新しく表示した順で埋める。
+        val sorted = targets.entries.sortedWith(
+            compareByDescending<Map.Entry<String, Target>> { it.value.shownBy.isNotEmpty() }.thenByDescending { it.value.at })
         val chosen = sorted.take(PRESENCE_MAX_TARGETS).map { it.key to channelOf(it.key, it.value) }
         // 上限を超えた相手は、要求を大きくせず不明にする。
         val extra = sorted.drop(PRESENCE_MAX_TARGETS).map { it.key }.toSet()
         if (extra.isNotEmpty()) othersState.update { it - extra }
+        lastQueried = chosen.mapTo(HashSet()) { it.first }
         querying = true
         dirty = false
         dirtyWake = false
@@ -875,7 +897,7 @@ class PresenceHub(
                     })
                 })
             }
-            val result = withTimeoutOrNull(PRESENCE_QUERY_TIMEOUT_MS) {
+            val result = awaitWithin(scope, PRESENCE_QUERY_TIMEOUT_MS) {
                 request("/api/presence/query", "POST", body)
             } as? JsonObject ?: error("Presence query timed out or returned an unexpected response")
             // 非表示・切断・終了をまたいだ結果は捨てる。

@@ -115,16 +115,19 @@ class ConnectedScreenState(
      */
     var pauseMenuUntil: Long? by mutableStateOf(null)
         private set
+    /** シートを開いたときの本人の設定の版。選んだ保存の `base_rev` に送り、開いた後のほかの端末の変更を 409 で知る。 */
+    private var pauseMenuRev: Long? = null
     override fun openNotificationPause() {
         val own = app.presence.own.value
         if (!own.loaded) return
         val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
         pauseMenuUntil = own.dndUntil?.takeIf { own.notificationsPaused(now) }
+        pauseMenuRev = app.presence.settingsRev
         pausingNotifications = true
     }
-    override fun setManualAway(away: Boolean) {
+    override fun setManualAway(away: Boolean, baseRev: Long?) {
         if (!app.presence.own.value.loaded) return
-        savePresence { if (!app.presence.setManualAway(away)) app.toast = app.t("userStatus.presenceFailed") }
+        savePresence { if (!app.presence.setManualAway(away, baseRev)) app.toast = app.t("userStatus.presenceFailed") }
     }
     /** [minutes] 分、押した時刻から通知を一時停止する。null で再開する。 */
     fun pauseNotifications(minutes: Int?) {
@@ -133,7 +136,8 @@ class ConnectedScreenState(
         // 押す前に期限を過ぎて「通知を再開」が消えていたら、何もしない（ほかの操作に置き換えない）。
         if (minutes == null && !app.presence.own.value.notificationsPaused(now)) return
         val until = minutes?.let { now + it * 60_000L }
-        savePresence { app.presence.pauseNotifications(until) }
+        val rev = pauseMenuRev
+        savePresence { app.presence.pauseNotifications(until, baseRev = rev) }
     }
     private fun savePresence(block: suspend () -> Unit) {
         if (savingPresence) return

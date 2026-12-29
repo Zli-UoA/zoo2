@@ -24,15 +24,7 @@ export type OwnPresence = {
   rev?: number;
   /** The last read of the own profile failed and nothing has supplied it since. */
   profileFailed?: boolean;
-  /**
-   * The own time zone setting; `name` null is unset. Unknown until the own profile is read, and
-   * with an older server that does not have time zones. Not ordered by `rev`: saving it does not
-   * move the revision (docs/user-status.md).
-   */
-  zone?: OwnZone;
 };
-
-export type OwnZone = { name: string | null; automatic: boolean };
 
 /** No operation in zoo for this long makes the user away. */
 export const IDLE_MS = 60 * 60_000;
@@ -79,7 +71,13 @@ function parseTime(value: unknown): number | null {
  * A shown user. `channels` has one entry per registration made with a channel (a guest's shared
  * channel), latest last; the query sends the latest one still registered.
  */
-type Target = { channels: string[]; refs: number; at: number };
+/** `shown`: how many of the retainers are on screen now (see `PresenceHold.visible`). */
+type Target = { channels: string[]; refs: number; at: number; shown: number };
+/**
+ * Ends a `retain`. `visible` reports whether this retainer is on screen: with more targets than
+ * one query carries, those on screen are asked first.
+ */
+export type PresenceHold = (() => void) & { visible: (shown: boolean) => void };
 type Listener = () => void;
 export type OwnProfile = {
   id?: string;
@@ -90,20 +88,11 @@ export type OwnProfile = {
   status_text?: string;
   status_emoji?: string;
   status_expires_at?: string | null;
-  /** The own IANA time zone; null is unset. Absent from older servers. */
-  time_zone?: string | null;
-  time_zone_automatic?: boolean;
 };
-
-function ownZone(profile: OwnProfile): OwnZone | undefined {
-  if (typeof profile.time_zone_automatic !== "boolean") return undefined;
-  return { name: profile.time_zone ?? null, automatic: profile.time_zone_automatic };
-}
 /** Shared between the tabs of one account so every tab shows the same own state. */
 type OwnMessage =
   /** `savedAt`: when the save answered; an older save does not overwrite a newer one. */
-  /** `zoneOnly`: a save of the time zone alone, which leaves presence and heartbeats alone. */
-  | { kind: "profile"; profile: OwnProfile; savedAt?: number; zoneOnly?: boolean }
+  | { kind: "profile"; profile: OwnProfile; savedAt?: number }
   /**
    * `presence` null is unknown, absent keeps it. `sentAt` is when a heartbeat the server
    * accepted was sent; its answer predates any save that answered before that.
@@ -193,13 +182,11 @@ export class PresenceHub {
   private own: OwnPresence = { dndUntil: null };
   private others = new Map<string, Presence>();
   private targets = new Map<string, Target>();
+  /** The users the latest query carried. */
+  private asked = new Set<string>();
   private listeners = new Set<Listener>();
   private abort = new AbortController();
   private stopped = false;
-  /** Stopped (signed out or switched account): its saves were aborted, not refused. */
-  get isStopped() {
-    return this.stopped;
-  }
   /** Between pagehide/freeze and pageshow/resume, and before start. */
   private suspended = true;
   private leader = false;
@@ -215,22 +202,15 @@ export class PresenceHub {
   private beatSeq = 0;
   /** Advances with each saved own profile; older answers do not overwrite it. */
   private ownGen = 0;
-  /**
-   * Moves with each time zone answer from a save (here or in another tab). A read started before
-   * one does not bring back the zone it replaced: saving a zone keeps the same revision.
-   */
-  private zoneGen = 0;
   /** Advances with each accepted heartbeat; an older profile read keeps its presence. */
   private beatsAccepted = 0;
+  /**
+   * Advances each time the own lamp is cleared to unknown (tray, lapse, another tab): a profile
+   * read already in flight is older and must not light it again.
+   */
+  private lampCleared = 0;
   /** When the latest known save of the own profile answered (here or in another tab). */
   private lastSavedAt = 0;
-  /** `lastSavedAt` of the saves that may change presence (not time-zone-only saves). */
-  private presenceSavedAt = 0;
-  /**
-   * The `savedAt` of the latest save that had answered when the last own read whose time zone
-   * was applied started: that read already has those saves.
-   */
-  private zoneReadFrom = 0;
   private lastSent: number | null = null;
   private lastActivityWrite = 0;
   private memoryActivity: number | null = null;
@@ -277,12 +257,14 @@ export class PresenceHub {
   /**
    * Adopt `profile` unless its revision is older than one already known (a read or another
    * tab's message that crossed a later save). Values are never compared. `keepPresence`: a
-   * heartbeat answered after this profile was read. Returns whether it was adopted.
+   * heartbeat answered after this profile was read. `unknownLamp`: the own lamp was cleared
+   * after it was read, so its presence is not shown (the manual setting still is). Returns
+   * whether it was adopted.
    */
-  private applyProfile(profile: OwnProfile, keepPresence = false): boolean {
+  private applyProfile(profile: OwnProfile, keepPresence = false, unknownLamp = false): boolean {
     const rev = typeof profile.profile_rev === "number" ? profile.profile_rev : undefined;
     if (rev !== undefined && this.own.rev !== undefined && rev < this.own.rev) return false;
-    const presence = isPresence(profile.presence) ? profile.presence : undefined;
+    const presence = isPresence(profile.presence) && !unknownLamp ? profile.presence : undefined;
     // A heartbeat answered after this read also settled the manual setting (its `presence` is
     // away only while away is set by hand, on any device), so both stay as the heartbeat left them.
     this.setOwn({
@@ -306,13 +288,6 @@ export class PresenceHub {
    * on any device), the lamp from `effective_presence` (also away when the lease ran out while
    * the heartbeat waited, which is not manual away).
    */
-  /** The time zone of a saved profile, which is newer than any read in flight. */
-  private applyZone(profile: OwnProfile) {
-    const zone = ownZone(profile);
-    if (!zone) return;
-    this.zoneGen += 1;
-    this.setOwn({ zone });
-  }
   private applyHeartbeat(presence: Presence, override: "auto" | "away") {
     this.setOwn({ presence, override });
   }
@@ -331,33 +306,24 @@ export class PresenceHub {
       if (message.profile.profile_rev === undefined && message.savedAt !== undefined) {
         if (message.savedAt < this.lastSavedAt) return;
       }
-      // Zone saves keep the revision, so the answer time orders them: a save that answered
-      // before one this tab already has, or before a read this tab applied, does not bring its
-      // zone back.
-      const older =
-        message.savedAt !== undefined &&
-        (message.savedAt < this.lastSavedAt || message.savedAt <= this.zoneReadFrom);
-      const zoneOnly = message.zoneOnly === true;
-      if (message.savedAt !== undefined) {
+      if (message.savedAt !== undefined)
         this.lastSavedAt = Math.max(this.lastSavedAt, message.savedAt);
-        if (!zoneOnly) this.presenceSavedAt = Math.max(this.presenceSavedAt, message.savedAt);
-      }
-      // A zone-only save changed no presence, so heartbeats in flight stay valid.
-      const applied = this.applyProfile(message.profile, zoneOnly);
-      if (applied && !zoneOnly) this.ownGen += 1;
-      if (message.savedAt !== undefined ? !older : applied) this.applyZone(message.profile);
+      if (this.applyProfile(message.profile)) this.ownGen += 1;
     } else if (message.kind === "reload") {
       void this.loadOwn();
     } else {
       // The lease is per account, so every tab judges a lapse from the latest accepted send.
       if (message.sentAt !== undefined)
         this.lastSent = Math.max(this.lastSent ?? 0, message.sentAt);
-      if (message.presence === null) this.setOwn({ presence: undefined });
+      if (message.presence === null) {
+        this.lampCleared += 1;
+        this.setOwn({ presence: undefined });
+      }
       // A heartbeat sent before a save answered may predate it (manual away saved here while
       // another tab's heartbeat was in flight): keep the saved setting.
       else if (
         message.presence &&
-        !(message.sentAt !== undefined && message.sentAt <= this.presenceSavedAt)
+        !(message.sentAt !== undefined && message.sentAt <= this.lastSavedAt)
       )
         this.applyHeartbeat(
           message.effective_presence ?? message.presence,
@@ -371,6 +337,7 @@ export class PresenceHub {
    */
   private forgetOwnPresence() {
     if (this.own.override === "away" || this.own.presence === undefined) return;
+    this.lampCleared += 1;
     this.setOwn({ presence: undefined });
     this.post({ kind: "presence", presence: null });
   }
@@ -415,6 +382,7 @@ export class PresenceHub {
         void this.heartbeat("immediate");
     });
     listen("online", () => {
+      this.retryOwn();
       void this.heartbeat();
       this.scheduleQuery(0, true);
     });
@@ -718,8 +686,19 @@ export class PresenceHub {
   noteRevision(rev: number) {
     if (this.stopped) return;
     this.seenRev = Math.max(this.seenRev ?? rev, rev);
-    // While the first read is in flight, it decides after its answer (see `loadOwn`).
-    if (this.own.rev === undefined) return;
+    if (this.own.rev === undefined) {
+      // While the first read is in flight, it decides after its answer (see `loadOwn`). After
+      // it failed, a newer Shape revision reads again (once per revision).
+      if (
+        !this.ownRead &&
+        !this.own.dndKnown &&
+        !(this.askedRev !== undefined && rev <= this.askedRev)
+      ) {
+        this.askedRev = rev;
+        void this.loadOwn();
+      }
+      return;
+    }
     if (this.needsRead()) void this.loadOwn();
   }
   /** The highest own revision the Shape showed, and the last one a read was started for. */
@@ -732,6 +711,14 @@ export class PresenceHub {
     if (this.askedRev !== undefined && seen <= this.askedRev) return false;
     this.askedRev = seen;
     return true;
+  }
+  /**
+   * Reads the own settings again if they are still unknown (the first read failed): on coming
+   * back online and on opening the own menu. Nothing when they are known or being read.
+   */
+  retryOwn() {
+    if (this.stopped || this.own.dndKnown || this.ownRead) return;
+    void this.loadOwn();
   }
   /** The read of the own profile in flight; a request meanwhile reads once more after it. */
   private ownRead: Promise<void> | null = null;
@@ -758,11 +745,8 @@ export class PresenceHub {
 
   private async readOwn() {
     const gen = this.ownGen;
-    const zoneGen = this.zoneGen;
     const beats = this.beatsAccepted;
-    // Saves store their `savedAt` when they answer, before telling the other tabs, so every save
-    // that answered before this read has a `savedAt` up to this mark, and later ones above it.
-    const readFrom = this.savedMark();
+    const cleared = this.lampCleared;
     if (this.own.profileFailed) this.setOwn({ profileFailed: false });
     try {
       // Given up after the time limit like other requests, so a read asked for meanwhile (a
@@ -773,12 +757,9 @@ export class PresenceHub {
       // A save that answered meanwhile has a higher revision (or, without revisions, moved the
       // generation). A heartbeat accepted meanwhile is newer than the presence read here.
       const current = profile.profile_rev !== undefined || gen === this.ownGen;
-      if (!this.stopped && current) this.applyProfile(profile, beats !== this.beatsAccepted);
-      const zone = ownZone(profile);
-      if (!this.stopped && zone && zoneGen === this.zoneGen) {
-        this.zoneReadFrom = Math.max(this.zoneReadFrom, readFrom);
-        this.setOwn({ zone });
-      }
+      // A clear of the own lamp meanwhile is newer too: the read does not light it again.
+      if (!this.stopped && current)
+        this.applyProfile(profile, beats !== this.beatsAccepted, cleared !== this.lampCleared);
     } catch {
       // Keep the last known values; a missing own status can be retried.
       if (!this.stopped && !this.own.status) this.setOwn({ profileFailed: true });
@@ -793,19 +774,16 @@ export class PresenceHub {
    * The answer time of a save, after every earlier save of the account (saves are serialized
    * across tabs, and storage carries the previous one even before its message arrives).
    */
-  private savedMark() {
-    let mark = this.lastSavedAt;
+  private nextSavedAt() {
+    const key = `zoo:profile:saved:${this.userId}`;
+    let previous = this.lastSavedAt;
     try {
-      const stored = Number(localStorage.getItem(`zoo:profile:saved:${this.userId}`));
-      if (Number.isFinite(stored)) mark = Math.max(mark, stored);
+      const stored = Number(localStorage.getItem(key));
+      if (Number.isFinite(stored)) previous = Math.max(previous, stored);
     } catch {
       // Without storage, the messages between tabs still order most saves.
     }
-    return mark;
-  }
-  private nextSavedAt() {
-    const key = `zoo:profile:saved:${this.userId}`;
-    const savedAt = Math.max(Date.now(), this.savedMark() + 1);
+    const savedAt = Math.max(Date.now(), previous + 1);
     try {
       localStorage.setItem(key, String(savedAt));
     } catch {
@@ -817,19 +795,13 @@ export class PresenceHub {
   async patchOwn(body: Record<string, unknown>, signal?: AbortSignal): Promise<OwnProfile> {
     const abort = signal ? anySignal(this.abort.signal, signal) : this.abort.signal;
     let saved: OwnProfile | undefined;
-    // The time zone alone changes no presence: heartbeats in flight stay valid.
-    const zoneOnly = Object.keys(body).every(
-      (key) => key === "time_zone" || key === "time_zone_automatic",
-    );
     const adopt = (profile: OwnProfile) => {
       if (this.stopped) return;
       const savedAt = this.nextSavedAt();
       this.lastSavedAt = savedAt;
-      if (!zoneOnly) this.presenceSavedAt = savedAt;
-      if (this.applyProfile(profile, zoneOnly) && !zoneOnly) this.ownGen += 1;
-      this.applyZone(profile);
+      if (this.applyProfile(profile)) this.ownGen += 1;
       // Posted before the lock is released, so the next save (in any tab) answers later.
-      this.post({ kind: "profile", profile, savedAt, ...(zoneOnly && { zoneOnly }) });
+      this.post({ kind: "profile", profile, savedAt });
     };
     const save = async () => {
       // A save that does not answer within the limit releases the lock for the other tabs.
@@ -881,9 +853,14 @@ export class PresenceHub {
     if (!this.own.dndKnown) throw new Error("The own profile could not be read");
   }
 
-  /** The `base_rev` of a change made from what this tab shows (omitted while unknown). */
-  private baseRev() {
-    return this.own.rev === undefined ? {} : { base_rev: this.own.rev };
+  /**
+   * The `base_rev` of a change made from what this tab shows (omitted while unknown). `shown`:
+   * the revision the menu showed when it opened. A change saved elsewhere and read here after
+   * that must end in a conflict, not be overwritten by the action chosen from the older menu.
+   */
+  private baseRev(shown?: number) {
+    const rev = shown ?? this.own.rev;
+    return rev === undefined ? {} : { base_rev: rev };
   }
 
   /**
@@ -891,40 +868,26 @@ export class PresenceHub {
    * auto reports activity from this tab at once; resolves false when that report failed
    * (auto is saved either way).
    */
-  async setManualAway(away: boolean): Promise<boolean> {
+  async setManualAway(away: boolean, shownRev?: number): Promise<boolean> {
     await this.knowOwn();
-    await this.patchOwn({ presence: away ? "away" : "auto", ...this.baseRev() });
+    await this.patchOwn({ presence: away ? "away" : "auto", ...this.baseRev(shownRev) });
     if (away) return true;
     this.writeActivity(Date.now());
     return this.heartbeat("force");
   }
 
-  /**
-   * Save the own time zone. `automatic` switches the mode together with `name` (manual keeps
-   * `name` until switched back); without it, `name` is a detection the server applies only in
-   * automatic mode. Not ordered by revision, so no `base_rev`.
-   */
-  saveZone(name: string, automatic?: boolean, signal?: AbortSignal) {
-    return this.patchOwn(
-      automatic === undefined
-        ? { time_zone: name }
-        : { time_zone: name, time_zone_automatic: automatic },
-      signal,
-    );
-  }
-
-  /** Pause notifications until `until`, or resume them with null. */
-  async pauseNotifications(until: number | null) {
+  /** Pause notifications until `until`, or resume them with null. `shownRev`: see `baseRev`. */
+  async pauseNotifications(until: number | null, shownRev?: number) {
     await this.knowOwn();
     await this.patchOwn({
       dnd_until: until === null ? null : new Date(until).toISOString(),
-      ...this.baseRev(),
+      ...this.baseRev(shownRev),
     });
   }
 
   /** Keep `userId`'s presence fresh while the caller is mounted. */
-  retain(userId: string, channelId?: string) {
-    if (userId === this.userId) return () => {};
+  retain(userId: string, channelId?: string): PresenceHold {
+    if (userId === this.userId) return Object.assign(() => {}, { visible: () => {} });
     const target = this.targets.get(userId);
     if (target) {
       target.refs += 1;
@@ -936,14 +899,21 @@ export class PresenceHub {
         if (channelId !== before) this.scheduleQuery(300);
       }
     } else {
-      this.targets.set(userId, { channels: channelId ? [channelId] : [], refs: 1, at: Date.now() });
+      this.targets.set(userId, {
+        channels: channelId ? [channelId] : [],
+        refs: 1,
+        at: Date.now(),
+        shown: 0,
+      });
       this.scheduleQuery(300);
     }
     let released = false;
-    return () => {
+    let shown = false;
+    const release = () => {
       const current = this.targets.get(userId);
       if (released || !current) return;
       released = true;
+      if (shown) current.shown -= 1;
       current.refs -= 1;
       if (current.refs <= 0) {
         this.targets.delete(userId);
@@ -961,6 +931,15 @@ export class PresenceHub {
         this.scheduleQuery(300);
       }
     };
+    const visible = (now: boolean) => {
+      const current = this.targets.get(userId);
+      if (released || !current || now === shown) return;
+      shown = now;
+      current.shown += now ? 1 : -1;
+      // Scrolled into view while the last query left it out (beyond the limit): ask soon.
+      if (now && !this.asked.has(userId)) this.scheduleQuery(300);
+    };
+    return Object.assign(release, { visible });
   }
 
   /**
@@ -1013,12 +992,17 @@ export class PresenceHub {
     // Only the visible page reads others. Hidden pages keep sending heartbeats.
     if (document.hidden || this.hiddenToTray || this.targets.size === 0) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-    const sorted = [...this.targets.entries()].sort((a, b) => b[1].at - a[1].at);
+    // On-screen rows (and open profiles) first, then the most recently mounted: offscreen rows
+    // of a long list do not take the places of the ones the user is looking at.
+    const sorted = [...this.targets.entries()].sort(
+      (a, b) => Number(b[1].shown > 0) - Number(a[1].shown > 0) || b[1].at - a[1].at,
+    );
     const chosen = sorted
       .slice(0, MAX_TARGETS)
       .map(([id, target]) => [id, target.channels.at(-1)] as const);
     // Targets beyond the limit stay unknown instead of growing the request.
     for (const [id] of sorted.slice(MAX_TARGETS)) this.others.delete(id);
+    this.asked = new Set(chosen.map(([id]) => id));
     const controller = new AbortController();
     this.queryAbort = controller;
     this.querying = true;

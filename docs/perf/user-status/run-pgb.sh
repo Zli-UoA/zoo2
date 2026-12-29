@@ -9,7 +9,7 @@ out=$OUT/pgb-$label; mkdir -p "$out"; rm -f "$out"/*
 docker cp "$HERE/pgb-$mode.sql" "$PG_CONTAINER:/tmp/pgb-$mode.sql"
 # Keep the current-hour quota window at the loaded size (see load.sql) for every run.
 q -c "DELETE FROM app_deliveries WHERE created_at<=now() AND created_at>=now()-interval '2 hours'" -c "SET max_parallel_maintenance_workers=0" -c "VACUUM ANALYZE app_deliveries" >/dev/null
-q -c "SELECT pg_stat_statements_reset()" >/dev/null
+q -c "$PGSS_RESET" >/dev/null
 dl0=$(q -c "SELECT deadlocks FROM pg_stat_database WHERE datname='$BENCH_DB'")
 docker exec "$PG_CONTAINER" sh -c 'rm -f /tmp/pgblog*'
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)

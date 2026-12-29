@@ -23,6 +23,7 @@
     "removeEmoji": "移除表情",
     "menu": "{{name}} 的菜单",
     "update": "更新状态",
+    "unknown": "确认中…",
     "on": "开",
     "off": "关",
     "pause": "暂停通知…",
