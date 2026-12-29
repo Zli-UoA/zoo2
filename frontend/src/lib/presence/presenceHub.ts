@@ -334,6 +334,28 @@ export class PresenceHub {
     }
   }
 
+  private get sentKey() {
+    return `zoo:presence:sent:${this.userId}`;
+  }
+  /** Adopts the latest accepted send of any tab, recorded under the send lock. */
+  private readSent() {
+    try {
+      const value = Number(localStorage.getItem(this.sentKey));
+      if (Number.isFinite(value) && value > 0) this.lastSent = Math.max(this.lastSent ?? 0, value);
+    } catch {
+      // Without storage the tabs still share sends by message.
+    }
+  }
+  private writeSent(sentAt: number) {
+    try {
+      const value = Number(localStorage.getItem(this.sentKey));
+      if (!(Number.isFinite(value) && value >= sentAt))
+        localStorage.setItem(this.sentKey, String(sentAt));
+    } catch {
+      // As above.
+    }
+  }
+
   private readActivity(): number | null {
     try {
       const value = Number(localStorage.getItem(this.activityKey));
@@ -441,6 +463,7 @@ export class PresenceHub {
    */
   private due(mode: "periodic" | "immediate" | "force", now: number, since: number) {
     if (this.stopped) return "skip";
+    this.readSent();
     if (mode === "force") return "send";
     if (this.hiddenToTray || !shouldSend(now, this.lastActivity(), this.lastSent)) return "stop";
     if (this.suspended || !this.leader) return "skip";
@@ -499,6 +522,9 @@ export class PresenceHub {
           signal,
         }),
       );
+      // Recorded before the lock is released: the next tab decides from it under the lock,
+      // even before this tab's message reaches it.
+      this.writeSent(sentAt);
       return { result };
     });
     const settled = request.then(
@@ -586,11 +612,14 @@ export class PresenceHub {
   async patchOwn(body: Record<string, unknown>, signal?: AbortSignal) {
     const abort = signal ? anySignal(this.abort.signal, signal) : this.abort.signal;
     const save = async () => {
-      const profile = await this.client.request<OwnProfile>("/api/users/me/profile", {
-        method: "PATCH",
-        body,
-        signal: abort,
-      });
+      // A save that does not answer within the limit releases the lock for the other tabs.
+      const profile = await limited(abort, (limit) =>
+        this.client.request<OwnProfile>("/api/users/me/profile", {
+          method: "PATCH",
+          body,
+          signal: limit,
+        }),
+      );
       if (this.stopped) return;
       const savedAt = this.nextSavedAt();
       this.lastSavedAt = savedAt;
@@ -602,8 +631,15 @@ export class PresenceHub {
     // One save at a time across the tabs of the account: the server applies them in the order
     // they answer, so the latest answer is the saved value everywhere (and in the desktop app).
     const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
-    if (!locks) return save();
-    await locks.request(`zoo:profile:save:${this.userId}`, { signal: abort }, save);
+    try {
+      if (!locks) await save();
+      else await locks.request(`zoo:profile:save:${this.userId}`, { signal: abort }, save);
+    } catch (error) {
+      // The save may have landed or not (no answer in time, a lost connection): show what the
+      // server has, so the menu and the next change start from the saved value.
+      if (!this.stopped) void this.loadOwn();
+      throw error;
+    }
   }
 
   /**
