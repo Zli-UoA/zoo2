@@ -13,7 +13,7 @@ use std::{
 
 use jiff::{Timestamp, ToSpan, tz::TimeZone};
 
-use super::status::SaveError;
+use super::status::{SAVE_TIMEOUT, SaveError};
 use super::{App, AppEvent, KeyCode, KeyEvent, Mode, SidebarItem};
 use crate::api::{MyProfile, PresenceRow, PresenceTarget, ProfileConflict};
 
@@ -33,9 +33,10 @@ pub(in crate::ui) const QUERY_CHANGE_GAP: Duration = Duration::from_secs(5);
 pub(in crate::ui) const QUERY_LIMIT: usize = 100;
 /// 本人の設定の読み直しに失敗したときの待ち時間。
 const PROFILE_RETRY: Duration = Duration::from_secs(60);
-/// 本人メニューの保存が 409 `profile_conflict` になったとき。
+/// 本人メニューの保存が 409 `profile_conflict` になったとき（Web の `userStatus.settingConflict`
+/// と同じ）。別の端末の保存か、待つのをやめた自分の先の保存かは分からないため、原因を断定しない。
 const OWN_CONFLICT_MESSAGE: &str =
-    "別の変更が先に保存されていました。今の設定を表示しています。もう一度選んでください";
+    "編集中に保存済みの設定が更新されました。今の設定を表示しています。もう一度選んでください";
 
 /// 実効の在席。不明は `None` で表す（点を出さない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +119,12 @@ impl Heartbeat {
             self.halted = false;
             self.last_attempt = None;
             self.last_success = None;
+            // A request sent before the lapse (a sleep with it in flight) is still out: its
+            // success would bring back the old send time and halt again. Send once more right
+            // after it finishes, past the interval and the lapse.
+            if self.in_flight.is_some() {
+                self.forced = true;
+            }
         }
         self.last_input = now;
         lapsed
@@ -327,10 +334,25 @@ impl OwnAction {
 /// 本人メニューの状態。
 #[derive(Debug, Default)]
 pub(in crate::ui) struct OwnMenu {
-    pub(in crate::ui) choice: usize,
+    /// 選んでいる操作。選択肢が変わっても（通知の停止が切れて「通知を再開」が消える、別の
+    /// 端末で手動の離席が変わる）、番号ではなく操作で覚え、別の操作を実行しない。
+    pub(in crate::ui) choice: Option<OwnAction>,
+    /// 保存中。メニューを閉じても応答が来るまで続け、その間は次の保存を送らない。
     pub(in crate::ui) busy: bool,
     pub(in crate::ui) error: Option<String>,
     seq: u64,
+    /// テストで短くする保存の上限。None なら [`SAVE_TIMEOUT`]。
+    pub(in crate::ui) save_timeout: Option<Duration>,
+}
+
+impl OwnMenu {
+    /// 選んでいる操作の位置（まだ選んでいなければ先頭）。選んだ操作が選択肢から消えていれば None。
+    pub(in crate::ui) fn selected(&self, actions: &[OwnAction]) -> Option<usize> {
+        match self.choice {
+            None => (!actions.is_empty()).then_some(0),
+            Some(choice) => actions.iter().position(|action| *action == choice),
+        }
+    }
 }
 
 /// 自分の在席と通知の一時停止。
@@ -355,6 +377,8 @@ pub(in crate::ui) struct Own {
     /// 知っている最も新しい本人のプロフィールの版（`profile_rev`）。本人メニューの保存で
     /// `base_rev` として送り、これより古い取得の応答は使わない。旧サーバーでは None。
     pub(in crate::ui) rev: Option<i64>,
+    /// 名簿 Shape の自分の行で、読み直しを決めた最後の版（同じ版で何度も読まない）。
+    shape_rev: Option<i64>,
     /// 受理された heartbeat の数と、取得中の本人の設定を読み始めた時点の数。
     /// 読み始めた後に受理された heartbeat の在席を、古い設定の在席で上書きしない。
     beats: u64,
@@ -382,6 +406,7 @@ impl Default for Own {
             beats: 0,
             profile_beats: 0,
             rev: None,
+            shape_rev: None,
             confirm_auto: None,
             network: !cfg!(test),
         }
@@ -478,6 +503,8 @@ impl App {
     /// ならないように）。
     pub(super) fn learn_own_profile(&mut self, profile: &MyProfile) {
         if self.own.fresh(profile, true) {
+            // A heartbeat sent before this answer may carry an older manual setting.
+            self.own.generation += 1;
             self.own.apply_profile(profile, true);
             self.own.remember(profile);
         }
@@ -554,6 +581,17 @@ impl App {
     /// 本人の設定（手動の離席・通知の一時停止）を、起動時と前面への復帰時に読む。
     fn poll_own_profile(&mut self) {
         let now = Instant::now();
+        // 名簿 Shape の自分の行が知っている版より新しい（別の端末の保存）。Shape には手動の離席と
+        // 通知の一時停止がないので、本人のプロフィールを 1 回読む（取得中なら、その後に読む）。
+        if let (Some(shape), Some(known)) = (
+            self.store.user(&self.me.id).map(|user| user.profile_rev),
+            self.own.rev,
+        ) && shape > known
+            && self.own.shape_rev.is_none_or(|asked| asked < shape)
+        {
+            self.own.shape_rev = Some(shape);
+            self.own.profile_due = Some(now);
+        }
         if self.own.profile_in_flight || self.own.profile_due.is_none_or(|due| now < due) {
             return;
         }
@@ -666,18 +704,18 @@ impl App {
     }
 
     pub(super) fn open_own_menu(&mut self) {
-        self.own.menu.choice = 0;
-        self.own.menu.busy = false;
-        self.own.menu.error = None;
+        self.own.menu.choice = None;
+        // 前の保存が続いていれば、保存中のまま開く（応答が来るまで次の保存は送らない）。
+        if !self.own.menu.busy {
+            self.own.menu.error = None;
+        }
         self.mode = Mode::OwnMenu;
     }
 
     pub(super) fn on_own_menu_key(&mut self, key: KeyEvent) {
         let menu = &mut self.own.menu;
         if matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | 'A')) {
-            // 保存中に閉じたら、応答は捨てる（失敗だけは通知に出す）。
-            menu.seq += 1;
-            menu.busy = false;
+            // 保存中に閉じても、保存は続く。結果は通知に出す。
             self.mode = Mode::Normal;
             return;
         }
@@ -686,18 +724,25 @@ impl App {
         }
         let actions = self.own.actions(Timestamp::now());
         let menu = &mut self.own.menu;
-        menu.choice = menu.choice.min(actions.len() - 1);
+        let selected = menu.selected(&actions);
         match key.code {
             KeyCode::Char('j') | KeyCode::Down => {
-                menu.choice = (menu.choice + 1) % actions.len();
+                let next = selected.map_or(0, |i| (i + 1) % actions.len());
+                menu.choice = Some(actions[next]);
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                menu.choice = (menu.choice + actions.len() - 1) % actions.len();
+                let next = selected.map_or(actions.len() - 1, |i| {
+                    (i + actions.len() - 1) % actions.len()
+                });
+                menu.choice = Some(actions[next]);
             }
-            KeyCode::Enter => {
-                let action = actions[menu.choice];
-                self.save_own(action);
-            }
+            KeyCode::Enter => match selected {
+                Some(i) => self.save_own(actions[i]),
+                // 選んでいた操作が消えた（停止の期限が過ぎたなど）。別の操作は実行しない。
+                None => {
+                    menu.error = Some("選んでいた操作はもうありません。選び直してください".into());
+                }
+            },
             _ => {}
         }
     }
@@ -712,20 +757,28 @@ impl App {
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         let now = Timestamp::now();
+        let limit = self.own.menu.save_timeout.unwrap_or(SAVE_TIMEOUT);
         tokio::spawn(async move {
-            let result = match action {
-                OwnAction::Away => api.set_presence_override("away", base_rev).await,
-                OwnAction::Auto => api.set_presence_override("auto", base_rev).await,
-                OwnAction::Pause(minutes) => {
-                    let until = (now + minutes.minutes()).to_string();
-                    api.set_dnd_until(Some(until), base_rev).await
+            let saving = async {
+                match action {
+                    OwnAction::Away => api.set_presence_override("away", base_rev).await,
+                    OwnAction::Auto => api.set_presence_override("auto", base_rev).await,
+                    OwnAction::Pause(minutes) => {
+                        let until = (now + minutes.minutes()).to_string();
+                        api.set_dnd_until(Some(until), base_rev).await
+                    }
+                    OwnAction::Resume => api.set_dnd_until(None, base_rev).await,
                 }
-                OwnAction::Resume => api.set_dnd_until(None, base_rev).await,
-            }
-            .map_err(|err| match err.downcast_ref::<ProfileConflict>() {
-                Some(conflict) => SaveError::Conflict(conflict.profile.clone()),
-                None => SaveError::Failed(err.to_string()),
-            });
+            };
+            // 応答のない保存は 15 秒で失敗にする（ステータスの保存と同じ）。後から確定していても、
+            // 次の保存は知っている版を送るので 409 になり、黙って上書きしない。
+            let result = match tokio::time::timeout(limit, saving).await {
+                Ok(result) => result.map_err(|err| match err.downcast_ref::<ProfileConflict>() {
+                    Some(conflict) => SaveError::Conflict(conflict.profile.clone()),
+                    None => SaveError::Failed(err.to_string()),
+                }),
+                Err(_) => Err(SaveError::Failed("応答がありません".into())),
+            };
             let _ = tx.send(AppEvent::OwnSaved {
                 seq,
                 action,
@@ -740,17 +793,24 @@ impl App {
         action: OwnAction,
         result: Result<MyProfile, SaveError>,
     ) {
-        let current = seq == self.own.menu.seq && self.mode == Mode::OwnMenu;
+        if seq != self.own.menu.seq {
+            return;
+        }
+        self.own.menu.busy = false;
+        let current = self.mode == Mode::OwnMenu;
         let profile = match result {
             Ok(profile) => profile,
             Err(SaveError::Conflict(profile)) => {
-                // 別の端末の保存が先に確定していた。何も変えていないので、今の設定を表示して
-                // 選び直してもらう。
-                self.own.generation += 1;
-                self.own.apply_profile(&profile, false);
-                self.own.remember(&profile);
+                // 表示していた版のあとに保存が確定していた（別の端末か、待つのをやめた自分の先の
+                // 保存かは分からない）。何も変えていないので、今の設定を表示して
+                // 選び直してもらう（届くまでに、より新しい版を読んでいたらそちらを残す）。
+                if self.own.fresh(&profile, true) {
+                    self.own.generation += 1;
+                    self.own.apply_profile(&profile, false);
+                    self.own.remember(&profile);
+                    self.learn_own_status(super::status::OwnStatus::from_profile(&profile));
+                }
                 if current {
-                    self.own.menu.busy = false;
                     self.own.menu.error = Some(OWN_CONFLICT_MESSAGE.to_owned());
                 } else {
                     self.notify(OWN_CONFLICT_MESSAGE);
@@ -758,7 +818,6 @@ impl App {
                 return;
             }
             Err(SaveError::Failed(err)) if current => {
-                self.own.menu.busy = false;
                 self.own.menu.error = Some(format!("変更できませんでした: {err}"));
                 return;
             }
@@ -767,42 +826,47 @@ impl App {
                 return;
             }
         };
-        // 保存は閉じたあとでも反映されているので、結果は取り込む。
-        self.own.remember(&profile);
-        self.own.generation += 1;
-        self.own.apply_profile(&profile, false);
-        match action {
-            OwnAction::Away => {
-                self.own.manual_away = Some(true);
-                self.own.presence = Some(Presence::Away);
-            }
-            OwnAction::Auto => {
-                self.own.manual_away = Some(false);
-                // 自動判定に戻したら、この操作を起点に直ちに在席を更新する。結果は応答後に知らせる。
-                self.own.heartbeat.wake(SystemTime::now());
-                if current {
-                    self.own.confirm_auto = Some(self.own.generation);
+        // 保存は閉じたあとでも反映されているので、結果は取り込む。ただし、届くまでに別の端末の
+        // より新しい版を読んでいたら、この応答（と操作に伴う設定の変更）でそれを戻さない。
+        let fresh = self.own.fresh(&profile, true);
+        if fresh {
+            self.own.remember(&profile);
+            self.learn_own_status(super::status::OwnStatus::from_profile(&profile));
+            self.own.generation += 1;
+            self.own.apply_profile(&profile, false);
+            match action {
+                OwnAction::Away => {
+                    self.own.manual_away = Some(true);
+                    self.own.presence = Some(Presence::Away);
                 }
-                self.poll_heartbeat();
+                OwnAction::Auto => {
+                    self.own.manual_away = Some(false);
+                    // 自動判定に戻したら、この操作を起点に直ちに在席を更新する。結果は応答後に知らせる。
+                    self.own.heartbeat.wake(SystemTime::now());
+                    if current {
+                        self.own.confirm_auto = Some(self.own.generation);
+                    }
+                    self.poll_heartbeat();
+                }
+                OwnAction::Pause(_) | OwnAction::Resume => {}
             }
-            OwnAction::Pause(_) | OwnAction::Resume => {}
         }
         if current {
-            self.own.menu.busy = false;
             self.mode = Mode::Normal;
-            let message = match action {
-                OwnAction::Away => Some("ログイン状態を離席中にしました".to_owned()),
-                // heartbeat の結果を待って知らせる。
-                OwnAction::Auto => None,
-                OwnAction::Pause(_) => Some(match self.own.dnd_at(Timestamp::now()) {
-                    Some(until) => format!("通知を {} まで止めました", clock_label(until)),
-                    None => "通知を止めました".to_owned(),
-                }),
-                OwnAction::Resume => Some("通知を再開しました".to_owned()),
-            };
-            if let Some(message) = message {
-                self.notify(message);
-            }
+        }
+        let message = match action {
+            OwnAction::Away => Some("ログイン状態を離席中にしました".to_owned()),
+            // heartbeat の結果を待って知らせる。
+            OwnAction::Auto if fresh && current => None,
+            OwnAction::Auto => Some("自動判定に戻しました".to_owned()),
+            OwnAction::Pause(_) => Some(match self.own.dnd_at(Timestamp::now()) {
+                Some(until) if fresh => format!("通知を {} まで止めました", clock_label(until)),
+                _ => "通知を止めました".to_owned(),
+            }),
+            OwnAction::Resume => Some("通知を再開しました".to_owned()),
+        };
+        if let Some(message) = message {
+            self.notify(message);
         }
     }
 }
@@ -1296,7 +1360,14 @@ mod tests {
         );
         // 何も変えず、今の設定（通知の一時停止）を表示して、選び直してもらう。
         assert_eq!(app.mode, Mode::OwnMenu);
-        assert!(app.own.menu.error.as_deref().unwrap().contains("先に保存"));
+        assert!(
+            app.own
+                .menu
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("保存済みの設定が更新されました")
+        );
         assert_eq!(app.own.rev, Some(4));
         assert!(app.own.dnd_at(Timestamp::now()).is_some());
         assert_ne!(app.own.manual_away, Some(true));
@@ -1309,6 +1380,215 @@ mod tests {
             .unwrap()),
         );
         assert!(app.own.dnd_at(Timestamp::now()).is_some());
+    }
+
+    #[test]
+    fn an_old_success_after_a_wake_does_not_halt_the_resumed_sender() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut beat = Heartbeat::new(t0);
+        assert!(beat.start(t0).is_some());
+        beat.finish(t0, true);
+        assert!(beat.start(at(t0, 30)).is_some());
+        // Slept with that request in flight; the first input after waking resumes sending.
+        assert!(beat.input(at(t0, 230)));
+        assert_eq!(beat.start(at(t0, 230)), None);
+        // The old request succeeds afterwards: send again at once instead of halting.
+        assert!(!beat.finish(at(t0, 231), true));
+        assert!(beat.start(at(t0, 231)).is_some());
+        assert!(!beat.halted());
+    }
+
+    #[tokio::test]
+    async fn a_status_save_answer_outdates_heartbeats_already_in_flight() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let generation = app.own.generation;
+        // Another device set manual away; the status save answers it.
+        app.learn_own_profile(
+            &serde_json::from_value(json!({
+                "id":"u1","presence":"away","presence_override":"away","profile_rev":2
+            }))
+            .unwrap(),
+        );
+        assert_eq!(app.own.manual_away, Some(true));
+        // A heartbeat sent before that answers from before the change.
+        app.finish_heartbeat(generation, Ok(Some("active".into())));
+        assert_eq!(app.own.manual_away, Some(true));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+    }
+
+    #[tokio::test]
+    async fn own_menu_does_not_run_another_action_when_the_chosen_one_is_gone() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = super::super::tests::api_test_app(&server.uri());
+        app.own.dnd_until = Some(Timestamp::now() + 1.hour());
+        press(&mut app, KeyCode::Char('A'));
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        assert_eq!(app.own.menu.choice, Some(OwnAction::Resume));
+        // The pause runs out while the menu is open: "resume" is no longer offered.
+        app.own.dnd_until = Some(Timestamp::now() - 1.second());
+        press(&mut app, KeyCode::Enter);
+        assert!(!app.own.menu.busy);
+        assert!(
+            app.own
+                .menu
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("選び直して")
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(patches(&server).await.is_empty());
+        // Choosing again starts from the list as it is now.
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.own.menu.choice, Some(OwnAction::Pause(120)));
+    }
+
+    #[tokio::test]
+    async fn own_menu_keeps_one_save_at_a_time_across_closing_and_gives_up_after_the_limit() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        app.own.menu.save_timeout = Some(Duration::from_millis(200));
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id":"u1","presence_override":"away"}))
+                    .set_delay(Duration::from_secs(3)),
+            )
+            .mount(&server)
+            .await;
+        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.own.menu.busy);
+        // Closing and opening again does not let a second save start meanwhile.
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Char('A'));
+        assert!(app.own.menu.busy);
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert_eq!(patches(&server).await.len(), 1);
+        // No answer within the limit: a failure the user can retry.
+        assert_eq!(app.mode, Mode::OwnMenu);
+        assert!(
+            app.own
+                .menu
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("応答がありません")
+        );
+    }
+
+    #[tokio::test]
+    async fn own_menu_answers_older_than_a_read_do_not_bring_back_old_settings() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = super::super::tests::api_test_app(&server.uri());
+        let until: Timestamp = (Timestamp::now() + 2.hours())
+            .round(jiff::Unit::Second)
+            .unwrap();
+        // A read on coming back to the front already has revision 5 (paused on another device).
+        app.finish_own_profile(
+            app.own.generation,
+            Ok(serde_json::from_value(json!({
+                "id":"u1","presence_override":"auto","dnd_until":until.to_string(),"profile_rev":5
+            }))
+            .unwrap()),
+        );
+        app.mode = Mode::OwnMenu;
+        app.own.menu.busy = true;
+        let seq = app.own.menu.seq;
+        // The answer of this device's earlier save (revision 4) arrives afterwards.
+        app.finish_own(
+            seq,
+            OwnAction::Away,
+            Ok(serde_json::from_value(json!({
+                "id":"u1","presence":"away","presence_override":"away","dnd_until":null,
+                "profile_rev":4
+            }))
+            .unwrap()),
+        );
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.notice.is_some());
+        assert_eq!(app.own.rev, Some(5));
+        assert_eq!(app.own.dnd_at(Timestamp::now()), Some(until));
+        assert_ne!(app.own.manual_away, Some(true));
+        // A conflict answered with an older revision does not either.
+        app.mode = Mode::OwnMenu;
+        app.finish_own(
+            seq,
+            OwnAction::Resume,
+            Err(SaveError::Conflict(
+                serde_json::from_value(json!({
+                    "id":"u1","presence_override":"auto","dnd_until":null,"profile_rev":3
+                }))
+                .unwrap(),
+            )),
+        );
+        assert_eq!(app.own.dnd_at(Timestamp::now()), Some(until));
+        assert!(app.own.menu.error.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_newer_own_row_in_the_shape_reads_the_private_settings_once() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        let until = (Timestamp::now() + 1.hour())
+            .round(jiff::Unit::Second)
+            .unwrap();
+        Mock::given(method("GET"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","presence_override":"auto","dnd_until":until.to_string(),
+                "profile_rev":4
+            })))
+            .mount(&server)
+            .await;
+        app.own.profile_due = None;
+        app.own.rev = Some(3);
+        let feed = |app: &mut App, rev: &str| {
+            app.on_shape(ShapeEvent::Batch(
+                ShapeId::Users,
+                Batch {
+                    reset: false,
+                    changes: vec![Change::Upsert {
+                        key: "u1".into(),
+                        row: json!({"id":"u1","user_name":"alice","profile_rev":rev})
+                            .as_object()
+                            .unwrap()
+                            .clone(),
+                    }],
+                    up_to_date: true,
+                },
+            ));
+        };
+        // The same revision (this device's own save) reads nothing.
+        feed(&mut app, "3");
+        app.poll_own_profile();
+        assert!(!app.own.profile_in_flight);
+        // Another device paused notifications: the Shape shows revision 4.
+        feed(&mut app, "4");
+        app.poll_own_profile();
+        assert!(app.own.profile_in_flight);
+        timeout(Duration::from_secs(5), async {
+            while app.own.profile_in_flight {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(app.own.dnd_at(Timestamp::now()), Some(until));
+        app.poll_own_profile();
+        assert!(!app.own.profile_in_flight);
+        let reads = server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.method.as_str() == "GET" && r.url.path() == "/api/users/me/profile")
+            .count();
+        assert_eq!(reads, 1);
     }
 
     #[tokio::test]

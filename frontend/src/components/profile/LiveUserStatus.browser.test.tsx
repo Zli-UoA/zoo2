@@ -22,6 +22,9 @@ const state = vi.hoisted(() => ({
   request: vi.fn(),
   get: vi.fn(),
   desktop: false,
+  windowVisible: true,
+  /** The handler of `zoo://main-window`, to show the window again. */
+  windowEvents: null as ((visible: boolean) => void) | null,
   setDnd: vi.fn(),
   // The real collections context keeps one config object for the session.
   collections: { config: {} },
@@ -40,7 +43,11 @@ vi.mock("../../lib/electric/collections-context", () => ({
   useCollections: () => state.collections,
 }));
 vi.mock("../../lib/desktop", () => ({
-  desktopListen: async () => () => {},
+  desktopListen: async (_event: string, handler: (visible: boolean) => void) => {
+    state.windowEvents = handler;
+    return () => {};
+  },
+  desktopMainWindowVisible: async () => state.windowVisible,
   desktopSetDnd: state.setDnd,
   isDesktopSession: () => state.desktop,
 }));
@@ -116,6 +123,8 @@ describe("LiveUserStatus", () => {
     localStorage.removeItem("zoo:presence:activity:me");
     state.failPatch = false;
     state.desktop = false;
+    state.windowVisible = true;
+    state.windowEvents = null;
     state.setDnd.mockReset();
     state.restored = false;
     state.ready = true;
@@ -273,6 +282,19 @@ describe("LiveUserStatus", () => {
     await waitFor(() =>
       expect(calls("/api/users/me/profile").at(-1)![1]?.body).toEqual({ dnd_until: null }),
     );
+  });
+
+  it("does not report activity from a desktop page loaded while the window is only in the tray", async () => {
+    state.desktop = true;
+    state.windowVisible = false;
+    renderSlots();
+    // The own profile is read, but no heartbeat leaves while the window stays in the tray.
+    await waitFor(() => expect(state.get).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(calls("/api/presence/heartbeat")).toHaveLength(0);
+    // Showing the window counts as an operation and reports at once.
+    act(() => state.windowEvents?.(true));
+    await waitFor(() => expect(calls("/api/presence/heartbeat")).toHaveLength(1));
   });
 
   it("hands the pause to the desktop app's notifications as soon as it is known or saved", async () => {
@@ -465,7 +487,7 @@ describe("LiveUserStatus", () => {
     await userEvent.type(input, "会議中");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     expect((await screen.findByRole("alert")).textContent).toContain(
-      "別の変更が先に保存されていました",
+      "編集中に保存済みのプロフィールが更新されました",
     );
     expect(input).toHaveValue("会議中");
     // The status saved elsewhere is shown next to the kept input before saving again.
@@ -591,11 +613,24 @@ describe("LiveUserStatus", () => {
     const saved = await screen.findByRole("region", { name: "保存されている今のステータス" });
     expect(saved.textContent).toContain("まで");
 
+    // Hold the animation frames: the dialog restores focus lost with a removed button on the next
+    // frame, which here is run only once typing has begun.
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((step) => {
+      frames.push(step);
+      return frames.length;
+    });
     await userEvent.click(screen.getByRole("button", { name: "この内容を編集する" }));
     expect(screen.queryByRole("region", { name: "保存されている今のステータス" })).toBeNull();
     expect(input).toHaveValue("他の端末");
+    expect(input).toHaveFocus();
     expect(screen.getByRole("combobox", { name: "ステータスの解除" })).toHaveValue("keep");
-    await userEvent.type(input, " (確認済み)");
+    // Type where the focus is, without clicking the input, and let the held frames run midway.
+    await userEvent.keyboard(" (");
+    act(() => frames.splice(0).forEach((step) => step(performance.now())));
+    await userEvent.keyboard("確認済み)");
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("他の端末 (確認済み)");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(patchBodies()[1]).toEqual({

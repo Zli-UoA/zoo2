@@ -164,6 +164,7 @@ const REMOTE_COMMANDS: &[&str] = &[
     command::SET_FOCUS,
     command::SET_BADGE,
     command::SET_DND,
+    command::MAIN_WINDOW_VISIBLE,
     command::NOTIFICATION_SETTINGS,
     command::SET_NOTIFICATIONS,
     command::CHANNEL_NOTIFICATION_SETTINGS,

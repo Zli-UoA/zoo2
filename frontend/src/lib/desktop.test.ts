@@ -8,6 +8,7 @@ import {
   desktopDownloadBegin,
   desktopDownloadSettings,
   desktopDetectionFailure,
+  desktopMainWindowVisible,
   desktopNotificationSettings,
   desktopPickDownloadDirectory,
   desktopSetBadge,
@@ -314,6 +315,27 @@ describe("desktopSetDnd", () => {
       dnd: { user_id: "me", dnd_until: null, profile_rev: 7 },
     });
     releases[1]?.(false);
+  });
+});
+
+describe("desktopMainWindowVisible", () => {
+  it("reads whether the window is shown, and counts an old app or the web as shown", async () => {
+    expect(await desktopMainWindowVisible()).toBe(true);
+    let visible: unknown = false;
+    install((cmd) => {
+      if (cmd === "zoo_session") return session(DESKTOP_PROTOCOL_VERSION, "remote");
+      if (cmd === "zoo_main_window_visible") {
+        if (visible instanceof Error) throw visible;
+        return visible;
+      }
+      throw new Error(`unexpected ${cmd}`);
+    });
+    await detectDesktop();
+    expect(await desktopMainWindowVisible()).toBe(false);
+    visible = true;
+    expect(await desktopMainWindowVisible()).toBe(true);
+    visible = new Error("unknown command");
+    expect(await desktopMainWindowVisible()).toBe(true);
   });
 });
 

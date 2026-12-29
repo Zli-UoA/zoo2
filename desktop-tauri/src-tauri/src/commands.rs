@@ -108,6 +108,14 @@ pub async fn zoo_set_dnd(webview: Webview, core: Core_<'_>, dnd: DndState) -> Re
     Ok(())
 }
 
+/// メイン画面が表示されているか（トレイだけなら false）。`zoo://main-window` は変わったときだけ
+/// 届くので、画面を読み込んだときにここで今の値を読む（トレイに閉じたままログインを終えた場合など）。
+#[tauri::command]
+pub fn zoo_main_window_visible(webview: Webview, core: Core_<'_>) -> Result<bool, IpcError> {
+    require(&webview, &core, REMOTE)?;
+    Ok(webview.window().is_visible().unwrap_or(true))
+}
+
 #[tauri::command]
 pub async fn zoo_notification_settings(
     webview: Webview,

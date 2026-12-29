@@ -6,7 +6,12 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use backend::{config::Config, db::init_db, routes::create_router, state::AppState};
+use backend::{
+    config::Config,
+    db::{configured_max_pool_size, init_db_with_pool},
+    routes::create_router,
+    state::AppState,
+};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -42,7 +47,10 @@ async fn request(
 async fn setup() -> anyhow::Result<(AppState, Router, String, String)> {
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
-    let state = AppState::new(init_db(&config.database_url).await?, config);
+    // The lock tests hold a row in one connection while a request, a maintenance tick or an
+    // observer needs others, whatever DB_MAX_POOL_SIZE says.
+    let db = init_db_with_pool(&config.database_url, configured_max_pool_size().max(3)).await?;
+    let state = AppState::new(db, config);
     let app = create_router(state.clone());
     let me = Uuid::new_v4().to_string();
     let other = Uuid::new_v4().to_string();

@@ -231,9 +231,12 @@ export class PresenceHub {
     const rev = typeof profile.profile_rev === "number" ? profile.profile_rev : undefined;
     if (rev !== undefined && this.own.rev !== undefined && rev < this.own.rev) return false;
     const presence = isPresence(profile.presence) ? profile.presence : undefined;
+    // A heartbeat answered after this read also settled the manual setting (it answers away
+    // only while away is set by hand, on any device), so both stay as the heartbeat left them.
     this.setOwn({
-      ...(keepPresence ? {} : { presence }),
-      override: profile.presence_override === "away" ? "away" : "auto",
+      ...(keepPresence
+        ? {}
+        : { presence, override: profile.presence_override === "away" ? "away" : "auto" }),
       dndUntil: parseTime(profile.dnd_until),
       dndKnown: true,
       status: {
@@ -591,8 +594,13 @@ export class PresenceHub {
         this.forgetOwnPresence();
         return false;
       }
+      // Closed to the tray while it was in flight: the own lamp stays unknown (the send still
+      // counts for the lease).
       const presence =
-        seq === this.beatSeq && gen === this.ownGen && isPresence(outcome.result.presence)
+        seq === this.beatSeq &&
+        gen === this.ownGen &&
+        !this.hiddenToTray &&
+        isPresence(outcome.result.presence)
           ? outcome.result.presence
           : undefined;
       if (presence) this.applyHeartbeat(presence);
@@ -609,7 +617,37 @@ export class PresenceHub {
     }
   }
 
-  async loadOwn() {
+  /**
+   * A revision of the own profile seen elsewhere (the users Shape). The Shape carries the
+   * public status but not the private settings (manual away, the notification pause), so a
+   * newer revision saved on another device is read once through the own profile.
+   */
+  noteRevision(rev: number) {
+    if (this.stopped || this.own.rev === undefined || !(rev > this.own.rev)) return;
+    void this.loadOwn();
+  }
+  /** The read of the own profile in flight; a request meanwhile reads once more after it. */
+  private ownRead: Promise<void> | null = null;
+  private readAgain = false;
+
+  loadOwn(): Promise<void> {
+    if (this.ownRead) {
+      this.readAgain = true;
+      return this.ownRead;
+    }
+    const run = async () => {
+      do {
+        this.readAgain = false;
+        await this.readOwn();
+      } while (this.readAgain && !this.stopped);
+    };
+    this.ownRead = run().finally(() => {
+      this.ownRead = null;
+    });
+    return this.ownRead;
+  }
+
+  private async readOwn() {
     const gen = this.ownGen;
     const beats = this.beatsAccepted;
     if (this.own.profileFailed) this.setOwn({ profileFailed: false });

@@ -417,6 +417,19 @@ describe("PresenceHub", () => {
     expect(hub.getOwn().presence).toBe("active");
   });
 
+  it("does not show the own lamp from an answer that arrives after closing to the tray", async () => {
+    env = setup();
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    hub.setHiddenToTray(true);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBeUndefined();
+  });
+
   it("reports at once when shown from the tray within 30 seconds of the last send", async () => {
     env = setup();
     env.server.others.peer = "active";
@@ -472,6 +485,55 @@ describe("PresenceHub", () => {
     env.server.profile = { presence: "away", presence_override: "away" };
     await vi.advanceTimersByTimeAsync(30_000);
     expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
+  });
+
+  it("keeps the manual setting a newer heartbeat confirmed over an older read", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    // A read while manually away answers late; another device switched back to auto meanwhile
+    // and the next heartbeat answered active.
+    let finishRead!: () => void;
+    env.server.profile = { presence: "away", presence_override: "away" };
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    void hub.loadOwn();
+    env.server.profile = { presence: "active", presence_override: "auto" };
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto" });
+    finishRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto" });
+  });
+
+  it("reads the own profile again for a newer revision saved elsewhere, once at a time", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(1);
+    // The same or an older revision (this tab's own save) reads nothing.
+    hub.noteRevision(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(1);
+    // Another device pauses notifications: the Shape shows revision 2.
+    let finishRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    env.server.profile = {
+      presence: "active",
+      presence_override: "auto",
+      dnd_until: "2099-01-01T00:00:00Z",
+      profile_rev: 2,
+    };
+    hub.noteRevision(2);
+    hub.noteRevision(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    finishRead();
+    await vi.advanceTimersByTimeAsync(0);
+    // The second note arrived while reading: one more read after it, no more.
+    expect(env.client.get).toHaveBeenCalledTimes(3);
+    expect(hub.getOwn()).toMatchObject({ rev: 2, dndUntil: Date.parse("2099-01-01T00:00:00Z") });
   });
 
   it("shows the own presence as unknown after an hour without operation, unless manually away", async () => {

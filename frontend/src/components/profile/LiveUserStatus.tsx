@@ -13,7 +13,12 @@ import { useTranslation } from "react-i18next";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useUsers } from "../../hooks/useRealtime";
 import { createConfiguredApiClient } from "../../lib/api/client";
-import { desktopListen, desktopSetDnd, isDesktopSession } from "../../lib/desktop";
+import {
+  desktopListen,
+  desktopMainWindowVisible,
+  desktopSetDnd,
+  isDesktopSession,
+} from "../../lib/desktop";
 import { useCollections } from "../../lib/electric/collections-context";
 import {
   conflictProfile,
@@ -71,17 +76,29 @@ function usePresenceHub(enabled: boolean, userId: string | null) {
   useEffect(() => {
     if (!enabled || !userId) return;
     const next = new PresenceHub(client, userId);
-    next.start();
     setHub(next);
-    // Desktop: closing the window to the tray counts as closing zoo.
+    // Desktop: closing the window to the tray counts as closing zoo. The event comes only when
+    // the window changes, so a page loaded behind the tray (signing in from the tray) reads the
+    // current state before the first heartbeat; an event that arrives first wins.
     let unlisten: (() => void) | null = null;
     let cancelled = false;
-    void desktopListen<boolean>("zoo://main-window", (visible) =>
-      next.setHiddenToTray(!visible),
-    ).then((stop) => {
+    let heard = false;
+    void desktopListen<boolean>("zoo://main-window", (visible) => {
+      heard = true;
+      next.setHiddenToTray(!visible);
+    }).then((stop) => {
       if (cancelled) stop();
       else unlisten = stop;
     });
+    if (isDesktopSession()) {
+      void desktopMainWindowVisible().then((visible) => {
+        if (cancelled) return;
+        if (!heard && !visible) next.setHiddenToTray(true);
+        next.start();
+      });
+    } else {
+      next.start();
+    }
     // Desktop: the app suppresses OS notifications from its own copy of the pause, read every
     // 5 minutes; hand it each known value (saved here, in another tab, or read) at once. A newer
     // revision with the same deadline is handed over too, so the app does not keep an older one.
@@ -143,6 +160,12 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
 
   // Switching accounts must not show the previous account's saved status.
   useEffect(() => setKnown(null), [currentUserId]);
+  // A newer own revision in the Shape (saved on another device) may have changed the private
+  // settings the Shape does not carry; the hub reads them once.
+  const shapeRev = selfRow ? revision(selfRow) : undefined;
+  useEffect(() => {
+    if (hub && shapeRev !== undefined) hub.noteRevision(shapeRev);
+  }, [hub, shapeRev]);
 
   // The newest revision wins; values are never compared. On a tie the Shape row wins, since
   // the expiry cleanup changes it without a new revision. Guests and users without channels
