@@ -979,7 +979,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         && !app.devices.has_open_verification()
         && last_shown.is_some_and(|index| is_far_from_latest(index, built.ranges.len()));
     // 全文検索の画面、端末と検証の画面、検証のダイアログ、リンクを選ぶ画面、ステータスの編集、
-    // ユーザーの詳細が覆っている間は、背後のタイムラインを読んだことにしない（既読を進めない）。
+    // ユーザーの詳細、本人メニューが覆っている間は、背後のタイムラインを読んだことにしない（既読を進めない）。
     if app.mode != Mode::GlobalSearch
         && app.mode != Mode::Devices
         && !matches!(
@@ -989,6 +989,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
                 | Mode::ConfirmEncryptDm(_)
                 | Mode::StatusEditor
                 | Mode::UserDetail { .. }
+                | Mode::OwnMenu
         )
         && !app.devices.has_open_verification()
     {
@@ -2369,23 +2370,43 @@ fn draw_own_menu(frame: &mut Frame, app: &App) {
     }));
     lines.push(Line::from(""));
     let actions = own.actions(now);
-    let choice = own.menu.choice.min(actions.len() - 1);
+    let choice = own.menu.selected(&actions);
+    let first = lines.len();
     for (i, action) in actions.iter().enumerate() {
-        let (marker, style) = if i == choice {
+        let (marker, style) = if Some(i) == choice {
             ("▶ ", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
         } else {
             ("  ", Style::new())
         };
         lines.push(Line::styled(format!("{marker}{}", action.label()), style));
     }
-    lines.push(Line::from(""));
+    let mut tail = vec![Line::from("")];
     if own.menu.busy {
-        lines.push(Line::styled("保存しています…", DIM));
+        tail.push(Line::styled("保存しています…", DIM));
     }
     if let Some(error) = &own.menu.error {
-        lines.push(Line::styled(error.clone(), Style::new().fg(Color::Red)));
+        tail.push(Line::styled(error.clone(), Style::new().fg(Color::Red)));
     }
-    lines.push(Line::styled("j k: 選ぶ / Enter: 変更 / Esc: 閉じる", DIM));
+    tail.push(Line::styled("j k: 選ぶ / Enter: 変更 / Esc: 閉じる", DIM));
+    // 小さい端末では、保存の状態・エラー・案内を残し、選んでいる操作が見える所まで上を削る。
+    let width = POPUP_WIDTH.min(frame.area().width);
+    let room = usize::from(frame.area().height.saturating_sub(2));
+    if popup_rows(&lines, width) + popup_rows(&tail, width) > room {
+        tail.remove(0);
+        let keep = room.saturating_sub(popup_rows(&tail, width));
+        let target = choice.map_or(first, |i| first + i);
+        let mut start = 0;
+        while start < target && popup_rows(&lines[start..=target], width) > keep {
+            start += 1;
+        }
+        let mut end = target + 1;
+        while end < lines.len() && popup_rows(&lines[start..=end], width) <= keep {
+            end += 1;
+        }
+        lines.truncate(end);
+        lines.drain(..start);
+    }
+    lines.extend(tail);
     draw_popup(frame, "在席と通知", lines);
 }
 
@@ -6869,7 +6890,7 @@ mod tests {
     async fn status_popups_do_not_mark_the_timeline_read() {
         let mut app = app();
         press(&mut app, KeyCode::Enter);
-        for open in ['s', 'U'] {
+        for open in ['s', 'U', 'A'] {
             press(&mut app, KeyCode::Char(open));
             assert_ne!(app.mode, Mode::Normal);
             app.newest_shown = None;
@@ -6879,6 +6900,25 @@ mod tests {
         }
         render(&mut app);
         assert!(app.newest_shown.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_own_menu_keeps_the_chosen_action_and_error_on_a_small_terminal() {
+        let mut app = app();
+        app.own.dnd_until = Some(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1));
+        press(&mut app, KeyCode::Char('A'));
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        app.own.menu.error = Some("保存失敗".into());
+        let screen = render_sized(&mut app, 40, 8);
+        assert!(screen.contains("▶ 通知を再開"), "{screen}");
+        assert!(screen.contains("保存失敗"), "{screen}");
+        assert!(screen.contains("Esc"), "{screen}");
+        // Back at the top, the first action shows again.
+        press(&mut app, KeyCode::Char('j'));
+        let screen = render_sized(&mut app, 40, 8);
+        assert!(screen.contains("▶ ログイン状態を離席中に変更"), "{screen}");
     }
 
     #[tokio::test]

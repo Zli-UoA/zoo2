@@ -15,7 +15,7 @@ use crate::ui::app::SidebarItem;
 
 /// 保存の応答を待つ上限。過ぎたら失敗として入力を残し、もう一度保存できるようにする（Web と同じ）。
 /// 待つのをやめた要求は捨てるので、遅れて届いた応答が古い値を戻すことはない。
-const SAVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+pub(super) const SAVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// `PgUp`・`PgDn` で動かす行数。
 const STATUS_SCROLL_ROWS: isize = 4;
@@ -93,7 +93,7 @@ impl OwnStatus {
     }
 
     /// `GET`・`PATCH /api/users/me/profile` の応答。読めない期限は、Shape の行と同じく出さない。
-    fn from_profile(profile: &MyProfile) -> Self {
+    pub(super) fn from_profile(profile: &MyProfile) -> Self {
         let raw = profile
             .status_expires_at
             .as_deref()
@@ -336,8 +336,11 @@ impl App {
         }
         let now = now_utc();
         let known = self.status_editor.known.clone();
+        // 本人メニューの保存や前面への復帰で読んだ本人のプロフィールも、版で比べる（Shape に
+        // 届く前に開いても、自分の直前の保存より古い値から始めない）。同じ版なら Shape。
+        let read = self.own.profile.as_ref().map(OwnStatus::from_profile);
         let status = match self.store.user(&self.me.id).map(OwnStatus::from_user) {
-            Some(own) => own.newer(known),
+            Some(own) => own.newer(read).newer(known),
             // ゲストや、チャンネルに参加していないユーザーは共有の Shape にいない。在席の処理が
             // 読んだ本人のプロフィール（起動時と前面への復帰時に読む）と保存の応答のうち、版の
             // 新しい方から始める。読めていなければ、その取得を 1 つだけ待つ。別の端末での後の
@@ -390,7 +393,7 @@ impl App {
     }
 
     /// サーバーが答えた自分のプロフィールを覚える（版の新しい方だけを残す）。
-    fn learn_own_status(&mut self, status: OwnStatus) {
+    pub(super) fn learn_own_status(&mut self, status: OwnStatus) {
         let editor = &mut self.status_editor;
         editor.known = Some(match editor.known.take() {
             Some(known) => known.newer(Some(status)),
@@ -971,6 +974,38 @@ mod tests {
         press(&mut app, KeyCode::Char('s'));
         assert_eq!(app.status_editor.text, "C");
         assert_eq!(app.status_editor.base_rev, 2);
+    }
+
+    #[tokio::test]
+    async fn the_editor_starts_from_a_newer_own_profile_than_the_shape_row() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = super::super::tests::api_test_app(&server.uri());
+        feed_me(
+            &mut app,
+            json!({"id":"u1","user_name":"alice","status_text":"A","status_emoji":"📅",
+                "profile_rev":"3"}),
+        );
+        // The own menu saved a pause (revision 4) before the Shape caught up; its answer carries
+        // the status as of that revision.
+        app.learn_own_profile(
+            &serde_json::from_value(json!({
+                "id":"u1","status_text":"B","status_emoji":"🌴","status_expires_at":null,
+                "presence_override":"auto","dnd_until":null,"profile_rev":4
+            }))
+            .unwrap(),
+        );
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status_editor.text, "B");
+        assert_eq!(app.status_editor.base_rev, 4);
+        press(&mut app, KeyCode::Esc);
+        // At the same revision the Shape row wins (the expiry cleanup changes it without one).
+        feed_me(
+            &mut app,
+            json!({"id":"u1","user_name":"alice","status_text":"","status_emoji":"",
+                "profile_rev":"4"}),
+        );
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status_editor.text, "");
     }
 
     #[tokio::test]
