@@ -119,7 +119,8 @@ internal fun memberProfileWanted(self: Boolean, listed: Boolean, source: MemberS
 /**
  * メンバーの詳細のステータスとタイムゾーン。名簿（users Shape）に行があればステータスは名簿の値を使い、
  * GET /api/users/{id}/profile を開いたときに 1 回読んでタイムゾーンだけを使う。名簿が今の接続で追いつくまでは待ち、
- * 追いついた名簿にいないと初めて分かったときに同じ要求を 1 回読み、ステータスとタイムゾーンを使う。結果（成功・失敗）は
+ * 追いついた名簿にいないと初めて分かったときに同じ要求を 1 回読み、ステータスとタイムゾーンを使う。追いついたかと、いるかは
+ * 同じ `connectionRows` で決める（[usersById] は別に非同期で作るので、追いついた直後は古いことがある）。結果（成功・失敗）は
  * 詳細の対象ごとに保ち、名簿が再接続して追いつき直しても読み直さない。読み直すのは「再読み込み」を押したときだけ。
  * 開いている間の再取得とポーリングはしない。本人は読まず、本人のプロフィールの設定（[PresenceHub.zone]）を使う。
  */
@@ -134,7 +135,9 @@ internal fun rememberMemberStatus(
     val ownZone by session.presence.zone.collectAsState()
     val ownStatus by session.ownUserStatus.collectAsState()
     val self = detail != null && detail.userId == session.config.userId
-    val listed = detail != null && usersById[detail.userId] != null
+    val id = detail?.userId
+    val inSynced = remember(synced, id) { id != null && synced?.any { it.text("id") == id } == true }
+    val listed = id != null && (inSynced || usersById[id] != null)
     val source = memberStatusSource(listed, synced != null, failure != null)
     var result by remember(detail) { mutableStateOf<ProfileRead?>(null) }
     var requested by remember(detail) { mutableIntStateOf(0) }

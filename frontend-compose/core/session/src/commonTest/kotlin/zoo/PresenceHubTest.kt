@@ -1198,6 +1198,32 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aPauseSaveAndItsRereadThatBothFailedAreCheckedWhenTheConnectionComesBack() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // 切断で停止の保存がサーバーに届かず、直後の読み直しも失敗した。名簿の版は進まない。
+        server.failProfile = true
+        assertTrue(runCatching { hub.pauseNotifications(testScheduler.currentTime + 60 * minute) }.isFailure)
+        runCurrent()
+        assertTrue(hub.own.value.pauseUnsettled)
+        assertTrue(hub.own.value.loaded)
+        assertFalse(hub.own.value.behindRoster)
+        hub.update(online = false, visible = true, interactive = true)
+        runCurrent()
+        // 接続が戻ったら読み直し、保存されていない（通知はオン）と確かめて保留を解く。
+        server.failProfile = false
+        val reads = server.reads().size
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(reads + 1, server.reads().size)
+        assertFalse(hub.own.value.pauseUnsettled)
+        assertNull(hub.own.value.dndUntil)
+    }
+
+    @Test
     fun theAnswerDeadlineCountsFromWhenTheRequestWasCheckedNotFromBeforeTheAuthWait() = runTest {
         val server = Server(this)
         var authDelay = 0L
@@ -1296,6 +1322,33 @@ class PresenceHubTest {
         hub.loadOwn(fresh = true)
         assertEquals(Presence.Away, hub.own.value.presence)
         assertTrue(hub.own.value.manualAway)
+    }
+
+    @Test
+    fun aReadStartedBeforeFailedHeartbeatsLetTheLeaseLapseDoesNotBringBackItsActive() = runTest {
+        val server = Server(this)
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(Presence.Active, hub.own.value.presence)
+        // 0 秒の送信の後、heartbeat が失敗し続ける（切断中も同じく、リースが切れたら不明にする）。
+        server.failBeats = true
+        advanceTimeBy(110 * second)
+        runCurrent()
+        assertEquals(Presence.Active, hub.own.value.presence, "リースの間はランプを残す")
+        // 110 秒に始めた読み込みはアクティブを読んだが、応答の前の 120 秒にリースが切れたと分かった。
+        server.profileGate = CompletableDeferred()
+        val read = async { hub.loadOwn(fresh = true) }
+        runCurrent()
+        advanceTimeBy(10 * second)
+        runCurrent()
+        assertNull(hub.own.value.presence)
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        read.await()
+        assertTrue(hub.own.value.loaded)
+        assertNull(hub.own.value.presence, "リースが切れる前に読んだアクティブで戻さない")
     }
 
     @Test

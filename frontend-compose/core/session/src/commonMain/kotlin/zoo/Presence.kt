@@ -317,7 +317,8 @@ class PresenceHub(
             linkDown = false
             // 起動時に読めなかった本人の設定（通知の一時停止など）を読み直す。
             // 名簿で見た版の設定を読めていない（切断で読み直しに失敗した）ときも読み直す。同じ名簿の版は再び知らされない。
-            if (!ownState.value.loaded || ownState.value.behindRoster) refreshOwn(fresh = true)
+            // 結果の分からない通知の一時停止の保存を、まだ読み込みで確かめていないときも読み直す。
+            if (!ownState.value.loaded || ownState.value.behindRoster || pauseUnknownSince != null) refreshOwn(fresh = true)
             scheduleQuery(0, wake = true)
         }
         if (visible && !wasVisible) {
