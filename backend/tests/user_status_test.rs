@@ -398,6 +398,10 @@ async fn each_profile_save_bumps_the_revision_but_heartbeats_and_preferences_do_
     let (s, v) = patch(json!({"preferences":{"theme":"dark"}})).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["profile_rev"], 4, "{v}");
+    // A save of the status together with the pause is one new revision.
+    let (s, v) = patch(json!({"status_text":"C","dnd_until":until,"base_rev":4})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["profile_rev"], 5, "{v}");
     // A pause or presence change from an older revision writes nothing.
     let (s, v) = patch(json!({"dnd_until":null,"presence":"auto","base_rev":3})).await;
     assert_eq!(s, StatusCode::CONFLICT, "{v}");
@@ -405,8 +409,8 @@ async fn each_profile_save_bumps_the_revision_but_heartbeats_and_preferences_do_
     assert!(v["profile"]["dnd_until"].is_string(), "{v}");
     assert_eq!(v["profile"]["presence_override"], "away", "{v}");
     let (_, v) = request(&app, "GET", "/api/users/me/profile", &me, Value::Null).await;
-    assert_eq!(v["profile_rev"], 4, "{v}");
-    assert_eq!(v["status_text"], "B");
+    assert_eq!(v["profile_rev"], 5, "{v}");
+    assert_eq!(v["status_text"], "C");
     assert_eq!(v["presence_override"], "away");
     Ok(())
 }

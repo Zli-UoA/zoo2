@@ -83,15 +83,17 @@ function usePresenceHub(enabled: boolean, userId: string | null) {
       else unlisten = stop;
     });
     // Desktop: the app suppresses OS notifications from its own copy of the pause, read every
-    // 5 minutes; hand it each known value (saved here, in another tab, or read) at once.
-    let shownDnd: string | null | undefined;
+    // 5 minutes; hand it each known value (saved here, in another tab, or read) at once. A newer
+    // revision with the same deadline is handed over too, so the app does not keep an older one.
+    let shownDnd: string | undefined;
     const stopDnd = isDesktopSession()
       ? next.subscribe(() => {
           const own = next.getOwn();
           if (!own.dndKnown) return;
           const until = own.dndUntil === null ? null : new Date(own.dndUntil).toISOString();
-          if (until === shownDnd) return;
-          shownDnd = until;
+          const shown = JSON.stringify([until, own.rev ?? null]);
+          if (shown === shownDnd) return;
+          shownDnd = shown;
           desktopSetDnd(userId, until, own.rev);
         })
       : () => {};

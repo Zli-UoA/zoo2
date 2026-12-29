@@ -453,7 +453,8 @@ async fn profile(
     };
     if b.preferences.is_some() || b.presence.is_some() || b.dnd_until.is_some() {
         let dnd = b.dnd_until.as_ref().map(timestamp).transpose()?;
-        let settings = json!({"preferences":b.preferences,"presence":b.presence,"dnd_until":dnd});
+        // A save that also wrote the user's columns already took its new `profile_rev`.
+        let settings = json!({"preferences":b.preferences,"presence":b.presence,"dnd_until":dnd,"rev_taken":writes_user});
         s.host
             .update_event_preferences(&mut tx, &a.user.id, &settings.to_string())
             .await?;
