@@ -6,10 +6,11 @@ protocol ChatClient: InboxClient, HomeClient, CallClient, TypingClient, GlobalSe
     var accountProfileURL: URL? { get }
     func publicProfile() async throws -> PublicProfile
     func updatePublicProfile(name: String, summary: String) async throws -> PublicProfile
-    /// 本人のステータスを保存し、保存後の値を返す（`PATCH /api/users/me/profile`）。
-    func updateStatus(_ status: UserStatus) async throws -> UserStatus
-    /// 本人のステータスを読む（`GET /api/users/me/profile`）。共有ユーザーに本人の行がないときだけ使う。
-    func ownStatus() async throws -> UserStatus
+    /// 本人のステータスを保存し、保存後の値と版を返す（`PATCH /api/users/me/profile`）。
+    /// `baseRev` は編集を開いた値の版（`base_rev`）。サーバーの版と違えば保存せず `ProfileConflict` を投げる。
+    func updateStatus(_ status: UserStatus, baseRev: Int64?) async throws -> OwnProfile
+    /// 本人のステータスと版を読む（`GET /api/users/me/profile`）。共有ユーザーに本人の行がないときだけ使う。
+    func ownStatus() async throws -> OwnProfile
     func channels() async throws -> [Channel]
     func joinedThreads(before: String?, through: String?) async throws -> ChannelThreadPage
     func channel(id: String) async throws -> Channel

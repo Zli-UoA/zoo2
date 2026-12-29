@@ -17,6 +17,8 @@ struct Person: Codable, Identifiable, Hashable, Sendable {
     var status_emoji: String = ""
     /// Electric は「2026-12-27 03:15:00+00」、REST は RFC 3339。無期限は `nil`。
     var status_expires_at: String? = nil
+    /// 本人のプロフィールの版（`users.profile_rev`）。保存のたびにサーバーが 1 つ進める。列を持たない旧サーバー・保存済みの名簿は `nil`。
+    var profile_rev: Int64? = nil
 
     var name: String { display_name.isEmpty ? user_name : display_name }
 
@@ -67,5 +69,6 @@ extension Person {
         status_text = (try? values.decodeIfPresent(String.self, forKey: .status_text)) ?? ""
         status_emoji = (try? values.decodeIfPresent(String.self, forKey: .status_emoji)) ?? ""
         status_expires_at = try? values.decodeIfPresent(String.self, forKey: .status_expires_at)
+        profile_rev = OwnProfile.revision(values, .profile_rev)
     }
 }

@@ -79,7 +79,16 @@ final class PreviewChatClient: ChatClient {
     var previewProfile = PublicProfile(display_name: "", default_display_name: "あなた", summary: "")
     /// 本人のステータス（撮影では期限ありの状態から編集画面を開く）。保存すると名簿の本人の行に反映する。
     /// 期限は撮影日によって画像が変わらないよう、遠い将来の固定の日時にする（2099-01-01T05:30:00Z）。
-    var previewStatus = UserStatus(emoji: "🎧", text: "集中して作業中", expiresAt: Date(timeIntervalSince1970: 4_070_928_600))
+    /// 変えるたびに、サーバーと同じく本人のプロフィールの版（`previewRev`）を 1 つ進める。
+    var previewStatus = UserStatus(emoji: "🎧", text: "集中して作業中", expiresAt: Date(timeIntervalSince1970: 4_070_928_600)) {
+        didSet { previewRev += 1 }
+    }
+    /// 本人のプロフィールの版（`profile_rev`）。
+    private(set) var previewRev: Int64 = 1
+    var previewOwnProfile: OwnProfile { OwnProfile(status: previewStatus, rev: previewRev) }
+    /// テスト用：名簿（共有ユーザー・全件名簿）が返す本人の行。Shape の反映の遅れを試すときに、保存前の値と版を入れる。
+    /// `nil` なら今の値を返す。
+    var shapeOwnRow: OwnProfile?
     private let colleague = Person(id: "44444444-4444-4444-8444-444444444444", user_name: "sakura", display_name: "さくら", avatar_url: "https://ui.test.invalid/stamp.png",
                                    status_text: "昼休み", status_emoji: "🍱", status_expires_at: "2099-01-01 03:00:00+00")
     private let otherColleague = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "aoi", display_name: "あおい",
@@ -89,12 +98,16 @@ final class PreviewChatClient: ChatClient {
     /// アカウントの絵文字の一覧（空の一覧を試すときに変える）。
     var previewEmojiAccounts = [EmojiAccount(username: "sakura", display_name: "さくら", avatar_url: "https://ui.test.invalid/stamp.png"),
                                 EmojiAccount(username: "zoo", display_name: "動物園", avatar_url: nil)]
-    private var previewPeople: [Person] { [currentUser.applying(previewStatus), colleague, otherColleague] }
+    private var previewPeople: [Person] {
+        [currentUser.applying(UserStatusRow(shapeOwnRow ?? previewOwnProfile)), colleague, otherColleague]
+    }
     /// テスト用：受けた取得の種類（添字が受けた順番）。
     private(set) var requestLog: [String] = []
     /// テスト用：この種類の取得は、受けた順番が `heldRequests` から外されるまで応答しない。
     var heldKinds: Set<String> = []
     var heldRequests: Set<Int> = []
+    /// テスト用：この種類の取得は、受けた後に失敗する。
+    var failingKinds: Set<String> = []
 
     /// 取得を記録し、止められていれば外されるまで待ってから返す。応答の内容は、取得を受けた時点の値にする。
     func respond<T: Sendable>(_ kind: String, _ value: T) async -> T {
@@ -109,7 +122,9 @@ final class PreviewChatClient: ChatClient {
 
     func peopleSnapshot() async throws -> (people: [Person], fresh: Bool) {
         let people = listsCurrentUser ? previewPeople : previewPeople.filter { $0.id != currentUser.id }
-        return (await respond("people", people), true)
+        let value = await respond("people", people)
+        if failingKinds.contains("people") { throw ZooError.rejected(503, "") }
+        return (value, true)
     }
 
     func directorySnapshot() async throws -> (people: [Person], fresh: Bool) {

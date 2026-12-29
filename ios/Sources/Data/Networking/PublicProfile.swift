@@ -30,13 +30,16 @@ extension NativeChatClient {
         return try JSONDecoder().decode(PublicProfile.self, from: data)
     }
 
-    func updateStatus(_ status: UserStatus) async throws -> UserStatus {
+    func updateStatus(_ status: UserStatus, baseRev: Int64?) async throws -> OwnProfile {
         // 応答は保存後の本人のプロフィール（封筒なし）。他人のプロフィールは取り直さない。
-        let data = try await api.data("api/users/me/profile", method: "PATCH", body: status.requestBody)
-        return try JSONDecoder().decode(UserStatus.self, from: data)
+        let request = try await api.request("api/users/me/profile", method: "PATCH", body: status.requestBody(baseRev: baseRev))
+        let (data, response) = try await api.transport.send(request)
+        if response.statusCode == 409, let conflict = ProfileConflict.decode(data) { throw conflict }
+        try HTTPTransport.check(data, response)
+        return try JSONDecoder().decode(OwnProfile.self, from: data)
     }
 
-    func ownStatus() async throws -> UserStatus {
+    func ownStatus() async throws -> OwnProfile {
         try await api.get("api/users/me/profile")
     }
 }
@@ -53,14 +56,18 @@ extension PreviewChatClient {
         return previewProfile
     }
 
-    func updateStatus(_ status: UserStatus) async throws -> UserStatus {
+    func updateStatus(_ status: UserStatus, baseRev: Int64?) async throws -> OwnProfile {
         if let expiresAt = status.expiresAt, expiresAt <= .now { throw ZooError.rejected(400, "Status expiry must be in the future") }
+        // サーバーと同じく、古い版からの保存は書き込まず、今のプロフィールを返す。
+        if let baseRev, baseRev != previewRev { throw ProfileConflict(profile: previewOwnProfile) }
         previewStatus = status
-        return status
+        return previewOwnProfile
     }
 
-    func ownStatus() async throws -> UserStatus {
-        await respond("ownStatus", previewStatus)
+    func ownStatus() async throws -> OwnProfile {
+        let profile = await respond("ownStatus", previewOwnProfile)
+        if failingKinds.contains("ownStatus") { throw ZooError.rejected(503, "") }
+        return profile
     }
 }
 #endif

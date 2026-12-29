@@ -26,8 +26,10 @@ struct StatusEmojiView: View {
 /// 本人のステータス。プロフィールの行から開く。項目は絵文字・本文・解除期限に限る。
 struct UserStatusEditor: View {
     let workspace: WorkspaceStore
-    /// 開いた時点の本人のステータス（期限切れは `nil`）。
-    let current: UserStatus?
+    /// 開いた時点の本人のステータス（期限切れは `nil`）。保存が 409 で拒否されたら、サーバーの今の値に替える。
+    @State private var current: UserStatus?
+    /// `current` の版。保存の `base_rev` に送り、その後に別の端末などで変わっていたら、上書きせずに 409 を受け取る。
+    @State private var baseRev: Int64?
     @State private var emoji: String
     @State private var text: String
     @State private var expiry: UserStatusExpiry
@@ -37,9 +39,10 @@ struct UserStatusEditor: View {
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
 
-    init(workspace: WorkspaceStore, current: UserStatus?) {
+    init(workspace: WorkspaceStore, current: UserStatus?, baseRev: Int64?) {
         self.workspace = workspace
-        self.current = current
+        _current = State(initialValue: current)
+        _baseRev = State(initialValue: baseRev)
         _emoji = State(initialValue: current?.emoji ?? "")
         _text = State(initialValue: current?.text ?? "")
         _expiry = State(initialValue: current?.expiresAt == nil ? .never : .keep)
@@ -53,6 +56,18 @@ struct UserStatusEditor: View {
         var options: [UserStatusExpiry] = current?.expiresAt != nil ? [.keep] : []
         options += [.minutes30, .hour1, .endOfDay, .custom, .never]
         return options
+    }
+
+    /// 409 で受け取ったサーバーの今の値を、次の保存の基準にする。入力（絵文字・本文・期限の選択）は残す。
+    private func adopt(_ profile: OwnProfile) {
+        // 「現在の期限を維持」は開いた時点の期限を指していたので、その日時の指定に置き換えて、選んだ期限を変えない。
+        if expiry == .keep, let date = current?.expiresAt {
+            custom = date
+            expiry = .custom
+        }
+        let status = profile.status
+        current = status.isEmpty || status.expiresAt.map({ $0 <= Date.now }) == true ? nil : status
+        baseRev = profile.rev
     }
 
     private func expiresAt(now: Date) -> Date? {
@@ -161,14 +176,19 @@ struct UserStatusEditor: View {
             .task(id: saving) {
                 guard let request = saving else { return }
                 do {
-                    let saved = try await workspace.client.updateStatus(request)
+                    let saved = try await workspace.client.updateStatus(request, baseRev: baseRev)
                     try Task.checkCancellation()
                     workspace.applyOwnStatus(saved)
                     dismiss()
                 } catch {
                     guard !Task.isCancelled else { return }
                     // 入力は残し、そのまま再試行できるようにする。
-                    if case ZooError.expiredSession = error {
+                    if let conflict = error as? ProfileConflict {
+                        // 開いた後に別の端末などで変わっていた。サーバーの今の値を使い、入力は残して確認してもらう。
+                        workspace.adoptOwnProfile(conflict.profile)
+                        adopt(conflict.profile)
+                        self.error = ProfileConflict.message
+                    } else if case ZooError.expiredSession = error {
                         workspace.report(error)
                     } else if UserStatus.isPastExpiryRejection(error) {
                         // 保存を押した時点では期限内でも、サーバーに届くまでに過ぎたときは、期限を選び直してもらう。
