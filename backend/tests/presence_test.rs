@@ -428,12 +428,7 @@ async fn expiry_sweeps_a_backlog_in_batches_and_skips_rows_in_use() -> anyhow::R
     )
     .await?;
     // Waiting for the held row would never finish while it is held.
-    tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        backend::apps::events::maintain(&state.db),
-    )
-    .await
-    .expect("the sweep skips the row in use")?;
+    sweep(&state).await?;
     let mut sorted = ids.clone();
     sorted.sort();
     let presence = stored_presence(&state, &sorted).await?;
@@ -447,8 +442,61 @@ async fn expiry_sweeps_a_backlog_in_batches_and_skips_rows_in_use() -> anyhow::R
         );
     }
     held.commit().await?;
-    backend::apps::events::maintain(&state.db).await?;
+    sweep(&state).await?;
     assert_eq!(stored_presence(&state, &ids[..1]).await?, ["away"]);
+    Ok(())
+}
+
+/// A few maintenance ticks. The expiry goes on from where the previous tick stopped and starts
+/// over at the end, so a row behind the cursor (another test's tick moved it) needs a second one.
+async fn sweep(state: &AppState) -> anyhow::Result<()> {
+    for _ in 0..3 {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            backend::apps::events::maintain(&state.db),
+        )
+        .await
+        .expect("the sweep does not wait for rows in use")?;
+    }
+    Ok(())
+}
+
+/// More rows in use than one scan reads (4 x the batch) must not stop the rows behind them.
+#[tokio::test]
+async fn expiry_goes_on_past_more_locked_rows_than_one_scan_reads() -> anyhow::Result<()> {
+    let locked = (backend::apps::events::EXPIRY_BATCH * 4 + 5) as usize;
+    let (state, _app, ids) = setup(locked + 10).await?;
+    // The locked rows expired first, so they come first in the expiry order.
+    for (i, id) in ids.iter().enumerate() {
+        sql(
+            &state,
+            "INSERT INTO user_event_settings(user_id,presence,active_until) VALUES($1,'active',now()-interval '1 hour'+($2::int*interval '1 millisecond')) ON CONFLICT(user_id) DO UPDATE SET presence='active',active_until=EXCLUDED.active_until",
+            &[id, &i.to_string()],
+        )
+        .await?;
+    }
+    let mut db = state.db.clone();
+    let mut held = db.transaction().await?;
+    test_db::query(
+        &mut held,
+        "SELECT '{}'::text FROM user_event_settings WHERE user_id = ANY($1::text[]) FOR UPDATE",
+        &[&format!("{{{}}}", ids[..locked].join(","))],
+    )
+    .await?;
+    sweep(&state).await?;
+    let mut behind = ids[locked..].to_vec();
+    behind.sort();
+    assert_eq!(stored_presence(&state, &behind).await?, vec!["away"; 10]);
+    let mut first = ids[..locked].to_vec();
+    first.sort();
+    assert_eq!(
+        stored_presence(&state, &first).await?,
+        vec!["active"; locked]
+    );
+    // Once released, a later tick comes back for the skipped rows.
+    held.commit().await?;
+    sweep(&state).await?;
+    assert_eq!(stored_presence(&state, &first).await?, vec!["away"; locked]);
     Ok(())
 }
 
@@ -473,12 +521,7 @@ async fn status_expiry_does_not_block_foreign_key_checks_of_new_messages() -> an
     .await?;
     // The expiry does not change the key, so it neither waits for nor skips that row (a
     // FOR UPDATE would conflict: it would skip the row, and an insert would wait for the sweep).
-    tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        backend::apps::events::maintain(&state.db),
-    )
-    .await
-    .expect("the sweep does not wait for the post")?;
+    sweep(&state).await?;
     let mut db = state.db.clone();
     let mut read = db.transaction().await?;
     let status = test_db::one(

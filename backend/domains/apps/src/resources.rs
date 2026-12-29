@@ -265,7 +265,7 @@ pub(crate) const LIVE_PRESENCE: &str = "CASE WHEN NOT u.is_deactivated AND e.pre
 /// Status columns as readers should see them: an expired status is empty even before maintenance clears it.
 const LIVE_STATUS: &str = "'status_text',CASE WHEN u.status_expires_at<=now() THEN '' ELSE u.status_text END,'status_emoji',CASE WHEN u.status_expires_at<=now() THEN '' ELSE u.status_emoji END,'status_expires_at',CASE WHEN u.status_expires_at<=now() THEN NULL ELSE u.status_expires_at END";
 async fn own_profile(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<Value, AppError> {
-    one(tx,&format!("SELECT json_build_object('id',u.id,'profile_rev',u.profile_rev,'display_name',u.display_name,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{{}}')::jsonb,'presence',{LIVE_PRESENCE},'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',CASE WHEN e.dnd_until>now() THEN e.dnd_until END)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[user]).await
+    one(tx,&format!("SELECT json_build_object('id',u.id,'profile_rev',u.profile_rev,'display_name',u.display_name,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{{}}')::jsonb,'presence',{LIVE_PRESENCE},'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',CASE WHEN e.dnd_until>now() THEN e.dnd_until END,'dnd_resumed_at',e.dnd_resumed_at)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[user]).await
 }
 async fn my_profile(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
     a.require("users:read")?;
@@ -281,7 +281,12 @@ fn readable_own_profile(a: &Actor, mut v: Value) -> Value {
         .as_ref()
         .is_some_and(|p| !p.scopes.iter().any(|s| s == "preferences:read"))
     {
-        for key in ["preferences", "presence_override", "dnd_until"] {
+        for key in [
+            "preferences",
+            "presence_override",
+            "dnd_until",
+            "dnd_resumed_at",
+        ] {
             v.as_object_mut().unwrap().remove(key);
         }
     }
