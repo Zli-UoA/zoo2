@@ -90,18 +90,20 @@ struct UserStatusTests {
 
     @Test("名簿にいない人のステータスは、is_bot や profile_rev のない GET /api/users/{id}/profile の応答から読み、詳細の行に重ねる")
     func readsMemberProfile() async throws {
+        // サーバーの id は UUID（クライアントは UUID 以外の id を送らない）。
+        let id = "99999999-9999-4999-8999-999999999999"
         let harness = try ChatHarness()
         defer { harness.close() }
         harness.stub { request in
-            #expect(request.url?.path == "/api/users/u2/profile")
+            #expect(request.url?.path == "/api/users/\(id)/profile")
             #expect(request.httpMethod == "GET")
-            let body = #"{"id":"u2","user_name":"aoi","display_name":"あおい","avatar_url":null,"status_text":"昼休み","status_emoji":":sakura:","status_expires_at":"2026-12-27T03:15:00+00:00","fields":{},"guest_kind":null,"presence":"away"}"#
+            let body = #"{"id":"\#(id)","user_name":"aoi","display_name":"あおい","avatar_url":null,"status_text":"昼休み","status_emoji":":sakura:","status_expires_at":"2026-12-27T03:15:00+00:00","fields":{},"guest_kind":null,"presence":"away"}"#
             return (200, [:], Data(body.utf8))
         }
-        let profile = try await harness.client.memberProfile(id: "u2")
-        #expect(profile.id == "u2")
+        let profile = try await harness.client.memberProfile(id: id)
+        #expect(profile.id == id)
         // 詳細が持つ行（個別に取得した行）の表示名などは変えず、ステータスだけを重ねる。
-        let row = Person(id: "u2", user_name: "aoi", display_name: "あおい（詳細）").applying(profile)
+        let row = Person(id: id, user_name: "aoi", display_name: "あおい（詳細）").applying(profile)
         #expect(row.display_name == "あおい（詳細）")
         #expect(row.status(at: Self.expiry.addingTimeInterval(-60)) == UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry))
         // ステータスの項目がない応答は、未設定として読む。
