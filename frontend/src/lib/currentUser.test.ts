@@ -606,6 +606,33 @@ it("does not delete a grant created after an unlinked profile was read", async (
   expect(store.getState().me?.zeee_connected).toBe(false);
 });
 
+it("keeps a new grant observed while the disconnect preflight was in flight", async () => {
+  const { browser } = offlineBrowser();
+  const writes = vi.spyOn(browser.localStorage, "setItem");
+  setTokenProvider(() => "token");
+  let revision = "a";
+  const store = createCurrentUserStore(OIDC_CONFIG, {
+    fetch: async () =>
+      jsonResponse({ ...userResponse("alice"), zeee_connected: true, zeee_revision: revision }),
+  });
+  await store.ensureLoaded();
+  const client = createApiClient({
+    baseUrl: "https://zoo.example",
+    telemetry: false,
+    fetch: async (_, init) => {
+      expect(init?.method).toBe("GET");
+      revision = "b";
+      await store.refresh();
+      return jsonResponse({ ...userResponse("alice"), zeee_connected: false });
+    },
+  });
+  const result = await createChannelNotesApi(client, store).disconnectZeee();
+  expect(result.reconnected).toBe(true);
+  expect(store.getState().me?.zeee_revision).toBe("b");
+  expect(store.getState().me?.zeee_connected).toBe(true);
+  expect(writes.mock.calls.some(([key]) => key.startsWith("zoo.zeee.revocation:"))).toBe(false);
+});
+
 it("keeps a newer grant's pending record when the first DELETE succeeds late", async () => {
   offlineBrowser();
   setTokenProvider(() => "token");

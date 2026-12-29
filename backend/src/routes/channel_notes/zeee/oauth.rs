@@ -532,14 +532,18 @@ impl Client {
                     let mut tx = db.transaction().await?;
                     let rows = query(
                         &mut tx,
-                        "UPDATE zeee_oauth_accounts SET refreshing_until=NULL,credentials=NULLIF($3,'')
-                         WHERE identity_id=$1 AND revision=$2::text::uuid RETURNING 'true'::text",
+                        "WITH locked AS MATERIALIZED (
+                            SELECT identity_id, refreshing_until FROM zeee_oauth_accounts
+                            WHERE identity_id=$1 AND revision=$2::text::uuid FOR UPDATE
+                         )
+                         UPDATE zeee_oauth_accounts SET refreshing_until=NULL,credentials=NULLIF($3,'')
+                         WHERE identity_id=(SELECT identity_id FROM locked WHERE refreshing_until>clock_timestamp())
+                         RETURNING 'true'::text",
                         &[&owner.id, rev, restore],
                     )
                     .await?;
                     tx.commit().await?;
-                    // Disconnect or reauthorization removed the only place to
-                    // restore a token that AuthZ did not consume.
+                    // The grant changed or the lease expired before the token could be restored.
                     if reusable && rows.is_empty() {
                         self.revoke(&old.refresh_token).await;
                     }
@@ -554,9 +558,15 @@ impl Client {
                 db,
                 &owner.id,
                 &tokens,
-                "UPDATE zeee_oauth_accounts SET credentials=$1,
+                // Check the wall clock after locking, including time spent waiting for the row.
+                "WITH locked AS MATERIALIZED (
+                    SELECT identity_id, refreshing_until FROM zeee_oauth_accounts
+                    WHERE identity_id=$3 AND revision=$4::text::uuid FOR UPDATE
+                 )
+                 UPDATE zeee_oauth_accounts SET credentials=$1,
                  expires_at=now()+$2::text::int*interval '1 second',refreshing_until=NULL
-                 WHERE identity_id=$3 AND revision=$4::text::uuid RETURNING 'true'::text",
+                 WHERE identity_id=(SELECT identity_id FROM locked WHERE refreshing_until>clock_timestamp())
+                 RETURNING 'true'::text",
                 &[rev],
             )
             .await?;

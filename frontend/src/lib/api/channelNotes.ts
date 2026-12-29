@@ -209,7 +209,10 @@ function expectObject<T>(value: unknown): T {
 
 export function createChannelNotesApi(
   client: ApiClient,
-  store?: Pick<CurrentUserStore, "getState" | "beginZeeeDisconnect" | "markZeeeDisconnected">,
+  store?: Pick<
+    CurrentUserStore,
+    "getState" | "refresh" | "beginZeeeDisconnect" | "markZeeeDisconnected"
+  >,
 ): ChannelNotesApi {
   return {
     startZeeeOAuth: (channelId, signal) =>
@@ -219,6 +222,7 @@ export function createChannelNotesApi(
       }),
     disconnectZeee: async () => {
       const generation = getAuthSessionGeneration();
+      const initialRevision = store?.getState().me?.zeee_revision;
       // Another tab may have reauthorized since this screen loaded.
       const viewer = await client.get<{
         id: string;
@@ -235,6 +239,26 @@ export function createChannelNotesApi(
       }
       // A new grant can appear between this read and an unconditional DELETE.
       if (viewer.zeee_connected === false) {
+        const displayed = store?.getState().me;
+        if (store && displayed?.zeee_connected && displayed.zeee_revision !== initialRevision) {
+          // A focus refresh may have already observed a newer authorization.
+          await store.refresh();
+          const current = store.getState();
+          if (
+            generation !== getAuthSessionGeneration() ||
+            current.me?.id !== viewer.id ||
+            current.error
+          )
+            throw new Error("Could not verify Zeee connection");
+          if (current.me.zeee_connected) {
+            return {
+              already_disconnected: true,
+              revocation_confirmed: false,
+              reconnected: true,
+              showRevocationWarning: false,
+            };
+          }
+        }
         return {
           already_disconnected: true,
           revocation_confirmed: false,
