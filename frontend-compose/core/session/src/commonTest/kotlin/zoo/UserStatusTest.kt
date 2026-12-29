@@ -116,10 +116,15 @@ class UserStatusTest {
         runCurrent()
         // 端末のキャッシュにも、今の接続で受け取った行にも本人がいない間は開かない。
         assertEquals(OwnUserStatusState(null, false), clock.own.value)
+        // 版のない（移行前の）キャッシュの行は表示にだけ使い、そこから編集を開かない。base_rev なしの保存で上書きしない。
+        rows.value = listOf(user("me", "🍱", "昼休み", null))
+        runCurrent()
+        assertEquals(OwnUserStatus(UserStatus("🍱", "昼休み"), null), clock.own.value.current)
+        assertFalse(clock.own.value.editable)
         // 受け取った行が先に届いた場合も、そこから本人の値と編集の可否を一緒に決める（表示用の行を待たない）。
         synced.value = listOf(userAt(7, "会議中"))
         runCurrent()
-        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "会議中"), 7), false), clock.own.value)
+        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "会議中"), 7), false, synced = true), clock.own.value)
         // 受け取った行に本人がいなければ、未設定として開ける。
         synced.value = emptyList()
         runCurrent()
@@ -133,7 +138,7 @@ class UserStatusTest {
         assertFalse(clock.own.value.editable)
         response.complete(OwnUserStatus(UserStatus("", "在宅"), 8))
         runCurrent()
-        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "在宅"), 8), false), clock.own.value)
+        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "在宅"), 8), false, synced = true), clock.own.value)
     }
 
     private class SavedStatus(scope: kotlinx.coroutines.CoroutineScope, before: Row) {

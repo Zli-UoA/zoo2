@@ -300,8 +300,10 @@ fun UserStatusEditorSheet(
                 TextAction(androidLabel("common.save", "保存"), colors,
                     online && !state.saving && draft.canSave(at, state.current, zone), icon = UiIcon.Save) {
                     // 描画後に期限が過ぎていることがあるので、押した時刻で保存できるかと送る期限を決める。
+                    // 「現在の期限を維持」の期限が過ぎて表示と違う期限になる場合は送らず、選択肢を更新して選び直してもらう。
                     val pressed = now()
-                    if (draft.canSave(pressed, state.current, zone)) save(draft.status(pressed, state.current, zone))
+                    val shownExpiry = draft.effectiveExpiry(pressed, state.current) == chosen
+                    if (shownExpiry && draft.canSave(pressed, state.current, zone)) save(draft.status(pressed, state.current, zone))
                     else checks++
                 }
             }

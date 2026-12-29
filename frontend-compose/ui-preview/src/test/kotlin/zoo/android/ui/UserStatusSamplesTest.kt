@@ -153,7 +153,7 @@ class UserStatusSamplesTest {
     }
 
     @Test
-    fun aKeptExpiryThatPassedBeforeThePressFallsBackToTheDefault() {
+    fun aKeptExpiryThatPassedBeforeThePressIsNotSentAndTheChoicesUpdate() {
         val current = UserStatus("🍱", "昼休み", now + hour)
         val editor = UserStatusEditorState(current)
         val saved = mutableListOf<UserStatus>()
@@ -165,9 +165,16 @@ class UserStatusSamplesTest {
         }
         ui.onNode(hasText("保存") and hasClickAction()).assertIsEnabled()
         clock = now + hour
-        // 押した時点で判定し、過ぎた「現在の期限を維持」は既定の30分後として保存する。
+        // 押した時点で判定し、表示と違う期限（過ぎた「現在の期限を維持」の代わりの30分後）では送らない。
+        // 先に選択肢を更新し、選び直してから保存を受け付ける。
         ui.onNode(hasText("保存") and hasClickAction()).performScrollTo().performClick()
-        ui.runOnIdle { assertEquals(listOf(UserStatus("🍱", "昼休み", now + hour + hour / 2)), saved) }
+        ui.runOnIdle { assertEquals(emptyList<UserStatus>(), saved) }
+        ui.onNodeWithText("現在の期限を維持").assertDoesNotExist()
+        ui.onNode(hasText("30分後") and isSelectable()).assertIsSelected()
+
+        ui.onNodeWithText("1時間後").performScrollTo().performClick()
+        ui.onNode(hasText("保存") and hasClickAction()).performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf(UserStatus("🍱", "昼休み", now + 2 * hour)), saved) }
     }
 
     @Test
@@ -265,6 +272,31 @@ class UserStatusSamplesTest {
             assertEquals(UserStatus("🚃", "移動中", now + 2 * hour), editor.draft.status(clock, editor.current, kotlinx.datetime.TimeZone.of("Asia/Tokyo")))
         }
         ui.onNodeWithText("14:00 まで").assertExists()
+    }
+
+    @Test
+    fun theConflictCardTurnsUnsetInTheForegroundWhenEditingStartedWithoutADeadline() {
+        // 編集を始めたときは期限がなく、409 で期限付きの値を受け取った。表示復帰を起こさず、前面のまま期限をまたぐ。
+        val editor = UserStatusEditorState(UserStatus.Empty, baseRev = 4)
+        var clock = now
+        ui.mainClock.autoAdvance = false
+        ui.setContent {
+            UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                now = { clock }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) {}
+        }
+        ui.runOnIdle {
+            editor.text = "会議中"
+            editor.adopt(UserStatus("🚃", "移動中", now + hour), 5)
+        }
+        // シートの表示の動きを終えておき、以降の描き直しは期限の監視だけから起きるようにする。
+        ui.mainClock.advanceTimeBy(5_000)
+        ui.onNode(hasText("移動中") and hasAnyAncestor(hasTestTag("user-status-saved-now"))).assertExists()
+
+        clock = now + hour
+        ui.mainClock.advanceTimeBy(hour)
+        ui.onNode(hasText("移動中") and hasAnyAncestor(hasTestTag("user-status-saved-now"))).assertDoesNotExist()
+        ui.onNode(hasText("未設定") and hasAnyAncestor(hasTestTag("user-status-saved-now"))).assertExists()
+        ui.onNodeWithContentDescription("ステータス").assertTextEquals("会議中")
     }
 
     @Test

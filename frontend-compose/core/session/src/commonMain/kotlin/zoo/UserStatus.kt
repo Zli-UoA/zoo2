@@ -126,9 +126,13 @@ data class OwnUserStatus(val status: UserStatus, val rev: Long?) {
  * 本人のステータスの編集に使う状態。編集の可否と初期値を同じ値から決め、空の値で開かないようにする。
  * [current] は名簿の本人の行と保存の応答から決めた値（分かるまで null）、[saving] は応答を待っている保存があるか。
  */
-data class OwnUserStatusState(val current: OwnUserStatus? = null, val saving: Boolean = false) {
-    /** 本人の値が分かり、先の保存の応答を待っていないときだけ編集を開く。 */
-    val editable: Boolean get() = current != null && !saving
+data class OwnUserStatusState(val current: OwnUserStatus? = null, val saving: Boolean = false, val synced: Boolean = false) {
+    /**
+     * 本人の値を今の接続で受け取り（[synced]）、先の保存の応答を待っていないときだけ編集を開く。
+     * 端末のキャッシュの行は版（`profile_rev`）がないことがあり、そこから開くと `base_rev` なしで保存して
+     * 別の端末で先に保存した値を 409 なしで上書きしてしまう。キャッシュの値は表示にだけ使う。
+     */
+    val editable: Boolean get() = current != null && synced && !saving
 }
 
 /** users の行、または本人のプロフィール応答の `profile_rev`。Shape は文字列、API は数値で届く。 */
@@ -221,7 +225,8 @@ class UserStatusClock(
         if (own != null && settled !== own) pending.compareAndSet(own, settled)
         // 今の接続で受け取った行に本人がいなければ、未設定として扱う。
         val current = settled?.latest ?: row ?: if (network != null) OwnUserStatus(UserStatus.Empty, null) else null
-        Resolved(list, OwnUserStatusState(current, saving > 0))
+        // 保存の応答（版付き）か、今の接続で受け取った行から決めた値だけを、編集の初期値にできる。
+        Resolved(list, OwnUserStatusState(current, saving > 0, synced = settled?.latest != null || network != null))
     }.stateIn(scope, SharingStarted.Eagerly, Resolved(emptyList(), OwnUserStatusState()))
 
     /** 本人のステータスの編集の可否と初期値。 */
