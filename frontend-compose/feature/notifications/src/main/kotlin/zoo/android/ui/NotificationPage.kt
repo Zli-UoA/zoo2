@@ -87,10 +87,15 @@ fun NotificationPage(
                 }
             }
             val target = item.target
+            val origin = rememberNavigationMotionOrigin()
             Row(
-                selectionPlacement(reduced).fillMaxWidth().clip(InboxDesign.rowShape)
+                selectionPlacement(reduced).fillMaxWidth().then(origin.modifier).clip(InboxDesign.rowShape)
                     .selectionBackground(item.unread, colors.suggestionSelected.copy(alpha = .5f))
-                    .then(if (target != null) Modifier.clickable(role = Role.Button) { viewed(item.id); onOpen(target) } else Modifier)
+                    .then(if (target != null) Modifier.clickable(role = Role.Button) {
+                        origin.report(AndroidUiAction.OpenNotification(target))
+                        viewed(item.id)
+                        onOpen(target)
+                    } else Modifier)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {

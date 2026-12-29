@@ -222,10 +222,15 @@ private fun SettingsRow(
         }
         return
     }
+    val origin = if (entry is SettingsEntry.Destination) rememberNavigationMotionOrigin() else null
     val action = when (entry) {
         is SettingsEntry.Action, is SettingsEntry.Information -> Modifier
         is SettingsEntry.Choice -> Modifier.selectable(entry.selected, role = Role.RadioButton) { open(entry.id) }
-        is SettingsEntry.Confirmation, is SettingsEntry.Destination -> Modifier.clickable(role = Role.Button) { open(entry.id) }
+        is SettingsEntry.Confirmation -> Modifier.clickable(role = Role.Button) { open(entry.id) }
+        is SettingsEntry.Destination -> checkNotNull(origin).modifier.clickable(role = Role.Button) {
+            origin.report(AndroidUiAction.OpenSetting(entry.id))
+            open(entry.id)
+        }
         is SettingsEntry.Toggle -> Modifier.toggleable(entry.enabled, role = Role.Switch) { toggle(entry.id, it) }
     }
     val detail = when (entry) {

@@ -39,9 +39,16 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -55,13 +62,38 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+
+class TabMotion(val selected: TopPage, val target: Int, val position: State<Float>) {
+    fun remaining() = (target - position.value).coerceIn(-1f, 1f)
+}
+
+val LocalTabMotion = staticCompositionLocalOf<TabMotion?> { null }
 
 @Composable
 fun AppNavigationBar(selected: TopPage, colors: AndroidColors, onSelect: (TopPage) -> Unit) {
+    val pages = navigationPages()
+    val motion = LocalTabMotion.current?.takeIf { it.selected == selected }
+    val icon = rememberMotionOrigin()
+    val bar = rememberMotionOrigin()
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val indicator = if (motion == null) Modifier else bar.modifier.drawBehind {
+        drawRect(colors.quietSurface)
+        val iconCoordinates = icon.coordinates?.takeIf { it.isAttached } ?: return@drawBehind
+        val barCoordinates = bar.coordinates?.takeIf { it.isAttached } ?: return@drawBehind
+        val centerY = iconCoordinates.positionInRoot().y - barCoordinates.positionInRoot().y + iconCoordinates.size.height / 2f
+        val fraction = (motion.position.value + .5f) / pages.size
+        val centerX = size.width * if (rtl) 1f - fraction else fraction
+        val height = ExpressiveMotionDesign.tabIndicatorHeight.toPx()
+        val width = (ExpressiveMotionDesign.tabIndicatorWidth.toPx() +
+            ExpressiveMotionDesign.tabIndicatorStretch.toPx() * abs(motion.remaining())).coerceAtMost(size.width / pages.size)
+        drawRoundRect(colors.headerLight, Offset(centerX - width / 2f, centerY - height / 2f),
+            Size(width, height), CornerRadius(height / 2f))
+    }
     ShortNavigationBar(
         // 親の最大幅を利用する。最小幅も固定すると 1.4.0 の各項目がバーと同じ幅になる。
-        modifier = Modifier.testTag("navigation-bar"),
-        containerColor = colors.quietSurface,
+        modifier = indicator.testTag("navigation-bar"),
+        containerColor = if (motion == null) colors.quietSurface else Color.Transparent,
         arrangement = ShortNavigationBarArrangement.EqualWeight,
         // AndroidShell がコンテンツとナビに共通の safeDrawing を適用する。
         windowInsets = WindowInsets(0, 0, 0, 0),
@@ -70,15 +102,17 @@ fun AppNavigationBar(selected: TopPage, colors: AndroidColors, onSelect: (TopPag
             selectedIconColor = colors.foreground,
             selectedTextColor = colors.foreground,
             unselectedTextColor = colors.secondary,
-            selectedIndicatorColor = colors.headerLight,
+            selectedIndicatorColor = if (motion == null) colors.headerLight else Color.Transparent,
             unselectedIconColor = colors.secondary,
         )
-        for (page in navigationPages()) key(page) {
+        for (page in pages) key(page) {
             val title = androidLabel(page.translationKey, page.title)
             ShortNavigationBarItem(
                 selected = page == selected,
                 onClick = { onSelect(page) },
-                icon = { NavigationIcon(page, colors) },
+                icon = {
+                    Box(if (page == pages.first()) icon.modifier else Modifier) { NavigationIcon(page, colors) }
+                },
                 label = {
                     // 読み上げは項目の名前と通知件数にまとめ、表示用の文字を重ねて読ませない。
                     Box(Modifier.clearAndSetSemantics { }) {
@@ -135,8 +169,12 @@ internal fun AppNavigationRail(
     val status = if (expanded) androidLabel("androidTabs.railExpanded", "展開済み")
         else androidLabel("androidTabs.railCollapsed", "折りたたみ済み")
     val arrowRotation = if (expanded == (LocalLayoutDirection.current == LayoutDirection.Ltr)) 0f else 180f
+    val rotation = androidx.compose.animation.core.animateFloatAsState(arrowRotation,
+        if (LocalReducedMotion.current) androidx.compose.animation.core.snap() else ExpressiveMotion.settle(),
+        label = "Navigation rail toggle")
     val labelStyle = expandedRailLabelStyle()
     val scroll = rememberScrollState()
+    val motion = LocalTabMotion.current?.takeIf { it.selected == selected }
     // 保存する開閉状態はアプリ側に一つだけ持ち、標準 state は現在の選択で初期化する。
     CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
         val state = rememberWideNavigationRailState(target)
@@ -169,10 +207,17 @@ internal fun AppNavigationRail(
                 ) {
                     for (page in navigationPages()) key(page) {
                         val title = androidLabel(page.translationKey, page.title)
+                        val icon: @Composable () -> Unit = {
+                            Box(if (motion?.selected == page) Modifier.graphicsLayer {
+                                val scale = 1f + abs(motion.remaining()) * ExpressiveMotionDesign.railIconLift
+                                scaleX = scale
+                                scaleY = scale
+                            } else Modifier) { NavigationIcon(page, colors) }
+                        }
                         if (expanded) {
                             NavigationDrawerItem(
                                 selected = page == selected, onClick = { onSelect(page) },
-                                icon = { NavigationIcon(page, colors) },
+                                icon = icon,
                                 label = { Text(title, style = labelStyle, maxLines = 2, overflow = TextOverflow.Ellipsis) },
                                 modifier = Modifier.padding(horizontal = NavigationRailDesign.headerGap),
                                 colors = drawerColors,
@@ -180,7 +225,7 @@ internal fun AppNavigationRail(
                         } else {
                             WideNavigationRailItem(
                                 selected = page == selected, onClick = { onSelect(page) },
-                                icon = { NavigationIcon(page, colors) }, label = null, railExpanded = false,
+                                icon = icon, label = null, railExpanded = false,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = NavigationRailDesign.collapsedItemHeight)
                                     .semantics { contentDescription = title },
                                 colors = railColors,
@@ -198,7 +243,7 @@ internal fun AppNavigationRail(
                     MaterialIconAction(
                         UiIcon.ChevronLeft, operation, colors.foreground, action = { onExpandedChange(!expanded) },
                         modifier = Modifier.testTag("navigation-rail-toggle")
-                            .semantics { stateDescription = status }.rotate(arrowRotation),
+                            .semantics { stateDescription = status }.graphicsLayer { rotationZ = rotation.value },
                     )
                 }
             }

@@ -144,16 +144,17 @@ fun ColumnScope.SearchPage(
                 }
                 if (state.candidates.isNotEmpty()) {
                     items(state.candidates, key = { "candidate:${it.directory}:${it.id}" }) { candidate ->
+                        val origin = rememberNavigationMotionOrigin()
                         val kind = directoryLabel(candidate.directory)
                         val icon = when {
                             candidate.directory == SearchDirectory.Users -> UiIcon.Person
                             candidate.privateChannel -> UiIcon.ChannelLock
                             else -> UiIcon.ChannelHash
                         }
-                        Box(selectionPlacement(reducePlacement)) {
+                        Box(selectionPlacement(reducePlacement).then(origin.modifier)) {
                             SearchChoice(candidate.title, listOfNotNull(kind, candidate.detail).joinToString(" · "), icon, colors) {
                                 focus.clearFocus()
-                                dispatch(AndroidUiAction.OpenSearchCandidate(candidate.directory, candidate.id))
+                                origin.dispatch(AndroidUiAction.OpenSearchCandidate(candidate.directory, candidate.id), dispatch)
                             }
                         }
                     }
@@ -178,11 +179,12 @@ fun ColumnScope.SearchPage(
                             SearchHeading(androidLabel("android.search.contentResults", "メッセージとファイル"), colors)
                         }
                         items(state.results, key = { it.key }) { item ->
-                            Box(selectionPlacement(reducePlacement)) {
+                            val origin = rememberNavigationMotionOrigin()
+                            Box(selectionPlacement(reducePlacement).then(origin.modifier)) {
                                 SearchResult(item, colors, highlight,
                                     open = {
                                         focus.clearFocus()
-                                        dispatch(AndroidUiAction.OpenSearchResult(item.key))
+                                        origin.dispatch(AndroidUiAction.OpenSearchResult(item.key), dispatch)
                                     },
                                     openMedia = { dispatch(AndroidUiAction.OpenSearchMedia(item.key, revealedSensitive = item.media?.sensitive == true)) })
                             }

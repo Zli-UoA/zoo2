@@ -118,6 +118,28 @@ object ConversationBubbleDesign {
     const val adaptiveIconSizePx = 108
 }
 
+object ExpressiveMotionDesign {
+    const val expandMillis = 360
+    const val contractMillis = 300
+    const val settleMillis = 200
+    const val unanchoredTravel = 0.12f
+    const val contentRevealStart = 0.08f
+    const val contentRevealEnd = 0.55f
+    const val backPreviewFraction = 0.64f
+    const val originExpiryMillis = 1_000L
+    val originCorner = 20.dp
+    val surfaceOutline = 1.dp
+    val tabTravel = 56.dp
+    val tabIndicatorHeight = 32.dp
+    val tabIndicatorWidth = 56.dp
+    val tabIndicatorStretch = 16.dp
+    const val railIconLift = 0.14f
+    const val tabBodyScale = 0.035f
+    val sheetRevealTravel = 208.dp
+    val composerToolTravel = 12.dp
+    const val composerToolDim = 0.4f
+}
+
 object BackMotion {
     const val openMillis = 240
     const val closeMillis = 210
@@ -136,6 +158,7 @@ object ChannelMentionBadgeDesign {
 
 object ImageViewerDesign {
     const val zoomMillis = 180
+    val thumbnailCorner = 8.dp
     const val doubleTapScale = 2f
     const val dismissFraction = 0.22f
 }
@@ -217,7 +240,6 @@ object ChannelConversationDesign {
     val composerInset = 8.dp
     val toolDiameter = 40.dp
     val composerTextInset = 16.dp
-    const val composerMotionMillis = 180
 }
 
 object InboxDesign {

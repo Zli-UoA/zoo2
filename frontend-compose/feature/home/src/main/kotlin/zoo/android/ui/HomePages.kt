@@ -161,9 +161,10 @@ fun HomePage(
                     }
                 }
             }
-            Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
+            val origin = rememberNavigationMotionOrigin()
+            Box(Modifier.align(Alignment.BottomEnd).padding(16.dp).then(origin.modifier)) {
                 UiIconButton(UiIcon.Create, androidLabel("android.post.new", "新しい投稿"), Color.Black,
-                    action = { dispatch(AndroidUiAction.ComposePost) }, fill = colors.accent)
+                    action = { origin.dispatch(AndroidUiAction.ComposePost, dispatch) }, fill = colors.accent)
             }
         }
     }

@@ -134,11 +134,12 @@ fun ColumnScope.ChannelPage(
             val lastChannel = !inFolder || channelIndex == channels.lastIndex
             item(key = rowKey(channel.id)) {
                 val motion = selectionPlacement(reducedMotion)
+                val origin = rememberNavigationMotionOrigin()
                 ChannelListRow(
                     channel, colors, selected = channel.id == screen.selected, indent = channelIndent,
-                    modifier = motion.channelGroupSurface(colors, first = !inFolder,
+                    modifier = motion.then(origin.modifier).channelGroupSurface(colors, first = !inFolder,
                         last = lastChannel && channel.threads.isEmpty()),
-                ) { dispatch(AndroidUiAction.OpenChannel(channel.id)) }
+                ) { origin.dispatch(AndroidUiAction.OpenChannel(channel.id), dispatch) }
             }
             itemsIndexed(channel.threads, key = { _, thread -> rowKey("thread:${thread.id}") }) { index, thread ->
                 val motion = selectionPlacement(reducedMotion)
@@ -404,9 +405,10 @@ private fun ChannelThreadRow(
 ) {
     val label = androidLabel("threads.sidebarOpen", "スレッドを開く: ${thread.title}（${thread.replies} 件の返信）",
         "title" to thread.title, "count" to thread.replies.toString())
+    val origin = rememberNavigationMotionOrigin()
     ChannelTreeRow(
-        modifier, colors, current, indent = indent, label = label,
-        onOpen = { dispatch(AndroidUiAction.OpenChannelThread(channelId, thread.id)) },
+        modifier.then(origin.modifier), colors, current, indent = indent, label = label,
+        onOpen = { origin.dispatch(AndroidUiAction.OpenChannelThread(channelId, thread.id), dispatch) },
     ) {
         ChannelRowIconSlot { UiGlyph(UiIcon.Bubble, colors.secondary, iconSize = AndroidControlSize.inlineIcon) }
         Text(thread.title, Modifier.weight(1f), color = colors.readConversationName, fontSize = ChannelListDesign.threadTitleSize,

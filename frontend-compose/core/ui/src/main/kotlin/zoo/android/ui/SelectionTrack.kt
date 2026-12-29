@@ -87,14 +87,14 @@ fun Modifier.selectionSlide(index: Int, reducedMotion: Boolean = LocalReducedMot
 @Composable
 fun Modifier.selectionSize(): Modifier =
     if (LocalReducedMotion.current || WindowInsets.isImeVisible) this
-    else animateContentSize(tween(SelectionTrackDesign.motionMillis))
+    else animateContentSize(ExpressiveMotion.settle())
 
 // 選択・既読の意味はすぐに切り替え、行の背景色だけを描画時に補間する。
 @Composable
 fun Modifier.selectionBackground(selected: Boolean, tint: Color, base: Color = tint.copy(alpha = 0f)): Modifier {
     val target = if (selected) tint else base
     if (LocalReducedMotion.current || !LocalPageActive.current) return background(target)
-    val fill = animateColorAsState(target, tween(SelectionTrackDesign.motionMillis), label = "Selection")
+    val fill = animateColorAsState(target, ExpressiveMotion.effect(), label = "Selection")
     return drawBehind {
         val color = fill.value
         if (color.alpha > 0f) drawRect(color)
@@ -104,7 +104,7 @@ fun Modifier.selectionBackground(selected: Boolean, tint: Color, base: Color = t
 // 選択・折りたたみでは残った行だけを動かす。除外された行は画面に残さない。
 fun LazyItemScope.selectionPlacement(reducedMotion: Boolean): Modifier =
     if (reducedMotion) Modifier else Modifier.animateItem(
-        fadeInSpec = null, placementSpec = tween(SelectionTrackDesign.motionMillis), fadeOutSpec = null,
+        fadeInSpec = null, placementSpec = ExpressiveMotion.settle(), fadeOutSpec = null,
     )
 
 @Composable
