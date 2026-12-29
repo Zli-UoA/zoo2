@@ -8,8 +8,12 @@ const green = new Set(['success', 'skipped', 'neutral']);
 
 export function expectedWorkflows(files, workflows) {
   return workflows.filter(({ path, source }) => {
-    if (ignoredWorkflows.has(basename(path)) || !/^  pull_request:/m.test(source)) return false;
-    const patterns = pullRequestPaths(source);
+    const name = basename(path);
+    if (ignoredWorkflows.has(name) || !/^  pull_request:/m.test(source)) return false;
+    const prPaths = pullRequestPaths(source);
+    // iOS refreshes PR images on every head. Require a missing run only for
+    // iOS inputs, using the same paths as main and the merge queue.
+    const patterns = name === 'ci-ios.yaml' && !prPaths.length ? pullRequestPaths(source, 'push') : prPaths;
     return !patterns.length || files.some(pathMatcher(patterns));
   }).map(w => basename(w.path));
 }

@@ -34,6 +34,7 @@ on:
       - ".github/scripts/backend-e2e-selection.mjs"
       - ".github/scripts/rust-test-selection/**"
       - ".github/workflows/select-tests.yaml"
+      - ".github/scripts/ci-changes.mjs"
       - ".github/workflows/ci-backend.yaml"
       - ".github/workflows/select-runner.yaml"
   workflow_dispatch:
