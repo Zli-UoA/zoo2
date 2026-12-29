@@ -13,7 +13,7 @@ import { useTranslation } from "react-i18next";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useUsers } from "../../hooks/useRealtime";
 import { createConfiguredApiClient } from "../../lib/api/client";
-import { desktopListen } from "../../lib/desktop";
+import { desktopListen, desktopSetDnd, isDesktopSession } from "../../lib/desktop";
 import { useCollections } from "../../lib/electric/collections-context";
 import { PresenceHub, type OwnPresence } from "../../lib/presence/presenceHub";
 import { liveStatus, parseInstant, useExpiryClock, type StatusRow } from "./status-context";
@@ -65,9 +65,23 @@ function usePresenceHub(enabled: boolean, userId: string | null) {
       if (cancelled) stop();
       else unlisten = stop;
     });
+    // Desktop: the app suppresses OS notifications from its own copy of the pause, read every
+    // 5 minutes; hand it each known value (saved here, in another tab, or read) at once.
+    let shownDnd: string | null | undefined;
+    const stopDnd = isDesktopSession()
+      ? next.subscribe(() => {
+          const own = next.getOwn();
+          if (!own.dndKnown) return;
+          const until = own.dndUntil === null ? null : new Date(own.dndUntil).toISOString();
+          if (until === shownDnd) return;
+          shownDnd = until;
+          desktopSetDnd(userId, until);
+        })
+      : () => {};
     return () => {
       cancelled = true;
       unlisten?.();
+      stopDnd();
       next.stop();
       setHub(null);
     };

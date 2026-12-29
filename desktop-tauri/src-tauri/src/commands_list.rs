@@ -7,6 +7,7 @@ pub const COMMANDS: &[&str] = &[
     "zoo_logout",
     "zoo_set_focus",
     "zoo_set_badge",
+    "zoo_set_dnd",
     "zoo_notification_settings",
     "zoo_set_notifications",
     "zoo_channel_notification_settings",

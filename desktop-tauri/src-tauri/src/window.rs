@@ -163,6 +163,7 @@ const REMOTE_COMMANDS: &[&str] = &[
     command::LOGOUT,
     command::SET_FOCUS,
     command::SET_BADGE,
+    command::SET_DND,
     command::NOTIFICATION_SETTINGS,
     command::SET_NOTIFICATIONS,
     command::CHANNEL_NOTIFICATION_SETTINGS,

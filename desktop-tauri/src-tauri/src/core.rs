@@ -35,9 +35,9 @@ use zoo2_client_core::{
 use zoo2_client_types::{
     api::{ChannelNotificationSettings, Me, NotificationLevel},
     ipc::{
-        BrowserLogin, DeviceLogin, ErrorCode, FocusState, IpcError, LoginFailed, LoginMethod,
-        LoginPrompt, NotificationSettings, OpenTarget, PROTOCOL_VERSION, SessionInfo, SessionState,
-        UiMode, event,
+        BrowserLogin, DeviceLogin, DndState, ErrorCode, FocusState, IpcError, LoginFailed,
+        LoginMethod, LoginPrompt, NotificationSettings, OpenTarget, PROTOCOL_VERSION, SessionInfo,
+        SessionState, UiMode, event,
     },
     notify::{self, NotifyContext, Toast},
     shape::{Batch, ShapeId},
@@ -156,6 +156,8 @@ struct Inner {
     /// ウィンドウが前面にあるか (Tauri のウィンドウのイベントで知る)。
     window_focused: bool,
     dnd_until: Option<DateTime>,
+    /// WebView から保存済みの値を受け取るたびに進める。それより前に始めた取得の応答で戻さない。
+    dnd_seq: u64,
     /// ログインしてから、DND を 1 回は取りに行ったか。それまでは通知を出さない
     /// (DND の間に起動したとき、取れる前に届いた通知を出さないため)。
     dnd_checked: bool,
@@ -212,6 +214,7 @@ impl Core {
                 focus: FocusState::default(),
                 window_focused: true,
                 dnd_until: None,
+                dnd_seq: 0,
                 dnd_checked: false,
                 call_toasts: HashMap::new(),
                 call_toast_seen: HashSet::new(),
@@ -491,14 +494,18 @@ impl Core {
         let core = self.clone();
         tokio::spawn(async move {
             loop {
+                let seq = core.inner.lock().await.dnd_seq;
                 let profile = api.my_profile().await;
                 let mut inner = core.inner.lock().await;
                 if inner.generation != generation {
                     return;
                 }
                 // 取れなかったときは前の値のままにする。初回に取れなかったときは、
-                // 通知を止め続けないよう、DND なしとして通知を出し始める。
-                if let Ok(profile) = profile {
+                // 通知を止め続けないよう、DND なしとして通知を出し始める。取得中に WebView から
+                // 保存済みの値を受け取っていたら、この応答はそれより古いかもしれないので使わない。
+                if let Ok(profile) = profile
+                    && inner.dnd_seq == seq
+                {
                     inner.dnd_until = profile
                         .dnd_until
                         .as_deref()
@@ -1186,6 +1193,22 @@ impl Core {
         Ok(())
     }
 
+    /// 本人メニューで保存した通知の一時停止（`zoo_set_dnd`）。
+    pub async fn set_dnd(&self, dnd: DndState) {
+        let mut inner = self.inner.lock().await;
+        let current = inner.session.as_ref().map(|session| session.me.id.as_str());
+        let Some(until) = saved_dnd(current, &dnd) else {
+            return;
+        };
+        inner.dnd_until = until;
+        inner.dnd_seq += 1;
+        let first_check = !inner.dnd_checked;
+        inner.dnd_checked = true;
+        if first_check {
+            self.reconcile_call_toasts(&mut inner, false);
+        }
+    }
+
     pub async fn set_focus(&self, focus: FocusState) {
         let mut inner = self.inner.lock().await;
         inner.window_focused = focus.focused;
@@ -1765,10 +1788,18 @@ async fn prepare_verified_device_login(
     Ok((login, auto_open_url, deadline))
 }
 
+/// `zoo_set_dnd` で受け取った値。今のセッションの利用者のものでなければ `None`（使わない）。
+fn saved_dnd(current: Option<&str>, dnd: &DndState) -> Option<Option<DateTime>> {
+    if current != Some(dnd.user_id.as_str()) {
+        return None;
+    }
+    Some(dnd.dnd_until.as_deref().and_then(notify::parse_dnd_until))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        BrowserLaunchGate, DeviceAuthorization, Duration, ErrorCode, Instant,
+        BrowserLaunchGate, DeviceAuthorization, DndState, Duration, ErrorCode, Instant,
         build_no_redirect_http_client, ensure_device_login_not_expired, is_confirmed_login_issuer,
         is_same_issuer_origin, poll_device_authorization_until, prepare_verified_device_login,
         resolve_and_validate_redirect, strip_user_code_from_verification_uri, token,
@@ -1781,6 +1812,25 @@ mod tests {
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     };
+
+    #[test]
+    fn saved_dnd_applies_only_to_the_current_user() {
+        let dnd = |user: &str, until: Option<&str>| DndState {
+            user_id: user.into(),
+            dnd_until: until.map(str::to_owned),
+        };
+        let until = super::saved_dnd(Some("me"), &dnd("me", Some("2026-11-14T10:00:00Z")))
+            .expect("今の利用者の値は使う");
+        assert_eq!(
+            until.map(|until| until.to_string()),
+            Some("2026-11-14T10:00:00".to_owned())
+        );
+        // 再開（期限なし）も、今の利用者なら反映する。
+        assert_eq!(super::saved_dnd(Some("me"), &dnd("me", None)), Some(None));
+        // 別の利用者の値と、ログインしていないときの値は捨てる。
+        assert_eq!(super::saved_dnd(Some("me"), &dnd("other", None)), None);
+        assert_eq!(super::saved_dnd(None, &dnd("me", None)), None);
+    }
 
     #[test]
     fn login_url_origin_validation_requires_same_https_or_loopback_origin() {
