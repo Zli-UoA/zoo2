@@ -33,9 +33,10 @@ pub(in crate::ui) const QUERY_CHANGE_GAP: Duration = Duration::from_secs(5);
 pub(in crate::ui) const QUERY_LIMIT: usize = 100;
 /// 本人の設定の読み直しに失敗したときの待ち時間。
 const PROFILE_RETRY: Duration = Duration::from_secs(60);
-/// 本人メニューの保存が 409 `profile_conflict` になったとき。
+/// 本人メニューの保存が 409 `profile_conflict` になったとき（Web の `userStatus.settingConflict`
+/// と同じ）。別の端末の保存か、待つのをやめた自分の先の保存かは分からないため、原因を断定しない。
 const OWN_CONFLICT_MESSAGE: &str =
-    "別の変更が先に保存されていました。今の設定を表示しています。もう一度選んでください";
+    "編集中に保存済みの設定が更新されました。今の設定を表示しています。もう一度選んでください";
 
 /// 実効の在席。不明は `None` で表す（点を出さない）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -800,7 +801,8 @@ impl App {
         let profile = match result {
             Ok(profile) => profile,
             Err(SaveError::Conflict(profile)) => {
-                // 別の端末の保存が先に確定していた。何も変えていないので、今の設定を表示して
+                // 表示していた版のあとに保存が確定していた（別の端末か、待つのをやめた自分の先の
+                // 保存かは分からない）。何も変えていないので、今の設定を表示して
                 // 選び直してもらう（届くまでに、より新しい版を読んでいたらそちらを残す）。
                 if self.own.fresh(&profile, true) {
                     self.own.generation += 1;
@@ -1358,7 +1360,14 @@ mod tests {
         );
         // 何も変えず、今の設定（通知の一時停止）を表示して、選び直してもらう。
         assert_eq!(app.mode, Mode::OwnMenu);
-        assert!(app.own.menu.error.as_deref().unwrap().contains("先に保存"));
+        assert!(
+            app.own
+                .menu
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("保存済みの設定が更新されました")
+        );
         assert_eq!(app.own.rev, Some(4));
         assert!(app.own.dnd_at(Timestamp::now()).is_some());
         assert_ne!(app.own.manual_away, Some(true));
