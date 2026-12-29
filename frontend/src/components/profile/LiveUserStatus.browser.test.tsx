@@ -389,20 +389,22 @@ describe("LiveUserStatus", () => {
     const saved = await screen.findByRole("region", { name: "保存されている今のステータス" });
     expect(saved.textContent).toContain("まで");
 
-    // A slow frame: the dialog restores focus lost with a removed button on the next frame, which
-    // here comes only after typing has begun.
-    const frame = window.requestAnimationFrame.bind(window);
+    // Hold the animation frames: the dialog restores focus lost with a removed button on the next
+    // frame, which here is run only once typing has begun.
+    const frames: FrameRequestCallback[] = [];
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((step) => {
-      setTimeout(() => frame(step), 30);
-      return 0;
+      frames.push(step);
+      return frames.length;
     });
     await userEvent.click(screen.getByRole("button", { name: "この内容を編集する" }));
     expect(screen.queryByRole("region", { name: "保存されている今のステータス" })).toBeNull();
     expect(input).toHaveValue("他の端末");
     expect(input).toHaveFocus();
     expect(screen.getByRole("combobox", { name: "ステータスの解除" })).toHaveValue("keep");
-    await userEvent.type(input, " (確認済み)");
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    // Type where the focus is, without clicking the input, and let the held frames run midway.
+    await userEvent.keyboard(" (");
+    act(() => frames.splice(0).forEach((step) => step(performance.now())));
+    await userEvent.keyboard("確認済み)");
     expect(input).toHaveFocus();
     expect(input).toHaveValue("他の端末 (確認済み)");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
