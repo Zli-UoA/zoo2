@@ -186,8 +186,9 @@ class Session(
     private val userStatusClock by lazy {
         val users = repo.users
         UserStatusClock(users.displayRows, config.userId, snapshotFlow { env.visible }, scope, users.connectionRows) {
-            // 所属 0 件などで名簿に本人がいないときだけ読む。編集に要る版（profile_rev）も返る。
-            (api.request("/api/users/me/profile") as JsonObject).ownUserStatus()
+            // 所属 0 件などで名簿に本人がいないときだけ使う。編集に要る版（profile_rev）も返る。在席の処理が起動時に読む
+            // 本人のプロフィールと同じ 1 本の読み込みを使い、別に GET しない。
+            presence.ownProfile().ownUserStatus()
         }
     }
 

@@ -102,37 +102,21 @@ class AndroidNotifications(
     private val arrivals = PausedArrivals()
     /**
      * 最後に分かった通知の一時停止の終わり（エポックミリ秒）。API は期限を過ぎた停止を返さないので、端末に残し、
-     * 起動直後に保留した新着が停止中に届いたものかを判断する。
+     * 起動直後に保留した新着や遅れて同期した行が停止中に作られたものかを判断する。
      */
     private val pausePrefs = context.getSharedPreferences("notification-pause", Context.MODE_PRIVATE)
     private val pauseKey = "${app.config.apiBaseUrl}|${app.config.userId}"
     private var pauseEnd: Long? = pausePrefs.getLong(pauseKey, -1L).takeIf { it >= 0 }
 
     /**
-     * 本人の設定を読んで、知っている停止の終わりより前に「オン」と分かった時刻。ほかの端末で早めに再開した場合、
-     * これより後に作られた行は再開の後のものなので出す（これより前の行は、本当の再開の時刻が分からないので出さない）。
-     */
-    private var seenUnpausedAt: Long? = null
-
-    /**
-     * この端末が知った停止の期限を記録する。この端末で期限の前に再開したら、その時刻を終わりにする（再開と結び付いた
-     * 停止の期限のときだけ。後の停止が期限で終わったときは、前の再開の時刻を使わない）。設定を読んだ時刻は記録しない
-     * （ほかの端末で再開した時刻はサーバーが返さないので、知っている期限を残す）。
+     * 最新の停止の終わりを記録する。停止中はその期限、期限の前に（どの端末かによらず）再開されていればサーバーが返す
+     * 再開の時刻（`dnd_resumed_at`。最新の停止のものなので、知っている期限より優先する）、どちらもなければ
+     * 知っている期限（期限で終わった）のまま。時刻はどれもサーバーの時刻で、通知の `created_at` と比べられる。
      */
     private fun trackPause(own: OwnPresence) {
         if (!own.loaded) return
-        val now = System.currentTimeMillis()
-        val until = own.dndUntil
-        val known = pauseEnd
-        val resumed = own.resumed
-        val next = when {
-            until != null -> until
-            known != null && resumed != null && resumed.until == known && resumed.at < known -> resumed.at
-            else -> known
-        }
-        if (until != null) seenUnpausedAt = null
-        else if (next != null && next > now && seenUnpausedAt == null) seenUnpausedAt = now
-        if (next == known || next == null) return
+        val next = own.dndUntil ?: own.dndResumedAt ?: return
+        if (next == pauseEnd) return
         pauseEnd = next
         pausePrefs.edit().putLong(pauseKey, next).apply()
     }
@@ -265,8 +249,7 @@ class AndroidNotifications(
         val own = app.presence.own.value
         val now = System.currentTimeMillis()
         trackPause(own)
-        val end = pauseEnd?.let { known -> seenUnpausedAt?.let { minOf(known, it) } ?: known }
-        val admitted = arrivals.admit(inbox.update(rows), own.loaded, own.notificationsPaused(now), end, now)
+        val admitted = arrivals.admit(inbox.update(rows), own.loaded, own.notificationsPaused(now), pauseEnd, now)
         for (arrival in admitted) {
             val row = unread[arrival.text("id")] ?: continue
             if (allowed() && row.text("channel_id").isNotEmpty() && row.text("notification_type") != "missed_call") {

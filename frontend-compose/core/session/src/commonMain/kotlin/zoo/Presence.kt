@@ -46,17 +46,14 @@ data class OwnPresence(
     val dndUntil: Long? = null,
     /** 本人のプロフィールを読めたか（手動設定と通知の一時停止の現在値が分かったか）。 */
     val loaded: Boolean = false,
-    /** この端末で期限の前に通知を再開した記録（どの停止をいつ終えたか）。ほかの端末での再開は含まない。 */
-    val resumed: PauseResume? = null,
+    /**
+     * 最新の通知の一時停止を、期限の前に再開して終えた時刻（エポックミリ秒。サーバーの `dnd_resumed_at`）。どの端末での
+     * 再開でもサーバーの時刻で、新しい停止を始めると null に戻り、期限で終わった停止では変わらない。
+     */
+    val dndResumedAt: Long? = null,
 ) {
     fun notificationsPaused(now: Long): Boolean = dndUntil != null && dndUntil > now
 }
-
-/**
- * [until] までの通知の一時停止を、この端末が再開して終えた。[at] は再開の保存の応答を受け取った端末の時刻（サーバーは
- * 反映した時刻を返さないので、反映より後の時刻を使い、停止中に作られた通知を出さないようにする）。
- */
-data class PauseResume(val until: Long, val at: Long)
 
 /** 操作がこの時間ないと離席にする。 */
 const val PRESENCE_IDLE_MS = 60 * 60_000L
@@ -174,6 +171,8 @@ class PresenceHub(
     /** 本人のプロフィールの読み込み（アカウントで 1 本）。読み込み中の再読込の要求は、終わった後の 1 回にまとめる。 */
     private var ownLoad: Job? = null
     private var reloadOwn = false
+    /** 最後に採用した本人のプロフィール（読み込み・保存の応答・409 の現在値）。 */
+    private var lastProfile: JsonObject? = null
 
     /**
      * 表示中の相手。[channels] は表示箇所ごとの登録（チャンネルなしは null）。[pinned] はゲストの照会に使っている
@@ -397,6 +396,16 @@ class PresenceHub(
         refreshOwn(fresh)?.join()
     }
 
+    /**
+     * 本人のプロフィール（ステータスの値と版を含む）。採用済みならそれを返し、まだなら同じ 1 本の読み込みを待つ
+     * （ほかの部品が別に GET しない）。読めなければ例外。
+     */
+    suspend fun ownProfile(): JsonObject {
+        lastProfile?.let { return it }
+        loadOwn()
+        return lastProfile ?: error("Own profile is unavailable")
+    }
+
     private fun refreshOwn(fresh: Boolean = false): Job? {
         if (stopped) return null
         ownLoad?.let { running ->
@@ -456,6 +465,7 @@ class PresenceHub(
     }
 
     private fun applyProfile(profile: JsonObject, keepPresence: Boolean) {
+        lastProfile = profile
         profile.profileRev()?.let { rev -> ownRev = maxOf(ownRev ?: rev, rev) }
         val manualAway = profile.text("presence_override") == "away"
         val presence = Presence.parse(profile.text("presence"))
@@ -464,8 +474,8 @@ class PresenceHub(
                 presence = if (manualAway) Presence.Away else if (keepPresence) it.presence else presence,
                 manualAway = manualAway,
                 dndUntil = statusInstantMillis(profile.text("dnd_until")),
+                dndResumedAt = statusInstantMillis(profile.text("dnd_resumed_at")),
                 loaded = true,
-                resumed = it.resumed,
             )
         }
         expireDnd()
@@ -525,14 +535,9 @@ class PresenceHub(
 
     /** [until]（エポックミリ秒）まで通知を一時停止する。null で再開する。在席とステータスは変えない。 */
     suspend fun pauseNotifications(until: Long?) {
-        // 再開で終える停止。次の停止が期限で終わったとき、この再開の時刻で期限を上書きしないよう、停止と結び付ける。
-        val ending = ownState.value.dndUntil?.takeIf { it > now() }
         patchOwn(buildJsonObject {
             put("dnd_until", until?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString() })
         })
-        // サーバーは再開を反映した時刻を返さない。反映は応答より前なので、応答を受け取った時刻までに作られた通知は
-        // 停止中のものとして扱う（押した時刻にすると、押してから反映までに作られた通知を出してしまう）。
-        if (until == null && ending != null) ownState.update { it.copy(resumed = PauseResume(ending, now())) }
     }
 
     /**

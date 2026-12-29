@@ -15,6 +15,8 @@ class PresenceHubTest {
         val calls = mutableListOf<Call>()
         var override = "auto"
         var dndUntil: String? = null
+        /** 最新の停止を期限の前に PATCH で終えたサーバーの時刻（#1295 の `dnd_resumed_at`）。 */
+        var dndResumedAt: String? = null
         var failQueries = false
         var failProfile = false
         /** 照会の応答を止める（遅い応答）。 */
@@ -28,7 +30,8 @@ class PresenceHubTest {
         val active = mutableSetOf<String>()
 
         fun profile() = obj("presence" to if (override == "away") "away" else "active",
-            "presence_override" to override, "dnd_until" to dndUntil, "profile_rev" to rev)
+            "presence_override" to override, "dnd_until" to dndUntil,
+            "dnd_resumed_at" to dndResumedAt, "profile_rev" to rev)
 
         suspend fun handle(path: String, method: String, body: JsonElement?): JsonElement {
             calls += Call(scope.testScheduler.currentTime, path, method, body as? JsonObject)
@@ -52,7 +55,17 @@ class PresenceHubTest {
                             throw ApiException(409, obj("error" to "profile_conflict", "profile" to profile()))
                         }
                         patch["presence"]?.jsonPrimitive?.contentOrNull?.let { override = it }
-                        if ("dnd_until" in patch) dndUntil = patch["dnd_until"]?.jsonPrimitive?.contentOrNull
+                        if ("dnd_until" in patch) {
+                            val nowAt = kotlinx.datetime.Instant.fromEpochMilliseconds(scope.testScheduler.currentTime)
+                            val next = patch["dnd_until"]?.jsonPrimitive?.contentOrNull?.let(kotlinx.datetime.Instant::parse)
+                            val running = dndUntil?.let(kotlinx.datetime.Instant::parse)?.let { it > nowAt } == true
+                            dndResumedAt = when {
+                                next != null && next > nowAt -> null
+                                running -> nowAt.toString()
+                                else -> dndResumedAt
+                            }
+                            dndUntil = next?.toString()
+                        }
                         if (current != null) rev = current + 1
                     }
                     profile()
@@ -228,25 +241,40 @@ class PresenceHubTest {
     }
 
     @Test
-    fun aResumeOnThisDeviceRecordsWhenItsSaveWasAnsweredForThePauseItEnded() = runTest {
+    fun theServerTimeOfAnEarlyResumeIsKeptUntilTheNextPauseStarts() = runTest {
         val server = Server(this)
         val hub = hub(server)
         hub.start(online = true, visible = true, interactive = true)
         runCurrent()
         hub.pauseNotifications(30 * minute)
+        assertNull(hub.own.value.dndResumedAt)
         advanceTimeBy(1 * minute)
-        // 再開の保存に5秒かかった。押してから反映までに作られた通知を出さないよう、応答を受け取った時刻を記録する。
-        server.patchGate = CompletableDeferred()
-        val resume = async { hub.pauseNotifications(null) }
-        runCurrent()
-        advanceTimeBy(5 * second)
-        server.patchGate!!.complete(Unit)
-        server.patchGate = null
-        resume.await()
-        assertEquals(PauseResume(until = 30 * minute, at = 65 * second), hub.own.value.resumed)
-        // 停止していないときの「再開」は記録しない。
+        // 再開の時刻は端末の時計ではなく、保存の応答が返すサーバーの時刻を使う。
         hub.pauseNotifications(null)
-        assertEquals(PauseResume(until = 30 * minute, at = 65 * second), hub.own.value.resumed)
+        assertEquals(server.dndResumedAt?.let(::statusInstantMillis), hub.own.value.dndResumedAt)
+        assertNotNull(hub.own.value.dndResumedAt)
+        // 新しい停止を始めると、サーバーが消した値を受け取る。
+        hub.pauseNotifications(60 * minute)
+        assertNull(hub.own.value.dndResumedAt)
+    }
+
+    @Test
+    fun theOwnProfileForOtherPartsUsesTheSameSingleRead() = runTest {
+        val server = Server(this)
+        server.rev = 9
+        server.profileGate = CompletableDeferred()
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // 起動時の読み込みの途中で求められたら、同じ読み込みを待つ。
+        val waiting = async { hub.ownProfile() }
+        runCurrent()
+        server.profileGate!!.complete(Unit)
+        assertEquals(9L, waiting.await().profileRev())
+        // 読めた後は、その値（と保存の応答）を返し、読み直さない。
+        hub.setManualAway(true)
+        assertEquals(10L, hub.ownProfile().profileRev())
+        assertEquals(1, server.reads().size)
     }
 
     @Test

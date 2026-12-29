@@ -134,8 +134,9 @@ class AndroidNotificationsTest {
             f.app.presence.adoptProfile(obj("presence_override" to "auto", "dnd_until" to until))
             f.notifications.update(listOf(row("held"), row("paused")))
             assertTrue(f.rows().isEmpty(), "停止中と分かったら、保留した行も停止中の行も出さない")
-            // 再開しても、停止中に届いた行は出さない。再開後の新着だけを出す。
-            f.app.presence.adoptProfile(obj("presence_override" to "auto"))
+            // 再開しても、停止中に届いた行は出さない。再開（サーバーの時刻）の後に作られた新着だけを出す。
+            f.app.presence.adoptProfile(obj("presence_override" to "auto",
+                "dnd_resumed_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(System.currentTimeMillis()).toString()))
             val after = obj(*row("after").map { it.key to it.value }.toTypedArray(),
                 "created_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(System.currentTimeMillis() + 1_000).toString())
             f.notifications.update(listOf(row("held"), row("paused"), after))
@@ -168,37 +169,30 @@ class AndroidNotificationsTest {
     }
 
     @Test @Config(sdk = [35])
-    fun onlyAResumeOnThisDeviceOfThatPauseShortensTheKnownPauseEnd() = runTest {
-        // 保存した dnd_until をそのまま返すサーバー。
-        val f = Fixture(backgroundScope, engine = MockEngine { request ->
-            val sent = kotlinx.serialization.json.Json.parseToJsonElement(
-                (request.body as io.ktor.http.content.TextContent).text) as kotlinx.serialization.json.JsonObject
-            respond(obj("presence_override" to "auto", "dnd_until" to sent["dnd_until"]).toString())
-        })
+    fun theServerTimeOfAnEarlyResumeEndsTheKnownPauseAndAnExpiryKeepsItsDeadline() = runTest {
+        val f = Fixture(backgroundScope)
         val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0)
         fun known() = prefs.getLong("https://zoo.test|me", -1)
+        fun at(text: String) = kotlinx.datetime.Instant.parse(text).toEpochMilliseconds()
         try {
             val first = System.currentTimeMillis() + 3_600_000
-            f.app.presence.pauseNotifications(first)
-            f.notifications.update(emptyList())
-            assertEquals(first, known())
-            // 読み込んだ設定が「オン」でも、その時刻を停止の終わりにしない（ほかの端末で再開した時刻は分からない）。
             f.app.presence.adoptProfile(obj("presence_override" to "auto",
                 "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(first).toString()))
             f.notifications.update(emptyList())
-            f.app.presence.adoptProfile(obj("presence_override" to "auto"))
-            f.notifications.update(emptyList())
             assertEquals(first, known())
-            // この端末で再開したら、その時刻を終わりにする。
-            f.app.presence.adoptProfile(obj("presence_override" to "auto",
-                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(first).toString()))
-            val before = System.currentTimeMillis()
-            f.app.presence.pauseNotifications(null)
-            f.notifications.update(emptyList())
-            assertTrue(known() in before..System.currentTimeMillis())
-            // 次の停止が（ほかの端末の設定などで）終わっても、前の再開の時刻で次の停止の期限を上書きしない。
+            // どの端末で再開しても、サーバーが返す再開の時刻（サーバーの時計）を終わりにする。
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "dnd_resumed_at" to "2026-11-16T00:10:00Z"))
+            val before = obj(*row("before").map { it.key to it.value }.toTypedArray(), "created_at" to "2026-11-16T00:09:59Z")
+            val after = obj(*row("after").map { it.key to it.value }.toTypedArray(), "created_at" to "2026-11-16T00:10:00Z")
+            f.notifications.update(listOf(before, after))
+            assertEquals(at("2026-11-16T00:10:00Z"), known())
+            assertEquals(listOf(notificationTag("me", "after")), f.rows().filter {
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag },
+                "再開より前に作られ、遅れて届いた行は出さない")
+            // 次の停止が期限で終わったら（再開の時刻は null に戻る）、その期限を残す。
             val second = System.currentTimeMillis() + 7_200_000
-            f.app.presence.pauseNotifications(second)
+            f.app.presence.adoptProfile(obj("presence_override" to "auto",
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(second).toString()))
             f.notifications.update(emptyList())
             f.app.presence.adoptProfile(obj("presence_override" to "auto"))
             f.notifications.update(emptyList())

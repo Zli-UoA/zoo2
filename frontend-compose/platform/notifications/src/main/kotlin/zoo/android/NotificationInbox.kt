@@ -22,8 +22,8 @@ internal class NotificationInbox {
  * 新着の OS 通知を、本人の通知の一時停止が分かるまで（プロフィールの読み込みまで）保留する。分かったときに停止中なら、
  * 保留した行も含めて捨て、再開後や期限後にも出さない（サーバーの Push と同じ）。停止していなければ、保留した行と
  * 後から届いた行のうち、停止の終わり [pauseEnd] 以後に作られた行（`created_at`。読めなければ受け取った時刻）だけを出す。
- * 停止中に作られ、同期が遅れて期限の後に届いた行も出さない。API は期限を過ぎた `dnd_until` を null で返し、再開の時刻も
- * 通知ごとの抑止の結果も返さないため、[pauseEnd] はこの端末が知った停止から決める。
+ * 停止中に作られ、同期が遅れて期限の後に届いた行も出さない。API は期限を過ぎた `dnd_until` を null で返し、通知ごとの
+ * 抑止の結果も返さないため、[pauseEnd] はこの端末が知った停止の期限と、サーバーが返す再開の時刻（`dnd_resumed_at`）から決める。
  */
 internal class PausedArrivals {
     private class Held(val row: Row, val at: Long)
