@@ -350,6 +350,22 @@ struct UserTimeZoneTests {
         #expect(harness.client.sent.last == ["time_zone": .string("Europe/London")])
     }
 
+    @Test("知っている版より古い応答と取得からは、タイムゾーンを採らない（同じ版は使う）")
+    func ignoresOlderRev() {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        let store = harness.store()
+        let manual = OwnTimeZone(name: "Europe/London", automatic: false)
+        store.receiveRead(OwnProfile(status: .empty, rev: 5, timeZone: manual), from: store.beginRead())
+        // ほかの端末が手動にした版を読んだ後に、それより前の版のステータスの保存の応答と取得が届いた。
+        store.receiveOtherSave(OwnProfile(status: .empty, rev: 4, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)))
+        #expect(store.setting == manual)
+        store.receiveRead(OwnProfile(status: .empty, rev: 3, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)), from: store.beginRead())
+        #expect(store.setting == manual)
+        // タイムゾーンだけの保存は版を進めないので、同じ版は使う。
+        store.receiveOtherSave(OwnProfile(status: .empty, rev: 5, timeZone: OwnTimeZone(name: "Asia/Kathmandu", automatic: false)))
+        #expect(store.setting == OwnTimeZone(name: "Asia/Kathmandu", automatic: false))
+    }
+
     @Test("タイムゾーンの応答から15秒を過ぎて届いたほかの保存の応答は、タイムゾーンも受け取る")
     func acceptsOtherSaveAfterWindow() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))

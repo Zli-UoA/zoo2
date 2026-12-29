@@ -71,6 +71,9 @@ final class TimeZoneStore {
     static let otherSaveTimeout: TimeInterval = 15
     /// 失敗の後の、時間をおいた送り直しを使ったか。
     @ObservationIgnored private var retried = false
+    /// 使った本人のプロフィールの版の最大。これより古い応答からは、タイムゾーンも応答時刻も採らない
+    /// （タイムゾーンだけの保存は版を進めないので、同じ版は使う）。
+    @ObservationIgnored private var knownRev: Int64?
 
     init(client: any TimeZoneClient, server: String, userID: String, defaults: UserDefaults?,
          device: @escaping () -> TimeZone = { TimeZone.autoupdatingCurrent }, now: @escaping () -> Date = { Date() }) {
@@ -90,16 +93,26 @@ final class TimeZoneStore {
 
     /// 読んだ本人のプロフィールの設定。読み始めた後に保存の応答を受け取っていたら、古い値なので使わない。
     func receiveRead(_ profile: OwnProfile, from read: Int) {
-        guard !stopped, read == generation else { return }
+        guard !stopped, read == generation, profile.timeZone != nil, takesRev(profile) else { return }
         apply(profile.timeZone)
     }
 
-    /// タイムゾーンの保存の応答。
-    private func receiveSaved(_ profile: OwnProfile) {
-        guard !stopped, let zone = profile.timeZone else { return }
+    /// タイムゾーンの保存の応答。使ったかを返す。
+    @discardableResult
+    private func receiveSaved(_ profile: OwnProfile) -> Bool {
+        guard !stopped, let zone = profile.timeZone, takesRev(profile) else { return false }
         generation += 1
         zoneAnsweredAt = now()
         apply(zone)
+        return true
+    }
+
+    /// 知っている版より古くなければ、その版を覚えて真を返す。版のない応答（旧サーバー）は使う。
+    private func takesRev(_ profile: OwnProfile) -> Bool {
+        guard let rev = profile.rev else { return true }
+        if let knownRev, rev < knownRev { return false }
+        knownRev = rev
+        return true
     }
 
     /// ほかの保存（ステータス・在席・通知の一時停止）の応答と 409 で返った本人のプロフィール。保存しても版が進まないので、
@@ -111,6 +124,7 @@ final class TimeZoneStore {
             let elapsed = now().timeIntervalSince(zoneAnsweredAt)
             if elapsed >= 0, elapsed < Self.otherSaveTimeout { return }
         }
+        guard takesRev(profile) else { return }
         generation += 1
         apply(zone)
     }
@@ -178,8 +192,7 @@ final class TimeZoneStore {
             case .success(let profile):
                 clearFailure()
                 memory.value = zone
-                receiveSaved(profile)
-                if first, profile.timeZone?.name == zone { notice = UserTimeZoneText.applied(zone) }
+                if receiveSaved(profile), first, profile.timeZone?.name == zone { notice = UserTimeZoneText.applied(zone) }
             case .failure(let error):
                 if case ZooError.expiredSession = error { onExpiredSession?(); return }
                 // サーバーが知らない名前は、端末の設定が変わるまで送らない。
