@@ -783,6 +783,25 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aSlowSaveAnsweredAfterANewerConflictDoesNotRollTheSettingsBack() = runTest {
+        val server = Server(this)
+        server.rev = 4
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // 停止の保存（版 5）の応答が遅れる間に、ステータスの保存の 409 で、ほかの端末が再開した版 6 を受け取った。
+        server.patchGate = CompletableDeferred()
+        val pause = async { hub.pauseNotifications(30 * minute) }
+        runCurrent()
+        hub.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 6, "dnd_resumed_at" to "1970-01-01T00:00:01Z"))
+        server.patchGate!!.complete(Unit)
+        pause.await()
+        assertEquals(5L, server.rev)
+        assertNull(hub.own.value.dndUntil, "遅れて届いた版 5 の応答で、版 6 の表示を戻さない")
+        assertEquals(1_000L, hub.own.value.dndResumedAt)
+    }
+
+    @Test
     fun stoppingTheSessionStopsSendingAndReading() = runTest {
         val server = Server(this)
         val hub = hub(server)

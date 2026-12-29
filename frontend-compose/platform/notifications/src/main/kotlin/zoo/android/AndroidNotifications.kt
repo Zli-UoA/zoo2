@@ -193,10 +193,10 @@ class AndroidNotifications(
             // 端末通知は今回の同期結果だけを使う。履歴の復元で鳴らさず、失効した通知はすぐに消す。
             val table = app.repo.notifications
             val denied = app.repo.channelsWithoutAccess
-            // 本人のプロフィールを読んだら、保留していた新着を判断する。
+            // 本人のプロフィールを読んだとき、停止・再開・期限で設定が変わったときに、保留していた新着を判断し直す。
             launch { app.presence.own.collect(::trackPause) }
-            val loaded = app.presence.own.map { it.loaded }.distinctUntilChanged()
-            combine(table.connectionRows, table.displaySources, denied, loaded) { rows, source, blocked, _ ->
+            val pause = app.presence.own.map { Triple(it.loaded, it.dndUntil, it.dndResumedAt) }.distinctUntilChanged()
+            combine(table.connectionRows, table.displaySources, denied, pause) { rows, source, blocked, _ ->
                 Triple(rows, source, blocked)
             }.collectLatest { (rows, source, blocked) ->
                 if (denied.value !== blocked) return@collectLatest
@@ -244,8 +244,8 @@ class AndroidNotifications(
                 if (previous != row) post(row, refreshSummary = false, batch = posted)
             }
         }
-        // 通知の一時停止中は、サーバーと同じく新しい通知を端末に出さない（期限後や再開後にも出し直さない）。
-        // 本人のプロフィールを読むまでは停止中か分からないので、新着の判断を保留する。
+        // 通知の一時停止中に作られた新着は、サーバーと同じく端末に出さない（期限後や再開後にも出し直さない）。
+        // 本人のプロフィールを読むまでと停止中は、停止の終わりが分からないので判断を保留する（PausedArrivals）。
         val own = app.presence.own.value
         val now = System.currentTimeMillis()
         trackPause(own)

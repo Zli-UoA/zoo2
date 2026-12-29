@@ -202,6 +202,60 @@ class AndroidNotificationsTest {
         }
     }
 
+    private fun rowAt(id: String, at: Long) = obj(*row(id).map { it.key to it.value }.toTypedArray(),
+        "created_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(at).toString())
+
+    private fun shownTags(f: Fixture) = f.rows().filter {
+        it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag }.sorted()
+
+    @Test @Config(sdk = [35])
+    fun rowsSyncedBeforeAResumeOnAnotherDeviceReachesThisDeviceNotifyOnceItDoes() = runTest {
+        val f = Fixture(backgroundScope)
+        try {
+            val now = System.currentTimeMillis()
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5,
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(now + 3_600_000).toString()))
+            // ほかの端末が now に再開した。この端末の設定はまだ停止中のまま、再開の前後に作られた行が同期した。
+            val rows = listOf(rowAt("during", now - 1_000), rowAt("after", now + 1_000))
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty(), "停止の終わりが分かるまで出さない")
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 6,
+                "dnd_resumed_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(now).toString()))
+            f.notifications.update(rows)
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f),
+                "再開の後に作られた行だけを、設定が届いたときに出す")
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun rowsSyncedBeforeTheResponseToAResumeOnThisDeviceNotifyOnceItArrives() = runTest {
+        val resumedAt = System.currentTimeMillis()
+        val answer = CompletableDeferred<Unit>()
+        val f = Fixture(backgroundScope, engine = MockEngine {
+            answer.await()
+            respond(obj("presence_override" to "auto", "profile_rev" to 6,
+                "dnd_resumed_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(resumedAt).toString()).toString())
+        })
+        try {
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5,
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(resumedAt + 3_600_000).toString()))
+            val resume = launch(Dispatchers.Default) { f.app.presence.pauseNotifications(null) }
+            // 再開の保存の応答より先に、再開の後に作られた行が同期した。
+            val rows = listOf(rowAt("during", resumedAt - 1_000), rowAt("after", resumedAt + 1_000))
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty())
+            answer.complete(Unit)
+            resume.join()
+            f.notifications.update(rows)
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f))
+        } finally {
+            answer.complete(Unit)
+            f.close()
+        }
+    }
+
     @Test @Config(sdk = [35])
     fun rowsCreatedDuringAKnownPauseThatSyncLateNeverNotify() = runTest {
         val pauseEnd = kotlinx.datetime.Instant.parse("2026-11-16T00:30:00Z").toEpochMilliseconds()
