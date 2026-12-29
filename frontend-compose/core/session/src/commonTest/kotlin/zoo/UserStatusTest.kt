@@ -87,6 +87,43 @@ class UserStatusTest {
     }
 
     @Test
+    fun consecutiveSavesKeepTheLaterOneWhenAnEarlierOneArrives() = runTest {
+        val state = SavedStatus(backgroundScope, user("me", "", "A", null))
+        backgroundScope.launch { state.clock.statuses.collect {} }
+        // A のまま B、C と続けて保存する（2 回目の保存前の名簿もまだ A）。
+        state.clock.saved(UserStatus("", "B"), UserStatus("", "A"))
+        state.clock.saved(UserStatus("", "C"), UserStatus("", "A"))
+        runCurrent()
+        assertEquals("C", state.own?.text)
+        // 先の保存（B）が届いても、後の保存（C）を表示し続ける。
+        state.rows.value = listOf(user("me", "", "B", null))
+        runCurrent()
+        assertEquals("C", state.own?.text)
+        state.rows.value = listOf(user("me", "", "C", null))
+        runCurrent()
+        assertEquals("C", state.own?.text)
+        // 最後の保存が届いた後は、別の端末での変更を名簿から反映する。
+        state.rows.value = listOf(user("me", "", "D", null))
+        runCurrent()
+        assertEquals("D", state.own?.text)
+    }
+
+    @Test
+    fun pendingStatusesFollowTheWebRule() {
+        val (a, b, c, d) = listOf("A", "B", "C", "D").map { UserStatus("", it) }
+        val pending = PendingStatuses(a, listOf(b, c))
+        assertSame(pending, pending.settle(a))
+        val afterB = assertNotNull(pending.settle(b))
+        assertEquals(listOf(c), afterB.saved)
+        assertSame(afterB, afterB.settle(b))
+        assertNull(afterB.settle(c))
+        // 保存前の値ともどの応答とも違う値（別の端末・清掃）は、残りをすべて捨てる。
+        assertNull(pending.settle(d))
+        assertNull(afterB.settle(a))
+        assertNull(PendingStatuses(null, listOf(b)).settle(UserStatus.Empty))
+    }
+
+    @Test
     fun clearingAndResavingTheSameValueFollowTheShape() = runTest {
         val state = SavedStatus(backgroundScope, user("me", "🍱", "昼休み", null))
         backgroundScope.launch { state.clock.statuses.collect {} }

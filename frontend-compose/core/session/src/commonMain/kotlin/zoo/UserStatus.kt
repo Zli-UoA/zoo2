@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
@@ -112,6 +113,29 @@ fun liveUserStatuses(rows: List<Row>, now: Long, selfId: String = "", saved: Use
 }
 
 /**
+ * 名簿にまだ届いていない保存の応答（保存順）と、最初の保存の前の名簿の自分の値（名簿にいなければ null）。
+ * Web の `settleSaved` と同じ規則で、名簿の自分の値に合わせて捨てる。
+ */
+internal class PendingStatuses(val before: UserStatus?, val saved: List<UserStatus>) {
+    /** 本人の表示に使う値（最後の応答）。 */
+    val latest: UserStatus get() = saved.last()
+
+    fun appending(status: UserStatus) = PendingStatuses(before, saved + status)
+
+    /**
+     * 名簿の自分の値が [row] のときに残す応答。応答のどれかと同じなら、それと前の応答を捨てて後の応答を残す
+     * （A→B→C と続けて保存して B が届いたら C を残す）。最後の応答が届くか、保存前の値ともどの応答とも違う値
+     * （別の端末での変更や清掃）になったら null。保存前の値のままなら、そのまま（同じインスタンス）を返す。
+     */
+    fun settle(row: UserStatus?): PendingStatuses? {
+        val reached = saved.indexOfLast { it == row }
+        if (reached < 0) return if (row == before) this else null
+        val rest = saved.drop(reached + 1)
+        return if (rest.isEmpty()) null else PendingStatuses(row, rest)
+    }
+}
+
+/**
  * アカウントで 1 つの期限タイマー。名簿・保存・復帰のたびに読み直し、最も近い期限に再評価する。
  * 端末のスリープ中は待機時間が進まないことがあるため、[resumes] が変わるたびにも読み直す。
  */
@@ -123,25 +147,22 @@ class UserStatusClock(
     scope: CoroutineScope,
     private val now: () -> Long = { kotlin.time.Clock.System.now().toEpochMilliseconds() },
 ) {
-    /** 保存の応答と、保存前の名簿の自分の値（名簿にいなければ null）。 */
-    private class Saved(val status: UserStatus, val before: UserStatus?)
-    private val saved = MutableStateFlow<Saved?>(null)
+    private val saved = MutableStateFlow<PendingStatuses?>(null)
 
     /**
-     * 保存の応答を、名簿に届くまで本人の表示に使う。名簿の自分の値が保存した値になるか、
-     * 保存前の値から変わった（別の端末での変更や清掃）時点で名簿に戻す（Web と同じ）。
+     * 保存の応答を、名簿に届くまで本人の表示に使う。続けて保存したときは最後の応答を使い、名簿の自分の値が
+     * 最後の応答になるか、保存前の値ともどの応答とも違う値（別の端末での変更や清掃）になった時点で名簿に戻す
+     * （Web と同じ）。[before] は、まだ名簿に届いていない保存がないときだけ使う。
      */
     fun saved(status: UserStatus, before: UserStatus?) {
-        saved.value = Saved(status, before)
+        saved.update { it?.appending(status) ?: PendingStatuses(before, listOf(status)) }
     }
 
     val statuses: StateFlow<UserStatuses> = combine(rows, saved, resumes) { list, own, _ -> list to own }
         .transformLatest { (list, own) ->
-            val pending = own?.takeIf { save ->
-                val row = list.firstOrNull { it.text("id") == selfId }?.userStatus()
-                row != save.status && row == save.before
-            }?.status
-            if (own != null && pending == null) saved.compareAndSet(own, null)
+            val settled = own?.settle(list.firstOrNull { it.text("id") == selfId }?.userStatus())
+            if (own != null && settled !== own) saved.compareAndSet(own, settled)
+            val pending = settled?.latest
             while (true) {
                 val at = now()
                 val current = liveUserStatuses(list, at, selfId, pending)
