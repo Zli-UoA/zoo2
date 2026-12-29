@@ -197,6 +197,13 @@ object CompactTextActionDesign {
     val labelSize = 14.sp
 }
 
+object TextActionDesign {
+    val iconInset = 16.dp
+    val iconGap = 8.dp
+    val labelSize = 15.sp
+    val focusOutline = 2.dp
+}
+
 object PostComposerDesign {
     val maxWidth = 640.dp
     val inset = 16.dp

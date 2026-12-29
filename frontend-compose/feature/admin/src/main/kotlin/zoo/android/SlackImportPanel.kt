@@ -141,11 +141,13 @@ private fun MappingEditor(model: AdminPanel, colors: AndroidColors, export: Slac
                 }
             }
         }
-        TextAction(app.tCount("slackImport.start", drafts.size), colors,
-            enabled && drafts.isNotEmpty() && creates.none { it.name.isNullOrBlank() }, icon = UiIcon.Download) {
-            model.dispatch(AdminIntent.StartImport)
+        ConfirmationActions {
+            TextAction(app.t("common.cancel"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close, click = close)
+            TextAction(app.tCount("slackImport.start", drafts.size), colors,
+                enabled && drafts.isNotEmpty() && creates.none { it.name.isNullOrBlank() }, icon = UiIcon.Download) {
+                model.dispatch(AdminIntent.StartImport)
+            }
         }
-        TextAction(app.t("common.cancel"), colors, enabled, TextActionStyle.Plain, icon = UiIcon.Close, click = close)
     }
 }
 

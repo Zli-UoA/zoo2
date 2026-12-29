@@ -128,6 +128,10 @@ class ActivityPubComposerSampleTest {
             buttons.zipWithNext().forEach { (left, right) ->
                 check(left.fetchSemanticsNode().touchBoundsInRoot.right <= right.fetchSemanticsNode().touchBoundsInRoot.left)
             }
+            val submit = if (isReply) ui.onNodeWithContentDescription("送信") else ui.onNodeWithText("投稿")
+            submit.assertIsEnabled().assertTouchHeightIsEqualTo(48.dp)
+            val toolsEnd = buttons.last().fetchSemanticsNode().touchBoundsInRoot.right
+            check(toolsEnd <= submit.fetchSemanticsNode().touchBoundsInRoot.left)
             val kind = if (isReply) "reply" else "post"
             for ((night, theme) in listOf(false to "light", true to "dark")) {
                 ui.runOnIdle { dark = night }

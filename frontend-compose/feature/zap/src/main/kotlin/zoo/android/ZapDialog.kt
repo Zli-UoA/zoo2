@@ -42,7 +42,7 @@ import zoo.android.ui.TextActionStyle
 
 import zoo.android.ui.UiGlyph
 import zoo.android.ui.UiIcon
-import zoo.android.ui.UiIconButton
+import zoo.android.ui.MaterialIconAction
 import zoo.android.ui.androidLabel
 import zoo.android.ui.selectionSlide
 
@@ -127,7 +127,7 @@ fun ZapDialog(
                 val palette = runtimeControls.barColor?.let(::PageHeaderPalette)
                 PageHeader(app.name, colors, description = runtimeControls.title.ifBlank { null },
                     onBack = ::back, palette = palette) {
-                    UiIconButton(UiIcon.Close, androidLabel("apps.close", "閉じる"), palette?.foreground ?: colors.foreground, ::closeApp)
+                    MaterialIconAction(UiIcon.Close, androidLabel("apps.close", "閉じる"), palette?.foreground ?: colors.foreground, ::closeApp)
                 }
                 val document = state.document
                 if (app.consented && document != null && !failed) {

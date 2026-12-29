@@ -2,7 +2,6 @@ package zoo.android.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Tab
@@ -11,16 +10,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 
 @Composable
 private fun TopPageAction(icon: UiIcon, label: String, colors: AndroidColors, onClick: () -> Unit) {
-    IconButton(onClick, Modifier.size(AndroidControlSize.target).semantics { contentDescription = label }) {
-        UiGlyph(icon, colors.foreground, AndroidControlSize.compactIcon)
-    }
+    MaterialIconAction(icon, label, colors.foreground, onClick, iconSize = AndroidControlSize.compactIcon)
 }
 
 @Composable

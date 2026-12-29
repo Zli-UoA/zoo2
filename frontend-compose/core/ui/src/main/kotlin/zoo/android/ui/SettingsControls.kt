@@ -115,7 +115,7 @@ fun SettingsFrame(
                 },
                 navigationIcon = {
                     if (onBack != null) {
-                        UiIconButton(UiIcon.Back, androidLabel("home.back", "戻る"), colors.foreground, onBack)
+                        MaterialIconAction(UiIcon.Back, androidLabel("home.back", "戻る"), colors.foreground, onBack)
                     }
                 },
                 actions = actions,

@@ -116,8 +116,10 @@ internal fun VerificationContent(
             SasPhase.INCOMING -> {
                 title("e2ee.sas.incomingTitle")
                 body(tr("e2ee.sas.incomingDescription"))
-                TextAction(tr("e2ee.sas.accept"), colors, enabled, icon = UiIcon.Check) { dispatch(VerificationIntent.Action.Accept) }
-                TextAction(tr("e2ee.sas.decline"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close) { dispatch(VerificationIntent.Action.Cancel) }
+                ConfirmationActions {
+                    TextAction(tr("e2ee.sas.decline"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close) { dispatch(VerificationIntent.Action.Cancel) }
+                    TextAction(tr("e2ee.sas.accept"), colors, enabled, icon = UiIcon.Check) { dispatch(VerificationIntent.Action.Accept) }
+                }
             }
             SasPhase.REQUESTED -> {
                 title("e2ee.sas.requestedTitle")
@@ -169,8 +171,10 @@ internal fun VerificationContent(
             SasPhase.QR_CONFIRM -> {
                 title("e2ee.qr.confirmTitle")
                 body(tr("e2ee.qr.confirmDescription"))
-                TextAction(tr("e2ee.qr.confirmYes"), colors, enabled, icon = UiIcon.Check) { dispatch(VerificationIntent.Action.ConfirmQr) }
-                TextAction(tr("e2ee.qr.confirmNo"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close) { dispatch(VerificationIntent.Action.Cancel) }
+                ConfirmationActions {
+                    TextAction(tr("e2ee.qr.confirmNo"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close) { dispatch(VerificationIntent.Action.Cancel) }
+                    TextAction(tr("e2ee.qr.confirmYes"), colors, enabled, icon = UiIcon.Check) { dispatch(VerificationIntent.Action.ConfirmQr) }
+                }
             }
             SasPhase.EXCHANGING -> {
                 body(tr("e2ee.sas.exchanging"))
@@ -180,8 +184,10 @@ internal fun VerificationContent(
                 title("e2ee.sas.compareTitle")
                 body(tr("e2ee.sas.compareDescription"))
                 view.emoji?.let { EmojiRow(it, colors, tr("e2ee.sas.emojiList")) { key -> t(key, emptyArray()) } }
-                TextAction(tr("e2ee.sas.match"), colors, enabled, icon = UiIcon.Check) { dispatch(VerificationIntent.Action.Confirm) }
-                TextAction(tr("e2ee.sas.mismatch"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close) { dispatch(VerificationIntent.Action.Mismatch) }
+                ConfirmationActions {
+                    TextAction(tr("e2ee.sas.mismatch"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close) { dispatch(VerificationIntent.Action.Mismatch) }
+                    TextAction(tr("e2ee.sas.match"), colors, enabled, icon = UiIcon.Check) { dispatch(VerificationIntent.Action.Confirm) }
+                }
             }
             SasPhase.CONFIRMED -> {
                 body(tr("e2ee.sas.confirmed"))

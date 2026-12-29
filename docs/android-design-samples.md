@@ -54,6 +54,8 @@
 
 投稿作成では連携先を選ぶボタンが幅360dpで操作列の上に移り、720dpでは同じ列に収まる。シートの下端に検索欄を残して候補を絞り込む。連携先を選ぶとシートが閉じ、投稿欄にチャンネル名が出る。
 
+操作列を共通部品に揃えた前後の Compose キャプチャ。幅 360dp・文字 100% で、左が変更前、右が変更後。投稿ボタンと補助ツールの面の高さ、連携先の位置を確認できる。[ライト](images/android-design/button-guidelines/post-compose-light.png)・[ダーク](images/android-design/button-guidelines/post-compose-dark.png)
+
 | 画面と操作 | ライト・360dp | ダーク・360dp | 幅や文字サイズを変えた例 |
 | --- | --- | --- | --- |
 | タイムラインの切り替え | [ライト](images/android-design/rebuild/activitypub-polish-home-light.png) | [ダーク](images/android-design/rebuild/activitypub-polish-home-dark.png) | — |

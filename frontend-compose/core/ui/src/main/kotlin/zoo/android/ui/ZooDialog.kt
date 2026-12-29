@@ -24,6 +24,23 @@ class DialogActions(private val colors: AndroidColors, private val style: TextAc
     }
 }
 
+/** Keeps cancel before confirm and wraps without clipping either action. */
+@Composable
+fun ConfirmationActions(
+    center: Boolean = false,
+    content: @Composable FlowRowScope.() -> Unit,
+) {
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(
+            PopupDesign.actionGap,
+            if (center) Alignment.CenterHorizontally else Alignment.End,
+        ),
+        verticalArrangement = Arrangement.spacedBy(PopupDesign.actionGap),
+        content = content,
+    )
+}
+
 @Composable
 fun DialogScrim(colors: AndroidColors) {
     val window = (LocalView.current.parent as? DialogWindowProvider)?.window
@@ -70,10 +87,7 @@ fun ZooDialog(
                 ProvideTextStyle(LocalTextStyle.current.copy(fontSize = entryTextSize,
                     lineHeight = entryLineHeight, fontWeight = AndroidWeights.body), text)
             }
-            FlowRow(Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap,
-                    if (dismissButton == null) Alignment.CenterHorizontally else Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
+            ConfirmationActions(center = dismissButton == null) {
                 dismissButton?.invoke(DialogActions(colors, TextActionStyle.Neutral))
                 confirmButton(DialogActions(colors, if (destructive) TextActionStyle.Destructive else TextActionStyle.Primary))
             }

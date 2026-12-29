@@ -127,9 +127,9 @@ internal fun AdminConfirm(app: Session, colors: AndroidColors, title: String, de
 
 @Composable
 private fun FormActions(model: AdminPanel, colors: AndroidColors, valid: Boolean, cancel: () -> Unit, save: () -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(SettingsDesign.actionGap)) {
-        TextAction(model.app.t("common.save"), colors, valid && !model.busy, icon = UiIcon.Save, click = save)
+    ConfirmationActions {
         TextAction(model.app.t("common.cancel"), colors, !model.busy, TextActionStyle.Neutral, icon = UiIcon.Close, click = cancel)
+        TextAction(model.app.t("common.save"), colors, valid && !model.busy, icon = UiIcon.Save, click = save)
     }
 }
 

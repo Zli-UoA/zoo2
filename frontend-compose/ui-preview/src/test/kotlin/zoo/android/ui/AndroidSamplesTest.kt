@@ -2189,7 +2189,8 @@ class AndroidSamplesTest {
         ui.runOnIdle { assertEquals("dm80", selected) }
         search.performTextReplacement("見つからない宛先")
         ui.onNodeWithText("共有先が見つかりません").assertIsDisplayed()
-        ui.onNodeWithContentDescription("検索をクリア").performClick()
+        ui.onNodeWithContentDescription("検索をクリア")
+            .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp).performClick()
         ui.onNodeWithText("すべて").performClick()
         ui.onNodeWithText("ホーム").assertIsDisplayed()
     }

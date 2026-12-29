@@ -153,14 +153,14 @@ fun SipRoute(app: Session, controller: PhoneController, users: DisplaySources<Li
                     }
                     Text(app.t("sip.pbxHelp"), color = colors.secondary)
                     if (frame.writeError) SipError(app.t("sip.writeError"))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextAction(app.t(if (editable) "sip.save" else "sip.saving"), colors,
-                            editable && canManageLines && editor.submission().valid(), icon = UiIcon.Save) {
-                            send(SipIntent.Save(editor.submission()))
-                        }
+                    ConfirmationActions {
                         TextAction(app.t("sip.cancel"), colors, editable, TextActionStyle.Neutral) {
                             editor.password = ""
                             send(SipIntent.CancelEdit)
+                        }
+                        TextAction(app.t(if (editable) "sip.save" else "sip.saving"), colors,
+                            editable && canManageLines && editor.submission().valid(), icon = UiIcon.Save) {
+                            send(SipIntent.Save(editor.submission()))
                         }
                     }
                 }

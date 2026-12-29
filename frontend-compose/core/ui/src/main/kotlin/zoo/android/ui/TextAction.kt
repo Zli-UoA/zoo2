@@ -12,10 +12,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
@@ -63,21 +67,24 @@ fun TextAction(
     val horizontalInset = when {
         compact -> AndroidControlSize.compactTextInset
         style == TextActionStyle.Outlined -> SettingsDesign.gap
-        icon != null -> 16.dp
+        icon != null -> TextActionDesign.iconInset
         else -> AndroidControlSize.textInset
     }
     val verticalInset = if (compact) AndroidControlSize.compactTextVerticalInset else AndroidControlSize.textVerticalInset
+    var focused by remember { mutableStateOf(false) }
+    val focusOutline = if (focused && enabled) Modifier.border(TextActionDesign.focusOutline, ink, shape) else Modifier
     val action: @Composable () -> Unit = {
         Row(
             modifier.then(target)
-                .clip(shape).background(fill).then(outline)
+                .clip(shape).background(fill).then(outline).then(focusOutline)
+                .onFocusChanged { focused = it.isFocused }
                 .clickable(enabled = enabled, role = Role.Button, onClick = click)
                 .padding(horizontal = horizontalInset, vertical = verticalInset),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(TextActionDesign.iconGap, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) UiGlyph(icon, ink, iconSize = AndroidControlSize.inlineIcon)
-            Text(title, color = ink, fontSize = 15.sp, fontWeight = labelWeight)
+            Text(title, color = ink, fontSize = TextActionDesign.labelSize, fontWeight = labelWeight)
         }
     }
     if (compact) {

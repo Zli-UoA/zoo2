@@ -102,7 +102,7 @@ fun ShareDestinationSheet(
                 LoadingHeader(preparing || (busy && !searchable), colors.foreground, Modifier.padding(horizontal = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (forwarding) androidLabel("messages.forwardDestinationLabel", "転送先") else androidLabel("android.share.title", "共有先"), Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.emphasis, fontSize = 22.sp)
-                        UiIconButton(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary, cancel, enabled = canCancel, modifier = Modifier.size(36.dp))
+                        MaterialIconAction(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary, cancel, enabled = canCancel)
                     }
                     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)
                         .background(colors.inputSurface, RoundedCornerShape(12.dp)).padding(12.dp),

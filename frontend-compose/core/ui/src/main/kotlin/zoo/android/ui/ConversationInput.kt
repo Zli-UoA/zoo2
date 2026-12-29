@@ -605,7 +605,8 @@ fun ComposerToolGroup(
     val background = if (newPost) colors.inputSurface else colors.settingsIconSurface
     Box(modifier.testTag("post-tools")) {
         if (!channel) {
-            Spacer(Modifier.matchParentSize().padding(vertical = CompactTextActionDesign.surfaceInset)
+            Spacer(Modifier.matchParentSize()
+                .padding(vertical = if (newPost) 0.dp else CompactTextActionDesign.surfaceInset)
                 .testTag("post-tools-surface").background(background, CircleShape))
         }
         Row(

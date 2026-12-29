@@ -321,7 +321,7 @@ fun PageHeader(
         horizontalArrangement = Arrangement.spacedBy(PageHeaderDesign.gap),
     ) {
         if (onBack != null) {
-            UiIconButton(UiIcon.Back, androidLabel("home.back", "戻る"), foreground, onBack)
+            MaterialIconAction(UiIcon.Back, androidLabel("home.back", "戻る"), foreground, onBack)
         } else ZooBadge(colors, Modifier.size(PageHeaderDesign.badge))
         PageHeaderTitle(title, description, foreground, secondary, locked, onOpen,
             androidLabel("android.channel.openSettings", "チャンネル設定を開く"), Modifier.weight(1f),

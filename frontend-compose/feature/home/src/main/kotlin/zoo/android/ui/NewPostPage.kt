@@ -14,7 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.FilledTonalButton
@@ -256,15 +255,17 @@ fun NewPostPage(
         }
         BoxWithConstraints(Modifier.widthIn(max = design.maxWidth).fillMaxWidth()) {
             val textMeasurer = rememberTextMeasurer()
-            val labelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = CompactTextActionDesign.labelSize)
+            val channelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = CompactTextActionDesign.labelSize)
+            val postStyle = LocalTextStyle.current.copy(fontSize = TextActionDesign.labelSize, fontWeight = AndroidWeights.emphasis)
             val textWidth = with(LocalDensity.current) {
-                (textMeasurer.measure(channelValue, labelStyle, maxLines = 1).size.width +
-                    textMeasurer.measure(postLabel, labelStyle, maxLines = 1).size.width).toDp()
+                (textMeasurer.measure(channelValue, channelStyle, maxLines = 1).size.width +
+                    textMeasurer.measure(postLabel, postStyle, maxLines = 1).size.width).toDp()
             }
             val toolCount = if (input.postAttachmentsAvailable) 4 else 3
             val controlWidth = AndroidControlSize.target * toolCount + design.actionGap * 3 +
-                CompactTextActionDesign.horizontalInset * 4 + AndroidControlSize.inlineIcon * 2 +
-                AndroidControlSize.icon + AndroidControlSize.postToolbarCountGap * 2
+                (CompactTextActionDesign.horizontalInset + TextActionDesign.iconInset) * 2 +
+                AndroidControlSize.inlineIcon * 2 + AndroidControlSize.icon +
+                AndroidControlSize.postToolbarCountGap + TextActionDesign.iconGap
             val inline = showChannel && !formatting && textWidth + controlWidth <= maxWidth - design.inset * 2
             Column {
                 if (showChannel && !inline) {
@@ -299,17 +300,8 @@ fun NewPostPage(
                     if (inline) channelSelector()
                     val enabled = input.canSend && input.text.codePointCount(0, input.text.length) <= 1000 &&
                         (input.text.isNotBlank() || screen.attached.isNotEmpty())
-                    Button(
-                        onClick = { dispatch(AndroidUiAction.UseInputTool(InputTool.Send)) },
-                        enabled = enabled,
-                        contentPadding = PaddingValues(
-                            horizontal = CompactTextActionDesign.horizontalInset,
-                            vertical = 0.dp,
-                        ),
-                    ) {
-                        UiGlyph(UiIcon.Send, androidx.compose.material3.LocalContentColor.current, AndroidControlSize.inlineIcon)
-                        Spacer(Modifier.width(AndroidControlSize.postToolbarCountGap))
-                        Text(postLabel, fontSize = CompactTextActionDesign.labelSize)
+                    TextAction(postLabel, colors, enabled = enabled, icon = UiIcon.Send) {
+                        dispatch(AndroidUiAction.UseInputTool(InputTool.Send))
                     }
                 }
             }
@@ -404,6 +396,7 @@ private fun PostChannelSelector(
     FilledTonalButton(
         onClick = open,
         modifier = Modifier.widthIn(max = PostComposerDesign.destinationTriggerWidth)
+            .heightIn(min = AndroidControlSize.target)
             .semantics {
                 contentDescription = "$label：$value"
                 this.selected = selected != null
