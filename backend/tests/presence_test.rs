@@ -451,3 +451,43 @@ async fn expiry_sweeps_a_backlog_in_batches_and_skips_rows_in_use() -> anyhow::R
     assert_eq!(stored_presence(&state, &ids[..1]).await?, ["away"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn status_expiry_does_not_block_foreign_key_checks_of_new_messages() -> anyhow::Result<()> {
+    let (state, _app, ids) = setup(1).await?;
+    let me = &ids[0];
+    sql(
+        &state,
+        "UPDATE users SET status_text='Lunch',status_expires_at=now()-interval '1 second' WHERE id=$1",
+        &[me],
+    )
+    .await?;
+    // A message being posted holds the author's row with the foreign key's FOR KEY SHARE.
+    let mut db = state.db.clone();
+    let mut post = db.transaction().await?;
+    test_db::query(
+        &mut post,
+        "SELECT '{}'::text FROM users WHERE id=$1 FOR KEY SHARE",
+        &[me],
+    )
+    .await?;
+    // The expiry does not change the key, so it neither waits for nor skips that row (a
+    // FOR UPDATE would conflict: it would skip the row, and an insert would wait for the sweep).
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        backend::apps::events::maintain(&state.db),
+    )
+    .await
+    .expect("the sweep does not wait for the post")?;
+    let mut db = state.db.clone();
+    let mut read = db.transaction().await?;
+    let status = test_db::one(
+        &mut read,
+        "SELECT json_build_object('text',status_text)::text FROM users WHERE id=$1",
+        &[me],
+    )
+    .await?;
+    assert_eq!(status, serde_json::json!({"text":""}));
+    post.rollback().await?;
+    Ok(())
+}

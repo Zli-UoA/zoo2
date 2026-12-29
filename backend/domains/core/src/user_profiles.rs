@@ -53,10 +53,15 @@ mod repository {
     ) -> Result<bool, crate::resource_rows::Error> {
         let batch = limit.to_string();
         let mut more = false;
+        // Each kind reads at most 4 x `limit` expired rows in deadline order, locks up to
+        // `limit` of those not in use, and changes them. Rows in use (a heartbeat or save holding
+        // them) are skipped without waiting and stay first in line for the next tick, so the scan
+        // stays bounded however many rows are locked. `FOR NO KEY UPDATE` does not block the
+        // `FOR KEY SHARE` of foreign keys (posting a message checks its author in `users`).
         for sql in [
-            "WITH done AS (UPDATE user_event_settings SET presence='away' WHERE user_id IN (SELECT user_id FROM user_event_settings WHERE presence='active' AND active_until IS NOT NULL AND active_until<=now() ORDER BY active_until LIMIT $1::int FOR UPDATE SKIP LOCKED) AND presence='active' AND active_until<=now() RETURNING 1) SELECT json_build_object('n',count(*))::text FROM done",
-            "WITH done AS (UPDATE user_event_settings SET dnd_until=NULL WHERE user_id IN (SELECT user_id FROM user_event_settings WHERE dnd_until IS NOT NULL AND dnd_until<=now() ORDER BY dnd_until LIMIT $1::int FOR UPDATE SKIP LOCKED) AND dnd_until<=now() RETURNING 1) SELECT json_build_object('n',count(*))::text FROM done",
-            "WITH done AS (UPDATE users SET status_text='',status_emoji='',status_expires_at=NULL WHERE id IN (SELECT id FROM users WHERE status_expires_at IS NOT NULL AND status_expires_at<=now() ORDER BY status_expires_at LIMIT $1::int FOR UPDATE SKIP LOCKED) AND status_expires_at<=now() RETURNING 1) SELECT json_build_object('n',count(*))::text FROM done",
+            "WITH candidates AS MATERIALIZED (SELECT user_id FROM user_event_settings WHERE presence='active' AND active_until IS NOT NULL AND active_until<=now() ORDER BY active_until LIMIT $1::int*4), picked AS (SELECT user_id FROM user_event_settings WHERE user_id IN (SELECT user_id FROM candidates) AND presence='active' AND active_until IS NOT NULL AND active_until<=now() ORDER BY active_until LIMIT $1::int FOR NO KEY UPDATE SKIP LOCKED), done AS (UPDATE user_event_settings SET presence='away' WHERE user_id IN (SELECT user_id FROM picked) AND presence='active' AND active_until IS NOT NULL AND active_until<=now() RETURNING 1) SELECT json_build_object('n',count(*))::text FROM done",
+            "WITH candidates AS MATERIALIZED (SELECT user_id FROM user_event_settings WHERE dnd_until IS NOT NULL AND dnd_until<=now() ORDER BY dnd_until LIMIT $1::int*4), picked AS (SELECT user_id FROM user_event_settings WHERE user_id IN (SELECT user_id FROM candidates) AND dnd_until IS NOT NULL AND dnd_until<=now() ORDER BY dnd_until LIMIT $1::int FOR NO KEY UPDATE SKIP LOCKED), done AS (UPDATE user_event_settings SET dnd_until=NULL WHERE user_id IN (SELECT user_id FROM picked) AND dnd_until IS NOT NULL AND dnd_until<=now() RETURNING 1) SELECT json_build_object('n',count(*))::text FROM done",
+            "WITH candidates AS MATERIALIZED (SELECT id FROM users WHERE status_expires_at IS NOT NULL AND status_expires_at<=now() ORDER BY status_expires_at LIMIT $1::int*4), picked AS (SELECT id FROM users WHERE id IN (SELECT id FROM candidates) AND status_expires_at IS NOT NULL AND status_expires_at<=now() ORDER BY status_expires_at LIMIT $1::int FOR NO KEY UPDATE SKIP LOCKED), done AS (UPDATE users SET status_text='',status_emoji='',status_expires_at=NULL WHERE id IN (SELECT id FROM picked) AND status_expires_at IS NOT NULL AND status_expires_at<=now() RETURNING 1) SELECT json_build_object('n',count(*))::text FROM done",
         ] {
             let done = crate::resource_rows::fetch(tx, sql, &[&batch])
                 .await?
