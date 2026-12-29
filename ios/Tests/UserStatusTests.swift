@@ -200,6 +200,55 @@ struct UserStatusTests {
         #expect(workspace.selfPerson.status(at: .now) == other)
     }
 
+    @Test("続けて保存したとき、先の保存が届いても後の保存を残し、最後の保存か別の端末の変更が届いたら捨てる")
+    func overlaySettlesConsecutiveSaves() {
+        func status(_ text: String) -> UserStatus { UserStatus(emoji: "", text: text, expiresAt: nil) }
+        func row(_ text: String) -> UserStatusRow {
+            UserStatusRow(Person(id: "u1", user_name: "sakura", display_name: "さくら", status_text: text))
+        }
+        var overlay = OwnStatusOverlay(before: row("A"), saved: status("B"))
+        overlay.append(status("C"))
+        // 保存前の行のままなら、すべて残す。
+        #expect(overlay.settled(by: row("A")) == overlay)
+        // 先の保存（B）が届いても、後の保存（C）を重ね続ける。
+        let afterB = overlay.settled(by: row("B"))
+        #expect(afterB?.latest == status("C"))
+        #expect(afterB?.saved == [status("C")])
+        #expect(afterB?.settled(by: row("B")) == afterB)
+        // 最後の保存（C）が届いたら、重ねるのをやめる。
+        #expect(afterB?.settled(by: row("C")) == nil)
+        // 別の端末の変更（D）が届いたら、残りをすべて捨てる。
+        #expect(overlay.settled(by: row("D")) == nil)
+        #expect(afterB?.settled(by: row("D")) == nil)
+    }
+
+    @Test("A→B→C と続けて保存し、名簿に B、C、別の端末の D の順で届くと、C、C、D を表示する")
+    func ownStatusKeepsLaterSave() async throws {
+        let client = PreviewChatClient()
+        func status(_ text: String) -> UserStatus { UserStatus(emoji: "", text: text, expiresAt: nil) }
+        client.previewStatus = status("A")
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        for _ in 0..<100 where workspace.selfPerson.status_text != "A" { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(workspace.selfPerson.status(at: .now) == status("A"))
+        workspace.applyOwnStatus(status("B"))
+        workspace.applyOwnStatus(status("C"))
+        // 先の保存（B）だけが名簿に届いても、後の保存（C）を表示し続ける。
+        client.previewStatus = status("B")
+        await workspace.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(workspace.selfPerson.status(at: .now) == status("C"))
+        client.previewStatus = status("C")
+        await workspace.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(workspace.selfPerson.status(at: .now) == status("C"))
+        // 別の端末の変更が届いたら、そちらを表示する。
+        client.previewStatus = status("D")
+        await workspace.refresh()
+        for _ in 0..<100 where workspace.selfPerson.status_text != "D" { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(workspace.selfPerson.status(at: .now) == status("D"))
+    }
+
     @Test("届いた行が保存した値と同じかは、期限の表記によらず日時で比べる")
     func rowMatchesSavedStatus() {
         let row = UserStatusRow(Person(id: "u1", user_name: "sakura", display_name: "さくら",

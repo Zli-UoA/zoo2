@@ -408,29 +408,36 @@ final class WorkspaceStore {
         onPeopleChanged?()
     }
 
-    /// 保存したステータスと、保存時点でサーバーから届いていた本人の行のステータス（Web の保存結果と保存前の行の組と同じ）。
-    /// サーバーから届く本人の行が保存前と変わる（保存後の行や、別の端末の変更が届く）まで、保存した値を本人の行に重ねる。
+    /// まだサーバーの本人の行に届いていない保存したステータス（保存順）と、最初の保存の前に届いていた本人の行（Web と同じ）。
+    /// 最後に保存した値が届くか、別の端末の変更などが届くまで、最後に保存した値を本人の行に重ねる。
     /// 共有ユーザーに本人がいない（所属 0 件など）ときも、保存した値を表示し続ける。
-    @ObservationIgnored private var ownStatusOverlay: (saved: UserStatus, before: UserStatusRow?)?
+    @ObservationIgnored private var ownStatusOverlay: OwnStatusOverlay?
     /// サーバーから最後に届いた本人の行のステータス（重ねた値ではないもの）。次の保存の「保存前」に使う。
     @ObservationIgnored private var ownServerStatus: UserStatusRow?
 
     /// 保存したステータスを、名簿の次の同期を待たずに本人の行へ反映する。
     func applyOwnStatus(_ status: UserStatus) {
         guard active else { return }
-        ownStatusOverlay = (status, ownServerStatus)
+        if var overlay = ownStatusOverlay {
+            overlay.append(status)
+            ownStatusOverlay = overlay
+        } else {
+            ownStatusOverlay = OwnStatusOverlay(before: ownServerStatus, saved: status)
+        }
         people[user.id] = selfPerson.applying(status)
         if let person = directory?[user.id] { directory?[user.id] = person.applying(status) }
         peopleChanged()
     }
 
-    /// サーバーから届いた本人の行を記録する。保存前と違う行（保存後の行や、別の端末の変更）か、保存した値と同じ行が
-    /// 届いたら、保存した値を重ねるのをやめ、保持している本人の行をサーバーの値にそろえる。
+    /// サーバーから届いた本人の行を記録する。先に保存した値が届いたら、それより後に保存した値を重ね続ける。
+    /// 最後に保存した値か、保存前の行ともどの保存した値とも違う行（別の端末の変更など）が届いたら、
+    /// 保存した値を重ねるのをやめ、保持している本人の行をサーバーの値にそろえる。
     private func receiveOwnServerStatus(_ person: Person) {
         let row = UserStatusRow(person)
         ownServerStatus = row
-        guard let overlay = ownStatusOverlay, row != overlay.before || row.matches(overlay.saved) else { return }
-        ownStatusOverlay = nil
+        guard let overlay = ownStatusOverlay else { return }
+        ownStatusOverlay = overlay.settled(by: row)
+        guard ownStatusOverlay == nil else { return }
         if let own = people[user.id] { people[user.id] = own.applying(row) }
         if let own = directory?[user.id] { directory?[user.id] = own.applying(row) }
     }
@@ -442,7 +449,7 @@ final class WorkspaceStore {
             if fresh { receiveOwnServerStatus(own) }
             else if ownStatusOverlay == nil { ownServerStatus = UserStatusRow(own) }
         }
-        guard let saved = ownStatusOverlay?.saved else { return }
+        guard let saved = ownStatusOverlay?.latest else { return }
         people[user.id] = (people[user.id] ?? user).applying(saved)
         if let person = directory?[user.id] { directory?[user.id] = person.applying(saved) }
     }
@@ -638,7 +645,7 @@ final class WorkspaceStore {
             // 本人の行は、重ねた値と同じでも届いたことを記録する（保存した値を重ね続けて、後の変更を隠さないため）。
             let previousPeople = people
             if fresh, let own = next[user.id] { receiveOwnServerStatus(own) }
-            if let saved = ownStatusOverlay?.saved, let own = next[user.id] { next[user.id] = own.applying(saved) }
+            if let saved = ownStatusOverlay?.latest, let own = next[user.id] { next[user.id] = own.applying(saved) }
             guard next != directory || people != previousPeople else { return }
             directory = next
             peopleChanged()

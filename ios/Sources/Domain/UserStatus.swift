@@ -116,6 +116,40 @@ struct UserStatusRow: Equatable, Sendable {
     }
 }
 
+/// 保存したが、サーバーの本人の行にまだ届いていないステータス（保存順）と、最初の保存の前に届いていた本人の行。
+/// Web の `settleSaved` と同じ規則で、届いた本人の行に合わせて捨てる。
+struct OwnStatusOverlay: Equatable, Sendable {
+    private(set) var before: UserStatusRow?
+    private(set) var saved: [UserStatus]
+
+    init(before: UserStatusRow?, saved: UserStatus) {
+        self.before = before
+        self.saved = [saved]
+    }
+
+    /// 本人の行に重ねる値（最後に保存した値）。
+    var latest: UserStatus { saved[saved.count - 1] }
+
+    /// 続けて保存した値を加える。
+    mutating func append(_ status: UserStatus) {
+        saved.append(status)
+    }
+
+    /// 本人の行が届いた後に残す状態。保存した値のどれかと同じ行なら、その値と前の値を捨てて後の値を残す
+    /// （A→B→C と続けて保存して B が届いたら C を残す）。最後の値が届くか、保存前の行ともどの値とも違う行
+    /// （別の端末の変更や期限切れの削除）が届いたら、すべて捨てて `nil` を返す。保存前の行のままなら、そのまま残す。
+    func settled(by row: UserStatusRow) -> OwnStatusOverlay? {
+        guard let reached = saved.lastIndex(where: { row.matches($0) }) else {
+            return row == before ? self : nil
+        }
+        let rest = Array(saved[(reached + 1)...])
+        guard let first = rest.first else { return nil }
+        var next = OwnStatusOverlay(before: row, saved: first)
+        next.saved = rest
+        return next
+    }
+}
+
 /// ステータスの解除期限の選択肢。Web の `userStatus.expiry` と同じ並び。
 enum UserStatusExpiry: Hashable, Sendable {
     case keep, minutes30, hour1, endOfDay, custom, never
