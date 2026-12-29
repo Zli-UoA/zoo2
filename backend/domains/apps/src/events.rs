@@ -241,11 +241,11 @@ pub fn text(value: &str, max: usize) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Rows per kind in one expiry batch. Each changed row fires the App event triggers, about 30 ms
-/// a row with an App at its hourly limit, so a batch (three kinds) holds its row locks for about
-/// a second at worst: a heartbeat or save of those users waits that long, well under the
-/// clients' 15-second limit, instead of for the whole backlog.
-pub const EXPIRY_BATCH: u32 = 30;
+/// Rows per kind in one expiry batch. Each changed row fires the App event triggers, 30-70 ms a
+/// row with Apps at their hourly limit (measured at 300k-1M users), so a batch (up to three kinds)
+/// holds its row locks for about one to two seconds at worst: a heartbeat or save of those users
+/// waits that long, well under the clients' 15-second limit, instead of for the whole backlog.
+pub const EXPIRY_BATCH: u32 = 10;
 /// One tick stops taking batches after this long; the next tick goes on with the rest.
 pub const EXPIRY_TICK_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
 
