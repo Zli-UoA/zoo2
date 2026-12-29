@@ -98,12 +98,12 @@ class BackGesture {
         releasedProgress = progress.value
     }
 
-    internal fun previewing(screen: AndroidScreen?) {
-        previewRoute = screen?.motionRouteKey()
+    internal fun previewing(screen: AndroidScreen?, feedDepth: Int = 0, feedVisitId: Long? = null) {
+        previewRoute = screen?.motionVisitKey(feedDepth, feedVisitId)
     }
 
-    internal fun releaseFor(screen: AndroidScreen) =
-        if (releasedRoute == screen.motionRouteKey()) releasedProgress else 0f
+    internal fun releaseFor(screen: AndroidScreen, feedDepth: Int = 0, feedVisitId: Long? = null) =
+        if (releasedRoute == screen.motionVisitKey(feedDepth, feedVisitId)) releasedProgress else 0f
     val active by derivedStateOf { progress.value != 0f }
 }
 
@@ -138,6 +138,8 @@ fun AndroidScreens(
     backPreview: () -> AndroidScreen? = { null },
     historyEntryIds: Set<String>? = null,
     feedDepth: Int = 0,
+    feedVisitId: Long? = null,
+    backFeedVisitId: Long? = null,
     settingsPositions: MutableMap<String, SettingsPosition> = remember(pageState) { mutableMapOf() },
     sessionActions: (@Composable (AndroidColors) -> Unit)? = null,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
@@ -169,7 +171,7 @@ fun AndroidScreens(
     }
     pageState.SaveableStateProvider("screen-history") {
         var recentRoutes by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-        val route = screen.pageStateKey(homeScroll != null)
+        val route = screen.pageStateKey(homeScroll != null, feedDepth, feedVisitId)
         LaunchedEffect(pageState, route, historyEntryIds) {
             val updated = recentRoutes.filterNot { it == route } + route
             val retained = updated.filter { key ->
@@ -186,7 +188,7 @@ fun AndroidScreens(
     val conversationPreview = remember(pageState) { ConversationPreview() }
     val collapsedChannelSections = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val railPreference = LocalNavigationRailPreference.current ?: rememberSaveable { mutableStateOf<Boolean?>(null) }
-    val motionRoute = screen.motionRouteKey()
+    val motionRoute = screen.motionVisitKey(feedDepth, feedVisitId)
     val windowSize = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
     val origins = remember(pageState, windowSize) { ScreenMotionOrigins(motionRoute) }
     val reportOrigin = remember(origins, motionRoute, interaction.reducedMotion) {
@@ -194,8 +196,8 @@ fun AndroidScreens(
             if (!interaction.reducedMotion) origins.capture(motionRoute, action, bounds)
         }
     }
-    val anchor = origins.forScreen(screen)
-    SideEffect { origins.arrive(screen) }
+    val anchor = origins.forScreen(screen, feedDepth, feedVisitId)
+    SideEffect { origins.arrive(screen, feedDepth, feedVisitId) }
     val tabs = LocalNavigationTabs.current.visible()
     val top = screen.topPage()
     var previousTab by remember { mutableStateOf(top) }
@@ -231,9 +233,10 @@ fun AndroidScreens(
         val currentRoute by rememberUpdatedState(screen.routeKey())
         // 退出中の画面に新しいコールバックを配り直さず、操作時に有効な経路と処理を参照する。
         val currentDispatch by rememberUpdatedState(dispatch)
-        val currentMotionRoute = screen.motionRouteKey()
+        val currentMotionRoute by rememberUpdatedState(motionRoute)
+        val previewFeedDepth = (feedDepth - 1).coerceAtLeast(0)
         val destination = if (!interaction.reducedMotion && backGesture?.active == true) {
-            backPreview()?.takeIf { it.motionRouteKey() != currentMotionRoute }
+            backPreview()?.takeIf { it.motionVisitKey(previewFeedDepth, backFeedVisitId) != currentMotionRoute }
         } else null
         val topArrival = if (!animateTab || destination != null || tabMotion == null ||
             (backGesture?.releasedProgress ?: 0f) != 0f) Modifier else
@@ -286,12 +289,12 @@ fun AndroidScreens(
           currentDispatch(action)
       }
       ChatPanes(screen, sidebar, historyEntryIds?.size ?: 0, dark, language, ::navigate, interaction.reducedMotion,
-          backGesture, destination, previewLayer, retainChannelList, railNavigation, origins, anchor) { pageScreen, detailColors ->
-        val render: @Composable (AndroidScreen, Boolean) -> Unit = { visibleScreen, interactive ->
+          backGesture, destination, previewLayer, retainChannelList, railNavigation, origins, anchor, feedDepth, feedVisitId, backFeedVisitId) { pageScreen, detailColors, pageFeedDepth, pageFeedVisitId ->
+        val render: @Composable (AndroidScreen, Boolean, Int, Long?) -> Unit = { visibleScreen, interactive, depth, visitId ->
             val id = visibleScreen.routeKey()
-            val active = id == currentRoute
+            val active = visibleScreen.motionVisitKey(depth, visitId) == currentMotionRoute
             val acceptInput by rememberUpdatedState(interactive)
-            pageState.SaveableStateProvider(visibleScreen.pageStateKey(homeScroll != null)) {
+            pageState.SaveableStateProvider(visibleScreen.pageStateKey(homeScroll != null, depth, visitId)) {
                 CompositionLocalProvider(
                     LocalPageInteractive provides (active && interactive),
                     LocalPageActive provides active,
@@ -300,7 +303,7 @@ fun AndroidScreens(
                     Box(if (active && interactive) Modifier else inactivePage) {
                         RenderAndroidScreen(visibleScreen, dark, foreground && active,
                             { action ->
-                                if (id == currentRoute && (acceptInput || action == AndroidUiAction.LoadOlderMessages)) {
+                                if (visibleScreen.motionVisitKey(depth, visitId) == currentMotionRoute && (acceptInput || action == AndroidUiAction.LoadOlderMessages)) {
                                     navigate(action)
                                 }
                             },
@@ -317,38 +320,44 @@ fun AndroidScreens(
             }
         }
         if (interaction.reducedMotion) {
-            render(pageScreen, true)
+            render(pageScreen, true, pageFeedDepth, pageFeedVisitId)
             return@ChatPanes
         }
         // 読み込み完了や新着で画面データが変わっても、同じ経路の移動は中断しない。
         // 遷移元は離れる直前の内容を保持する。
-        val route = key(if (pageScreen is AndroidScreen.Home) pageScreen.pageStateKey(homeScroll != null)
-            else pageScreen.motionRouteKey()) {
+        val route = key(if (pageScreen is AndroidScreen.Home) pageScreen.pageStateKey(homeScroll != null, pageFeedDepth, pageFeedVisitId)
+            else pageScreen.motionVisitKey(pageFeedDepth, pageFeedVisitId)) {
             val current = rememberUpdatedState(pageScreen)
-            remember { PageVisit(current, feedDepth) }
+            remember { PageVisit(current, pageFeedDepth, pageFeedVisitId) }
         }
         val transition = key(railNavigation) { updateTransition(route, label = "Android screen") }
         // 中断時の currentState は開きかけの画面を指すため、直近の遷移完了時の画面を覚えておく。
-        var settledRoute by remember { mutableStateOf(pageScreen.motionRouteKey()) }
+        var settledRoute by remember { mutableStateOf(pageScreen.motionVisitKey(pageFeedDepth, pageFeedVisitId)) }
         val settled = !transition.isRunning && transition.currentState == transition.targetState
         if (settled) {
-            SideEffect { settledRoute = pageScreen.motionRouteKey() }
+            SideEffect { settledRoute = pageScreen.motionVisitKey(pageFeedDepth, pageFeedVisitId) }
         }
         val direction = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 1 else -1
         val from = transition.segment.initialState.value
         val to = transition.segment.targetState.value
         val chat = from.isChatStep(to)
-        val forwardOrigin = remember(from.motionRouteKey(), to.motionRouteKey()) { origins.between(from, to, anchor) }
-        val returnOrigin = remember(from.motionRouteKey(), to.motionRouteKey()) { origins.between(to, from, anchor) }
+        val fromVisit = transition.segment.initialState
+        val toVisit = transition.segment.targetState
+        val forwardOrigin = remember(fromVisit.key, toVisit.key) {
+            origins.between(fromVisit.key, toVisit.key, anchor).takeUnless { fromVisit.isDetailOf(toVisit) }
+        }
+        val returnOrigin = remember(fromVisit.key, toVisit.key) {
+            origins.between(toVisit.key, fromVisit.key, anchor).takeUnless { toVisit.isDetailOf(fromVisit) }
+        }
         val anchored = forwardOrigin != null || returnOrigin != null
-        val liveOrigin = destination?.let { origins.between(it, pageScreen, anchor) }
+        val liveOrigin = destination?.let { origins.between(it.motionVisitKey(previewFeedDepth, backFeedVisitId), route.key, anchor) }
         // 右端から戻ると、退出中の画面より先に親の送信ボタンが露出する。
         val returning = chat && from.chatDepth() > to.chatDepth() &&
             (transition.isRunning || transition.currentState != transition.targetState)
         // 指を離した位置と向きは、履歴の更新後もこの遷移が終わるまで保つ。
-        val released = remember(from.motionRouteKey(), to.motionRouteKey()) {
+        val released = remember(fromVisit.key, toVisit.key) {
             // ペイン全体の切替直後に作られた戻り先は、外側ですでに進捗を引き継いでいる。
-            if (from.motionRouteKey() == to.motionRouteKey()) 0f else backGesture?.releaseFor(to) ?: 0f
+            if (fromVisit.key == toVisit.key) 0f else backGesture?.releaseFor(to, toVisit.feedDepth, toVisit.feedVisitId) ?: 0f
         }
         // 会話の階層では下の一覧を描画し続ける。ほかの画面では手前の一枚だけを動かす。
         val pageRelease = if (chat) 0f else released
@@ -370,7 +379,7 @@ fun AndroidScreens(
             }
         }
         if (pageScreen.routeKey() == currentRoute) SideEffect {
-            backGesture?.previewing(if (detailColors != null && destination?.chatDepth() == -1) destination else preview)
+            backGesture?.previewing(if (detailColors != null && destination?.chatDepth() == -1) destination else preview, previewFeedDepth, backFeedVisitId)
         }
         if (backGesture != null && backGesture.releasedProgress != 0f) SideEffect { backGesture.releasedProgress = 0f }
         // 次の戻る操作では、新しい戻り先の暗幕をその操作の確定位置から薄くする。
@@ -411,7 +420,7 @@ fun AndroidScreens(
                         LocalChannelListState provides scroll,
                         LocalHomeRowVisible provides if (shown) null else false,
                     ) {
-                        render(channelList, current)
+                        render(channelList, current, pageFeedDepth, null)
                     }
                 }
             }
@@ -421,7 +430,7 @@ fun AndroidScreens(
             transition.AnimatedContent(
                 modifier = if (pagePreview) Modifier else previewMotion,
                 // タブは選んだ側だけを描画する。ジェスチャーで戻るときだけ、退出するタブを残す。
-                contentKey = { it.value.motionRouteKey() },
+                contentKey = { it.key },
                 transitionSpec = {
                     val source = initialState.value
                     val target = targetState.value
@@ -443,7 +452,7 @@ fun AndroidScreens(
                         }
                         pageRelease != 0f -> pageTransition(false, direction, pageRelease, target.isTopLevel())
                         // 遷移の途中で戻ると、元の画面が下に残っている。手前の画面だけを消す。
-                        settledRoute == target.motionRouteKey() && source.motionRouteKey() != settledRoute ->
+                        settledRoute == targetState.key && initialState.key != settledRoute ->
                             (EnterTransition.None togetherWith fadeOut(tween(BackMotion.cancelMillis))) using null
                         opening || closing -> pageTransition(opening, direction, toTab = target.isTopLevel())
                         else -> (EnterTransition.None togetherWith ExitTransition.None) using null
@@ -462,19 +471,20 @@ fun AndroidScreens(
                     released.takeIf { layer == from.chatDepth() } ?: 0f
                 }
                 val pageOffset = remember(this.transition.targetState == EnterExitState.PostExit) {
-                    pageRelease.takeIf { page.motionRouteKey() == from.motionRouteKey() } ?: 0f
+                    pageRelease.takeIf { state.key == fromVisit.key } ?: 0f
                 }
                 val origin = when {
                     state == route -> forwardOrigin
-                    page.motionRouteKey() == from.motionRouteKey() -> returnOrigin
+                    state.key == fromVisit.key -> returnOrigin
                     else -> null
                 }
                 val surfaceMotion = anchoredPageMotion(origin, released, dark)
-                val motion = if (surfaceMotion != null) surfaceMotion
+                val motion = if (pagePreview && state == route && preview != null) previewMotion
+                else if (surfaceMotion != null) surfaceMotion
                 else if (anchored) Modifier else if (pageOffset != 0f) {
                     // slideOutHorizontally は、指を離した位置から残りの距離だけ動かす。
                     Modifier.graphicsLayer { translationX = size.width * BackMotion.travelFraction * pageOffset }
-                } else if (pagePreview && state == route) previewMotion else if (!chat) Modifier else {
+                } else if (!chat) Modifier else {
                     val position = when (layer) {
                         1 -> conversation
                         2 -> thread
@@ -502,7 +512,7 @@ fun AndroidScreens(
                     drawContent()
                     drawRect(Color.Black, alpha = releaseScrim.value)
                 }
-                Box(motion.then(scrim)) { key(page.pageStateKey(homeScroll != null)) { render(page, !(returning && page is AndroidScreen.Conversation)) } }
+                Box(motion.then(scrim)) { key(page.pageStateKey(homeScroll != null, state.feedDepth, state.feedVisitId)) { render(page, !(returning && page is AndroidScreen.Conversation), state.feedDepth, state.feedVisitId) } }
             }
         }
       }
@@ -513,15 +523,19 @@ fun AndroidScreens(
 @Composable
 private fun AnimatedVisibilityScope.anchoredPageMotion(origin: Rect?, released: Float, dark: Boolean): Modifier? {
     val visibility = transition.targetState
-    val start = remember(visibility) { origin } ?: return null
+    val anchor = remember(visibility) { origin }
+    var openingAnchor by remember { mutableStateOf<Rect?>(null) }
+    if (visibility == EnterExitState.Visible && anchor != null) SideEffect { openingAnchor = anchor }
+    val start = anchor ?: openingAnchor ?: return null
+    val closing = visibility == EnterExitState.PostExit && anchor != null
     val release = remember(visibility) {
-        if (visibility == EnterExitState.PostExit) {
+        if (closing) {
             1f - ExpressiveMotionDesign.backPreviewFraction * kotlin.math.abs(released)
         } else 1f
     }
     val progress = transition.animateFloat(transitionSpec = {
-        if (targetState == EnterExitState.Visible) ExpressiveMotion.expand() else ExpressiveMotion.contract()
-    }, label = "Detail surface") { if (it == EnterExitState.Visible) 1f else 0f }
+        if (closing) ExpressiveMotion.contract() else ExpressiveMotion.expand()
+    }, label = "Detail surface") { if (it == EnterExitState.Visible || it == EnterExitState.PostExit && !closing) 1f else 0f }
     if (transition.currentState == EnterExitState.Visible && visibility == EnterExitState.Visible && !transition.isRunning) return null
     val colors = remember(dark) { AndroidColors(dark) }
     return Modifier.expandFrom(start, colors) { progress.value * release }
@@ -568,7 +582,9 @@ private fun Transition<PageVisit>.animateChatLayer(depth: Int, released: Boolean
 private fun <T> pageExitTween() = tween<T>(BackMotion.closeMillis, easing = LinearOutSlowInEasing)
 
 // 投稿から作者にも、作者から投稿にも進める。離れた画面の深さはその時点の履歴から取る。
-private class PageVisit(screen: State<AndroidScreen>, val feedDepth: Int) : State<AndroidScreen> by screen {
+private class PageVisit(screen: State<AndroidScreen>, val feedDepth: Int, val feedVisitId: Long?) : State<AndroidScreen> by screen {
+    val key = screen.value.motionVisitKey(feedDepth, feedVisitId)
+
     fun isDetailOf(parent: PageVisit) =
         if (value.isFeedDetail() && parent.value.isFeedDetail()) feedDepth > parent.feedDepth
         else value.isDetailOf(parent.value)
@@ -597,9 +613,13 @@ private fun AndroidScreen.isDetailOf(parent: AndroidScreen): Boolean = when (thi
 private const val THREAD_VISIT_STATE_PREFIX = "thread-visit:"
 
 // 同じ親を開いた別の履歴項目には、リンク処理やスクロール位置を引き継がない。
-private fun AndroidScreen.pageStateKey(externalHomeViewport: Boolean): String =
+private fun AndroidScreen.pageStateKey(externalHomeViewport: Boolean, feedDepth: Int, feedVisitId: Long?): String =
     if (this is AndroidScreen.Thread && visitId.isNotEmpty()) "$THREAD_VISIT_STATE_PREFIX$visitId:${root.id}"
-    else if (this is AndroidScreen.Home && externalHomeViewport) "home" else routeKey()
+    else if (this is AndroidScreen.Home && externalHomeViewport) "home"
+    else if (isFeedDetail()) motionVisitKey(feedDepth, feedVisitId) else routeKey()
+
+private fun AndroidScreen.motionVisitKey(feedDepth: Int, feedVisitId: Long?): String =
+    if (isFeedDetail()) "${motionRouteKey()}:visit:${feedVisitId?.let { "id-$it" } ?: "depth-$feedDepth"}" else motionRouteKey()
 
 // 通常・未読・リンク先の履歴で保存位置が変わっても、同じ会話として移動を続ける。
 private fun AndroidScreen.motionRouteKey() = when (this) {
@@ -621,18 +641,19 @@ private class ScreenMotionOrigins(initialRoute: String) {
         if (from == route) pending = Capture(action, bounds, SystemClock.uptimeMillis())
     }
 
-    fun forScreen(screen: AndroidScreen): Match? {
-        val child = screen.motionRouteKey()
+    fun forScreen(screen: AndroidScreen, feedDepth: Int, feedVisitId: Long?): Match? {
+        val child = screen.motionVisitKey(feedDepth, feedVisitId)
+        val key = screen.motionRouteKey()
         if (child == route) return null
         val (action, bounds, capturedAt) = pending ?: return null
         if (SystemClock.uptimeMillis() - capturedAt > ExpressiveMotionDesign.originExpiryMillis) return null
         val matches = when (action) {
-            is AndroidUiAction.OpenPost -> child == "post:${action.id}"
-            is AndroidUiAction.ReplyToPost -> child == "post:${action.id}"
-            is AndroidUiAction.OpenChannel -> child == "channel:${action.id}"
-            is AndroidUiAction.OpenThread -> child == "thread:${action.id}"
-            is AndroidUiAction.OpenChannelThread -> child == "thread:${action.threadId}"
-            is AndroidUiAction.OpenSearchCandidate -> child == "channel:${action.id}" || child == "profile:${action.id}"
+            is AndroidUiAction.OpenPost -> key == "post:${action.id}"
+            is AndroidUiAction.ReplyToPost -> key == "post:${action.id}"
+            is AndroidUiAction.OpenChannel -> key == "channel:${action.id}"
+            is AndroidUiAction.OpenThread -> key == "thread:${action.id}"
+            is AndroidUiAction.OpenChannelThread -> key == "thread:${action.threadId}"
+            is AndroidUiAction.OpenSearchCandidate -> key == "channel:${action.id}" || key == "profile:${action.id}"
             is AndroidUiAction.OpenSearchResult, is AndroidUiAction.OpenNotification ->
                 screen.isFeedDetail() || screen.chatDepth() > 0
             is AndroidUiAction.OpenSetting -> screen is AndroidScreen.SettingsDetail && screen.settingsId == action.id
@@ -642,10 +663,10 @@ private class ScreenMotionOrigins(initialRoute: String) {
         return if (matches) Match(route, child, bounds) else null
     }
 
-    fun arrive(screen: AndroidScreen) {
-        val next = screen.motionRouteKey()
+    fun arrive(screen: AndroidScreen, feedDepth: Int, feedVisitId: Long?) {
+        val next = screen.motionVisitKey(feedDepth, feedVisitId)
         if (route == next) return
-        val match = forScreen(screen)
+        val match = forScreen(screen, feedDepth, feedVisitId)
         origins.remove(route to next)
         if (match != null) origins[match.parent to match.child] = match.bounds
         if (origins.size > 32) origins.remove(origins.keys.first())
@@ -653,8 +674,8 @@ private class ScreenMotionOrigins(initialRoute: String) {
         route = next
     }
 
-    fun between(parent: AndroidScreen, child: AndroidScreen, match: Match?): Rect? {
-        val edge = parent.motionRouteKey() to child.motionRouteKey()
+    fun between(parent: String, child: String, match: Match?): Rect? {
+        val edge = parent to child
         if (edge.first == edge.second) return null
         if (match != null && match.parent == edge.first && match.child == edge.second) return match.bounds
         if (route == edge.first) return null
@@ -883,7 +904,8 @@ private fun AnimatedContentTransitionScope<*>.pageTransition(
 
 private data class ChatPane(val colors: AndroidColors, val split: Boolean, val rail: Boolean)
 
-private data class PaneScreen(val page: AndroidScreen, val list: AndroidScreen.Channels?, val historyDepth: Int) {
+private data class PaneScreen(val page: AndroidScreen, val list: AndroidScreen.Channels?, val historyDepth: Int, val feedDepth: Int, val feedVisitId: Long?) {
+    val key get() = page.motionVisitKey(feedDepth, feedVisitId)
     // 会話内で投稿を開くと履歴は同じ。投稿内のチャンネルリンクでは会話が一段上に来る。
     fun opensConversationFrom(parent: PaneScreen) = page.chatDepth() > 0 && (
         parent.page is AndroidScreen.Home || parent.page is AndroidScreen.Search || parent.page is AndroidScreen.Notifications ||
@@ -899,8 +921,8 @@ private fun ChatPanes(
     dispatch: (AndroidUiAction) -> Unit, reduced: Boolean, gesture: BackGesture?, preview: AndroidScreen?,
     previewLayer: @Composable (AndroidScreen, ChatPane?) -> Unit,
     retainChannelList: (() -> (() -> Unit))?,
-    railNavigation: Int, origins: ScreenMotionOrigins, anchor: ScreenMotionOrigins.Match?,
-    content: @Composable (AndroidScreen, ChatPane?) -> Unit,
+    railNavigation: Int, origins: ScreenMotionOrigins, anchor: ScreenMotionOrigins.Match?, feedDepth: Int, feedVisitId: Long?, backFeedVisitId: Long?,
+    content: @Composable (AndroidScreen, ChatPane?, Int, Long?) -> Unit,
 ) {
     val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
     val slideDirection = if (direction == LayoutDirection.Ltr) 1f else -1f
@@ -911,21 +933,21 @@ private fun ChatPanes(
         val chat = screen.chatDepth() >= 0
         val fullPreview = chat && preview != null && preview.chatDepth() < 0
         if (fullPreview) previewLayer(preview, null)
-        val host = key(chat) { rememberUpdatedState(PaneScreen(screen, list, historyDepth)) }
+        val host = key(chat) { rememberUpdatedState(PaneScreen(screen, list, historyDepth, feedDepth, feedVisitId)) }
         // ページの保存キーは保ち、レールで選んだ画面への遷移だけを即時にする。
         val transition = key(railNavigation) { updateTransition(host, label = "Channel layout") }
         // 一覧と会話をまとめて動かす場合も、指を離した位置から画面端まで移動を続ける。
-        val released = remember(host) { if (reduced) 0f else gesture?.releaseFor(screen) ?: 0f }
+        val released = remember(host) { if (reduced) 0f else gesture?.releaseFor(screen, feedDepth, feedVisitId) ?: 0f }
         val source = transition.segment.initialState.value
         val target = transition.segment.targetState.value
-        val forwardOrigin = remember(reduced, source.page.motionRouteKey(), target.page.motionRouteKey()) {
-            if (reduced) null else origins.between(source.page, target.page, anchor)
+        val forwardOrigin = remember(reduced, source.key, target.key) {
+            if (reduced) null else origins.between(source.key, target.key, anchor)
         }
-        val returnOrigin = remember(reduced, source.page.motionRouteKey(), target.page.motionRouteKey()) {
-            if (reduced) null else origins.between(target.page, source.page, anchor)
+        val returnOrigin = remember(reduced, source.key, target.key) {
+            if (reduced) null else origins.between(target.key, source.key, anchor)
         }
         val anchored = forwardOrigin != null || returnOrigin != null
-        val liveOrigin = preview?.takeIf { fullPreview }?.let { origins.between(it, screen, anchor) }
+        val liveOrigin = preview?.takeIf { fullPreview }?.let { origins.between(it.motionVisitKey((feedDepth - 1).coerceAtLeast(0), backFeedVisitId), screen.motionVisitKey(feedDepth, feedVisitId), anchor) }
         val moveChat = if (released != 0f) !chat else target.opensConversationFrom(source) || source.opensConversationFrom(target)
         val slide = !reduced && (anchored || moveChat || released != 0f ||
             target.page.isDetailOf(source.page) || source.page.isDetailOf(target.page))
@@ -979,7 +1001,7 @@ private fun ChatPanes(
             }
             Box(if (outgoing) motion.then(inactivePage) else motion) {
                 if (page.chatDepth() < 0) {
-                    content(page, null)
+                    content(page, null, state.value.feedDepth, state.value.feedVisitId)
                     return@Box
                 }
                 val safe = WindowInsets.safeDrawing.asPaddingValues()
@@ -1012,7 +1034,7 @@ private fun ChatPanes(
                             Box(Modifier.width(1.dp).fillMaxHeight().background(colors.inputBoundary))
                         }
                         Box(Modifier.weight(1f).fillMaxHeight().clipToBounds()) {
-                            content(page, ChatPane(colors, split, rail))
+                            content(page, ChatPane(colors, split, rail), state.value.feedDepth, state.value.feedVisitId)
                         }
                     }
                 }

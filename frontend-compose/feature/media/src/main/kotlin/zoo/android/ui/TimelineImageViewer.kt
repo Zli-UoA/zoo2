@@ -6,7 +6,6 @@ import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -116,6 +115,8 @@ private fun TimelineImagePages(
     val reducedMotion = rememberUpdatedState(reduced)
     val transition = remember(selection) { Animatable(if (!reduced && origin?.location?.screenBounds() != null) 0f else 1f) }
     val backProgress = remember(selection) { Animatable(0f) }
+    var backFromThumbnail by remember(selection) { mutableStateOf(false) }
+    var backDirection by remember(selection) { mutableFloatStateOf(1f) }
     var closing by remember(selection) { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(zoom, reduced) {
@@ -148,31 +149,52 @@ private fun TimelineImagePages(
     // 画像の窓が戻る操作を受け、背後の Activity の履歴には渡さない。
     val dialogBack = LocalView.current.findViewTreeOnBackPressedDispatcherOwner().takeIf { dismissRequest != null }
     if (dialogBack != null) CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides dialogBack) {
-        PredictiveBackHandler(!reduced && origin != null && originalSize && pager.currentPage == selection.initialPage) { events ->
+        PredictiveBackHandler(!reduced) { events ->
+            backFromThumbnail = matchingOrigin() != null
+            backProgress.snapTo(0f)
             try {
-                events.collect { backProgress.snapTo(it.progress) }
+                events.collect {
+                    if (backFromThumbnail && matchingOrigin() == null) backFromThumbnail = false
+                    backDirection = if (it.swipeEdge == androidx.activity.BackEventCompat.EDGE_RIGHT) -1f else 1f
+                    backProgress.snapTo(it.progress)
+                }
             } catch (cancelled: CancellationException) {
                 scope.launch { backProgress.animateTo(0f, ExpressiveMotion.settle()) }
                 throw cancelled
             }
-            val fraction = 1f - ExpressiveMotionDesign.backPreviewFraction * backProgress.value
-            transition.snapTo(minOf(transition.value, fraction))
-            backProgress.snapTo(0f)
-            dismissWithMotion()
+            if (backFromThumbnail && matchingOrigin() != null) {
+                val fraction = 1f - ExpressiveMotionDesign.backPreviewFraction * backProgress.value
+                transition.snapTo(minOf(transition.value, fraction))
+                backProgress.snapTo(0f)
+                dismissWithMotion()
+            } else if (backProgress.value > 0f) {
+                backFromThumbnail = false
+                backProgress.animateTo(1f, ExpressiveMotion.contract())
+                close()
+            } else dismissWithMotion()
         }
     }
-    fun surfaceProgress() = minOf(transition.value, 1f - ExpressiveMotionDesign.backPreviewFraction * backProgress.value)
+    fun surfaceProgress() = minOf(transition.value,
+        if (backFromThumbnail) 1f - ExpressiveMotionDesign.backPreviewFraction * backProgress.value else 1f)
+    fun unanchoredBack() = if (backFromThumbnail) 0f else backProgress.value
     val closeLabel = androidLabel("common.close", "閉じる")
     BoxWithConstraints(Modifier.fillMaxSize().testTag("timeline-image-viewer")) {
         val height = with(LocalDensity.current) { maxHeight.toPx().coerceAtLeast(1f) }
         Box(Modifier.matchParentSize().drawBehind {
             val dragAlpha = 1f - (abs(offset) / height).coerceIn(0f, 1f)
-            drawRect(Color.Black, alpha = dragAlpha * surfaceProgress())
+            drawRect(Color.Black, alpha = dragAlpha * surfaceProgress() * (1f - unanchoredBack()))
         })
         HorizontalPager(
             state = pager, userScrollEnabled = originalSize, beyondViewportPageCount = 1, pageSpacing = 12.dp,
             modifier = Modifier.matchParentSize()
-                .graphicsLayer { translationY = offset }
+                .graphicsLayer {
+                    val back = unanchoredBack()
+                    translationY = offset
+                    translationX = backDirection * size.width * BackMotion.travelFraction * back
+                    scaleX = 1f - ExpressiveMotionDesign.unanchoredTravel * back
+                    scaleY = scaleX
+                    alpha = 1f - back
+                }
                 .pointerInput(zoom, originalSize, reduced, height) {
                     if (!originalSize) return@pointerInput
                     try {
@@ -260,7 +282,12 @@ private fun TimelineImagePages(
                 contentAlignment = Alignment.Center) {
                 if (bitmap != null) {
                     val current = index == pager.currentPage
-                    val source = origin.takeIf { index == selection.initialPage && current && originalSize }
+                    val thumbnail = origin.takeIf { index == selection.initialPage && current }
+                    if (thumbnail != null) DisposableEffect(thumbnail) {
+                        val show = thumbnail.location.hideThumbnailWhileViewing()
+                        onDispose(show)
+                    }
+                    val source = thumbnail.takeIf { originalSize }
                     DisposableEffect(current, zoom) { onDispose { if (current) zoom.reset() } }
                     Image(bitmap, image.description ?: image.name, Modifier.fillMaxSize().testTag("viewer-image-$index")
                         .then(if (source != null && !reduced) Modifier.imageSurface(bitmap, source, ::surfaceProgress) else Modifier)

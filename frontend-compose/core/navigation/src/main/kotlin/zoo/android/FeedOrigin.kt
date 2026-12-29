@@ -11,6 +11,6 @@ sealed interface FeedOrigin {
     data class Surface(val overlay: String?) : FeedOrigin
     data class Post(val id: String, val draft: String, val selection: TextRange?,
         val focusRequest: Int, val lastSend: String?, val quoteSourceId: String?, val draftRevision: Long = 0,
-        val startup: StartupPost? = null) : FeedOrigin
-    data class Profile(val account: Row) : FeedOrigin
+        val startup: StartupPost? = null, val visitId: Long? = null) : FeedOrigin
+    data class Profile(val account: Row, val visitId: Long? = null) : FeedOrigin
 }

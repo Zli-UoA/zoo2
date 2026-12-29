@@ -376,7 +376,7 @@ class ScreenTransitionTest {
             try {
                 action()
                 val samples = IntArray(3)
-                listOf(48L, 64L, 320L).forEachIndexed { index, millis ->
+                listOf(24L, 32L, 400L).forEachIndexed { index, millis ->
                     ui.mainClock.advanceTimeBy(millis)
                     ui.runOnIdle {
                         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
@@ -409,6 +409,53 @@ class ScreenTransitionTest {
         assertEquals(3, frames("close-channel") { ui.onNodeWithContentDescription("戻る").performClick() })
         ui.onNodeWithText("一覧の行").assertDoesNotExist()
         assertEquals(listPosition, position("改名した行"))
+    }
+
+    @Test
+    fun followingALinkToAnEarlierPostCreatesAForwardVisit() {
+        val a = TimelineItem("a", "Alice", "First visit to A", "12:00",
+            postLinks = listOf("https://example.test/post/b" to "b"))
+        val b = TimelineItem("b", "Bob", "Post B", "12:01",
+            postLinks = listOf("https://example.test/post/a" to "a"))
+        val posts = listOf(a, b, a.copy(body = "Second visit to A"))
+        var depth by mutableStateOf(0)
+        val previews = object : PostPreviewSource {
+            override fun watch(id: String) = Unit
+            override fun release(id: String) = Unit
+            override fun retry(id: String) = Unit
+            override fun read(id: String) = PostPreview.Loaded(
+                if (id == "a") "Alice" else "Bob", "Open post $id", null, emptyList(),
+            )
+        }
+        ui.setContent {
+            CompositionLocalProvider(LocalPostPreviews provides previews) {
+                AndroidScreens(AndroidScreen.Post(posts[depth], emptyList(), InputState()), false, true, { action ->
+                    if (action is AndroidUiAction.OpenPost || action == AndroidUiAction.Back) {
+                        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                            depth += if (action == AndroidUiAction.Back) -1 else 1
+                        }
+                    }
+                }, feedDepth = depth, feedVisitId = depth + 10L) { _, _ -> }
+            }
+        }
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.onNodeWithText("Open post b").performTouchInput { click() }
+            ui.mainClock.advanceTimeBy(112)
+            ui.onNodeWithText("Post B").assertExists()
+            ui.onNodeWithText("Open post a").performTouchInput { click() }
+            ui.mainClock.advanceTimeBy(96)
+            ui.onNodeWithText("Second visit to A").assertExists()
+            ui.onNodeWithText("Post B", useUnmergedTree = true).assertExists()
+            ui.mainClock.advanceTimeBy(400)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+        ui.onNodeWithText("Second visit to A").assertIsDisplayed()
+        ui.onNodeWithContentDescription("戻る").performClick()
+        ui.onNodeWithText("Post B").assertIsDisplayed()
+        ui.onNodeWithContentDescription("戻る").performClick()
+        ui.onNodeWithText("First visit to A").assertIsDisplayed()
     }
 
     @Test

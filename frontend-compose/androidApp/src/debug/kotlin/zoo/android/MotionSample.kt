@@ -17,6 +17,7 @@ import zoo.android.ui.*
 
 /** 固定データで、一覧から詳細へ進む操作と端末の戻る操作を撮影する。 */
 internal fun ComponentActivity.showMotionSample(dark: Boolean) {
+    val reviewMotion = intent.getBooleanExtra("reviewMotion", false)
     val picture = Bitmap.createBitmap(960, 640, Bitmap.Config.ARGB_8888).apply {
         val canvas = Canvas(this)
         canvas.drawColor(android.graphics.Color.rgb(22, 53, 83))
@@ -57,7 +58,13 @@ internal fun ComponentActivity.showMotionSample(dark: Boolean) {
                 results = listOf(SearchResultItem(message.id, message.author, message.body, message.time, room.title)), loaded = true))
             "/notifications" -> AndroidScreen.Notifications(notices)
             "/bubble" -> AndroidScreen.Bubble(listOf(reply), input, listOf("あおい"))
-            "/settings" -> AndroidScreen.Settings(emptyList())
+            "/settings" -> AndroidScreen.Settings(if (reviewMotion) listOf(SettingsGroup("個人設定",
+                listOf(SettingsEntry.Destination("display", "表示")))) else emptyList())
+            "/settings-display" -> AndroidScreen.SettingsDetail("表示", listOf(SettingsGroup("画面",
+                listOf(SettingsEntry.Destination("theme", "テーマ")))), settingsId = "display")
+            "/settings-theme" -> AndroidScreen.SettingsDetail("テーマ", listOf(SettingsGroup("表示モード",
+                listOf(SettingsEntry.Choice("light", "ライト", !dark), SettingsEntry.Choice("dark", "ダーク", dark)))),
+                settingsId = "theme")
             "/post" -> AndroidScreen.Post(post, listOf(reply), input, parent = parent)
             "/conversation" -> AndroidScreen.Conversation(room.id, room.title, "", listOf(reply, message), input)
             "/thread" -> AndroidScreen.Thread(room.title, message, listOf(reply), input)
@@ -99,6 +106,7 @@ internal fun ComponentActivity.showMotionSample(dark: Boolean) {
                         })
                         is AndroidUiAction.OpenPost, is AndroidUiAction.OpenNotification -> navigation.navigate("/post")
                         is AndroidUiAction.OpenChannel, is AndroidUiAction.OpenSearchResult -> navigation.navigate("/conversation")
+                        is AndroidUiAction.OpenSetting -> navigation.navigate("/settings-${action.id}")
                         is AndroidUiAction.OpenThread -> navigation.navigate("/thread")
                         AndroidUiAction.ComposePost -> navigation.navigate("/compose")
                         AndroidUiAction.Back -> navigation.back()

@@ -11,8 +11,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Color
@@ -48,6 +50,15 @@ val LocalNavigationMotionOrigin = staticCompositionLocalOf<(AndroidUiAction, Rec
 class MotionOrigin {
     internal var coordinates: LayoutCoordinates? by mutableStateOf(null)
         private set
+
+    private var hideThumbnail by mutableStateOf(false)
+
+    fun hideThumbnailWhileViewing(): () -> Unit {
+        hideThumbnail = true
+        return { hideThumbnail = false }
+    }
+
+    internal val thumbnailVisibility = Modifier.drawWithContent { if (!hideThumbnail) drawContent() }
 
     val modifier = Modifier.onGloballyPositioned { coordinates = it }
 
@@ -125,13 +136,8 @@ fun Modifier.expandFrom(origin: Rect, colors: AndroidColors, progress: () -> Flo
             }
             if (fraction == 0f) return@onDrawWithContent
             val windowOffset = surface.coordinates?.takeIf { it.isAttached }?.localToWindow(Offset.Zero) ?: Offset.Zero
-            val start = origin.translate(-windowOffset).intersect(Rect(Offset.Zero, size))
-            if (start.isEmpty) {
-                translate(top = size.height * (1f - fraction) * ExpressiveMotionDesign.unanchoredTravel) {
-                    this@onDrawWithContent.drawContent()
-                }
-                return@onDrawWithContent
-            }
+            // 別ペインの行は詳細ペインに近い辺へ投影する。ペインの縦位置がずれても面を描き続ける。
+            val start = projectMotionOrigin(origin.translate(-windowOffset), size)
             val bounds = Rect(
                 lerp(start.left, 0f, fraction), lerp(start.top, 0f, fraction),
                 lerp(start.right, size.width, fraction), lerp(start.bottom, size.height, fraction),
@@ -159,4 +165,15 @@ fun Modifier.expandFrom(origin: Rect, colors: AndroidColors, progress: () -> Flo
             drawPath(path, colors.inputBoundary, alpha = 1f - fraction, style = stroke)
         }
     }
+}
+
+
+internal fun projectMotionOrigin(origin: Rect, surface: Size): Rect {
+    // 接していない辺も最小1pxの範囲に収めて、位置とサイズの補間を続ける。
+    val minWidth = minOf(1f, surface.width)
+    val minHeight = minOf(1f, surface.height)
+    val left = origin.left.coerceIn(0f, surface.width - minWidth)
+    val top = origin.top.coerceIn(0f, surface.height - minHeight)
+    return Rect(left, top, origin.right.coerceIn(left + minWidth, surface.width),
+        origin.bottom.coerceIn(top + minHeight, surface.height))
 }

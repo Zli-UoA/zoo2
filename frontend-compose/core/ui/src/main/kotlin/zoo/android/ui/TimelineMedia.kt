@@ -472,7 +472,8 @@ private fun MediaFrame(
         )
         Box(Modifier.matchParentSize().then(origin?.modifier ?: Modifier).then(action), contentAlignment = Alignment.Center) {
             when {
-                bitmap != null -> Image(bitmap, media.description ?: media.name, Modifier.matchParentSize(), alignment = imageAlignment, contentScale = contentScale)
+                bitmap != null -> Image(bitmap, media.description ?: media.name, Modifier.matchParentSize().then(origin?.thumbnailVisibility ?: Modifier),
+                    alignment = imageAlignment, contentScale = contentScale)
                 placeholder != null -> Image(placeholder, (media.description ?: media.name).takeUnless { hidden }, Modifier.matchParentSize().testTag("media-blurhash"),
                     contentScale = ContentScale.FillBounds)
                 hidden && !showSensitiveToggle -> Text(showLabel, color = colors.foreground, fontSize = 14.sp)

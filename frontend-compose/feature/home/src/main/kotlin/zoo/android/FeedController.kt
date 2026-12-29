@@ -68,6 +68,15 @@ class FeedController(
 
     private val feedBackStack = ArrayDeque<FeedOrigin>()
     val detailDepth: Int get() = feedBackStack.size
+    private var nextDetailVisit = 0L
+    var detailVisitId by mutableStateOf<Long?>(null)
+        private set
+    val previousDetailVisitId: Long?
+        get() = when (val previous = feedBackStack.lastOrNull()) {
+            is FeedOrigin.Post -> previous.visitId
+            is FeedOrigin.Profile -> previous.visitId
+            else -> null
+        }
 
     // 履歴の先頭を確認するだけに留める。戻る確定までは本文の復元・取得や返信欄の移動を始めない。
     fun detailPreview(parent: TopPage): AndroidScreen? = when (val previous = feedBackStack.lastOrNull()) {
@@ -573,21 +582,28 @@ class FeedController(
 
     private fun rememberFeedOrigin(source: String?) {
         val previous = when (source) {
-            "post" -> openedPostId?.let { FeedOrigin.Post(it, replyDraft, replySelection, replyFocusRequest, replyLastSend, openedQuoteSourceId, reply.revision) }
+            "post" -> openedPostId?.let { FeedOrigin.Post(it, replyDraft, replySelection, replyFocusRequest, replyLastSend, openedQuoteSourceId, reply.revision, visitId = detailVisitId) }
                 ?: FeedOrigin.Surface(null)
-            "profile" -> FeedOrigin.Profile(profile)
+            "profile" -> FeedOrigin.Profile(profile, detailVisitId)
             else -> {
                 feedBackStack.clear()
                 FeedOrigin.Surface(source)
             }
         }
         feedBackStack.addLast(previous)
+        detailVisitId = ++nextDetailVisit
     }
 
     private fun restoreFeedOrigin() {
         setProfileTimeline(null)
         window.advanceFeedScreen()
-        when (val previous = feedBackStack.removeLastOrNull()) {
+        val previous = feedBackStack.removeLastOrNull()
+        detailVisitId = when (previous) {
+            is FeedOrigin.Post -> previous.visitId
+            is FeedOrigin.Profile -> previous.visitId
+            else -> null
+        }
+        when (previous) {
             is FeedOrigin.Post -> {
                 openedPostId = previous.id
                 openedQuoteSourceId = previous.quoteSourceId
