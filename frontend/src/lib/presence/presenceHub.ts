@@ -133,6 +133,8 @@ export class PresenceHub {
   /** The pending Web Lock request of the current resume, aborted on suspend. */
   private lockRequest: AbortController | null = null;
   private channel: BroadcastChannel | null = null;
+  /** Heartbeats waiting for the send lock; dropped when the page pauses. */
+  private sendWaits = new Set<AbortController>();
   /** The heartbeat in flight; at most one at a time per tab. */
   private inflight: Promise<void> | null = null;
   /** Only the latest heartbeat's answer is shown. */
@@ -409,6 +411,9 @@ export class PresenceHub {
     window.clearTimeout(this.queryTimer);
     this.queryTimer = undefined;
     this.cancelQuery(false);
+    // A heartbeat still waiting for the send lock would report from before the pause.
+    for (const wait of this.sendWaits) wait.abort();
+    this.sendWaits.clear();
     // Drop a waiting lock request and hand the sender role to another open tab.
     this.lockRequest?.abort();
     this.lockRequest = null;
@@ -417,64 +422,84 @@ export class PresenceHub {
   }
 
   /**
-   * Runs one heartbeat request under the account's send lock, so the tabs of one account have
-   * at most one request in flight: a forced send waits for the sender tab's request.
+   * Runs `run` under the account's send lock, so the tabs of one account have at most one
+   * heartbeat in flight: a forced send waits for the sender tab's request. `signal` drops the
+   * wait (and the run, if not yet started).
    */
-  private withSendLock<T>(run: () => Promise<T>): Promise<T> {
+  private withSendLock<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
     const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
     if (!locks) return run();
-    return locks.request(
-      `zoo:presence:send:${this.userId}`,
-      { signal: this.abort.signal },
-      run,
+    return locks.request(`zoo:presence:send:${this.userId}`, { signal }, () =>
+      signal.aborted ? Promise.reject(signal.reason) : run(),
     ) as Promise<T>;
+  }
+
+  /**
+   * Whether a heartbeat may leave now. Checked when it is planned and again once the send lock
+   * is held, since waiting may span a pause, the loss of the sender role, an idle limit, a
+   * lapse or another tab's accepted send. `since` is when the send was planned.
+   */
+  private due(mode: "periodic" | "immediate" | "force", now: number, since: number) {
+    if (this.stopped) return "skip";
+    if (mode === "force") return "send";
+    if (this.hiddenToTray || !shouldSend(now, this.lastActivity(), this.lastSent)) return "stop";
+    if (this.suspended || !this.leader) return "skip";
+    // At most one periodic heartbeat per interval; resuming from idle, a lapse or the tray
+    // reports at once, unless another tab reported while this one waited.
+    if (this.lastSent === null) return "send";
+    if (mode === "periodic" && now - this.lastSent < HEARTBEAT_MS) return "skip";
+    if (mode === "immediate" && this.lastSent > since) return "skip";
+    return "send";
   }
 
   /**
    * Sends one heartbeat when due. `force` sends from this tab now, whoever holds the sender
    * role, after any heartbeat in flight in any tab ("set active"). Resolves whether it was
-   * accepted.
+   * accepted while its lease still ran.
    */
   private async heartbeat(mode: "periodic" | "immediate" | "force" = "periodic"): Promise<boolean> {
     const force = mode === "force";
     if (force) {
       // Its answer predates this operation; send a new one after it.
       while (this.inflight) await this.inflight;
+    } else if (this.inflight) {
+      if (this.due(mode, Date.now(), Date.now()) === "stop") this.forgetOwnPresence();
+      return false;
     }
-    if (this.stopped) return false;
-    const now = Date.now();
-    const activity = this.lastActivity();
-    if (!force) {
-      if (this.hiddenToTray || !shouldSend(now, activity, this.lastSent)) {
-        this.forgetOwnPresence();
-        return false;
-      }
-      if (this.suspended || !this.leader || this.inflight) return false;
-      // At most one periodic heartbeat per interval; resuming from idle, a lapse or the tray
-      // reports at once.
-      if (mode === "periodic" && this.lastSent !== null && now - this.lastSent < HEARTBEAT_MS)
-        return false;
-    }
+    const planned = Date.now();
+    const verdict = this.due(mode, planned, planned);
+    if (verdict === "stop") this.forgetOwnPresence();
+    if (verdict !== "send") return false;
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      this.forgetIfLapsed(now);
+      this.forgetIfLapsed(planned);
       return false;
     }
     const seq = ++this.beatSeq;
     const gen = this.ownGen;
     // The next periodic send counts from this one.
     if (this.heartbeatTimer !== undefined) this.armHeartbeat();
-    let sentAt = now;
-    const request = this.withSendLock(() => {
-      // Counted from when it actually leaves, after another tab's request.
+    // Pausing the page drops a send still waiting for the lock.
+    const wait = new AbortController();
+    this.sendWaits.add(wait);
+    let sentAt = planned;
+    const request = this.withSendLock(anySignal(this.abort.signal, wait.signal), async () => {
       sentAt = Date.now();
-      const remaining = remainingSeconds(sentAt, force ? this.lastActivity() : activity);
-      return limited(this.abort.signal, (signal) =>
+      // Decided again as of now, after another tab's request.
+      const again = this.due(mode, sentAt, planned);
+      if (again !== "send") return { skipped: again };
+      if (typeof navigator !== "undefined" && navigator.onLine === false)
+        return { skipped: "offline" as const };
+      const remaining = remainingSeconds(sentAt, this.lastActivity());
+      // Cancelled only before it leaves; a request on the wire finishes under the lock.
+      this.sendWaits.delete(wait);
+      const result = await limited(this.abort.signal, (signal) =>
         this.client.request<{ presence?: string }>("/api/presence/heartbeat", {
           method: "POST",
           body: { remaining_seconds: remaining },
           signal,
         }),
       );
+      return { result };
     });
     const settled = request.then(
       () => {},
@@ -482,23 +507,35 @@ export class PresenceHub {
     );
     this.inflight = settled;
     try {
-      const result = await request;
+      const outcome = await request;
       if (this.stopped) return false;
+      if ("skipped" in outcome) {
+        if (outcome.skipped === "stop") this.forgetOwnPresence();
+        else if (outcome.skipped === "offline") this.forgetIfLapsed(Date.now());
+        return false;
+      }
       this.lastSent = Math.max(this.lastSent ?? 0, sentAt);
-      const presence =
-        seq === this.beatSeq && gen === this.ownGen && isPresence(result.presence)
-          ? result.presence
-          : undefined;
       this.beatsAccepted += 1;
+      // Answered after its lease ran out (a sleep while in flight): the server has already
+      // let it lapse, so it does not show the user as active.
+      if (Date.now() - sentAt > LEASE_MS) {
+        this.forgetOwnPresence();
+        return false;
+      }
+      const presence =
+        seq === this.beatSeq && gen === this.ownGen && isPresence(outcome.result.presence)
+          ? outcome.result.presence
+          : undefined;
       if (presence) this.applyHeartbeat(presence);
       this.post({ kind: "presence", presence, sentAt });
       return true;
     } catch {
-      if (this.stopped) return false;
+      if (this.stopped || wait.signal.aborted) return false;
       // The server lease expires on its own; the next tick retries.
       this.forgetIfLapsed(Date.now());
       return false;
     } finally {
+      this.sendWaits.delete(wait);
       if (this.inflight === settled) this.inflight = null;
     }
   }
@@ -524,18 +561,49 @@ export class PresenceHub {
    * Save fields of the own profile and adopt the saved result in every tab. `signal` lets the
    * caller give up (a time limit); stopping the hub aborts it too.
    */
+  /**
+   * The answer time of a save, after every earlier save of the account (saves are serialized
+   * across tabs, and storage carries the previous one even before its message arrives).
+   */
+  private nextSavedAt() {
+    const key = `zoo:profile:saved:${this.userId}`;
+    let previous = this.lastSavedAt;
+    try {
+      const stored = Number(localStorage.getItem(key));
+      if (Number.isFinite(stored)) previous = Math.max(previous, stored);
+    } catch {
+      // Without storage, the messages between tabs still order most saves.
+    }
+    const savedAt = Math.max(Date.now(), previous + 1);
+    try {
+      localStorage.setItem(key, String(savedAt));
+    } catch {
+      // As above.
+    }
+    return savedAt;
+  }
+
   async patchOwn(body: Record<string, unknown>, signal?: AbortSignal) {
-    const profile = await this.client.request<OwnProfile>("/api/users/me/profile", {
-      method: "PATCH",
-      body,
-      signal: signal ? anySignal(this.abort.signal, signal) : this.abort.signal,
-    });
-    if (this.stopped) return;
-    const savedAt = Math.max(Date.now(), this.lastSavedAt);
-    this.lastSavedAt = savedAt;
-    this.ownGen += 1;
-    this.applyProfile(profile);
-    this.post({ kind: "profile", profile, savedAt });
+    const abort = signal ? anySignal(this.abort.signal, signal) : this.abort.signal;
+    const save = async () => {
+      const profile = await this.client.request<OwnProfile>("/api/users/me/profile", {
+        method: "PATCH",
+        body,
+        signal: abort,
+      });
+      if (this.stopped) return;
+      const savedAt = this.nextSavedAt();
+      this.lastSavedAt = savedAt;
+      this.ownGen += 1;
+      this.applyProfile(profile);
+      // Posted before the lock is released, so the next save (in any tab) answers later.
+      this.post({ kind: "profile", profile, savedAt });
+    };
+    // One save at a time across the tabs of the account: the server applies them in the order
+    // they answer, so the latest answer is the saved value everywhere (and in the desktop app).
+    const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+    if (!locks) return save();
+    await locks.request(`zoo:profile:save:${this.userId}`, { signal: abort }, save);
   }
 
   /**

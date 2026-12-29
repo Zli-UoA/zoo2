@@ -157,6 +157,7 @@ function setup({
     /** Holds answers after the server handled the request; aborting the request ends it. */
     beatDelay: Promise.resolve() as Promise<unknown>,
     queryDelay: Promise.resolve() as Promise<unknown>,
+    patchDelay: Promise.resolve() as Promise<unknown>,
     leftChannels: [] as string[],
   };
   const held = (delay: Promise<unknown>, signal?: AbortSignal) =>
@@ -198,6 +199,9 @@ function setup({
         return { users: answer };
       }
       if (path === "/api/users/me/profile") {
+        await held(server.patchDelay, options?.signal);
+        if (options?.body?.dnd_until !== undefined)
+          server.profile = { ...server.profile, dnd_until: options.body.dnd_until };
         const presence = options?.body?.presence;
         // An expired lease reads as away until the next heartbeat.
         if (presence) server.profile = { presence: "away", presence_override: presence };
@@ -626,5 +630,84 @@ describe("PresenceHub", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(env.count("/api/presence/query")).toBe(2);
     expect(hub.presenceOf("peer")).toBe("active");
+  });
+  it("drops a heartbeat waiting for another tab's send when the page pauses", async () => {
+    const locks = new FakeLocks();
+    env = setup({ locks });
+    env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    // Another tab's "set active" is in flight when the periodic send comes due.
+    const releaseSend = locks.occupy("zoo:presence:send:me");
+    await vi.advanceTimersByTimeAsync(30_000);
+    env.fire(env.win, "pagehide");
+    releaseSend();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+  });
+
+  it("does not send again within 30 seconds of a send another tab made while it waited", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    const other = new channels.FakeChannel("zoo:presence:own:me");
+    const releaseSend = locks.occupy("zoo:presence:send:me");
+    await vi.advanceTimersByTimeAsync(30_000);
+    // The other tab's request is accepted while the periodic send waits for the lock.
+    other.postMessage({ kind: "presence", presence: "active", sentAt: Date.now() });
+    channels.flush();
+    releaseSend();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+  });
+
+  it("does not show active from a success answered after the lease ran out", async () => {
+    env = setup();
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    // The PC sleeps with the request in flight; the success comes after waking.
+    vi.setSystemTime(Date.now() + 200_000);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBeUndefined();
+    // Sending waits for the next operation.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+  });
+  it("saves the own profile one tab at a time, so every tab ends on the last save", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    let answer!: () => void;
+    env.server.patchDelay = new Promise<void>((resolve) => (answer = resolve));
+    const first = a.pauseNotifications(Date.now() + 30 * 60_000);
+    await vi.advanceTimersByTimeAsync(0);
+    const second = b.pauseNotifications(Date.now() + 120 * 60_000);
+    await vi.advanceTimersByTimeAsync(0);
+    // The second tab waits for the first save to answer.
+    expect(env.count("/api/users/me/profile")).toBe(1);
+    env.server.patchDelay = Promise.resolve();
+    answer();
+    await first;
+    channels.flush();
+    await second;
+    channels.flush();
+    expect(env.count("/api/users/me/profile")).toBe(2);
+    const until = Date.parse(env.server.profile.dnd_until as string);
+    expect(a.getOwn().dndUntil).toBe(until);
+    expect(b.getOwn().dndUntil).toBe(until);
+    expect(until - Date.now()).toBe(120 * 60_000);
   });
 });
