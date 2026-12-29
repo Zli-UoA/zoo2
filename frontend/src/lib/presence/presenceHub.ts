@@ -617,6 +617,10 @@ export class PresenceHub {
       // Answered after its lease ran out (a sleep while in flight): the server has already
       // let it lapse, so it does not show the user as active.
       if (Date.now() - sentAt > LEASE_MS) {
+        // Unknown is newer than an own profile read before the lapse that answers after this
+        // (a sleep with both in flight): that read keeps the lamp unknown, not its old active.
+        // An answer ignored only because its short extension passed does not count (below).
+        this.beatsAccepted += 1;
         this.forgetOwnPresence();
         return false;
       }

@@ -698,6 +698,29 @@ describe("PresenceHub", () => {
     expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
   });
 
+  it("keeps the lamp unknown when a read from before a lapsed lease answers after it", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBe("active");
+    // A heartbeat and a read of the own profile (active) are both in flight when the device
+    // sleeps past the lease; on waking the heartbeat's answer comes first, then the read's.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(30_000);
+    let finishRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    const read = hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.setSystemTime(Date.now() + LEASE_MS + 5_000);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBeUndefined();
+    finishRead();
+    await read;
+    expect(hub.getOwn().presence).toBeUndefined();
+  });
+
   it("does not let a late heartbeat answer make a read in flight drop the away it found", async () => {
     env = setup();
     const hub = env.open();

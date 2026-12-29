@@ -601,6 +601,12 @@ impl App {
             // 失敗したか、送信から 90 秒を過ぎて届いた応答。サーバーではもう切れているので
             // アクティブには戻さない。
             self.forget_own_presence();
+            // 受理された応答が期限の後に届いた（両方を送ったままスリープした）なら、不明は
+            // 期限の前に始めた本人の設定の取得より新しい。その取得の古い active を使わせない。
+            // 短い延長が切れただけで表示に使わない応答は、ここでは数えない。
+            if result.is_ok() {
+                self.own.beats += 1;
+            }
         }
         // 延長の切れた後に届いた応答は、その間に読んだ本人の設定（自動の離席）を上書きしない。
         if alive
@@ -1166,11 +1172,18 @@ mod tests {
         app.own.presence = Some(Presence::Active);
         app.own.heartbeat = Heartbeat::new(sent);
         assert!(app.own.heartbeat.start(sent).is_some());
+        // 期限の前に本人の設定の取得も始めていた。
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
         // 200 秒前に送った heartbeat の成功が、スリープからの復帰後に処理される。
         app.finish_heartbeat(0, Ok(beat("active", None)));
         assert_eq!(app.own.presence, None);
-        // 表示に使えない応答なので、取得中の本人の設定より新しいものとしては数えない。
-        assert_eq!(app.own.beats, 0);
+        // その後に届いた、期限の前に読んだ active でも、アクティブに戻さない。
+        let active: MyProfile =
+            serde_json::from_value(json!({"presence":"active","presence_override":"auto"}))
+                .unwrap();
+        app.finish_own_profile(0, Ok(active));
+        assert_eq!(app.own.presence, None);
         // 送信の再開も、次の本人の操作を待つ。
         assert_eq!(app.own.heartbeat.start(now), None);
         assert!(app.own.heartbeat.halted());
