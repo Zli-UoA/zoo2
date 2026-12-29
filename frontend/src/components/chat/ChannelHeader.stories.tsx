@@ -82,7 +82,7 @@ export const ControlPanelOpen: Story = {
   play: playForImplementation(async () => {
     await userEvent.click(await screen.findByRole("button", { name: "チャンネル設定" }));
     const dialog = within(await screen.findByRole("dialog"));
-    await expect(dialog.getByText("Webhook設定")).toBeVisible();
+    await waitFor(() => expect(dialog.getByText("Webhook設定")).toBeVisible());
     await expect(dialog.getByRole("button", { name: "アーカイブ" })).toBeVisible();
     await expect(dialog.queryByText("メッセージ管理")).toBeNull();
   }),

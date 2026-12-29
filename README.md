@@ -85,7 +85,7 @@ Compose for Android に廃止予定はなく、開発・検証・配布を継続
 | [E2EE](docs/e2ee.md) | エンドツーエンド暗号化の鍵の設計、脅威モデル、失効と復旧の手順 |
 | [スレッドの一覧とアーカイブ](docs/threads.md) | スレッドツリー表示と自動アーカイブの仕様 |
 | [新規アカウントの参加チャンネル](docs/default-channels.md) | デフォルト参加チャンネルの設定と動作 |
-| [チャンネルノート API](docs/channel-notes-api.md) | チャンネルノートの作成・編集・復元 API 仕様 |
+| [チャンネルノート API](docs/channel-notes-api.md) | チャンネルノートの作成・編集・削除、Zeee からの自動同期 |
 | [全文検索](docs/search.md) | `pg_bigm` を使ったメッセージ・添付ファイル名・ノート検索 |
 | [通知の保存と管理](docs/notifications.md) | 通知データの保存・既読管理・配信仕様 |
 | [MFM 対応表](docs/mfm.md) | 数式・コード・アニメーション等の MFM 記法対応状況 |

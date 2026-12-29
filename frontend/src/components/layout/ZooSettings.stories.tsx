@@ -251,6 +251,64 @@ export const GeneralWithLogout: Story = {
     },
   },
 };
+export const DisconnectZeee = disconnectZeeeStory(true);
+export const UnconfirmedZeeeRevocation = disconnectZeeeStory(false);
+
+export const RetryZeeeDisconnect = disconnectZeeeStory(false, true);
+
+function disconnectZeeeStory(confirmed: boolean, alreadyDisconnected = false): Story {
+  return {
+    parameters: {
+      ...GeneralWithLogout.parameters,
+      msw: {
+        handlers: [
+          http.get("*/api/users/me", () =>
+            HttpResponse.json({
+              id: "user-alice",
+              user_name: "alice",
+              display_name: "Alice",
+              is_admin: false,
+              zeee_enabled: true,
+              zeee_connected: true,
+            }),
+          ),
+          http.delete("*/api/zeee/oauth", () =>
+            HttpResponse.json({
+              connected: false,
+              revocation_confirmed: confirmed,
+              already_disconnected: alreadyDisconnected,
+            }),
+          ),
+        ],
+      },
+    },
+    play: playForImplementation(async () => {
+      const name = "アカウント連携を解除";
+      await userEvent.click(await screen.findByRole("button", { name }));
+      const dialog = await screen.findByRole("alertdialog");
+      await userEvent.click(within(dialog).getByRole("button", { name }));
+      const notice = confirmed
+        ? "Zeee のアカウント連携を解除しました。"
+        : /AuthZ 側の失効を確認できなかった/;
+      await expect(await screen.findByText(notice)).toBeVisible();
+      await expect(
+        await screen.findByRole("link", { name: "AuthZ のサービス接続を開く" }),
+      ).toHaveAttribute("href", "https://id.example/settings/services");
+      await userEvent.click(screen.getByRole("tab", { name: "表示と操作" }));
+      await userEvent.click(screen.getByRole("tab", { name: "アカウントとプロフィール" }));
+      await screen.findByRole("button", { name: "ログアウト" });
+      await expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+      if (!confirmed) {
+        const warning = await screen.findByText(notice);
+        await userEvent.click(
+          within(warning.parentElement!).getByRole("button", { name: "閉じる" }),
+        );
+        await expect(screen.queryByText(notice)).not.toBeInTheDocument();
+      }
+    }),
+  };
+}
+
 export const Apps: Story = {
   play: playForImplementation(async () => {
     await userEvent.click(await screen.findByRole("tab", { name: "ワークスペースと連携" }));

@@ -9,6 +9,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod zeee;
+
 use crate::{
     auth::AuthUser,
     db::get_current_txid,
@@ -20,6 +22,8 @@ use crate::{
 
 #[derive(Debug, Serialize)]
 pub struct NoteResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zeee: Option<zeee::Link>,
     pub id: String,
     pub channel_id: String,
     pub title: String,
@@ -35,6 +39,7 @@ pub struct NoteResponse {
 impl From<ChannelNote> for NoteResponse {
     fn from(note: ChannelNote) -> Self {
         Self {
+            zeee: None,
             id: note.id,
             channel_id: note.channel_id,
             title: note.title,
@@ -95,7 +100,24 @@ pub struct ReorderNotesInput {
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .route(
+            "/api/channels/{channel_id}/zeee-oauth",
+            axum::routing::post(zeee::oauth::start),
+        )
+        .route("/api/zeee/oauth/callback", get(zeee::oauth::callback))
+        .route(
+            "/api/zeee/oauth",
+            axum::routing::delete(zeee::oauth::disconnect),
+        )
         .route("/api/channels/{channel_id}/notes", get(list).post(create))
+        .route(
+            "/api/channels/{channel_id}/zeee-notes",
+            get(zeee::pages).post(zeee::import),
+        )
+        .route(
+            "/api/channels/{channel_id}/notes/{note_id}/zeee",
+            axum::routing::delete(zeee::unlink),
+        )
         .route(
             "/api/channels/{channel_id}/notes/order",
             axum::routing::patch(reorder),
@@ -723,17 +745,19 @@ async fn list(
 async fn show(
     State(state): State<AppState>,
     actor: AuthUser,
+    sync: Option<axum::Extension<zeee::Client>>,
     Path((channel_id, note_id)): Path<(String, String)>,
 ) -> Result<Json<ApiResponse<NoteResponse>>, AppError> {
     note_path(&channel_id, &note_id)?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     authorize(&mut tx, &actor.id, &channel_id, false).await?;
-    let note = find(&mut tx, &channel_id, &note_id).await?;
-    Ok(Json(ApiResponse::new(
-        NoteResponse::from(note),
-        None::<String>,
-    )))
+    let mut note = NoteResponse::from(find(&mut tx, &channel_id, &note_id).await?);
+    note.zeee = zeee::link(&mut tx, &note_id).await?;
+    if let Some(link) = &mut note.zeee {
+        link.failed |= sync.is_none();
+    }
+    Ok(Json(ApiResponse::new(note, None::<String>)))
 }
 
 async fn find(
@@ -836,7 +860,19 @@ async fn create(
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     authorize(&mut tx, &actor.id, &channel_id, true).await?;
-    ensure_note_capacity(&mut tx, &channel_id).await?;
+    let note = insert(&mut tx, &actor.id, &channel_id, input).await?;
+    let txid = get_current_txid(&mut tx).await?;
+    tx.commit().await?;
+    Ok(Json(ApiResponse::new(NoteResponse::from(note), txid)))
+}
+
+async fn insert(
+    tx: &mut toasty::Transaction<'_>,
+    actor_id: &str,
+    channel_id: &str,
+    input: NoteInput,
+) -> Result<ChannelNote, AppError> {
+    ensure_note_capacity(tx, channel_id).await?;
     let id = Uuid::new_v4().to_string();
     let now = crate::models::now_utc_millis();
     // `+ 1` を SQL で行うと MAX(position) = i32::MAX のとき integer オーバーフローに
@@ -846,8 +882,8 @@ async fn create(
     let rows = toasty::sql::query(
         "SELECT COALESCE(MAX(position), -1) AS position FROM channel_notes WHERE channel_id = $1 AND deleted_at IS NULL",
     )
-    .bind(channel_id.as_str())
-    .exec(&mut tx)
+    .bind(channel_id)
+    .exec(&mut *tx)
     .await?;
     let max_position = match rows.first() {
         Some(toasty::stmt::Value::Record(record)) => match record.fields.first() {
@@ -866,25 +902,23 @@ async fn create(
     };
     let position = match max_position.checked_add(1) {
         Some(next) => next,
-        None => compact_active_note_positions(&mut tx, &channel_id).await?,
+        None => compact_active_note_positions(tx, channel_id).await?,
     };
     let note = toasty::create!(ChannelNote {
         id: id.as_str(),
-        channel_id: channel_id.as_str(),
+        channel_id: channel_id,
         title: input.title.trim(),
         content: input.content.as_str(),
         position,
         deleted_at: None,
         version: 1,
-        created_user_id: actor.id.as_str(),
+        created_user_id: actor_id,
         created_at: now,
         updated_at: now,
     })
-    .exec(&mut tx)
+    .exec(&mut *tx)
     .await?;
-    let txid = get_current_txid(&mut tx).await?;
-    tx.commit().await?;
-    Ok(Json(ApiResponse::new(NoteResponse::from(note), txid)))
+    Ok(note)
 }
 
 async fn update(
@@ -906,7 +940,8 @@ async fn update(
     authorize(&mut tx, &actor.id, &channel_id, true).await?;
     let rows = toasty::sql::query(
         "UPDATE channel_notes SET title = $1, content = $2, version = version + 1, updated_at = statement_timestamp() AT TIME ZONE 'UTC' \
-         WHERE id = $3 AND channel_id = $4 AND version = $5 AND deleted_at IS NULL RETURNING id",
+         WHERE id = $3 AND channel_id = $4 AND version = $5 AND deleted_at IS NULL \
+         AND NOT EXISTS (SELECT FROM channel_note_zeee_links WHERE note_id = $3) RETURNING id",
     )
     .bind(input.title.trim())
     .bind(input.content.as_str())

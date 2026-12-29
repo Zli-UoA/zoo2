@@ -3,6 +3,7 @@ import { SipPanel } from "../sip/SipPanel";
 import { useWorkspaceEmojis } from "../../lib/emoji/workspace";
 import { ExternalLink } from "../ui/external-link";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { createChannelNotesApi } from "../../lib/api/channelNotes";
 import { createConfiguredApiClient } from "../../lib/api/client";
 import { useCollections } from "../../lib/electric/collections-context";
 import { Textarea } from "../ui/textarea";
@@ -50,6 +51,7 @@ import { IntegrationSettings } from "./IntegrationSettings";
 import { SlackImportPanel } from "./SlackImportPanel";
 import { SlackLinkPanel } from "./SlackLinkPanel";
 import { LabsPanel } from "./LabsPanel";
+import { getCurrentUserStore } from "../../lib/currentUser";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useMyChannelMemberships } from "../../hooks/useRealtime";
 import {
@@ -67,7 +69,7 @@ import { joinUrl } from "../../lib/config";
 import { ConfirmActionDialog } from "../ui/confirm-action-dialog";
 import { PaneHeader } from "./PaneHeader";
 import { LogoutButton } from "../auth/LogoutSetting";
-import { accountProfileUrl } from "../../lib/oidc/accountUrl";
+import { accountProfileUrl, accountRevocationUrls } from "../../lib/oidc/accountUrl";
 import { useAppUpdateAvailable } from "../../lib/pwa/update-available";
 import { useSip } from "../sip/SipProvider";
 import { LAB_FEATURES } from "../../lib/labs";
@@ -89,12 +91,16 @@ export function ZooSettings() {
   // 古い `?tab=devices` も、ここで暗号化タブの端末のセクションに直す。
   const search = useMemo(() => normalizeSettingsSearch(rawSearch), [rawSearch]);
   const { config } = useCollections();
-  const { isAdmin, currentUserId } = useCurrentUser();
+  const { isAdmin, currentUserId, me } = useCurrentUser();
   const sip = useSip();
   const updateAvailable = useAppUpdateAvailable();
   const profileUrl = config.oidc
     ? accountProfileUrl(config.oidc.issuer, isDesktopSession() ? null : window.location.origin)
     : null;
+  const servicesUrl =
+    config.oidc && me?.zeee_enabled && !me.zeee_connected && !isDesktopSession()
+      ? accountRevocationUrls(config.oidc.issuer)?.services
+      : null;
   const available = (id: SettingsTab) => {
     if (id === "account") return homeVisible || !!config.oidc;
     if (id === "admin") return isAdmin;
@@ -222,9 +228,25 @@ export function ZooSettings() {
                 {profileUrl ? (
                   <SettingsSection title="AuthZ" description={account}>
                     <ExternalLink href={profileUrl}>{t("auth.profile")}</ExternalLink>
+                    {servicesUrl ? (
+                      <div className="mt-2 space-y-1">
+                        <p className="text-sm text-muted-foreground">{t("notes.zeeeAuthZHelp")}</p>
+                        <ExternalLink href={servicesUrl}>
+                          {t("e2ee.authz.open.services")}
+                        </ExternalLink>
+                      </div>
+                    ) : null}
                   </SettingsSection>
                 ) : null}
                 {status?.settings}
+                {me?.zeee_enabled && !isDesktopSession() ? (
+                  <ZeeeAccountSettings
+                    key={`zeee-${currentUserId}`}
+                    connected={me.zeee_connected === true}
+                    statusUnknown={me.zeeeStatusUnknown === true}
+                    revocationUnknown={me.zeeeRevocationUnknown === true}
+                  />
+                ) : null}
                 {homeVisible ? <ActivityPubSettings key={currentUserId} /> : null}
                 {config.oidc ? (
                   <div className="mt-6 overflow-hidden rounded-lg border border-destructive/50">
@@ -435,6 +457,99 @@ export function ZooSettings() {
         </Tabs.Root>
       </div>
     </section>
+  );
+}
+
+function ZeeeAccountSettings({
+  connected,
+  statusUnknown,
+  revocationUnknown,
+}: {
+  connected: boolean;
+  statusUnknown: boolean;
+  revocationUnknown: boolean;
+}) {
+  const { t } = useTranslation();
+  const { config } = useCollections();
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [result, setResult] = useState<"done" | "error" | null>(null);
+  if (!connected && !statusUnknown && !revocationUnknown && result !== "done") return null;
+  const label = t("notes.zeeeDisconnect");
+  const help = t("notes.zeeeDisconnectHelp");
+  return (
+    <SettingsSection title="Zeee" description={help}>
+      {statusUnknown ? (
+        <div className="flex items-center gap-2">
+          <p role="status">{t("notes.zeeeStatusUnknown")}</p>
+          <Button
+            variant="outline"
+            disabled={pending}
+            onClick={async () => {
+              setPending(true);
+              try {
+                await getCurrentUserStore(config).refresh();
+              } finally {
+                setPending(false);
+              }
+            }}
+          >
+            {t("notes.retry")}
+          </Button>
+        </div>
+      ) : null}
+      {!connected ? (
+        statusUnknown && !revocationUnknown ? null : (
+          <div className="flex items-center gap-2">
+            <p role="status">
+              {revocationUnknown ? t("notes.zeeeRevocationUnknown") : t("notes.zeeeDisconnected")}
+            </p>
+            {revocationUnknown ? (
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setResult(null);
+                  getCurrentUserStore(config).dismissZeeeWarning();
+                }}
+              >
+                {t("common.close")}
+              </Button>
+            ) : null}
+          </div>
+        )
+      ) : (
+        <>
+          {result === "error" ? <p role="alert">{t("notes.zeeeUnavailable")}</p> : null}
+          <Button variant="outline" disabled={pending} onClick={() => setOpen(true)}>
+            {label}
+          </Button>
+          <ConfirmActionDialog
+            open={open}
+            onOpenChange={setOpen}
+            title={label}
+            description={help}
+            confirmLabel={label}
+            pending={pending}
+            onConfirm={async () => {
+              setPending(true);
+              try {
+                const api = createChannelNotesApi(
+                  createConfiguredApiClient(config),
+                  getCurrentUserStore(config),
+                );
+                await api.disconnectZeee();
+                setResult("done");
+              } catch {
+                setResult("error");
+              } finally {
+                setOpen(false);
+                setPending(false);
+              }
+            }}
+          />
+        </>
+      )}
+    </SettingsSection>
   );
 }
 

@@ -28,6 +28,7 @@ async fn main() -> anyhow::Result<()> {
 
     backend::push::worker::validate_api()?;
     integrations.configure_api(&config)?;
+    let zeee = backend::routes::channel_notes::zeee::Client::from_env(&config, role)?;
 
     backend::storage::configure_https_proxy()?;
     backend::emoji_service::service_url()?;
@@ -82,7 +83,13 @@ async fn main() -> anyhow::Result<()> {
     let mcp_cleanup = tokio::spawn(backend::apps::mcp_oauth::cleanup(
         axum::extract::FromRef::from_ref(&state),
     ));
-    let app = create_router_with_integrations(state.clone(), integrations);
+    let mut app = create_router_with_integrations(state.clone(), integrations);
+    let zeee_worker = if let Some(client) = zeee {
+        app = app.layer(axum::Extension(client.clone()));
+        Some(tokio::spawn(client.run(state.db.clone())))
+    } else {
+        None
+    };
     let (mcp_stop, mut mcp_stopped) = tokio::sync::watch::channel(false);
     let mcp_server = if let Some(port) = std::env::var("MCP_INTERNAL_PORT")
         .ok()
@@ -149,6 +156,9 @@ async fn main() -> anyhow::Result<()> {
     mcp_cleanup.abort();
     home_image_worker.abort();
     note_cleanup_worker.abort();
+    if let Some(worker) = zeee_worker {
+        worker.abort();
+    }
     delivery_worker.abort();
     // A failed integration loop does not prevent shutdown of the API and its other tasks.
     let _ = integration_workers.finish().await;

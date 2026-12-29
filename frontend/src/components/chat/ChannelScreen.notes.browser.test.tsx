@@ -285,6 +285,10 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
     expect(screen.getByTestId("channel-notes-screen")).toBeTruthy();
     expect(mocks.notesScreenUnmount).toHaveBeenCalledTimes(0);
 
+    expect(mocks.notesScreenMount).toHaveBeenLastCalledWith(
+      expect.objectContaining({ isPublicChannel: false }),
+    );
+
     // Mid-session Electric sync blip flips isMembershipPending=true & canRead=false
     mocks.access = {
       ...mocks.access,
