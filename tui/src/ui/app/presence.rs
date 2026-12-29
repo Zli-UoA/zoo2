@@ -79,6 +79,8 @@ pub(in crate::ui) struct Heartbeat {
     in_flight: bool,
     /// 無操作 60 分か、最後の成功から 90 秒を過ぎて止めた。次の操作で再開する。
     halted: bool,
+    /// 間隔を待たずに送る（「アクティブに変更」の直後）。送信中なら、その完了後に送る。
+    forced: bool,
 }
 
 impl Heartbeat {
@@ -90,22 +92,32 @@ impl Heartbeat {
             last_success: None,
             in_flight: false,
             halted: false,
+            forced: false,
         }
     }
 
-    /// 本人の操作（キー・貼り付け・マウス）。止めていたら直ちに送れるようにする。
+    /// 送信を止めている、または次の判定で止める状態か（無操作 60 分・最後の成功から 90 秒超）。
+    fn lapsed(&self, now: SystemTime) -> bool {
+        self.halted
+            || elapsed(self.last_input, now) >= IDLE_LIMIT
+            || self.last_success.is_some_and(|at| elapsed(at, now) > LEASE)
+    }
+
+    /// 本人の操作（キー・貼り付け・マウス）。止めていた（止めるはずだった）なら、
+    /// tick を待たずに直ちに送れるようにする。
     pub(in crate::ui) fn input(&mut self, now: SystemTime) {
-        self.last_input = now;
-        if self.halted {
+        if self.lapsed(now) {
             self.halted = false;
             self.last_attempt = None;
             self.last_success = None;
         }
+        self.last_input = now;
     }
 
-    /// 次の判定で、間隔を待たずに送る（「アクティブに変更」の直後）。
-    pub(in crate::ui) fn wake(&mut self) {
-        self.last_attempt = None;
+    /// 「アクティブに変更」: その操作を起点に数え直し、間隔を待たずに送る。
+    pub(in crate::ui) fn wake(&mut self, now: SystemTime) {
+        self.input(now);
+        self.forced = true;
     }
 
     /// 送るなら無操作 60 分までの残り秒数（1..=3600）を返し、送信中にする。
@@ -114,17 +126,22 @@ impl Heartbeat {
             return None;
         }
         let idle = elapsed(self.last_input, now);
-        if idle >= IDLE_LIMIT || self.last_success.is_some_and(|at| elapsed(at, now) > LEASE) {
-            self.halted = true;
+        if !self.forced {
+            if self.lapsed(now) {
+                self.halted = true;
+            }
+            if self.halted
+                || self
+                    .last_attempt
+                    .is_some_and(|at| elapsed(at, now) < HEARTBEAT_INTERVAL)
+            {
+                return None;
+            }
         }
-        if self.halted
-            || self
-                .last_attempt
-                .is_some_and(|at| elapsed(at, now) < HEARTBEAT_INTERVAL)
-        {
-            return None;
-        }
-        let remaining = (IDLE_LIMIT - idle).as_secs().clamp(1, IDLE_LIMIT.as_secs()) as u32;
+        let remaining = (IDLE_LIMIT.saturating_sub(idle))
+            .as_secs()
+            .clamp(1, IDLE_LIMIT.as_secs()) as u32;
+        self.forced = false;
         self.in_flight = true;
         self.last_attempt = Some(now);
         Some(remaining)
@@ -137,7 +154,6 @@ impl Heartbeat {
         }
     }
 
-    #[cfg(test)]
     pub(in crate::ui) fn halted(&self) -> bool {
         self.halted
     }
@@ -311,6 +327,8 @@ pub(in crate::ui) struct Own {
     /// 本人の設定を読む時刻。None なら次の復帰まで読まない。
     profile_due: Option<Instant>,
     profile_in_flight: bool,
+    /// 「アクティブに変更」の直後の heartbeat の結果を通知する（その世代の応答だけ）。
+    confirm_auto: Option<u64>,
     /// 在席の送信・照会と本人の設定の取得をするか。単体テストでは、要求を数えるほかの
     /// テストに混ざらないよう既定で止め、在席のテストだけで有効にする。
     pub(in crate::ui) network: bool,
@@ -328,6 +346,7 @@ impl Default for Own {
             generation: 0,
             profile_due: Some(Instant::now()),
             profile_in_flight: false,
+            confirm_auto: None,
             network: !cfg!(test),
         }
     }
@@ -402,6 +421,11 @@ impl App {
             return;
         }
         let Some(remaining) = self.own.heartbeat.start(SystemTime::now()) else {
+            // この端末の送信が止まったら、自分の点は不明にする（他の端末が動いている
+            // かもしれないため、アクティブのまま残さない）。手動の離席は維持する。
+            if self.own.heartbeat.halted() && self.own.manual_away != Some(true) {
+                self.own.presence = None;
+            }
             return;
         };
         let generation = self.own.generation;
@@ -420,11 +444,20 @@ impl App {
     pub(super) fn finish_heartbeat(&mut self, generation: u64, result: Result<Option<String>, ()>) {
         self.own.heartbeat.finish(SystemTime::now(), result.is_ok());
         if generation == self.own.generation
-            && let Ok(Some(presence)) = result
-            && let Some(presence) = Presence::parse(&presence)
+            && let Ok(Some(presence)) = &result
+            && let Some(presence) = Presence::parse(presence)
         {
             self.own.presence = Some(presence);
         }
+        if self.own.confirm_auto == Some(generation) {
+            self.own.confirm_auto = None;
+            self.notify(match result {
+                Ok(_) => "ログイン状態をアクティブにしました".to_owned(),
+                Err(()) => "自動判定に戻しましたが、在席を更新できませんでした".to_owned(),
+            });
+        }
+        // 送信中に待たせた「アクティブに変更」の送信を続けて送る。
+        self.poll_heartbeat();
     }
 
     /// 本人の設定（手動の離席・通知の一時停止）を、起動時と前面への復帰時に読む。
@@ -617,8 +650,11 @@ impl App {
             }
             OwnAction::Auto => {
                 self.own.manual_away = Some(false);
-                // 自動判定に戻したら、直ちに在席を更新する。
-                self.own.heartbeat.wake();
+                // 自動判定に戻したら、この操作を起点に直ちに在席を更新する。結果は応答後に知らせる。
+                self.own.heartbeat.wake(SystemTime::now());
+                if current {
+                    self.own.confirm_auto = Some(self.own.generation);
+                }
                 self.poll_heartbeat();
             }
             OwnAction::Pause(_) | OwnAction::Resume => {}
@@ -626,15 +662,19 @@ impl App {
         if current {
             self.own.menu.busy = false;
             self.mode = Mode::Normal;
-            self.notify(match action {
-                OwnAction::Away => "ログイン状態を離席中にしました".to_owned(),
-                OwnAction::Auto => "ログイン状態をアクティブにしました".to_owned(),
-                OwnAction::Pause(_) => match self.own.dnd_at(Timestamp::now()) {
+            let message = match action {
+                OwnAction::Away => Some("ログイン状態を離席中にしました".to_owned()),
+                // heartbeat の結果を待って知らせる。
+                OwnAction::Auto => None,
+                OwnAction::Pause(_) => Some(match self.own.dnd_at(Timestamp::now()) {
                     Some(until) => format!("通知を {} まで止めました", clock_label(until)),
                     None => "通知を止めました".to_owned(),
-                },
-                OwnAction::Resume => "通知を再開しました".to_owned(),
-            });
+                }),
+                OwnAction::Resume => Some("通知を再開しました".to_owned()),
+            };
+            if let Some(message) = message {
+                self.notify(message);
+            }
         }
     }
 }
@@ -712,13 +752,50 @@ mod tests {
     }
 
     #[test]
-    fn heartbeat_wake_sends_without_waiting_for_the_interval() {
+    fn heartbeat_resumes_on_the_first_input_after_a_lapse_before_the_tick() {
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let mut beat = Heartbeat::new(t0);
         assert!(beat.start(t0).is_some());
         beat.finish(t0, true);
-        beat.wake();
-        assert_eq!(beat.start(at(t0, 5)), Some(3595));
+        // スリープから戻り、tick より先にキー入力が届く。
+        beat.input(at(t0, 200));
+        assert_eq!(beat.start(at(t0, 200)), Some(3600));
+        assert!(!beat.halted());
+    }
+
+    #[test]
+    fn heartbeat_wake_counts_from_the_operation_and_follows_the_one_in_flight() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut beat = Heartbeat::new(t0);
+        assert!(beat.start(t0).is_some());
+        // 送信中の「アクティブに変更」は、完了を待ってから間隔を待たずに送る。
+        beat.wake(at(t0, 5));
+        assert_eq!(beat.start(at(t0, 5)), None);
+        beat.finish(at(t0, 6), true);
+        assert_eq!(beat.start(at(t0, 6)), Some(3599));
+        beat.finish(at(t0, 6), true);
+        // 90 秒を過ぎて止めたあとでも、変更の操作で再開する。
+        assert_eq!(beat.start(at(t0, 200)), None);
+        assert!(beat.halted());
+        beat.wake(at(t0, 300));
+        assert_eq!(beat.start(at(t0, 300)), Some(3600));
+    }
+
+    #[tokio::test]
+    async fn own_presence_becomes_unknown_when_this_device_stops_sending() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        app.own.network = true;
+        app.own.presence = Some(Presence::Active);
+        app.own.manual_away = Some(false);
+        let long_ago = SystemTime::now() - IDLE_LIMIT - Duration::from_secs(1);
+        app.own.heartbeat = Heartbeat::new(long_ago);
+        app.poll_heartbeat();
+        assert_eq!(app.presence_of(&app.me.id.clone()), None);
+        // 手動の離席は全端末で維持するので、離席のまま示す。
+        app.own.presence = Some(Presence::Away);
+        app.own.manual_away = Some(true);
+        app.poll_heartbeat();
+        assert_eq!(app.own.presence, Some(Presence::Away));
     }
 
     fn target(user: &str, channel: Option<&str>) -> PresenceTarget {
@@ -911,19 +988,23 @@ mod tests {
         press(&mut app, KeyCode::Char('A'));
         assert_eq!(app.own.actions(Timestamp::now())[0], OwnAction::Auto);
         let before = heartbeats(&server).await.len();
-        // 起動時の heartbeat の応答を先に受け取る。
-        app.own.heartbeat.finish(SystemTime::now(), true);
         press(&mut app, KeyCode::Enter);
         settle(&mut app, &mut events).await;
         assert_eq!(app.own.manual_away, Some(false));
+        // 起動時の heartbeat が送信中でも、その完了後に送り、結果を知らせる。
         timeout(Duration::from_secs(5), async {
-            while heartbeats(&server).await.len() == before {
-                tokio::task::yield_now().await;
+            while app.own.confirm_auto.is_some() {
+                app.on_app_event(events.recv().await.unwrap());
             }
         })
         .await
         .unwrap();
+        assert_eq!(
+            app.notice.as_ref().map(|(text, _)| text.as_str()),
+            Some("ログイン状態をアクティブにしました")
+        );
         let sent = heartbeats(&server).await;
+        assert!(sent.len() > before);
         let remaining = sent.last().unwrap()["remaining_seconds"].as_u64().unwrap();
         assert!((3590..=3600).contains(&remaining), "{remaining}");
 
