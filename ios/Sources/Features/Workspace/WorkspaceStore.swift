@@ -384,7 +384,7 @@ final class WorkspaceStore {
         presence.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         // 在席・通知の一時停止の保存も `profile_rev` で競合を判定する（`base_rev` は表示している設定の版）。
         // 在席・通知の一時停止の保存の応答は、ステータスを書き戻さず、版（あれば）だけを進める。
-        presence.onProfileSaved = { [weak self] in self?.advanceOwnProfileRev($0.rev) }
+        presence.onProfileSaved = { [weak self] in self?.receiveOwnProfileAnswer($0) }
         presence.onProfileConflict = { [weak self] in self?.adoptOwnProfile($0) }
     }
 
@@ -534,17 +534,20 @@ final class WorkspaceStore {
         presence.adopt(profile)
     }
 
-    /// ステータス以外（在席・通知の一時停止）の保存の応答の版で、分かっている版だけを進める。ステータスの表示は変えない。
-    /// 版を返さない旧 API（#1295 より前の契約）では何もしない。
-    func advanceOwnProfileRev(_ rev: Int64?) {
-        guard active, let rev else { return }
-        ownStatus.advance(to: rev)
+    /// 在席・通知の一時停止の保存の応答（保存後の本人のプロフィール全体）。受け入れた本人の行より版が新しいときだけ、
+    /// ステータスもその値にそろえる（同じ版なら名簿の行を優先し、まだ名簿に届いていない、より新しい保存は表示を保つ）。
+    /// 版を返さない旧 API（#1295 より前の契約）の応答では、ステータスを変えない。
+    func receiveOwnProfileAnswer(_ profile: OwnProfile) {
+        guard active, ownStatus.receiveProfile(UserStatusRow(profile)) else { return }
+        ownStatusConfirmed = true
+        showOwnStatus()
+        peopleChanged()
     }
 
     /// 保存が 409（`profile_conflict`）で拒否されたとき、応答にあるサーバーの今の本人のプロフィールを使う。
     func adoptOwnProfile(_ profile: OwnProfile) {
         guard active else { return }
-        ownStatus.receive(UserStatusRow(profile))
+        ownStatus.receiveProfile(UserStatusRow(profile))
         ownStatusConfirmed = true
         showOwnStatus()
         peopleChanged()
@@ -557,7 +560,11 @@ final class WorkspaceStore {
     /// 版の古い行は使わず、受け入れた最新の値か、まだ名簿に届いていない保存した値に置き換える。
     private func receiveOwnRow(_ person: Person, fresh: Bool) -> Person {
         if fresh || !ownStatus.known { ownStatus.receive(UserStatusRow(person)) }
-        if fresh { ownStatusConfirmed = true }
+        if fresh {
+            ownStatusConfirmed = true
+            // 名簿には手動の離席と通知の一時停止がないので、表示している設定より新しい版が届いたら本人のプロフィールを読む。
+            if let rev = person.profile_rev { ownProfileChanged(rev) }
+        }
         return ownStatus.shown.map(person.applying) ?? person
     }
 
@@ -589,6 +596,15 @@ final class WorkspaceStore {
         await ownStatusTask?.value
     }
 
+    /// 読み終えた。読んでいる間に読み直しを求められていたら、もう 1 回だけ読む。
+    private func finishOwnProfileRead(_ token: UUID) {
+        guard sessionToken == token else { return }
+        ownProfileReading = false
+        guard ownProfileReadAgain, active else { return }
+        ownProfileReadAgain = false
+        startOwnStatus()
+    }
+
     /// 本人のプロフィールの最後の取得に失敗し、まだ読み直していないか（在席・通知の一時停止の再読み込みに使う）。
     private(set) var ownProfileFailed = false
 
@@ -599,13 +615,29 @@ final class WorkspaceStore {
         if ownRowMissing { await loadOwnStatusIfMissing() } else { await refresh() }
     }
 
+    /// 名簿の本人の行の版。表示している在席・通知の設定の版より新しければ、本人のプロフィールを 1 回読む。
+    /// 読んでいる間に届いた分は、読み終えた後の 1 回にまとめる。同じ版では読み直さない。
+    private func ownProfileChanged(_ rev: Int64) {
+        guard active, let known = presence.settingsRev, rev > known, rev > (ownProfileRequestedRev ?? known) else { return }
+        ownProfileRequestedRev = rev
+        if ownProfileReading { ownProfileReadAgain = true } else { startOwnStatus() }
+    }
+
+    /// 本人のプロフィールを読んでいるか。読んでいる間の読み直しの要求は `ownProfileReadAgain` にまとめる。
+    @ObservationIgnored private var ownProfileReading = false
+    @ObservationIgnored private var ownProfileReadAgain = false
+    /// 名簿の版で読み直しを求めた最後の版。
+    @ObservationIgnored private var ownProfileRequestedRev: Int64?
+
     private func startOwnStatus() {
         let token = sessionToken
         ownStatusFailed = false
         ownProfileFailed = false
+        ownProfileReading = true
         let read = presence.beginProfileRead()
         ownStatusTask = Task { [weak self] in
             guard let self else { return }
+            defer { finishOwnProfileRead(token) }
             let profile: OwnProfile
             do { profile = try await client.ownStatus() }
             catch {
@@ -618,7 +650,8 @@ final class WorkspaceStore {
             }
             guard active, sessionToken == token else { return }
             presence.receive(profile, from: read)
-            ownStatus.receive(UserStatusRow(profile))
+            // 版の分かる値は、名簿の同じ版の行より優先しない。版を返さない旧 API は、そのまま使う。
+            if profile.rev == nil { ownStatus.receive(UserStatusRow(profile)) } else { ownStatus.receiveProfile(UserStatusRow(profile)) }
             ownStatusConfirmed = true
             showOwnStatus()
             peopleChanged()
@@ -1910,6 +1943,7 @@ final class WorkspaceStore {
         statusClockTask?.cancel(); statusClockTask = nil; statusClockTarget = nil; shownStatusRows = [:]; shownStatusDeadlines = [:]
         ownStatus = OwnStatusTracker()
         ownStatusTask?.cancel(); ownStatusTask = nil; ownRowMissing = false; ownStatusFailed = false; ownStatusConfirmed = false; ownProfileFailed = false
+        ownProfileReading = false; ownProfileReadAgain = false; ownProfileRequestedRev = nil
         presence.shutdown()
         directoryFailed = false
         peopleDirectoryLoading = false

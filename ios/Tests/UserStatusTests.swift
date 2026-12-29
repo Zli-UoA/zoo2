@@ -406,27 +406,54 @@ struct UserStatusTests {
         #expect(client.previewManualAway)
     }
 
-    @Test("名簿（Shape）で版だけが進んでも、通知の一時停止の保存は表示している設定の版を送り、古い表示からの保存は 409 になる")
-    func presenceSaveUsesShownSettingsRev() async throws {
+    @Test("名簿（Shape）で本人の版が進んだら、本人のプロフィールを 1 回読み、手動の離席・通知の設定と版をそろえる")
+    func shapeRevReadsOwnProfile() async throws {
         let client = PreviewChatClient()
         let workspace = try await loadedWorkspace(client, text("A"))
         await workspace.loadOwnProfile()
-        let shownRev = try #require(workspace.presence.settingsRev)
+        let reads = client.requests("ownStatus").count
         #expect(workspace.presence.own.dndUntil == nil)
         // 別の端末が通知を止めた。名簿には新しい版だけが届き、通知の設定は届かない。
         let farFuture = Date(timeIntervalSince1970: 4_070_928_600)
         client.previewDndUntil = farFuture
         client.previewRev += 1
         try await sync(workspace)
-        #expect(workspace.ownStatusRev == client.previewRev)
-        #expect(workspace.presence.settingsRev == shownRev)
-        #expect(workspace.presence.own.dndUntil == nil)
-        // 古い表示（通知はオン）から止め直すと、上書きせずに 409 になり、今の値（2099 年までの停止）を表示する。
-        let result = await workspace.presence.pauseNotifications(.hour1)
-        #expect(result == .conflict)
-        #expect(client.previewDndUntil == farFuture)
+        try await waitUntil { workspace.presence.own.dndUntil == farFuture }
         #expect(workspace.presence.own.dndUntil == farFuture)
         #expect(workspace.presence.settingsRev == client.previewRev)
+        #expect(client.requests("ownStatus").count == reads + 1)
+        // 同じ版の行が届き直しても読み直さない。
+        try await sync(workspace)
+        #expect(client.requests("ownStatus").count == reads + 1)
+        // 読んだ設定の版から保存できる。
+        let result = await workspace.presence.pauseNotifications(nil)
+        #expect(result == .saved)
+    }
+
+    @Test("本人のプロフィールを読んでいる間に名簿の版が何度進んでも、読み終えた後の 1 回にまとめる")
+    func shapeRevReadsAreCoalesced() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        let reads = client.requests("ownStatus").count
+        client.heldKinds = ["ownStatus"]
+        client.previewRev += 1
+        try await sync(workspace)
+        try await waitUntil { client.requests("ownStatus").count == reads + 1 }
+        // 読んでいる間に、さらに 2 回進む。
+        client.previewManualAway = true
+        client.previewRev += 1
+        try await sync(workspace)
+        client.previewRev += 1
+        try await sync(workspace)
+        #expect(client.requests("ownStatus").count == reads + 1)
+        client.heldKinds = []
+        client.heldRequests.removeAll()
+        try await waitUntil { client.requests("ownStatus").count == reads + 2 && workspace.presence.settingsRev == client.previewRev }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.requests("ownStatus").count == reads + 2)
+        #expect(workspace.presence.settingsRev == client.previewRev)
+        #expect(workspace.presence.own.manualAway == true)
     }
 
     @Test("この端末でステータスを保存した後も、通知の一時停止は保存の応答の版から保存でき、409 にならない")
@@ -441,22 +468,31 @@ struct UserStatusTests {
         #expect(client.previewDndUntil != nil)
     }
 
-    @Test("在席の保存の応答の版は、分かっている版だけを進め、表示するステータスは変えない")
-    func advancesRevWithoutStatus() {
+    @Test("本人のプロフィールの行は、受け入れた行より版が新しいときだけ使い、同じ版なら名簿の行を優先する")
+    func receivesNewerProfileRows() {
         var tracker = OwnStatusTracker()
-        let row = UserStatusRow(OwnProfile(status: text("A"), rev: 3))
-        tracker.receive(row)
-        tracker.advance(to: 5)
-        #expect(tracker.rev == 5)
-        #expect(tracker.shown == row)
-        // 古い版では戻さない。
-        tracker.advance(to: 4)
-        #expect(tracker.rev == 5)
-        // 版 5 以上の行が届けば、その値を表示する。
-        let newer = UserStatusRow(OwnProfile(status: text("B"), rev: 6))
-        let r413 = tracker.receive(newer)
-        #expect(r413)
-        #expect(tracker.shown == newer && tracker.rev == 6)
+        let shape = UserStatusRow(OwnProfile(status: text("A"), rev: 3))
+        tracker.receive(shape)
+        // 同じ版の本人のプロフィールでは、名簿の行を保つ。
+        let tie = tracker.receiveProfile(UserStatusRow(OwnProfile(status: text("A2"), rev: 3)))
+        #expect(!tie)
+        #expect(tracker.shown == shape)
+        // 古い版・版のない応答（旧 API）は使わない。
+        let older = tracker.receiveProfile(UserStatusRow(OwnProfile(status: text("Z"), rev: 2)))
+        let legacy = tracker.receiveProfile(UserStatusRow(OwnProfile(status: text("Z"), rev: nil)))
+        #expect(!older && !legacy)
+        #expect(tracker.shown == shape && tracker.rev == 3)
+        // 新しい版（ほかの端末のステータスを含む在席の保存の応答など）は、その値と版を使う。
+        let newer = UserStatusRow(OwnProfile(status: text("B"), rev: 5))
+        let accepted = tracker.receiveProfile(newer)
+        #expect(accepted)
+        #expect(tracker.shown == newer && tracker.rev == 5)
+        // まだ名簿に届いていない、より新しい保存は表示を保つ。
+        let saved = OwnProfile(status: text("C"), rev: 7)
+        tracker.saved(saved)
+        let between = tracker.receiveProfile(UserStatusRow(OwnProfile(status: text("B"), rev: 6)))
+        #expect(between)
+        #expect(tracker.shown == UserStatusRow(saved) && tracker.rev == 7)
     }
 
     @Test("開いた後に別の端末で変わっていたら、保存は 409 になり、サーバーの今の値を使い、その版から保存し直せる")

@@ -543,6 +543,27 @@ struct PresenceStoreTests {
         #expect(store.own.manualAway == false)
     }
 
+    @Test("本人の設定の保存は 1 件ずつ送り、応答を待つ間の次の操作は送らない（メニューを閉じて開き直しても同じ共有の処理）")
+    func savesOneAtATime() async throws {
+        let client = PresenceStub()
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        client.holdPatch = true
+        let pausing = Task { await store.pauseNotifications(.hour1) }
+        try await until { client.patches.count == 1 && store.saving }
+        // 開き直したメニューは同じ store を見るので、保存中は操作できず、呼ばれても送らない。
+        let second = await store.setManualAway(true)
+        #expect(second == .failed)
+        #expect(client.patches.count == 1)
+        client.holdPatch = false
+        let first = await pausing.value
+        #expect(first == .saved)
+        #expect(!store.saving)
+        let next = await store.setManualAway(true)
+        #expect(next == .saved)
+        #expect(client.patches.count == 2)
+    }
+
     @Test("通知の一時停止は期限を送り、再開は null を送る。在席は変えない")
     func pausesNotifications() async throws {
         let client = PresenceStub()
