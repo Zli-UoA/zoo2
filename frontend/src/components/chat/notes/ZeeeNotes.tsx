@@ -119,6 +119,11 @@ function Picker({
     }
     setAppendedFrom(null);
   }, [account, loading, result, appendedFrom]);
+  // Scheduled loads must see the latest status without scheduling another load after Retry.
+  const retryRequired = useRef(false);
+  useLayoutEffect(() => {
+    retryRequired.current = account === "unknown";
+  }, [account]);
   const request = useRef<AbortController | null>(null);
   const write = useRef<AbortController | null>(null);
   useLayoutEffect(
@@ -174,7 +179,12 @@ function Picker({
   );
   useEffect(() => {
     if (write.current) return;
-    const timer = window.setTimeout(() => void load(), query ? 300 : 0);
+    const timer = window.setTimeout(
+      () => {
+        if (!retryRequired.current) void load();
+      },
+      query ? 300 : 0,
+    );
     return () => {
       window.clearTimeout(timer);
       request.current?.abort();
@@ -182,7 +192,7 @@ function Picker({
   }, [load, query]);
   useEffect(() => {
     function refresh() {
-      if (document.visibilityState === "visible" && !write.current) {
+      if (document.visibilityState === "visible" && !write.current && !retryRequired.current) {
         select("");
         setResult(null);
         void load();

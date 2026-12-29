@@ -218,6 +218,7 @@ export function createCurrentUserStore(
   let canPublishViewer = viewerRecord === null || loginRecord === viewerRecord;
   let requestGeneration = 0;
   let zeeeRevision = 0;
+  let disconnectedGrant: { id: string; revision: string } | undefined;
   let connectedProfileVersion = 0;
 
   const warningKey = (id: string) =>
@@ -280,8 +281,10 @@ export function createCurrentUserStore(
       if (me.zeee_connected && differentGrant(saved, me.zeee_revision)) return;
       const unknown = warningStatus(saved) === "1" || awaitingProfile(saved);
       if (me.zeee_connected && warningStatus(saved) === "1") {
-        // Scoped notifications can be checked against a concurrent profile's grant.
-        if (!warningGrant(saved)) zeeeRevision += 1;
+        // A different tab can clear storage before an older /me response arrives.
+        const grant = warningGrant(saved);
+        if (grant) disconnectedGrant = { id: me.id, revision: grant };
+        else zeeeRevision += 1;
         setState({ ...state, me: { ...me, zeee_connected: false, zeeeRevocationUnknown: true } });
       } else if (!me.zeee_connected && Boolean(me.zeeeRevocationUnknown) !== unknown) {
         setState({ ...state, me: { ...me, zeeeRevocationUnknown: unknown } });
@@ -305,7 +308,11 @@ export function createCurrentUserStore(
     const key = warningKey(me.id);
     const saved = readWarning(key);
     const otherGrant = me.zeee_connected && differentGrant(saved, me.zeee_revision);
-    if (me.id === state.currentUserId && start.revision !== zeeeRevision) {
+    const revoked =
+      me.zeee_connected &&
+      disconnectedGrant?.id === me.id &&
+      disconnectedGrant.revision === me.zeee_revision;
+    if (me.id === state.currentUserId && (start.revision !== zeeeRevision || revoked)) {
       return {
         ...me,
         zeee_connected: state.me?.zeee_connected,
@@ -411,6 +418,7 @@ export function createCurrentUserStore(
     const next = getAuthSessionGeneration();
     if (next === authGeneration) return;
     authGeneration = next;
+    disconnectedGrant = undefined;
     requestGeneration += 1;
     inflight = null;
     refreshing = null;

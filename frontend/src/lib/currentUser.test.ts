@@ -715,6 +715,46 @@ it.each([true, false])(
   },
 );
 
+it("rejects the disconnected grant after another tab clears its warning", async () => {
+  const { browser } = offlineBrowser();
+  const writes = vi.spyOn(browser.localStorage, "setItem");
+  setTokenProvider(() => "token");
+  let revision = "a";
+  let release!: () => void;
+  const delay = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const profile = async () =>
+    jsonResponse({ ...userResponse("alice"), zeee_connected: true, zeee_revision: revision });
+  const first = createCurrentUserStore(OIDC_CONFIG, { fetch: profile });
+  const fetch = vi.fn(profile);
+  const other = createCurrentUserStore(OIDC_CONFIG, { fetch });
+  const stop = other.subscribe(() => {});
+  await Promise.all([first.ensureLoaded(), other.ensureLoaded()]);
+  const oldProfile = await profile();
+  fetch.mockImplementationOnce(async () => {
+    await delay;
+    return oldProfile;
+  });
+  const stale = other.refresh();
+  await first.beginZeeeDisconnect("a")!.complete(false);
+  const key = writes.mock.calls.at(-1)![0];
+  browser.dispatchEvent(Object.assign(new Event("storage"), { key }));
+  expect(other.getState().me?.zeee_connected).toBe(false);
+  revision = "b";
+  await first.refresh();
+  expect(browser.localStorage.getItem(key)).toBeNull();
+  browser.dispatchEvent(Object.assign(new Event("storage"), { key }));
+  release();
+  await stale;
+  expect(other.getState().me?.zeee_connected).toBe(false);
+  expect(other.getState().me?.zeeeRevocationUnknown).toBeFalsy();
+  await other.refresh();
+  expect(other.getState().me?.zeee_connected).toBe(true);
+  expect(other.getState().me?.zeee_revision).toBe("b");
+  stop();
+});
+
 it("does not restore an older profile arriving after local disconnect completion", async () => {
   offlineBrowser();
   setTokenProvider(() => "token");

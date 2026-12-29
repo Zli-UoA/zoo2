@@ -226,6 +226,9 @@ describe("ChannelNotesScreen", () => {
     const dialog = await screen.findByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Disconnect account" }));
     await screen.findByText(/Zeee was disconnected/);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
     expect(screen.queryByRole("button", { name: "Connect with AuthZ" })).toBeNull();
     expect(listZeee).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
