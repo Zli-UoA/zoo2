@@ -908,6 +908,27 @@ it("keeps a different grant displayed by a refresh that began before DELETE", as
   expect(store.getState().me?.zeee_connected).toBe(true);
 });
 
+it("rechecks instead of throwing when a post-begin refresh clears pending for a new grant", async () => {
+  const { browser } = offlineBrowser();
+  const writes = vi.spyOn(browser.localStorage, "setItem");
+  setTokenProvider(() => "token");
+  let revision = "a";
+  const store = createCurrentUserStore(OIDC_CONFIG, {
+    fetch: async () =>
+      jsonResponse({ ...userResponse("alice"), zeee_connected: true, zeee_revision: revision }),
+  });
+  await store.ensureLoaded();
+  const attempt = store.beginZeeeDisconnect("a")!;
+  const key = writes.mock.calls.at(-1)![0];
+  revision = "b";
+  await store.refresh();
+  expect(browser.localStorage.getItem(key)).toBeNull();
+  expect(await attempt.complete(true)).toBe("connected");
+  expect(store.getState().me?.zeee_revision).toBe("b");
+  expect(store.getState().me?.zeee_connected).toBe(true);
+  expect(browser.localStorage.getItem(key)).toBeNull();
+});
+
 it.each([
   ["a", true, false],
   [undefined, true, false],

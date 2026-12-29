@@ -558,8 +558,13 @@ export function createCurrentUserStore(
           syncAuthGeneration();
           const saved = readWarning(key);
           const displayed = state.me?.zeee_revision;
-          if (!sameUser() || warningAttempt(saved) !== attempt)
+          if (!sameUser() || (saved !== null && warningAttempt(saved) !== attempt))
             throw new Error("Zeee disconnect superseded");
+          if (saved === null) {
+            // A different grant's profile read retired our pending record; confirm current state.
+            zeeeRevision += 1;
+            return store.recheckZeeeConnection();
+          }
           const dismissed = warningStatus(saved) === "0";
           const revoked = confirmed ?? attempt.endsWith(":confirmed");
           // Arrival order cannot tell an old profile from a new authorization.
