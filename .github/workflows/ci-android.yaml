@@ -238,20 +238,24 @@ jobs:
         run: |
           set -euo pipefail
           version=4.1.2
-          case "${{ runner.arch }}" in
-            X64)
-              asset="cargo-ndk-x86_64-unknown-linux-gnu-v${version}.tgz"
-              sha256="9451622c4567e8abb2c8005001855e32901c0b716ccdd3a173a4375fd03426e1"
-              ;;
-            ARM64)
-              asset="cargo-ndk-aarch64-unknown-linux-gnu-v${version}.tgz"
-              sha256="87ff3bf1fa9dfe630b4037f3ce90b3ab9af90477b8dfc772208e466cbcaa4e57"
-              ;;
-            *)
-              cargo install --locked "cargo-ndk@${version}"
-              exit 0
-              ;;
-          esac
+          asset=""
+          sha256=""
+          if [ "$version" = "4.1.2" ]; then
+            case "${{ runner.arch }}" in
+              X64)
+                asset="cargo-ndk-x86_64-unknown-linux-gnu-v${version}.tgz"
+                sha256="9451622c4567e8abb2c8005001855e32901c0b716ccdd3a173a4375fd03426e1"
+                ;;
+              ARM64)
+                asset="cargo-ndk-aarch64-unknown-linux-gnu-v${version}.tgz"
+                sha256="87ff3bf1fa9dfe630b4037f3ce90b3ab9af90477b8dfc772208e466cbcaa4e57"
+                ;;
+            esac
+          fi
+          if [ -z "$asset" ]; then
+            cargo install --locked "cargo-ndk@${version}"
+            exit 0
+          fi
           mkdir -p "$HOME/.cargo-tools/bin"
           archive="$RUNNER_TEMP/$asset"
           curl -fsSL --retry 3 "https://github.com/bbqsrc/cargo-ndk/releases/download/v${version}/${asset}" -o "$archive"
@@ -494,20 +498,24 @@ jobs:
         run: |
           set -euo pipefail
           version=4.1.2
-          case "${{ runner.arch }}" in
-            X64)
-              asset="cargo-ndk-x86_64-unknown-linux-gnu-v${version}.tgz"
-              sha256="9451622c4567e8abb2c8005001855e32901c0b716ccdd3a173a4375fd03426e1"
-              ;;
-            ARM64)
-              asset="cargo-ndk-aarch64-unknown-linux-gnu-v${version}.tgz"
-              sha256="87ff3bf1fa9dfe630b4037f3ce90b3ab9af90477b8dfc772208e466cbcaa4e57"
-              ;;
-            *)
-              cargo install --locked "cargo-ndk@${version}"
-              exit 0
-              ;;
-          esac
+          asset=""
+          sha256=""
+          if [ "$version" = "4.1.2" ]; then
+            case "${{ runner.arch }}" in
+              X64)
+                asset="cargo-ndk-x86_64-unknown-linux-gnu-v${version}.tgz"
+                sha256="9451622c4567e8abb2c8005001855e32901c0b716ccdd3a173a4375fd03426e1"
+                ;;
+              ARM64)
+                asset="cargo-ndk-aarch64-unknown-linux-gnu-v${version}.tgz"
+                sha256="87ff3bf1fa9dfe630b4037f3ce90b3ab9af90477b8dfc772208e466cbcaa4e57"
+                ;;
+            esac
+          fi
+          if [ -z "$asset" ]; then
+            cargo install --locked "cargo-ndk@${version}"
+            exit 0
+          fi
           mkdir -p "$HOME/.cargo-tools/bin"
           archive="$RUNNER_TEMP/$asset"
           curl -fsSL --retry 3 "https://github.com/bbqsrc/cargo-ndk/releases/download/v${version}/${asset}" -o "$archive"

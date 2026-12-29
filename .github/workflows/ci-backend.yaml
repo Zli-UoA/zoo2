@@ -448,8 +448,8 @@ jobs:
           LEG: ${{ matrix.leg }}
         working-directory: .
         run: |
-          # slack-budget は SQL 負荷検証なので既定の PostgreSQL 設定を維持する。
-          if [[ "$LEG" == slack-budget ]]; then
+          # slack-budget と roles（integration / federation queue 負荷検証）は SQL 負荷計測のため既定の PostgreSQL 設定を維持する。
+          if [[ "$LEG" == slack-budget || "$LEG" == roles ]]; then
             compose=(docker compose -f infra/db/compose.yml)
           else
             compose=(docker compose -f infra/db/compose.yml -f infra/db/compose.ci-e2e.yml)

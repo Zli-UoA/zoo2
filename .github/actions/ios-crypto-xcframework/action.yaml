@@ -1,5 +1,5 @@
 name: Reuse iOS ZooCrypto XCFramework
-description: Reuse the generated iOS ZooCrypto XCFramework when all Rust and FFI inputs match; compile only on an exact cache miss.
+description: Reuse the generated iOS ZooCrypto XCFramework when all Rust, FFI, Nix, and Xcode/SDK build inputs match; compile only on an exact cache miss.
 outputs:
   cache-hit:
     description: Whether the generated ZooCrypto package was restored from cache
@@ -7,13 +7,24 @@ outputs:
 runs:
   using: composite
   steps:
-    # No restore-keys: a package built from different Rust/FFI source must never be reused.
+    - name: Read Xcode and SDK build versions
+      id: xcode
+      shell: bash
+      run: |
+        set -euo pipefail
+        xcode_build="$(xcodebuild -version | awk '/Build version/ {print $NF}')"
+        ios_sdk="$(xcrun --sdk iphoneos --show-sdk-build-version)"
+        sim_sdk="$(xcrun --sdk iphonesimulator --show-sdk-build-version)"
+        test -n "$xcode_build" && test -n "$ios_sdk" && test -n "$sim_sdk"
+        echo "key=${xcode_build}-${ios_sdk}-${sim_sdk}" >> "$GITHUB_OUTPUT"
+
+    # No restore-keys: a package built from different Rust/FFI/Nix/Xcode inputs must never be reused.
     - name: Restore generated ZooCrypto package
       id: xcframework
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ios/ZooCrypto
-        key: ios-zoo-crypto-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/zoo-crypto/src/**', 'crates/zoo-crypto/Cargo.toml', 'crates/zoo-crypto/Cargo.lock', 'crates/zoo-crypto/build.rs', 'crates/zoo-crypto/.cargo/**', 'crates/zoo-crypto-ffi/src/**', 'crates/zoo-crypto-ffi/Cargo.toml', 'crates/zoo-crypto-ffi/Cargo.lock', 'crates/zoo-crypto-ffi/build.rs', 'crates/zoo-crypto-ffi/uniffi.toml', 'crates/zoo-crypto-ffi/.cargo/**', 'rust-toolchain.toml', '.cargo/**', 'ios/Scripts/build-crypto-xcframework.sh', '.github/actions/ios-crypto-xcframework/**') }}
+        key: ios-zoo-crypto-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.key }}-${{ hashFiles('crates/zoo-crypto/src/**', 'crates/zoo-crypto/Cargo.toml', 'crates/zoo-crypto/Cargo.lock', 'crates/zoo-crypto/build.rs', 'crates/zoo-crypto/.cargo/**', 'crates/zoo-crypto-ffi/src/**', 'crates/zoo-crypto-ffi/Cargo.toml', 'crates/zoo-crypto-ffi/Cargo.lock', 'crates/zoo-crypto-ffi/build.rs', 'crates/zoo-crypto-ffi/uniffi.toml', 'crates/zoo-crypto-ffi/.cargo/**', 'rust-toolchain.toml', 'flake.nix', 'flake.lock', '.cargo/**', 'ios/Scripts/build-crypto-xcframework.sh', '.github/actions/ios-crypto-xcframework/**') }}
 
     - name: Build ZooCrypto XCFramework on cache miss
       if: steps.xcframework.outputs.cache-hit != 'true'

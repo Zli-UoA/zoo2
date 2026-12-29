@@ -34,9 +34,6 @@ jobs:
     runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event_name == 'merge_group') && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
     timeout-minutes: 15
     container: golang:1.26.8-bookworm
-    env:
-      GOMODCACHE: ${{ github.workspace }}/.cache/go-mod
-      GOCACHE: ${{ github.workspace }}/.cache/go-build
     defaults:
       run:
         working-directory: sfu-bridge
@@ -44,6 +41,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # コンテナジョブでは github.workspace 式がホスト側パスに展開されるため、
+      # コンテナ内の $GITHUB_WORKSPACE（/__w/...）から Go キャッシュ先を設定する。
+      - name: Configure Go cache directories
+        working-directory: .
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.cache/go-mod" "$GITHUB_WORKSPACE/.cache/go-build"
+          echo "GOMODCACHE=$GITHUB_WORKSPACE/.cache/go-mod" >> "$GITHUB_ENV"
+          echo "GOCACHE=$GITHUB_WORKSPACE/.cache/go-build" >> "$GITHUB_ENV"
       - name: Restore and save Go cache (main)
         if: github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6

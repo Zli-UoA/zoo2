@@ -8,16 +8,17 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        version=3.1.0
+        # flake.nix（nixpkgs）の mold 版とそろえる。
+        version=2.42.1
         case "${{ runner.arch }}" in
           X64)
             asset="mold-${version}-x86_64-linux.tar.gz"
-            sha256="9254744b9abdc64614d3a1fdd9b651344f5e41d2519e1a17dc41ff65a37bd76d"
+            sha256="6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855"
             rustflags_var="CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"
             ;;
           ARM64)
             asset="mold-${version}-aarch64-linux.tar.gz"
-            sha256="0d909d590c4e4bdba49722cf7a6c5afabc1475823d27e5af677eb58bb8f4118e"
+            sha256="16b025652d3d7456689e6025a77e1903bb2a15e7630877c26cc133f5df95b9c6"
             rustflags_var="CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS"
             ;;
           *)

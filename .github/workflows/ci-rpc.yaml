@@ -12,9 +12,19 @@ on:
       - "scripts/rpc-*.sh"
       - "scripts/rpc-tools.sha256"
       - ".github/workflows/ci-rpc.yaml"
+  # main の push で生成器キャッシュを保存し、各 PR が読み取り専用で再利用できるようにする。
+  push:
+    branches: [main]
+    paths:
+      - "scripts/rpc-*.sh"
+      - "scripts/rpc-tools.sha256"
+      - ".github/workflows/ci-rpc.yaml"
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: ci-rpc-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   schema:
     # The Ubuntu image includes Swift for building the Swift protoc plugins.
@@ -27,9 +37,18 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
-      - name: Restore pinned generators cache
-        id: rpc-tools
+      # 保存は main のみに限定し、PR は main が保存した厳密一致キャッシュを読むだけにする。
+      - name: Restore and save pinned generators cache (main)
+        id: rpc-tools-main
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/zoo-rpc
+          key: rpc-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/rpc-tools.sh', 'scripts/rpc-tools.sha256') }}
+      - name: Restore pinned generators cache (PR)
+        id: rpc-tools-pr
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/zoo-rpc
           key: rpc-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/rpc-tools.sh', 'scripts/rpc-tools.sha256') }}
@@ -37,7 +56,7 @@ jobs:
         run: |
           export JAVA_HOME="$JAVA_HOME_21_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
-          if [ "${{ steps.rpc-tools.outputs.cache-hit }}" != "true" ] || [ ! -x "$HOME/.cache/zoo-rpc/bin/buf" ] || [ ! -x "$HOME/.cache/zoo-rpc/bin/protoc-gen-swift" ] || [ ! -x "$HOME/.cache/zoo-rpc/bin/protoc-gen-connect-swift" ]; then
+          if [ "${{ steps.rpc-tools-main.outputs.cache-hit || steps.rpc-tools-pr.outputs.cache-hit }}" != "true" ] || [ ! -x "$HOME/.cache/zoo-rpc/bin/buf" ] || [ ! -x "$HOME/.cache/zoo-rpc/bin/protoc-gen-swift" ] || [ ! -x "$HOME/.cache/zoo-rpc/bin/protoc-gen-connect-swift" ]; then
             rm -rf "$HOME/.cache/zoo-rpc"
             ./scripts/rpc-tools.sh "$HOME/.cache/zoo-rpc"
           fi
@@ -46,5 +65,5 @@ jobs:
           echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
       - name: Check format, compatibility and generated bindings
         env:
-          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}
         run: ./scripts/rpc-check.sh "$BASE_SHA"

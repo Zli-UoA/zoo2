@@ -32,7 +32,10 @@ test('Wasm cache changes for source, dependencies, compiler and build settings, 
 test('an exact package hit skips every Rust setup/compile step and still validates the package', () => {
   assert.doesNotMatch(action, /^\s+restore-keys:/m);
   const blocks = action.split(/^    - name: /m).slice(1);
-  for (const block of blocks.filter(b => /rust-toolchain@|rust-cache@|run: cargo install|\n        crates\/zoo-crypto-wasm\/build\.sh/.test(b))) {
+  const installCli = blocks.find(b => b.startsWith('Install wasm-bindgen-cli'));
+  assert.ok(installCli, 'Install wasm-bindgen-cli step must exist');
+  assert.match(installCli, /if: steps\.package\.outputs\.cache-hit != 'true'/);
+  for (const block of blocks.filter(b => /rust-toolchain@|rust-cache@|Install wasm-bindgen-cli|cargo install|\n        crates\/zoo-crypto-wasm\/build\.sh/.test(b))) {
     assert.match(block, /if: steps\.package\.outputs\.cache-hit != 'true'/);
   }
   const verify = blocks.find(b => b.startsWith('Verify generated package'));
@@ -43,6 +46,10 @@ test('an exact package hit skips every Rust setup/compile step and still validat
 test('iOS ZooCrypto XCFramework cache uses exact keys, validates slices, and saves only on main', () => {
   const iosAction = readFileSync(new URL('../actions/ios-crypto-xcframework/action.yaml', import.meta.url), 'utf8');
   assert.doesNotMatch(iosAction, /^\s+restore-keys:/m);
+  assert.match(iosAction, /xcodebuild -version/);
+  assert.match(iosAction, /xcrun --sdk iphoneos --show-sdk-build-version/);
+  assert.match(iosAction, /xcrun --sdk iphonesimulator --show-sdk-build-version/);
+  assert.match(iosAction, /key: ios-zoo-crypto-v2-.*\$\{\{ steps\.xcode\.outputs\.key \}\}/);
   const iosPatterns = [...iosAction.match(/hashFiles\((.*?)\)/)[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
   const iosHash = cwd => {
     const files = [...new Set(iosPatterns.flatMap(pattern => globSync(pattern, { cwd })))].filter(path => statSync(join(cwd, path)).isFile()).sort();
@@ -58,7 +65,7 @@ test('iOS ZooCrypto XCFramework cache uses exact keys, validates slices, and sav
     for (const path of ['ios/Sources/App.swift', 'frontend/src/app.tsx', 'crates/zoo-crypto-ffi/target/debug/lib.a']) {
       write(path, 'unrelated'); assert.equal(iosHash(dir), initial, path);
     }
-    for (const path of ['crates/zoo-crypto/src/lib.rs', 'crates/zoo-crypto-ffi/src/lib.rs', 'crates/zoo-crypto-ffi/Cargo.lock', 'crates/zoo-crypto-ffi/uniffi.toml', 'rust-toolchain.toml', '.cargo/config.toml', 'ios/Scripts/build-crypto-xcframework.sh', '.github/actions/ios-crypto-xcframework/action.yaml']) {
+    for (const path of ['crates/zoo-crypto/src/lib.rs', 'crates/zoo-crypto-ffi/src/lib.rs', 'crates/zoo-crypto-ffi/Cargo.lock', 'crates/zoo-crypto-ffi/uniffi.toml', 'rust-toolchain.toml', 'flake.nix', 'flake.lock', '.cargo/config.toml', 'ios/Scripts/build-crypto-xcframework.sh', '.github/actions/ios-crypto-xcframework/action.yaml']) {
       const before = iosHash(dir); write(path, `new input: ${path}`); assert.notEqual(iosHash(dir), before, path);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
