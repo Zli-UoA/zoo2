@@ -77,6 +77,8 @@ const val PRESENCE_QUERY_MS = 30_000L
 const val PRESENCE_MIN_QUERY_GAP_MS = 5_000L
 const val PRESENCE_MAX_TARGETS = 100
 const val PRESENCE_MAX_BACKOFF_MS = 5 * 60_000L
+/** 本人のプロフィールの読み込み（GET）の応答をこれ以上待たず、失敗として扱う。 */
+const val PRESENCE_PROFILE_READ_TIMEOUT_MS = 15_000L
 /** 照会の応答をこれ以上待たず、失敗として扱う（共通の HTTP の上限 120 秒より短い）。 */
 const val PRESENCE_QUERY_TIMEOUT_MS = 15_000L
 /** heartbeat の応答をこれ以上待たず、失敗として扱う。応答のない送信が後の送信や「アクティブに変更」を止めないようにする。 */
@@ -364,9 +366,13 @@ class PresenceHub(
             // 送った後に画面オフ・切断があった、または送信からリースを過ぎて届いた応答では、ランプを戻さない。
             // 応答待ちは15秒までで、送るたびに30秒の繰り返しを作り直すので、無操作で送るのをやめた後に応答は届かない。
             val current = pause == pauseGen && interactive && online && now() - at <= PRESENCE_LEASE_MS
-            val presence = if (current && seq == beatSeq && gen == ownGen) Presence.parse((result as? JsonObject)?.text("presence")) else null
-            // heartbeat が離席を返すのは、手動で離席にしているとき（どの端末でも）だけ。
-            if (presence != null) ownState.update { it.copy(presence = presence, manualAway = presence == Presence.Away) }
+            val answer = (result as? JsonObject)?.takeIf { current && seq == beatSeq && gen == ownGen }
+            // `presence` が離席なのは、手動で離席にしているとき（どの端末でも）だけ。ランプは書き込んだ時点の実効値
+            // （`effective_presence`。自動の離席を含む）で、ない旧サーバーでは `presence` を使う。
+            // `effective_presence` だけの離席は自動の離席で、「アクティブに変更」は出さない。
+            val manual = answer?.text("presence")?.let(Presence::parse)
+            val lamp = answer?.text("effective_presence")?.let(Presence::parse) ?: manual
+            if (manual != null && lamp != null) ownState.update { it.copy(presence = lamp, manualAway = manual == Presence.Away) }
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -469,7 +475,10 @@ class PresenceHub(
         val beats = beatsAccepted
         val started = ++readStarts
         try {
-            val profile = request("/api/users/me/profile", "GET", null) as? JsonObject ?: return
+            // 応答のない読み込みで、待っている読み直しや保存の前の読み込みを止めない（期限を過ぎたら失敗とし、
+            // 待っている読み直しへ進む）。
+            val profile = withTimeoutOrNull(PRESENCE_PROFILE_READ_TIMEOUT_MS) { request("/api/users/me/profile", "GET", null) }
+                as? JsonObject ?: return
             if (stopped) return
             // 版が分かれば版で、分からなければ読む間に保存がなかったかで、古い読み込みが新しい値を戻さないようにする。
             val rev = profile.profileRev()

@@ -314,7 +314,8 @@ class AndroidNotificationsTest {
             assertTrue(shownTags(f).isEmpty())
             assertEquals(1, reads)
             // 次に読めたとき（前面への復帰など）に判断する。
-            f.app.presence.loadOwn(fresh = true)
+            // 実際の通信の応答を待つ間に、テストの仮想時計で読み込みの期限（15秒）を進めない。
+            backgroundScope.launch { f.app.presence.loadOwn(fresh = true) }
             waitUntil { f.app.presence.own.value.dndResumedAt != null }
             assertNull(f.app.presence.own.value.expiredUnconfirmed)
             f.notifications.update(rows)

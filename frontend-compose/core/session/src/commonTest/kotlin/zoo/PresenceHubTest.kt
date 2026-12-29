@@ -27,9 +27,11 @@ class PresenceHubTest {
         var patchGate: CompletableDeferred<Unit>? = null
         /** 本人のプロフィールの版（`profile_rev`）。null は版を返さない旧サーバー。 */
         var rev: Long? = null
+        /** heartbeat の応答の `effective_presence`（書き込んだ時点の実効値）。null なら返さない旧サーバー。 */
+        var effective: String? = null
         val active = mutableSetOf<String>()
 
-        fun profile() = obj("presence" to if (override == "away") "away" else "active",
+        fun profile() = obj("presence" to (effective ?: if (override == "away") "away" else "active"),
             "presence_override" to override, "dnd_until" to dndUntil,
             "dnd_resumed_at" to dndResumedAt, "profile_rev" to rev)
 
@@ -38,7 +40,7 @@ class PresenceHubTest {
             return when (path) {
                 "/api/presence/heartbeat" -> {
                     beatGate?.await()
-                    obj("presence" to if (override == "away") "away" else "active")
+                    obj("presence" to if (override == "away") "away" else "active", "effective_presence" to effective)
                 }
                 "/api/users/me/profile" -> {
                     if (failProfile) error("offline")
@@ -449,6 +451,51 @@ class PresenceHubTest {
         runCurrent()
         assertEquals(3, server.queries().size)
         assertEquals(Presence.Active, hub.others.value["a"])
+    }
+
+    @Test
+    fun theLampFollowsTheEffectivePresenceAndOnlyAManualAwayOffersActive() = runTest {
+        val server = Server(this)
+        // ロック待ちの間に活動期限が切れた（自動の離席）。手動の離席ではない。
+        server.effective = "away"
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(Presence.Away, hub.own.value.presence)
+        assertFalse(hub.own.value.manualAway, "自動の離席では「アクティブに変更」を出さない")
+        // 手動の離席は presence で分かる。
+        server.override = "away"
+        server.effective = "away"
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(Presence.Away, hub.own.value.presence)
+        assertTrue(hub.own.value.manualAway)
+        // effective_presence を返さない旧サーバーでは presence を使う。
+        server.override = "auto"
+        server.effective = null
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(Presence.Active, hub.own.value.presence)
+        assertFalse(hub.own.value.manualAway)
+    }
+
+    @Test
+    fun anOwnProfileReadWithoutAnAnswerGivesUpAfterFifteenSecondsAndMovesToTheWaitingReread() = runTest {
+        val server = Server(this)
+        server.profileGate = CompletableDeferred()
+        val hub = hub(server)
+        hub.start(online = true, visible = false, interactive = true)
+        runCurrent()
+        assertEquals(1, server.reads().size)
+        // 応答を待つ間に読み直しの要求が来た。
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(1, server.reads().size)
+        server.profileGate = null
+        advanceTimeBy(PRESENCE_PROFILE_READ_TIMEOUT_MS + 1)
+        runCurrent()
+        assertEquals(2, server.reads().size, "期限を過ぎたら待っている読み直しへ進む")
+        assertTrue(hub.own.value.loaded)
     }
 
     @Test
