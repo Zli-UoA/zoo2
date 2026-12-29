@@ -18,6 +18,7 @@ class PresenceHubTest {
         /** 最新の停止を期限の前に PATCH で終えたサーバーの時刻（#1295 の `dnd_resumed_at`）。 */
         var dndResumedAt: String? = null
         var failQueries = false
+        var failBeats = false
         var failProfile = false
         /** 照会の応答を止める（遅い応答）。 */
         var queryGate: CompletableDeferred<Unit>? = null
@@ -40,6 +41,7 @@ class PresenceHubTest {
             return when (path) {
                 "/api/presence/heartbeat" -> {
                     beatGate?.await()
+                    if (failBeats) error("offline")
                     obj("presence" to if (override == "away") "away" else "active", "effective_presence" to effective)
                 }
                 "/api/users/me/profile" -> {
@@ -450,6 +452,61 @@ class PresenceHubTest {
         hub.update(online = true, visible = true, interactive = true)
         runCurrent()
         assertEquals(3, server.queries().size)
+        assertEquals(Presence.Active, hub.others.value["a"])
+    }
+
+    @Test
+    fun whileHeartbeatsFailNoQueryIsSentAndTheFirstAcceptedOneQueriesAtOnce() = runTest {
+        val server = Server(this)
+        server.active += setOf("a", "b")
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        hub.retain("a")
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(1, server.queries().size)
+        assertEquals(Presence.Active, hub.others.value["a"])
+        // heartbeat が失敗した（接続が切れた）。相手のランプを消す。
+        server.failBeats = true
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(emptyMap(), hub.others.value)
+        // 照会の期限が来ても、新しい相手が画面に出ても照会しない（同じ時刻に失敗より先に始まった照会は除く）。
+        val queried = server.queries().size
+        hub.retain("b")
+        advanceTimeBy(2 * minute)
+        runCurrent()
+        assertEquals(queried, server.queries().size, "接続が切れている間は照会しない")
+        // 次の heartbeat（リースの失効後なので、次の操作で送る）が届いたら、待たずに照会し直す。
+        server.failBeats = false
+        val beats = server.beats().size
+        hub.recordActivity()
+        runCurrent()
+        assertEquals(beats + 1, server.beats().size)
+        assertEquals(queried + 1, server.queries().size)
+        assertEquals(server.beats().last().at, server.queries().last().at)
+        assertEquals(mapOf("a" to Presence.Active, "b" to Presence.Active), hub.others.value)
+    }
+
+    @Test
+    fun comingBackOnlineQueriesEvenBeforeAHeartbeatIsAccepted() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        hub.retain("a")
+        advanceTimeBy(300)
+        runCurrent()
+        server.failBeats = true
+        advanceTimeBy(30 * second)
+        runCurrent()
+        val queried = server.queries().size
+        // 切断を知らされ、その後オンラインに戻った。heartbeat を待たずに照会し直す。
+        hub.update(online = false, visible = true, interactive = true)
+        advanceTimeBy(2 * minute)
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(queried + 1, server.queries().size)
         assertEquals(Presence.Active, hub.others.value["a"])
     }
 

@@ -184,6 +184,8 @@ class PresenceHub(
     /** 受理された heartbeat ごとに進め、それより前に読んだプロフィールの在席を使わない。 */
     private var beatsAccepted = 0
     private var heartbeatLoop: Job? = null
+    /** heartbeat が失敗してから、次の heartbeat が届くまで（接続が切れている）。この間は相手を照会しない。 */
+    private var linkDown = false
     private var dndTimer: Job? = null
     /** 最後に受け取った本人のプロフィールの版。これより古い応答は採用しない。 */
     private var ownRev: Long? = null
@@ -284,6 +286,8 @@ class PresenceHub(
         }
         if (online && !wasOnline) {
             scope.launch { heartbeat(Beat.Periodic) }
+            // オンラインに戻ったと知らされたら、heartbeat を待たずに照会してよい（失敗すれば照会の後退に任せる）。
+            linkDown = false
             // 起動時に読めなかった本人の設定（通知の一時停止など）を読み直す。
             if (!ownState.value.loaded) refreshOwn(fresh = true)
             scheduleQuery(0, wake = true)
@@ -363,6 +367,11 @@ class PresenceHub(
             if (stopped) return false
             lastSent = maxOf(lastSent ?: at, at)
             beatsAccepted++
+            if (linkDown) {
+                // 接続が戻った。待たずに相手を照会し直す。
+                linkDown = false
+                scheduleQuery(0, wake = true)
+            }
             // 送った後に画面オフ・切断があった、または送信からリースを過ぎて届いた応答では、ランプを戻さない。
             // 応答待ちは15秒までで、送るたびに30秒の繰り返しを作り直すので、無操作で送るのをやめた後に応答は届かない。
             val current = pause == pauseGen && interactive && online && now() - at <= PRESENCE_LEASE_MS
@@ -381,6 +390,12 @@ class PresenceHub(
         } catch (_: Exception) {
             // サーバーのリースは自然に切れる。次の30秒で送り直す。
             forgetIfLapsed(now())
+            if (!stopped && !linkDown) {
+                // 接続が切れている。次の heartbeat が届くまで相手を照会せず、確かめられないランプも消す。
+                linkDown = true
+                cancelQuery()
+                othersState.value = emptyMap()
+            }
             false
         } finally {
             if (inflight === done) inflight = null
@@ -732,7 +747,8 @@ class PresenceHub(
     }
 
     private suspend fun query() {
-        if (stopped || !visible || !online || targets.isEmpty()) return
+        // heartbeat が失敗してから次に届くまで（接続が切れている間）は、照会の期限が来ても対象が増えても照会しない。
+        if (stopped || !visible || !online || linkDown || targets.isEmpty()) return
         val epoch = queryEpoch
         val sorted = targets.entries.sortedByDescending { it.value.at }
         val chosen = sorted.take(PRESENCE_MAX_TARGETS).map { it.key to channelOf(it.key, it.value) }
