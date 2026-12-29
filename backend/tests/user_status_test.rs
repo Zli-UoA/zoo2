@@ -501,6 +501,10 @@ async fn a_resume_that_waited_past_the_deadline_is_not_an_early_resume() -> anyh
         &[&me],
     )
     .await?;
+    let holder = test_db::one(&mut held, "SELECT to_json(pg_backend_pid())::text", &[])
+        .await?
+        .as_i64()
+        .expect("holder PID");
     let resume = tokio::spawn({
         let (app, me) = (app.clone(), me.clone());
         async move {
@@ -514,7 +518,36 @@ async fn a_resume_that_waited_past_the_deadline_is_not_an_early_resume() -> anyh
             .await
         }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    // Wait until the resume is blocked by the holder, and check that its transaction began
+    // before the deadline (so `now()` would still fall inside the pause).
+    let mut watch = state.db.clone();
+    let began_before = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let mut observer = watch.transaction().await?;
+            let seen = test_db::one(
+                &mut observer,
+                "SELECT to_json(bool_and(xact_start<$2::timestamptz))::text FROM pg_stat_activity
+                 WHERE datname=current_database() AND wait_event_type='Lock'
+                   AND $1::text::int=ANY(pg_blocking_pids(pid))",
+                &[&holder.to_string(), &until],
+            )
+            .await?;
+            observer.rollback().await?;
+            if let Some(before) = seen.as_bool() {
+                return anyhow::Ok(before);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    assert!(began_before, "the resume began after the deadline");
+    let left = jiff::Timestamp::now().duration_until(until.parse::<jiff::Timestamp>()?);
+    assert!(
+        left.is_positive(),
+        "the resume was blocked only after the deadline"
+    );
+    // Release the row only after the deadline has passed.
+    tokio::time::sleep(left.unsigned_abs() + std::time::Duration::from_millis(300)).await;
     held.commit().await?;
     let (s, v) = resume.await?;
     assert_eq!(s, StatusCode::OK, "{v}");
