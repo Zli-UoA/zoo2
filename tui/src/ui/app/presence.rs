@@ -415,8 +415,9 @@ pub(in crate::ui) struct Own {
     pub(in crate::ui) rev: Option<i64>,
     /// 名簿 Shape の自分の行で、読み直しを決めた最後の版（同じ版で何度も読まない）。
     shape_rev: Option<i64>,
-    /// 受理された heartbeat の数と、取得中の本人の設定を読み始めた時点の数。
-    /// 読み始めた後に受理された heartbeat の在席を、古い設定の在席で上書きしない。
+    /// 受理された heartbeat と自分の点を不明にした回数の和と、取得中の本人の設定を読み始めた
+    /// 時点の数。読み始めた後の heartbeat の在席や不明（停止・失効・接続断）を、古い設定の在席で
+    /// 上書きしない。
     beats: u64,
     profile_beats: u64,
     /// 「アクティブに変更」の直後の heartbeat の結果を通知する（その世代の応答だけ）。
@@ -533,8 +534,10 @@ impl App {
     /// この端末の在席の報告が止まった・失効したとき。他の端末が動いているかもしれないので、
     /// 自分の点は不明にする。手動の離席は全端末で維持するので、離席のまま示す。
     fn forget_own_presence(&mut self) {
-        if self.own.manual_away != Some(true) {
+        if self.own.manual_away != Some(true) && self.own.presence.is_some() {
             self.own.presence = None;
+            // 不明は、取得中の本人の設定より新しい。その応答で点をまた付けない。
+            self.own.beats += 1;
         }
     }
 
@@ -713,7 +716,8 @@ impl App {
         }
     }
 
-    /// 画面に出している相手。`U` の詳細、サイドバーの 1 対 1 DM の順。
+    /// 画面に出している相手。`U` の詳細、サイドバーで見えている 1 対 1 DM、スクロールの外の DM の順。
+    /// 100 人を超えると、画面外の DM が見えている行の席を取らない。
     pub(in crate::ui) fn presence_targets(&self) -> Vec<PresenceTarget> {
         let mut dms: Vec<PresenceTarget> = Vec::new();
         for item in self.sidebar_items() {
@@ -744,6 +748,12 @@ impl App {
                 channel_id,
             });
         }
+        // 安定な並べ替え: 見えている行が先、それぞれの中はサイドバーの順。
+        dms.sort_by_key(|dm| {
+            !dm.channel_id
+                .as_ref()
+                .is_some_and(|id| self.sidebar_visible.contains(id))
+        });
         targets.extend(dms);
         batch(targets, &self.me.id)
     }
@@ -1214,6 +1224,45 @@ mod tests {
         // 送信の再開も、次の本人の操作を待つ。
         assert_eq!(app.own.heartbeat.start(now), None);
         assert!(app.own.heartbeat.halted());
+    }
+
+    #[tokio::test]
+    async fn a_profile_read_from_before_the_own_lamp_was_cleared_does_not_light_it_again() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let active = || -> MyProfile {
+            serde_json::from_value(
+                json!({"presence":"active","presence_override":"auto","dnd_until":null}),
+            )
+            .unwrap()
+        };
+        // 送信の失敗が期限を越えて点を不明にした（接続断）後に、その前に始めた取得が届く。
+        let sent = SystemTime::now() - Duration::from_secs(200);
+        app.own.manual_away = Some(false);
+        app.own.presence = Some(Presence::Active);
+        app.own.heartbeat = Heartbeat::new(sent);
+        assert!(app.own.heartbeat.start(sent).is_some());
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        app.finish_heartbeat(0, Err(()));
+        assert_eq!(app.own.presence, None);
+        app.finish_own_profile(0, Ok(active()));
+        assert_eq!(app.own.presence, None);
+        // ほかの設定は使う。
+        assert_eq!(app.own.manual_away, Some(false));
+        assert!(app.own.profile.is_some());
+
+        // 無操作で送信が止まって点を不明にした後に届いた取得も同じ。
+        app.own.presence = Some(Presence::Active);
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        app.forget_own_presence();
+        app.finish_own_profile(0, Ok(active()));
+        assert_eq!(app.own.presence, None);
+        // 不明にする前に始めていない取得は、そのまま使う。
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        app.finish_own_profile(0, Ok(active()));
+        assert_eq!(app.own.presence, Some(Presence::Active));
     }
 
     #[tokio::test]

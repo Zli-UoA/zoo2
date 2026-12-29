@@ -19,6 +19,8 @@ const state = vi.hoisted(() => ({
   synced: true,
   profileId: "",
   settings: false,
+  /** Users in a long scrolled list (only its first rows are on screen). */
+  list: [] as string[],
   outside: { status_emoji: "🌙", status_text: "", status_expires_at: null } as Record<
     string,
     string | null
@@ -84,6 +86,15 @@ function Slots() {
       {status?.account}
       {state.settings && <div data-testid="settings">{status?.settings}</div>}
       {state.profileId && <div data-testid="profile">{status?.profile(state.profileId)}</div>}
+      {state.list.length > 0 && (
+        <div style={{ height: 100, overflowY: "auto" }}>
+          {state.list.map((id) => (
+            <div key={id} data-testid={`row-${id}`} style={{ height: 40, position: "relative" }}>
+              {status?.badge(id)}
+            </div>
+          ))}
+        </div>
+      )}
     </>
   );
 }
@@ -183,6 +194,7 @@ describe("LiveUserStatus", () => {
     state.profileId = "";
     state.settings = false;
     localStorage.removeItem("zoo:time-zone:detected:me");
+    state.list = [];
     state.collections = { config: {} };
     state.rows = [
       { id: "me", user_name: "alice", display_name: "Alice", status_text: "", status_emoji: "" },
@@ -219,6 +231,28 @@ describe("LiveUserStatus", () => {
     // Opening zoo reports activity with the time left until the idle limit.
     await waitFor(() => expect(calls("/api/presence/heartbeat").length).toBeGreaterThan(0));
     expect(calls("/api/presence/heartbeat")[0]![1]?.body).toEqual({ remaining_seconds: 3600 });
+  });
+
+  it("asks for the lamps on screen first when a long list mounts more than 100 users", async () => {
+    state.list = Array.from({ length: 30 }, (_, i) => `m${i}`);
+    const view = renderSlots();
+    await waitFor(() => expect(calls("/api/presence/query")).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // 100 more rows below the fold mount later (newer), while the top rows stay on screen.
+    state.list = Array.from({ length: 130 }, (_, i) => `m${i}`);
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    await waitFor(() => expect(calls("/api/presence/query")).toHaveLength(2), { timeout: 8_000 });
+    const asked = (
+      calls("/api/presence/query")[1]![1]?.body as { users: { user_id: string }[] }
+    ).users.map((u) => u.user_id);
+    expect(asked).toHaveLength(100);
+    expect(asked).toEqual(expect.arrayContaining(["m0", "m1"]));
   });
 
   it("keeps statuses and the own menu without presence while showing restored offline data", async () => {
@@ -325,6 +359,18 @@ describe("LiveUserStatus", () => {
     await userEvent.click(toggle);
     await waitFor(() => expect(patchBodies()).toHaveLength(1));
     expect(patchBodies()[0]).toMatchObject({ presence: "away", base_rev: 2 });
+  });
+
+  it("does not claim notifications are on while the own settings are unread, and reads on opening", async () => {
+    state.get.mockRejectedValue(new Error("offline"));
+    renderSlots();
+    await waitFor(() => expect(state.get).toHaveBeenCalledTimes(1));
+    await openMenu();
+    const menu = await screen.findByRole("menu");
+    expect(menu.textContent).toContain("確認中");
+    expect(menu.textContent).not.toContain("オン");
+    // Opening the menu read them again.
+    await waitFor(() => expect(state.get).toHaveBeenCalledTimes(2));
   });
 
   it("keeps an automatic away from an older tab out of manual away", async () => {
@@ -706,6 +752,8 @@ describe("LiveUserStatus", () => {
   it("opens the editor only once the own status is known and retries a failed read", async () => {
     state.rows = [];
     state.ready = false;
+    // The first read fails, and so does the one the opened menu starts.
+    state.get.mockRejectedValueOnce(new Error("offline"));
     state.get.mockRejectedValueOnce(new Error("offline"));
     state.get.mockResolvedValueOnce({
       id: "me",
@@ -729,7 +777,7 @@ describe("LiveUserStatus", () => {
     );
     await userEvent.click(await screen.findByRole("button", { name: "再試行" }));
     expect(await screen.findByRole("textbox", { name: "ステータス" })).toHaveValue("休暇中");
-    expect(state.get).toHaveBeenCalledTimes(2);
+    expect(state.get).toHaveBeenCalledTimes(3);
   });
 
   it("does not start a second save after reopening while the first is in flight", async () => {
