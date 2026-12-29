@@ -40,9 +40,16 @@ export function AppAvatar({
 }) {
   const status = useStatusView();
   const FallbackIcon = isBot ? BotIcon : UserRoundIcon;
+  const badge = !isBot && userId ? status?.badge(userId, channelId) : null;
   return (
-    // Hide only the picture: the presence lamp inside still reads its state aloud.
-    <Avatar size={size} className={className} title={title}>
+    // A decorative avatar is hidden whole. With a presence lamp inside, hide only the
+    // picture so the lamp still reads its state aloud.
+    <Avatar
+      size={size}
+      className={className}
+      title={title}
+      aria-hidden={ariaHidden && !badge ? true : undefined}
+    >
       {isAvatarSource(src) ? <AvatarImage src={src} alt="" referrerPolicy="no-referrer" /> : null}
       <AvatarFallback aria-hidden={ariaHidden}>
         {isBot || label === undefined ? (
@@ -51,7 +58,7 @@ export function AppAvatar({
           initials(label)
         )}
       </AvatarFallback>
-      {!isBot && userId && status?.badge(userId, channelId)}
+      {badge}
     </Avatar>
   );
 }
