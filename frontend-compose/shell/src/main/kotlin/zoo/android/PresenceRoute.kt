@@ -29,7 +29,8 @@ internal fun rememberPresenceDisplay(session: Session, usersById: Map<String, Ro
 /** 設定 → アカウントの「通知」から開く、通知の一時停止のシート。 */
 @Composable
 internal fun NotificationPauseRoute(session: Session, state: ConnectedScreenState, env: Environment, shown: Boolean) {
-    // 選択中の状態は設定の外でも残し、描くのは [shown]（設定のアカウント）の間だけにする（通知から移った先に重ねない）。
+    // 選択中の状態は設定の外や全画面の通話中も残し、描くのは [shown]（設定のアカウントで、全画面の通話がない）間だけにする
+    // （通知から移った先や通話の上に重ねない）。
     if (!state.pausingNotifications || !shown) return
     val own by session.presence.own.collectAsState()
     val now = kotlin.time.Clock.System.now().toEpochMilliseconds()

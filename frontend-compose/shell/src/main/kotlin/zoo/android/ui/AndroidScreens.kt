@@ -128,6 +128,8 @@ fun AndroidScreens(
     channelListFilter: MutableState<ChannelListFilter> = rememberSaveable { mutableStateOf(ChannelListFilter.All) },
     /** スレッド表示の開閉状態。通常の一覧と分け、戻るプレビューにも渡す。 */
     collapsedThreadChannelSections: MutableState<ArrayList<String>> = rememberSaveable(pageState) { mutableStateOf(arrayListOf()) },
+    /** 通常の一覧の区分の開閉。呼び出し側が持ち、表示中の行だけを相手にする取得の判定にも使う。 */
+    collapsedChannelSections: MutableState<ArrayList<String>> = rememberSaveable { mutableStateOf(arrayListOf()) },
     homeScroll: Pair<String, LazyListState>? = null,
     homeHeader: CollapsingHeaderState? = null,
     backGesture: BackGesture? = null,
@@ -180,7 +182,6 @@ fun AndroidScreens(
         }
     }
     val conversationPreview = remember(pageState) { ConversationPreview() }
-    val collapsedChannelSections = rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val railPreference = LocalNavigationRailPreference.current ?: rememberSaveable { mutableStateOf<Boolean?>(null) }
     CompositionLocalProvider(
         LocalNavigationRailPreference provides railPreference,

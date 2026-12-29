@@ -254,6 +254,10 @@ fun ConnectedScreens(
     val collapsedThreadChannelSections = collapsedThreadSections ?: key(session.config.apiBaseUrl, session.config.userId) {
         androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     }
+    // 通常の一覧の区分の開閉。ステータスの絵文字の取得でも、一覧に出ている行だけを数えるのに使う。
+    val collapsedChannelSections = key(session.config.apiBaseUrl, session.config.userId) {
+        androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    }
     // 投稿の詳細は下の画面に重ねて開くので、レールではその画面のタブを選択中にする。
     val postParent = postParentTab(route, searching, channelId != null)
     val sipRoute = route == "/settings" && env.path.substringAfter('?', "").split('&').contains("tab=sip")
@@ -451,7 +455,8 @@ fun ConnectedScreens(
     val reaction = state.confirmingEntry?.takeIf { it.operation == EntryOperation.React }
     val insertingEmoji = state.inputMenu == InputTool.Emoji
     // 本人のステータスの編集は設定のアカウントでだけ描く。通知などで離れても状態は残し、戻ったら下書きから続ける。
-    val statusEditorShown = route == "/settings" && state.overlay == "account"
+    // 全画面の通話の間は、編集・詳細・ステータス用の絵文字シートを描かない（応答・拒否の操作を覆わない）。状態は残す。
+    val statusEditorShown = route == "/settings" && state.overlay == "account" && !showFullCall
     val pickingStatusEmoji = state.pickingStatusEmoji && state.statusEditor != null && statusEditorShown
     val pickerOpen = insertingEmoji || reaction != null || pickingStatusEmoji
     val allowAccountEmoji = reaction == null || pickingStatusEmoji || screen !is AndroidScreen.Home &&
@@ -463,13 +468,20 @@ fun ConnectedScreens(
     val shownEditor = state.statusEditor?.takeIf { statusEditorShown }
     val conflictShown = rememberShownConflictStatus(shownEditor?.savedNow, env.visible)
     val editorEmoji = shownEditor?.let { listOfNotNull(it.emoji, conflictShown?.emoji) }.orEmpty()
-    val detailUserId = state.channelWindow.userDetail?.userId
-    val statusEmoji = remember(screen, sidebar, detailUserId, editorEmoji, statusDisplay.statuses, emojiIndex) {
-        needsStatusEmojiCatalog(listOf(screen, sidebar), detailUserId, editorEmoji, statusDisplay.statuses, emojiIndex)
+    val detailUserId = state.channelWindow.userDetail?.userId?.takeIf { !showFullCall }
+    // DM 一覧は、一覧と同じ絞り込みと開閉を反映し、今出ている相手だけを数える。
+    val listFilter by lists.filter
+    val collapsedSections by collapsedChannelSections
+    val collapsedThreads by collapsedThreadChannelSections
+    val shownStatusEmoji = remember(screen, sidebar, detailUserId, editorEmoji, statusDisplay.statuses, listFilter, collapsedSections, collapsedThreads) {
+        shownStatusEmoji(listOf(screen, sidebar), detailUserId, editorEmoji, statusDisplay.statuses) {
+            shownChannelSections(it, listFilter, collapsedSections, collapsedThreads)
+        }
     }
+    val statusEmoji = remember(shownStatusEmoji, emojiIndex) { needsStatusEmojiCatalog(shownStatusEmoji, emojiIndex) }
     val retryEmoji = rememberScreenResources(session, state, screen,
         env.visible && !documentCovering && !zapCovering && state.previews.mediaPreview == null && !showFullCall, env.online,
-        pickerOpen, allowAccountEmoji, feed.resources, statusEmoji)
+        pickerOpen, allowAccountEmoji, feed.resources, statusEmoji, needsStatusAccountProfiles(shownStatusEmoji))
     val loadImage = rememberScreenImageLoader(session, platform, screen is AndroidScreen.Home, restoredHomeImages)
     val previewRequest = rememberPagePreviewRequest(session, screen, previewService.takeIf {
         env.online && env.visible && !documentCovering && !zapCovering && state.previews.mediaPreview == null && !showFullCall
@@ -611,6 +623,7 @@ fun ConnectedScreens(
                         feedDepth = state.feed.detailDepth,
                         settingsPositions = settingsPositions,
                         channelListFilter = lists.filter, collapsedThreadChannelSections = collapsedThreadChannelSections,
+                        collapsedChannelSections = collapsedChannelSections,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(reducedMotion), pageState = pageState, sidebar = sidebar,
                         retainChannelList = retainChannelList.takeIf { navigation.visible && !documentCovering },
@@ -645,8 +658,8 @@ fun ConnectedScreens(
     // 最近使った絵文字（標準とカスタム）。アカウント単位で端末に残す（iOS と同じ）。
     val recentEmojis = platform.recentEmojis
     UserStatusSheets(session, state, env, usersById, statusDisplay, presenceDisplay, statusEditorShown,
-        remember(loadImage) { { media -> loadImage(media, null) } }, emojiCatalog::kitchenReaction)
-    NotificationPauseRoute(session, state, env, statusEditorShown)
+        remember(loadImage) { { media -> loadImage(media, null) } }, emojiCatalog::kitchenReaction, covered = showFullCall)
+    NotificationPauseRoute(session, state, env, statusEditorShown && !showFullCall)
     if (pickerOpen) {
         LaunchedEffect(recentEmojis) { recentEmojis.restore() }
         val unicode by produceState(emptyList<EmojiChoice>(), emojiCatalog) { value = emojiCatalog.unicode() }

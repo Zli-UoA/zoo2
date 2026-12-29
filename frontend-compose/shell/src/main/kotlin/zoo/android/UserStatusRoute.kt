@@ -15,10 +15,15 @@ import zoo.android.ui.*
 internal fun rememberUserStatusDisplay(session: Session, usersById: Map<String, Row>, emojiIndex: Map<String, String>): UserStatusDisplay {
     val statuses by session.userStatuses.collectAsState()
     val base = session.config.apiBaseUrl
+    // アカウント絵文字は、選択画面と同じ共有のアカウント一覧（/api/emoji-accounts）の画像を使う。共通のチャンネルが
+    // なく名簿にいない相手でも、選べた絵文字を画像で出す。一覧にまだなければ名簿のアバターで補う。
+    val profiles = session.mentionProfiles
     val byName = remember(usersById) { usersById.values.associateBy { it.text("user_name").removePrefix("@") } }
-    val image = remember(byName, emojiIndex, base) {
+    val image = remember(byName, profiles, emojiIndex, base) {
         { code: String ->
-            emojiIndex[code] ?: accountEmojiName(code)?.let { name -> byName[name]?.let { timelineAvatarUrl(base, it) } }
+            emojiIndex[code] ?: accountEmojiName(code)?.let { name ->
+                profiles[name]?.text("avatar_url")?.ifBlank { null } ?: byName[name]?.let { timelineAvatarUrl(base, it) }
+            }
         }
     }
     return remember(statuses, image) { UserStatusDisplay(statuses, image) }
@@ -43,29 +48,32 @@ internal fun rememberShownConflictStatus(
 
 /**
  * 表示中の画面でステータスの絵文字を出す行（会話・スレッドの発言者、DM 一覧の相手、メンバー一覧、メンバーの詳細）と
- * 編集中の下書きに、一覧で引けていないカスタム絵文字があるか。名簿全体ではなく画面に出す分だけを見て、ステータスを
- * 出さない画面ではカスタム絵文字の一覧を取得しない。
+ * 編集シート（下書きと競合時のカード）の絵文字。名簿全体ではなく画面に出す分だけを見る。DM 一覧は [channelSections]
+ * で絞り込みと開閉を反映した、一覧に今出ている行だけを見る。
  */
-internal fun needsStatusEmojiCatalog(
-    screens: List<AndroidScreen?>, detailUserId: String?, editorEmoji: List<String>,
-    statuses: UserStatuses, emojiIndex: Map<String, String>,
-): Boolean {
-    fun missing(emoji: String?) = emoji != null && isWorkspaceEmojiCandidate(emoji) && emoji !in emojiIndex
-    // 編集シートの下書きと、競合時のカード（サーバーの今の値）の絵文字。
-    if (editorEmoji.any(::missing)) return true
-    fun shown(userId: String?) = userId != null && missing(statuses[userId]?.emoji)
-    if (shown(detailUserId)) return true
-    return screens.any { screen ->
-        when (screen) {
-            is AndroidScreen.Conversation -> screen.entries.any { shown(it.authorId) }
-            is AndroidScreen.Thread -> shown(screen.root.authorId) || screen.replies.any { shown(it.authorId) }
-            is AndroidScreen.Bubble -> screen.entries.any { shown(it.authorId) }
-            is AndroidScreen.Channels -> screen.sections.any { section -> section.channels.any { shown(it.peerId) } }
-            is AndroidScreen.Directory -> screen.results.any { it.isUserName && shown(it.id) }
-            else -> false
-        }
+internal fun shownStatusEmoji(
+    screens: List<AndroidScreen?>, detailUserId: String?, editorEmoji: List<String>, statuses: UserStatuses,
+    channelSections: (AndroidScreen.Channels) -> List<ChannelSection> = { it.sections },
+): List<String> = buildList {
+    addAll(editorEmoji.filter { it.isNotEmpty() })
+    fun shown(userId: String?) { userId?.let { statuses[it] }?.emoji?.takeIf { it.isNotEmpty() }?.let(::add) }
+    shown(detailUserId)
+    for (screen in screens) when (screen) {
+        is AndroidScreen.Conversation -> screen.entries.forEach { shown(it.authorId) }
+        is AndroidScreen.Thread -> { shown(screen.root.authorId); screen.replies.forEach { shown(it.authorId) } }
+        is AndroidScreen.Bubble -> screen.entries.forEach { shown(it.authorId) }
+        is AndroidScreen.Channels -> channelSections(screen).forEach { section -> section.channels.forEach { shown(it.peerId) } }
+        is AndroidScreen.Directory -> screen.results.forEach { if (it.isUserName) shown(it.id) }
+        else -> Unit
     }
 }
+
+/** 出しているステータスの絵文字に、一覧で引けていないカスタム絵文字があるか。ないときは一覧を取得しない。 */
+internal fun needsStatusEmojiCatalog(shown: List<String>, emojiIndex: Map<String, String>): Boolean =
+    shown.any { isWorkspaceEmojiCandidate(it) && it !in emojiIndex }
+
+/** 出しているステータスの絵文字にアカウント絵文字（`:@username:`）があり、共有のアカウント一覧が要るか。 */
+internal fun needsStatusAccountProfiles(shown: List<String>): Boolean = shown.any { accountEmojiName(it) != null }
 
 /** 設定から開く本人の編集シートと、メンバー一覧から開く詳細のシート。 */
 @Composable
@@ -73,10 +81,12 @@ internal fun UserStatusSheets(
     session: Session, state: ConnectedScreenState, env: Environment, usersById: Map<String, Row>,
     display: UserStatusDisplay, presence: PresenceDisplay, editorShown: Boolean,
     loadImage: suspend (TimelineMedia) -> ImageBitmap?, kitchenImage: suspend (String) -> String?,
+    /** 全画面の通話などが前面にある。シートを描かず、状態（下書き・詳細の対象）は残す。 */
+    covered: Boolean = false,
 ) {
     // 編集の状態は設定の外でも残し、描くのは [editorShown]（設定のアカウント）の間だけにする。
-    val editor = state.statusEditor?.takeIf { editorShown }
-    val detail = state.channelWindow.userDetail
+    val editor = state.statusEditor?.takeIf { editorShown && !covered }
+    val detail = state.channelWindow.userDetail?.takeIf { !covered }
     if (editor == null && detail == null) return
     val colors = AndroidColors(env.dark)
     CompositionLocalProvider(

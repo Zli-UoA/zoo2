@@ -75,8 +75,10 @@ fun StatusEmoji(emoji: String, size: Dp, color: Color, modifier: Modifier = Modi
     val kitchenImage = LocalKitchenReactionImage.current
     val initial = remember(url, cached) { url?.let { cached(TimelineMedia(it, emoji, TimelineMediaKind.Image, url = it)) } }
     var bitmap by remember(emoji, url) { mutableStateOf<ImageBitmap?>(initial) }
-    var failed by remember(emoji, url) { mutableStateOf(url == null && kitchen == null) }
-    if (bitmap == null && !failed) LaunchedEffect(emoji, url, kitchen) {
+    // オフラインで取得に失敗した画像は、接続が戻ったら読み直す（同じ絵文字と URL のままでも）。
+    val online = LocalTimelineImageOnline.current
+    var failed by remember(emoji, url, online) { mutableStateOf(url == null && kitchen == null) }
+    if (bitmap == null && !failed) LaunchedEffect(emoji, url, kitchen, online) {
         val source = url ?: kitchen?.let { kitchenImage(it) }
         val media = source?.let { TimelineMedia(it, emoji, TimelineMediaKind.Image, url = it) }
         val loaded = try {
