@@ -20,6 +20,10 @@ class ChannelDesignSampleActivity : ConversationHostActivity() {
         val clear = android.graphics.Color.TRANSPARENT
         val style = if (dark) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, clear)
         enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+        if (intent.action == "zoo.sample.MOTION") {
+            showMotionSample(dark)
+            return
+        }
         if (intent.action == "zoo.sample.CHANNEL_FOLDERS") {
             showFolders(dark)
             return
