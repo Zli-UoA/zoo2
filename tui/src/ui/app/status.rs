@@ -154,7 +154,7 @@ impl OwnStatus {
 #[derive(Debug)]
 pub enum SaveError {
     /// 409 `profile_conflict`。保存されている版が編集を開いた値の版と違った（いつ・なぜ更新されたかは分からない）。今の自分のプロフィール。
-    Conflict(MyProfile),
+    Conflict(Box<MyProfile>),
     Failed(String),
 }
 
@@ -200,6 +200,9 @@ pub(in crate::ui) struct Outside {
     seq: u64,
     /// 対象の相手と、その取得の状態。
     pub(in crate::ui) current: Option<(String, OutsideState)>,
+    /// 詳細を開いている相手と、読んだタイムゾーン（未設定なら None）。名簿にはタイムゾーンが
+    /// ないので、名簿にいる相手も開いたときに 1 回読む。読むまでは時刻の行を出さない。
+    pub(in crate::ui) zone: Option<(String, Option<String>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -478,11 +481,18 @@ impl App {
         self.mode = Mode::UserDetail { user_id };
     }
 
-    /// 名簿にいない相手なら、プロフィールを 1 回読む（自分と名簿にいる相手は Shape の行を使う）。
+    /// 相手のプロフィールを 1 回読む。名簿にいない相手はステータスも、名簿にいる相手は
+    /// タイムゾーンだけを使う（ステータスは Shape の行）。自分は本人の設定を使い、読まない。
     fn load_outside(&mut self, user_id: &str) {
         self.outside.seq += 1;
-        if user_id == self.me.id || self.store.user(user_id).is_some() {
+        self.outside.zone = None;
+        if user_id == self.me.id {
             self.outside.current = None;
+            return;
+        }
+        if self.store.user(user_id).is_some() {
+            self.outside.current = None;
+            self.spawn_profile_read(user_id);
             return;
         }
         // 起動直後は、共同チャンネルの相手の行がまだ届いていないだけかもしれない。同期を待つ。
@@ -491,6 +501,10 @@ impl App {
             return;
         }
         self.outside.current = Some((user_id.to_owned(), OutsideState::Loading));
+        self.spawn_profile_read(user_id);
+    }
+
+    fn spawn_profile_read(&mut self, user_id: &str) {
         let seq = self.outside.seq;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
@@ -514,6 +528,9 @@ impl App {
     pub(super) fn finish_outside(&mut self, seq: u64, result: Result<MyProfile, String>) {
         if seq != self.outside.seq {
             return;
+        }
+        if let (Ok(profile), Mode::UserDetail { user_id }) = (&result, &self.mode) {
+            self.outside.zone = Some((user_id.clone(), profile.time_zone.clone()));
         }
         if let Some((_, state)) = &mut self.outside.current {
             *state = match result {
@@ -550,6 +567,7 @@ impl App {
                 // 閉じたあとに届いた応答は使わない。
                 self.outside.seq += 1;
                 self.outside.current = None;
+                self.outside.zone = None;
                 self.mode = Mode::Normal;
             }
             _ => {}
@@ -653,7 +671,7 @@ impl App {
             let result = match tokio::time::timeout(limit, saving).await {
                 Ok(Ok(profile)) => Ok((clear, profile)),
                 Ok(Err(err)) => Err(match err.downcast_ref::<ProfileConflict>() {
-                    Some(conflict) => SaveError::Conflict(conflict.profile.clone()),
+                    Some(conflict) => SaveError::Conflict(Box::new(conflict.profile.clone())),
                     None => SaveError::Failed(err.to_string()),
                 }),
                 Err(_) => Err(SaveError::Failed(
@@ -1405,7 +1423,19 @@ mod tests {
             true,
         );
         assert!(app.outside.current.is_none());
-        assert_eq!(profile_reads(&server).await, 0);
+        // ステータスは名簿の値を使う。名簿にないタイムゾーンだけを 1 回読む。
+        timeout(Duration::from_secs(5), async {
+            while events
+                .try_recv()
+                .map(|event| app.on_app_event(event))
+                .is_err()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(profile_reads(&server).await, 1);
         // u9 は同期の後もいないので、1 回読む。
         app.outside.current = None;
         app.load_outside("u9");
@@ -1428,6 +1458,62 @@ mod tests {
             &app.outside.current,
             Some((_, OutsideState::Loaded { .. }))
         ));
+        assert_eq!(profile_reads(&server).await, 2);
+    }
+
+    #[tokio::test]
+    async fn the_detail_reads_the_time_zone_that_the_roster_does_not_carry() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        feed_me(&mut app, json!({"id":"u1","user_name":"alice"}));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![Change::Upsert {
+                    key: "u8".into(),
+                    row: json!({"id":"u8","user_name":"erin","status_text":"在宅"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                }],
+                up_to_date: true,
+            },
+        ));
+        Mock::given(method("GET"))
+            .and(path("/api/users/u8/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u8","status_text":"古い値","time_zone":"Asia/Kathmandu"
+            })))
+            .mount(&server)
+            .await;
+        app.user_detail = Scroll::default();
+        app.load_outside("u8");
+        app.mode = Mode::UserDetail {
+            user_id: "u8".into(),
+        };
+        // 読むまでは時刻の行を出さない。
+        assert!(app.outside.zone.is_none());
+        timeout(Duration::from_secs(5), async {
+            while events
+                .try_recv()
+                .map(|event| app.on_app_event(event))
+                .is_err()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            app.outside.zone,
+            Some(("u8".into(), Some("Asia/Kathmandu".into())))
+        );
+        // ステータスは名簿の値のまま。
+        assert!(app.outside.current.is_none());
+        // 自分の詳細は本人の設定を使い、読まない。
+        app.load_outside("u1");
+        assert!(app.outside.zone.is_none());
         assert_eq!(profile_reads(&server).await, 1);
     }
 

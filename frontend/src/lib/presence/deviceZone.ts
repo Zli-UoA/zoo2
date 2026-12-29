@@ -1,0 +1,160 @@
+import { ApiError } from "../api/client";
+import { desktopListen } from "../desktop";
+import type { OwnZone, PresenceHub } from "./presenceHub";
+
+/** How often a visible page re-reads the device time zone. Local only: nothing is sent. */
+export const ZONE_CHECK_MS = 60_000;
+
+/** The device's IANA time zone, or null when the browser does not tell. */
+export function readDeviceZone(): string | null {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Calls `check` when the device time zone may have changed: now, on returning to the page
+ * (visibility, focus, back-forward cache, the desktop window shown again) and every minute
+ * while visible. Browsers have no time zone change event. Returns the function that stops.
+ */
+export function watchDeviceZone(check: () => void): () => void {
+  const visible = () => {
+    if (!document.hidden) check();
+  };
+  const timer = window.setInterval(visible, ZONE_CHECK_MS);
+  window.addEventListener("focus", visible);
+  window.addEventListener("pageshow", visible);
+  document.addEventListener("visibilitychange", visible);
+  let stopped = false;
+  let unlisten: (() => void) | null = null;
+  void desktopListen<boolean>("zoo://main-window", (shown) => {
+    if (shown) visible();
+  }).then(
+    (stop) => {
+      if (stopped) stop();
+      else unlisten = stop;
+    },
+    () => {},
+  );
+  visible();
+  return () => {
+    stopped = true;
+    unlisten?.();
+    window.clearInterval(timer);
+    window.removeEventListener("focus", visible);
+    window.removeEventListener("pageshow", visible);
+    document.removeEventListener("visibilitychange", visible);
+  };
+}
+
+/** The zone this device last detected and had settled with the server, per account. */
+function detectedKey(userId: string) {
+  return `zoo:time-zone:detected:${userId}`;
+}
+function readDetected(userId: string): string | null {
+  try {
+    return localStorage.getItem(detectedKey(userId));
+  } catch {
+    return null;
+  }
+}
+export function writeDetected(userId: string, zone: string) {
+  try {
+    localStorage.setItem(detectedKey(userId), zone);
+  } catch {
+    // Without storage the device sends its zone once per page, which the server ignores when
+    // nothing changed.
+  }
+}
+
+/**
+ * What to do with a detection: `send` it, `keep` it as this device's last detection without
+ * sending, or `skip`. A device sends only the first time, when its own zone changed, or while
+ * the account has none, so a device that did not move does not take back the zone another
+ * device set later.
+ */
+export function zoneAction(
+  detected: string,
+  last: string | null,
+  zone: OwnZone,
+): "send" | "keep" | "skip" {
+  if (!zone.automatic) return "skip";
+  if (detected === zone.name) return detected === last ? "skip" : "keep";
+  if (zone.name === null || detected !== last) return "send";
+  return "skip";
+}
+
+/**
+ * While the own time zone is automatic, sends this device's zone when it changes. Watching
+ * starts once the own profile has the setting and stops when it turns manual or the hub's
+ * session ends (the returned function). `onFirst` runs after the account's first zone was
+ * applied automatically, to say that it is public.
+ */
+export function syncDeviceZone(
+  hub: PresenceHub,
+  { onFirst }: { onFirst?: (zone: string) => void } = {},
+): () => void {
+  const userId = hub.userId;
+  let unwatch: (() => void) | null = null;
+  let sending = false;
+  let failedAt = 0;
+  let stopped = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const check = () => {
+    if (stopped) return;
+    const zone = hub.getOwn().zone;
+    const detected = readDeviceZone();
+    // A device that cannot tell keeps the last valid zone.
+    if (!zone || !detected || sending) return;
+    const action = zoneAction(detected, readDetected(userId), zone);
+    if (action === "keep") writeDetected(userId, detected);
+    if (action !== "send" || Date.now() - failedAt < ZONE_CHECK_MS) return;
+    sending = true;
+    const first = zone.name === null;
+    hub
+      .saveZone(detected)
+      .then(
+        (saved) => {
+          writeDetected(userId, detected);
+          if (first && saved.time_zone === detected) onFirst?.(detected);
+        },
+        (error: unknown) => {
+          if (stopped) return;
+          // The server does not know this zone: do not ask again until the device changes.
+          if (error instanceof ApiError && error.status === 400) writeDetected(userId, detected);
+          else {
+            failedAt = Date.now();
+            // Try again once the pause ends, not at the first periodic check after it. A hidden
+            // page waits for its return, which checks again.
+            clearTimeout(retry);
+            retry = setTimeout(() => {
+              if (!document.hidden) check();
+            }, ZONE_CHECK_MS + 50);
+          }
+        },
+      )
+      .finally(() => {
+        sending = false;
+      });
+  };
+  const follow = () => {
+    const automatic = hub.getOwn().zone?.automatic === true;
+    if (automatic && !unwatch) unwatch = watchDeviceZone(check);
+    else if (!automatic && unwatch) {
+      clearTimeout(retry);
+      unwatch();
+      unwatch = null;
+    }
+  };
+  const unsubscribe = hub.subscribe(follow);
+  follow();
+  return () => {
+    stopped = true;
+    clearTimeout(retry);
+    unsubscribe();
+    unwatch?.();
+    unwatch = null;
+  };
+}

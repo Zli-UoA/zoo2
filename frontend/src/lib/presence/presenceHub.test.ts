@@ -669,6 +669,84 @@ describe("PresenceHub", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(hub.getOwn().presence).toBe("away");
   });
+  it("does not let an answer after its short extension undo an automatic away read meanwhile", async () => {
+    env = setup();
+    const hub = env.open();
+    const beats = () => env.calls.filter(([path]) => path === "/api/presence/heartbeat");
+    // The last operation is 35 seconds in (operations are written at most every 15 seconds), so
+    // the heartbeat 30 seconds after the hour asks for the 5 seconds left.
+    await vi.advanceTimersByTimeAsync(35_000);
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 6_000);
+    // That heartbeat answers 8 seconds after it was sent.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    const before = beats().length;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(beats()).toHaveLength(before + 1);
+    expect(beats().at(-1)?.[1]?.body).toEqual({ remaining_seconds: 5 });
+    // The user acts right after; the 5 seconds run out on the server, and a read of the own
+    // profile shows the automatic away.
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(6_000);
+    env.server.profile = { presence: "away", presence_override: "auto" };
+    await hub.loadOwn();
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
+  });
+
+  it("keeps the lamp unknown when a read from before a lapsed lease answers after it", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBe("active");
+    // A heartbeat and a read of the own profile (active) are both in flight when the device
+    // sleeps past the lease; on waking the heartbeat's answer comes first, then the read's.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(30_000);
+    let finishRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    const read = hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.setSystemTime(Date.now() + LEASE_MS + 5_000);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBeUndefined();
+    finishRead();
+    await read;
+    expect(hub.getOwn().presence).toBeUndefined();
+  });
+
+  it("does not let a late heartbeat answer make a read in flight drop the away it found", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(35_000);
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 6_000);
+    // The heartbeat asking for the last 5 seconds answers 8 seconds after it was sent.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(1_000);
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(6_000);
+    // A read of the own profile starts after the 5 seconds and finds the automatic away, but
+    // its answer comes after the heartbeat's.
+    let finishRead!: () => void;
+    env.server.profile = { presence: "away", presence_override: "auto" };
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    const read = hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(2_000);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    finishRead();
+    await read;
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
+  });
+
   it("does not count scrolling by new messages as an operation", async () => {
     env = setup();
     const hub = env.open();
@@ -997,6 +1075,28 @@ describe("PresenceHub", () => {
     // The next change is sent from that revision.
     await a.pauseNotifications(null);
     expect(env.calls.at(-1)?.[1]?.body).toEqual({ dnd_until: null, base_rev: 7 });
+  });
+
+  it("keeps the zone of the later save when an earlier save's message arrives after it", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const other = new channels.FakeChannel("zoo:presence:own:me");
+    const profile = { presence_override: "auto", dnd_until: null, profile_rev: 3 } as const;
+    // Zone saves keep the revision, so only the answer time orders them.
+    other.postMessage({
+      kind: "profile",
+      profile: { ...profile, time_zone: "Europe/Paris", time_zone_automatic: false },
+      savedAt: Date.now() + 2,
+    });
+    other.postMessage({
+      kind: "profile",
+      profile: { ...profile, time_zone: "Asia/Tokyo", time_zone_automatic: true },
+      savedAt: Date.now() + 1,
+    });
+    channels.flush();
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
   });
 
   it("gives up a save without an answer so other tabs can save, and reads back the saved value", async () => {

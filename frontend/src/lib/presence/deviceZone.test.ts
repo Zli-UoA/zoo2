@@ -1,0 +1,158 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { PresenceHub, OwnPresence, OwnProfile } from "./presenceHub";
+import { syncDeviceZone, zoneAction, ZONE_CHECK_MS } from "./deviceZone";
+
+describe("zoneAction", () => {
+  const auto = (name: string | null) => ({ name, automatic: true });
+  it("sends the first detection of an account without a zone", () => {
+    expect(zoneAction("Asia/Tokyo", null, auto(null))).toBe("send");
+  });
+  it("sends when this device's zone changed", () => {
+    expect(zoneAction("Europe/Paris", "Asia/Tokyo", auto("Asia/Tokyo"))).toBe("send");
+  });
+  it("does not take back a zone another device set when this one did not move", () => {
+    expect(zoneAction("Asia/Tokyo", "Asia/Tokyo", auto("Europe/Paris"))).toBe("skip");
+  });
+  it("remembers a detection the account already has without sending", () => {
+    expect(zoneAction("Asia/Tokyo", null, auto("Asia/Tokyo"))).toBe("keep");
+    expect(zoneAction("Asia/Tokyo", "Asia/Tokyo", auto("Asia/Tokyo"))).toBe("skip");
+  });
+  it("never sends while the zone is chosen by hand", () => {
+    expect(zoneAction("Europe/Paris", "Asia/Tokyo", { name: "Asia/Tokyo", automatic: false })).toBe(
+      "skip",
+    );
+  });
+});
+
+/** A hub with only what the sync uses. */
+function fakeHub(zone: OwnPresence["zone"]) {
+  let own: OwnPresence = { dndUntil: null, zone };
+  const listeners = new Set<() => void>();
+  const saves: string[] = [];
+  const hub = {
+    userId: `user-${Math.random()}`,
+    getOwn: () => own,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    saveZone: vi.fn(async (name: string): Promise<OwnProfile> => {
+      saves.push(name);
+      const current = own.zone!;
+      if (current.automatic) own = { ...own, zone: { name, automatic: true } };
+      return { time_zone: own.zone!.name, time_zone_automatic: own.zone!.automatic };
+    }),
+    set(next: OwnPresence["zone"]) {
+      own = { ...own, zone: next };
+      for (const listener of listeners) listener();
+    },
+  };
+  return { hub, saves };
+}
+
+function deviceZone(zone: string) {
+  const original = Intl.DateTimeFormat;
+  vi.spyOn(Intl, "DateTimeFormat").mockImplementation(((...args: []) => {
+    const format = new original(...args);
+    return Object.assign(Object.create(format), {
+      resolvedOptions: () => ({ ...format.resolvedOptions(), timeZone: zone }),
+    });
+  }) as unknown as typeof Intl.DateTimeFormat);
+}
+
+function browser() {
+  const store = new Map<string, string>();
+  vi.stubGlobal(
+    "window",
+    Object.assign(new EventTarget(), {
+      setInterval: (fn: () => void, ms: number) => setInterval(fn, ms),
+      clearInterval: (id: number) => clearInterval(id),
+    }),
+  );
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { hidden: false }));
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => store.set(key, value),
+  });
+}
+
+describe("syncDeviceZone", () => {
+  beforeEach(browser);
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("applies the first zone, says it is public, and follows a device change", async () => {
+    vi.useFakeTimers();
+    deviceZone("Asia/Tokyo");
+    const { hub, saves } = fakeHub({ name: null, automatic: true });
+    const onFirst = vi.fn();
+    const stop = syncDeviceZone(hub as unknown as PresenceHub, { onFirst });
+    await vi.waitFor(() => expect(onFirst).toHaveBeenCalledWith("Asia/Tokyo"));
+    expect(saves).toEqual(["Asia/Tokyo"]);
+    // Checking again sends nothing while nothing changed.
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS);
+    expect(saves).toEqual(["Asia/Tokyo"]);
+    vi.restoreAllMocks();
+    deviceZone("Asia/Kathmandu");
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS);
+    expect(saves).toEqual(["Asia/Tokyo", "Asia/Kathmandu"]);
+    expect(onFirst).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it("stops watching while manual and after the session ends", async () => {
+    vi.useFakeTimers();
+    deviceZone("Asia/Tokyo");
+    const { hub, saves } = fakeHub({ name: "Asia/Tokyo", automatic: false });
+    const stop = syncDeviceZone(hub as unknown as PresenceHub);
+    vi.restoreAllMocks();
+    deviceZone("Europe/Paris");
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS * 2);
+    expect(saves).toEqual([]);
+    stop();
+    hub.set({ name: "Asia/Tokyo", automatic: true });
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS * 2);
+    expect(saves).toEqual([]);
+  });
+  it("tries a failed save again once the pause ends", async () => {
+    vi.useFakeTimers();
+    deviceZone("Asia/Tokyo");
+    const { hub, saves } = fakeHub({ name: null, automatic: true });
+    // The first save fails 10 s in, between two periodic checks.
+    hub.saveZone.mockImplementationOnce(async (name: string) => {
+      saves.push(name);
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+      throw new Error("offline");
+    });
+    const stop = syncDeviceZone(hub as unknown as PresenceHub);
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS);
+    expect(saves).toEqual(["Asia/Tokyo"]);
+    await vi.advanceTimersByTimeAsync(10_100);
+    expect(saves).toEqual(["Asia/Tokyo", "Asia/Tokyo"]);
+    expect(hub.getOwn().zone).toEqual({ name: "Asia/Tokyo", automatic: true });
+    stop();
+  });
+  it("leaves the retry of a hidden page to its return", async () => {
+    vi.useFakeTimers();
+    deviceZone("Asia/Tokyo");
+    const { hub, saves } = fakeHub({ name: null, automatic: true });
+    hub.saveZone.mockImplementationOnce(async (name: string) => {
+      saves.push(name);
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+      throw new Error("offline");
+    });
+    const stop = syncDeviceZone(hub as unknown as PresenceHub);
+    await vi.advanceTimersByTimeAsync(5_000);
+    Object.assign(document, { hidden: true });
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS * 2);
+    expect(saves).toEqual(["Asia/Tokyo"]);
+    Object.assign(document, { hidden: false });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves).toEqual(["Asia/Tokyo", "Asia/Tokyo"]);
+    stop();
+  });
+});

@@ -84,6 +84,10 @@ pub(in crate::ui) struct Heartbeat {
     last_success: Option<SystemTime>,
     /// 送信中の heartbeat を送った時刻。
     in_flight: Option<SystemTime>,
+    /// 送信中の heartbeat がサーバーで延ばす長さ（送った残り秒数と 90 秒の短い方）。
+    extension: Duration,
+    /// 最後に終えた送信の応答が、その延長の切れる前に届いたか。
+    answered_in_time: bool,
     /// 無操作 60 分か、最後の成功から 90 秒を過ぎて止めた。次の操作で再開する。
     halted: bool,
     /// 間隔を待たずに送る（「アクティブに変更」の直後）。送信中なら、その完了後に送る。
@@ -98,6 +102,8 @@ impl Heartbeat {
             last_attempt: None,
             last_success: None,
             in_flight: None,
+            extension: LEASE,
+            answered_in_time: false,
             halted: false,
             forced: false,
         }
@@ -163,6 +169,7 @@ impl Heartbeat {
             .clamp(1, IDLE_LIMIT.as_secs()) as u32;
         self.forced = false;
         self.in_flight = Some(now);
+        self.extension = Duration::from_secs(u64::from(remaining)).min(LEASE);
         self.last_attempt = Some(now);
         Some(remaining)
     }
@@ -173,6 +180,7 @@ impl Heartbeat {
         let Some(sent) = self.in_flight.take() else {
             return false;
         };
+        self.answered_in_time = ok && elapsed(sent, now) <= self.extension;
         if !ok {
             return false;
         }
@@ -184,6 +192,12 @@ impl Heartbeat {
 
     pub(in crate::ui) fn halted(&self) -> bool {
         self.halted
+    }
+
+    /// 最後に終えた送信の応答が、その送信の延長（送った残り秒数と 90 秒の短い方）が切れる前に
+    /// 届いたか。切れた後の応答は、その間に読んだ自動の離席より古いことがあるので表示に使わない。
+    pub(in crate::ui) fn answered_in_time(&self) -> bool {
+        self.answered_in_time
     }
 }
 
@@ -410,6 +424,8 @@ pub(in crate::ui) struct Own {
     /// 在席の送信・照会と本人の設定の取得をするか。単体テストでは、要求を数えるほかの
     /// テストに混ざらないよう既定で止め、在席のテストだけで有効にする。
     pub(in crate::ui) network: bool,
+    /// タイムゾーンの自動設定（docs/user-status.md）。
+    pub(in crate::ui) zone: super::zone::ZoneSync,
 }
 
 impl Default for Own {
@@ -431,6 +447,7 @@ impl Default for Own {
             shape_rev: None,
             confirm_auto: None,
             network: !cfg!(test),
+            zone: Default::default(),
         }
     }
 }
@@ -510,6 +527,7 @@ impl App {
             self.forget_own_presence();
         }
         self.poll_heartbeat();
+        self.check_device_zone(false);
     }
 
     /// この端末の在席の報告が止まった・失効したとき。他の端末が動いているかもしれないので、
@@ -524,6 +542,7 @@ impl App {
     /// 設定と通知の一時停止もこの版に合わせる（次の本人メニューの保存が、自分の保存で 409 に
     /// ならないように）。
     pub(super) fn learn_own_profile(&mut self, profile: &MyProfile) {
+        self.zone_saved(profile);
         if self.own.fresh(profile, true) {
             // A heartbeat sent before this answer may carry an older manual setting.
             self.own.generation += 1;
@@ -573,7 +592,11 @@ impl App {
         let now = SystemTime::now();
         let alive = self.own.heartbeat.finish(now, result.is_ok());
         if result.is_ok() {
-            self.own.beats += 1;
+            // 表示に使える応答だけを、取得中の本人の設定より新しいものとして数える（延長の
+            // 切れた後に届いた応答で、その取得が読んだ自動の離席を捨てさせない）。
+            if alive && self.own.heartbeat.answered_in_time() {
+                self.own.beats += 1;
+            }
             self.own.presences.reconnected();
         } else {
             // Web の offline と同じく、相手の在席も不明にする（戻ったら読み直す）。
@@ -583,8 +606,16 @@ impl App {
             // 失敗したか、送信から 90 秒を過ぎて届いた応答。サーバーではもう切れているので
             // アクティブには戻さない。
             self.forget_own_presence();
+            // 受理された応答が期限の後に届いた（両方を送ったままスリープした）なら、不明は
+            // 期限の前に始めた本人の設定の取得より新しい。その取得の古い active を使わせない。
+            // 短い延長が切れただけで表示に使わない応答は、ここでは数えない。
+            if result.is_ok() {
+                self.own.beats += 1;
+            }
         }
+        // 延長の切れた後に届いた応答は、その間に読んだ本人の設定（自動の離席）を上書きしない。
         if alive
+            && self.own.heartbeat.answered_in_time()
             && generation == self.own.generation
             && let Ok(reply) = &result
             && let Some(manual) = reply.presence.as_deref().and_then(Presence::parse)
@@ -631,6 +662,7 @@ impl App {
         self.own.profile_due = None;
         self.own.profile_in_flight = true;
         self.own.profile_beats = self.own.beats;
+        self.zone_read_started();
         let generation = self.own.generation;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
@@ -655,6 +687,8 @@ impl App {
                     self.own.apply_profile(profile, keep_presence);
                     self.own.remember(profile);
                 }
+                // 起動と再開で読んだ設定から、OS のタイムゾーンを確かめる。
+                self.zone_read(profile);
             }
             Err(_) => self.own.profile_due = Some(Instant::now() + PROFILE_RETRY),
         }
@@ -820,7 +854,7 @@ impl App {
             // 次の保存は知っている版を送るので 409 になり、黙って上書きしない。
             let result = match tokio::time::timeout(limit, saving).await {
                 Ok(result) => result.map_err(|err| match err.downcast_ref::<ProfileConflict>() {
-                    Some(conflict) => SaveError::Conflict(conflict.profile.clone()),
+                    Some(conflict) => SaveError::Conflict(Box::new(conflict.profile.clone())),
                     None => SaveError::Failed(err.to_string()),
                 }),
                 Err(_) => Err(SaveError::Failed("応答がありません".into())),
@@ -844,6 +878,11 @@ impl App {
         }
         self.own.menu.busy = false;
         let current = self.mode == Mode::OwnMenu;
+        match &result {
+            Ok(profile) => self.zone_saved(profile),
+            Err(SaveError::Conflict(profile)) => self.zone_saved(profile),
+            Err(SaveError::Failed(_)) => {}
+        }
         let profile = match result {
             Ok(profile) => profile,
             Err(SaveError::Conflict(profile)) => {
@@ -1100,6 +1139,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_heartbeat_answered_after_its_short_extension_does_not_override_a_read_away() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let now = SystemTime::now();
+        let sent = now - Duration::from_secs(8);
+        // 無操作の期限まで残り 5 秒で送った heartbeat（サーバーは 5 秒だけ延ばす）。
+        app.own.heartbeat = Heartbeat::new(sent - (IDLE_LIMIT - Duration::from_secs(5)));
+        assert_eq!(app.own.heartbeat.start(sent), Some(5));
+        // 5 秒の延長が切れた後に読んだ本人の設定は、自動の離席。
+        let away: MyProfile =
+            serde_json::from_value(json!({"presence":"away","presence_override":"auto"})).unwrap();
+        app.finish_own_profile(0, Ok(away));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+        // 送信から 8 秒後に届いた active の応答では、アクティブに戻さない。
+        app.finish_heartbeat(0, Ok(beat("active", Some("active"))));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+        assert_eq!(app.own.manual_away, Some(false));
+        // 送信中に本人の設定の取得が始まり、延長の切れた後に heartbeat、その後に取得の応答が
+        // 届いても、取得が読んだ自動の離席を使う。
+        app.own.presence = Some(Presence::Active);
+        let sent = SystemTime::now() - Duration::from_secs(8);
+        app.own.heartbeat = Heartbeat::new(sent - (IDLE_LIMIT - Duration::from_secs(5)));
+        assert_eq!(app.own.heartbeat.start(sent), Some(5));
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        app.finish_heartbeat(0, Ok(beat("active", Some("active"))));
+        let away: MyProfile =
+            serde_json::from_value(json!({"presence":"away","presence_override":"auto"})).unwrap();
+        app.finish_own_profile(0, Ok(away));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+        // 延長の切れる前に届いた応答は使う。
+        let sent = SystemTime::now();
+        app.own.heartbeat = Heartbeat::new(sent);
+        assert!(app.own.heartbeat.start(sent).is_some());
+        app.finish_heartbeat(0, Ok(beat("active", Some("active"))));
+        assert_eq!(app.own.presence, Some(Presence::Active));
+    }
+
+    #[tokio::test]
     async fn a_heartbeat_answered_after_the_lease_does_not_bring_back_active() {
         let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
         let now = SystemTime::now();
@@ -1108,10 +1185,18 @@ mod tests {
         app.own.presence = Some(Presence::Active);
         app.own.heartbeat = Heartbeat::new(sent);
         assert!(app.own.heartbeat.start(sent).is_some());
+        // 期限の前に本人の設定の取得も始めていた。
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
         // 200 秒前に送った heartbeat の成功が、スリープからの復帰後に処理される。
         app.finish_heartbeat(0, Ok(beat("active", None)));
         assert_eq!(app.own.presence, None);
-        assert_eq!(app.own.beats, 1);
+        // その後に届いた、期限の前に読んだ active でも、アクティブに戻さない。
+        let active: MyProfile =
+            serde_json::from_value(json!({"presence":"active","presence_override":"auto"}))
+                .unwrap();
+        app.finish_own_profile(0, Ok(active));
+        assert_eq!(app.own.presence, None);
         // 送信の再開も、次の本人の操作を待つ。
         assert_eq!(app.own.heartbeat.start(now), None);
         assert!(app.own.heartbeat.halted());
@@ -1710,12 +1795,12 @@ mod tests {
         app.finish_own(
             seq,
             OwnAction::Resume,
-            Err(SaveError::Conflict(
+            Err(SaveError::Conflict(Box::new(
                 serde_json::from_value(json!({
                     "id":"u1","presence_override":"auto","dnd_until":null,"profile_rev":3
                 }))
                 .unwrap(),
-            )),
+            ))),
         );
         assert_eq!(app.own.dnd_at(Timestamp::now()), Some(until));
         assert!(app.own.menu.error.is_some());

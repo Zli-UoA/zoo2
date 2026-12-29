@@ -40,6 +40,7 @@ mod inbox;
 mod keywords;
 pub(super) mod presence;
 pub(super) mod status;
+pub(super) mod zone;
 
 const NOTICE_TTL: Duration = Duration::from_secs(6);
 /// 暗号化したメッセージを、本文の代わりに出すところ（スレッドの一覧など）。
@@ -102,6 +103,12 @@ pub enum AppEvent {
     OwnProfileLoaded {
         generation: u64,
         result: Result<crate::api::MyProfile, String>,
+    },
+    /// 端末が検出したタイムゾーンの保存の結果。`Err(true)` はサーバーが知らない名前（400）。
+    TimeZoneSaved {
+        detected: String,
+        first: bool,
+        result: Result<crate::api::MyProfile, bool>,
     },
     /// 本人メニューの保存の結果。
     OwnSaved {
@@ -1287,6 +1294,11 @@ impl App {
                 result,
             } => self.finish_own(seq, action, result),
             AppEvent::OutsideProfileLoaded { seq, result } => self.finish_outside(seq, result),
+            AppEvent::TimeZoneSaved {
+                detected,
+                first,
+                result,
+            } => self.finish_time_zone(detected, first, result),
             AppEvent::NoticesWritten(ids, ok) => {
                 self.notice_busy = false;
                 if !ok {

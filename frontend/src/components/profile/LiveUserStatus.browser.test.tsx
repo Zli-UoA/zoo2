@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { ApiError } from "../../lib/api/client";
+import { toast } from "sonner";
 import { LiveUserStatus } from "./LiveUserStatus";
 import { useStatusView } from "./status-context";
 
@@ -17,6 +18,7 @@ const state = vi.hoisted(() => ({
   ready: true,
   synced: true,
   profileId: "",
+  settings: false,
   outside: { status_emoji: "🌙", status_text: "", status_expires_at: null } as Record<
     string,
     string | null
@@ -76,9 +78,11 @@ function Slots() {
         {status?.emoji("peer")}
         {status?.badge("peer")}
       </span>
+      <span data-testid="me">{status?.badge("me")}</span>
       <span data-testid="stale">{status?.emoji("stale")}</span>
       <span data-testid="outside">{status?.emoji("outside", state.outside)}</span>
       {status?.account}
+      {state.settings && <div data-testid="settings">{status?.settings}</div>}
       {state.profileId && <div data-testid="profile">{status?.profile(state.profileId)}</div>}
     </>
   );
@@ -177,6 +181,8 @@ describe("LiveUserStatus", () => {
     });
     state.synced = true;
     state.profileId = "";
+    state.settings = false;
+    localStorage.removeItem("zoo:time-zone:detected:me");
     state.collections = { config: {} };
     state.rows = [
       { id: "me", user_name: "alice", display_name: "Alice", status_text: "", status_emoji: "" },
@@ -323,11 +329,13 @@ describe("LiveUserStatus", () => {
 
   it("keeps an automatic away from an older tab out of manual away", async () => {
     renderSlots();
-    await waitFor(() => expect(calls("/api/presence/heartbeat")).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("me").textContent).toBe("アクティブ"));
     // A tab of b3612db0 sends the lamp as `presence` and the manual setting as `override`.
     const older = new BroadcastChannel("zoo:presence:own:me");
     older.postMessage({ kind: "presence", presence: "away", override: "auto", sentAt: Date.now() });
     older.close();
+    // The message has arrived (the own lamp went away) before the menu opens.
+    await waitFor(() => expect(screen.getByTestId("me").textContent).toBe("離席中"));
     await openMenu();
     const toggle = await screen.findByRole("menuitem", { name: /ログイン状態を/ });
     expect(toggle.textContent).toContain("離席中に変更");
@@ -953,15 +961,67 @@ describe("LiveUserStatus", () => {
     );
     await waitFor(() => expect(profile.textContent).toContain("出張中"));
     expect(farCalls()).toHaveLength(2);
-    // Roster members use the roster; nothing is fetched for them (the own profile is read once
-    // for presence, shared with the own status).
+    // Roster members show the roster's status at once; their time zone, which the roster does
+    // not carry, is read once with the profile (the own profile is read once for presence).
     state.get.mockClear();
+    state.get.mockImplementation(async (path: string) =>
+      path === "/api/users/peer/profile"
+        ? { id: "peer", status_text: "古い値", time_zone: "Asia/Kathmandu" }
+        : state.profile,
+    );
     state.profileId = "peer";
     renderSlots();
+    const peer = screen.getAllByTestId("profile")[1];
+    expect(peer.textContent).toContain("昼休み");
+    await waitFor(() => expect(peer.textContent).toContain("Asia/Kathmandu、UTC+05:45"));
+    expect(peer.textContent).not.toContain("古い値");
+    expect(state.get.mock.calls.filter(([path]) => path !== "/api/users/me/profile")).toEqual([
+      ["/api/users/peer/profile", expect.anything()],
+    ]);
+  });
+
+  it("applies the device time zone while automatic and says that everyone sees it", async () => {
+    const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const info = vi.spyOn(toast, "info");
+    state.profile = { ...state.profile, time_zone: null, time_zone_automatic: true };
+    renderSlots();
+    await waitFor(() => expect(patchBodies()).toEqual([{ time_zone: device }]));
     await waitFor(() =>
-      expect(screen.getAllByTestId("profile")[1].textContent).toContain("昼休み"),
+      expect(info).toHaveBeenCalledWith(
+        expect.stringMatching(/zoo の全員に表示され/),
+        expect.anything(),
+      ),
     );
-    expect(state.get.mock.calls.filter(([path]) => path !== "/api/users/me/profile")).toEqual([]);
+    // Shown again (focus, visibility): unchanged, so nothing more is sent.
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(patchBodies()).toHaveLength(1);
+  });
+
+  it("keeps a manual time zone and switches back to the device's from the settings", async () => {
+    const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const manual = device === "Asia/Kathmandu" ? "Australia/Eucla" : "Asia/Kathmandu";
+    state.profile = { ...state.profile, time_zone: manual, time_zone_automatic: false };
+    state.settings = true;
+    renderSlots();
+    const toggle = await screen.findByRole("switch", { name: "自動で設定する" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(
+      (screen.getByRole("combobox", { name: "タイムゾーン" }) as HTMLSelectElement).value,
+    ).toBe(manual);
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(patchBodies()).toEqual([]);
+    await userEvent.click(toggle);
+    await waitFor(() =>
+      expect(patchBodies()).toEqual([{ time_zone: device, time_zone_automatic: true }]),
+    );
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+    // Turning it off keeps the current value by hand.
+    await userEvent.click(toggle);
+    await waitFor(() =>
+      expect(patchBodies().at(-1)).toEqual({ time_zone: device, time_zone_automatic: false }),
+    );
   });
 
   it("keeps the AuthZ profile link in the own menu next to presence and notifications", async () => {
@@ -1001,7 +1061,7 @@ describe("LiveUserStatus", () => {
           </LiveUserStatus>
         </LocaleProvider>,
       );
-    // The row arrives with the sync: the roster value is used and nothing is fetched.
+    // The row arrives with the sync: the roster value is used, and only the time zone is read.
     state.rows = [
       ...state.rows,
       {
@@ -1015,11 +1075,12 @@ describe("LiveUserStatus", () => {
     state.synced = true;
     rerender();
     await waitFor(() => expect(profile.textContent).toContain("在宅"));
-    expect(others()).toEqual([]);
+    await waitFor(() => expect(others()).toHaveLength(1));
+    expect(others()).toEqual([["/api/users/late/profile", expect.anything()]]);
     // Someone still absent after the sync is read once.
     state.profileId = "far";
     rerender();
     await waitFor(() => expect(screen.getByTestId("profile").textContent).toContain("出張中"));
-    expect(others()).toEqual([["/api/users/far/profile", expect.anything()]]);
+    expect(others().slice(1)).toEqual([["/api/users/far/profile", expect.anything()]]);
   });
 });
