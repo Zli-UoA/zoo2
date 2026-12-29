@@ -355,8 +355,8 @@ private final class PresenceStub: PresenceClient {
     private var dndUntil: Date?
     /// サーバーの本人のプロフィールの版。保存のたびに進め、`base_rev` が違えば 409 にする。
     var rev: Int64 = 1
-    /// 在席・通知の一時停止だけの保存でも版を進めるか（#1295 の版を進める対応の後の API）。今の API は進めない。
-    var bumpsRev = false
+    /// 在席・通知の一時停止だけの保存でも版を進めるか。#1295 の API は進める。`false` は進めない旧 API（#1150 のみ）。
+    var bumpsRev = true
 
     func sendHeartbeat(remainingSeconds: Int) async throws -> Presence? {
         heartbeats.append(remainingSeconds)
@@ -637,7 +637,6 @@ struct PresenceStoreTests {
     @Test("本人の設定の保存は最新の版を base_rev に送り、409 ならサーバーの今の値を表示して版を渡す（#1295 の版を進める API）")
     func savesWithBaseRev() async throws {
         let client = PresenceStub()
-        client.bumpsRev = true
         client.rev = 5
         client.manualAway = true
         let store = PresenceStore(client: client, userID: "me")
@@ -843,20 +842,24 @@ struct PresenceStoreTests {
         #expect(client.heartbeats.count == 1)
     }
 
-    @Test("今の API（在席・通知だけの保存で版を進めない）では、同じ版からの在席・通知の保存同士は競合にならず、ステータスの保存で進んだ版とは 409 になる")
-    func currentAPIConflictScope() async throws {
+    @Test("#1295 の API では在席・通知の保存も版を進めるので、同じ版からの在席・通知の保存同士も、後の保存が 409 になる")
+    func presenceSavesConflict() async throws {
         let client = PresenceStub()
         client.rev = 4
         let store = PresenceStore(client: client, userID: "me")
         defer { store.shutdown() }
+        // 別の端末が版 4 から通知を止めた（版は 5 に進む）。この端末はまだ版 4 しか知らない。
         store.profileRev = { 4 }
-        // 別の端末も版 4 から保存した（版は進まない）。この端末の版 4 からの保存も通り、後の保存が先を上書きする。
         #expect(await store.pauseNotifications(.hour1) == .saved)
+        #expect(client.rev == 5)
+        #expect(await store.pauseNotifications(nil) == .conflict)
+        #expect(store.own.dndUntil != nil)
+        // 版を進めない旧 API（#1150 のみ）では、在席・通知の保存同士は競合にならない。
+        client.bumpsRev = false
+        store.profileRev = { 5 }
         #expect(await store.pauseNotifications(nil) == .saved)
-        #expect(client.rev == 4)
-        // ステータスの保存で版が 5 に進んでいれば、版 4 からの保存は 409 になる。
-        client.rev = 5
-        #expect(await store.pauseNotifications(.hour1) == .conflict)
+        #expect(await store.pauseNotifications(.hour1) == .saved)
+        #expect(client.rev == 5)
     }
 
     @Test("「アクティブに変更」の保存を待つ間に送信が期限で止まったら、保存の応答の後も送らない")

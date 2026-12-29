@@ -95,8 +95,8 @@ extension PreviewChatClient {
         case .null?: previewDndUntil = nil
         default: break
         }
-        // 今の API は在席・通知の一時停止だけの保存では版を進めない。進めるのは #1295 の版を進める対応の後
-        // （`presenceBumpsRev`）。版を扱わないサーバーは、応答にも版を含めない。
+        // #1295 の API は在席・通知の一時停止の保存でも版を 1 つ進める（`presenceBumpsRev`、既定）。
+        // 版を扱わないサーバーは、応答にも版を含めない。
         if presenceBumpsRev, !presenceWithoutRev { previewRev += 1 }
         return await respond("updateOwnPresence", previewOwnProfile)
     }

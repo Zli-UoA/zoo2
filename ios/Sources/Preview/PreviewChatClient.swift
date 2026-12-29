@@ -104,9 +104,9 @@ final class PreviewChatClient: ChatClient {
     /// テスト用：本人のプロフィールの API を、版を扱わないサーバー（#1150 より前）として扱う。
     /// 応答に `profile_rev` を含めず、PATCH の `base_rev` は未知の項目として 400 で拒否する。
     var presenceWithoutRev = false
-    /// テスト用：在席・通知の一時停止だけの保存でも版を進める（#1295 の版を進める対応の後の API）。
-    /// `false`（今の API）では、それらの保存は `base_rev` を確かめるが版を進めない。
-    var presenceBumpsRev = false
+    /// テスト用：在席・通知の一時停止だけの保存でも版を進める（#1295 の API と同じ。既定）。
+    /// `false` は版を進めない旧 API（#1150 のみ）で、それらの保存は `base_rev` を確かめるが版を進めない。
+    var presenceBumpsRev = true
     var previewDndUntil: Date?
     /// テスト用：送った heartbeat の残り秒数と、照会した相手（送った順）。
     var previewHeartbeats: [Int] = []
