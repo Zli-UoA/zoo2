@@ -1232,6 +1232,24 @@ struct UserStatusTests {
         #expect(UserStatusExpiry.custom.effective(keep: nil, now: keep) == .custom)
     }
 
+    @Test("開いた時点では期限内でも、最初に描くまでに期限が来ていたら、「現在の期限を維持」を選択肢にも選択にも残さない")
+    func keepPassedBeforeFirstRender() {
+        let opened = Self.expiry.addingTimeInterval(-1)
+        let status = UserStatus(emoji: "", text: "会議中", expiresAt: Self.expiry)
+        // 開いた時点の入力は「現在の期限を維持」。
+        let input = UserStatusInput(status)
+        #expect(input.expiry == .keep)
+        #expect(UserStatusExpiry.options(keep: Self.expiry, now: opened).contains(.keep))
+        // 最初の描画（`onChange(initial: true)`）の時点では期限が来ており、選択を選択肢にあるものにそろえる。
+        let rendered = Self.expiry.addingTimeInterval(1)
+        let normalized = input.expiry.effective(keep: Self.expiry, now: rendered)
+        #expect(normalized == .minutes30)
+        #expect(UserStatusExpiry.options(keep: Self.expiry, now: rendered).contains(normalized))
+        #expect(!UserStatusExpiry.options(keep: Self.expiry, now: rendered).contains(.keep))
+        // 期限内なら変えない。
+        #expect(input.expiry.effective(keep: Self.expiry, now: opened) == .keep)
+    }
+
     @Test("編集画面が登録した期限は、名簿の行になくても共有タイマーが判定し直し、閉じたら数えない")
     func timerCoversEditorDeadlines() async throws {
         let client = PreviewChatClient()
