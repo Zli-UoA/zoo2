@@ -275,6 +275,95 @@ class AndroidNotificationsTest {
     }
 
     @Test @Config(sdk = [35])
+    fun heldRowsOutliveADeadlineReachedOnThisDeviceUntilTheServerConfirmsTheEnd() = runTest {
+        val now = System.currentTimeMillis()
+        val resumedAt = now - 10_000
+        var reads = 0
+        val f = Fixture(backgroundScope, engine = MockEngine {
+            reads++
+            // 1 回目の読み込みは失敗する。
+            if (reads == 1) return@MockEngine respond("{}", io.ktor.http.HttpStatusCode.ServiceUnavailable)
+            respond(obj("presence_override" to "auto", "profile_rev" to 6,
+                "dnd_resumed_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(resumedAt).toString()).toString())
+        })
+        suspend fun TestScope.waitUntil(check: () -> Boolean) {
+            val end = System.currentTimeMillis() + 5_000
+            while (!check() && System.currentTimeMillis() < end) {
+                Thread.sleep(10)
+                runCurrent()
+            }
+        }
+        try {
+            // ほかの端末が resumedAt に早めに再開したが、この端末の設定はまだ期限 deadline までの停止のまま。
+            val deadline = now + 300
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5,
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(deadline).toString()))
+            val rows = listOf(rowAt("during", resumedAt - 1_000), rowAt("after", resumedAt + 1_000))
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty())
+            // 再開の時刻を読む前に、この端末の時計で期限に達した。
+            Thread.sleep(400)
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals(deadline, f.app.presence.own.value.expiredUnconfirmed)
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty(), "期限より前の行は、サーバーで終わりを確かめるまで捨てずに保留する")
+            waitUntil { reads == 1 }
+            runCurrent()
+            assertEquals(1, reads, "期限ごとに 1 回だけ読む")
+            // 読み込みに失敗したら保留したまま、同じ期限では繰り返さない。
+            f.notifications.update(rows)
+            runCurrent()
+            assertTrue(shownTags(f).isEmpty())
+            assertEquals(1, reads)
+            // 次に読めたとき（前面への復帰など）に判断する。
+            f.app.presence.loadOwn(fresh = true)
+            waitUntil { f.app.presence.own.value.dndResumedAt != null }
+            assertNull(f.app.presence.own.value.expiredUnconfirmed)
+            f.notifications.update(rows)
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f))
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun rowsThatAreNotDeviceNotificationsDoNotPushHeldRowsOut() = runTest {
+        val f = Fixture(backgroundScope)
+        try {
+            val now = System.currentTimeMillis()
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5,
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(now + 3_600_000).toString()))
+            val target = rowAt("after", now + 1_000)
+            f.notifications.update(listOf(target))
+            // OS 通知の対象外の行（アプリ内だけの通知）が保留の上限を超えて届いた。
+            val inApp = (0..PausedArrivals.MAX_HELD).map {
+                obj(*rowAt("in-app-$it", now + 2_000).map { e -> e.key to e.value }.toTypedArray(), "in_app_only" to true)
+            }
+            f.notifications.update(listOf(target) + inApp)
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 6,
+                "dnd_resumed_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(now).toString()))
+            f.notifications.update(listOf(target) + inApp)
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f))
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test
+    fun onlyRowsWaitingForADecisionAreCapped() {
+        val rows = (0..PausedArrivals.MAX_HELD).map { obj("id" to "n$it", "created_at" to "2026-11-16T01:00:00Z") }
+        // 判断できるときは、上限を超える件数でも捨てずに判断する。
+        assertEquals(rows.size, PausedArrivals().admit(rows, loaded = true, paused = false, pauseEnd = null, now = 0).size)
+        // 保留する間だけ上限を当て、古く届いた行から捨てる。
+        val held = PausedArrivals()
+        assertTrue(held.admit(rows, loaded = true, paused = true, pauseEnd = null, now = 0).isEmpty())
+        val admitted = held.admit(emptyList(), loaded = true, paused = false, pauseEnd = null, now = 0)
+        assertEquals(PausedArrivals.MAX_HELD, admitted.size)
+        assertEquals("n1", admitted.first().text("id"))
+    }
+
+    @Test @Config(sdk = [35])
     fun rowsSyncedBeforeTheResponseToAResumeOnThisDeviceNotifyOnceItArrives() = runTest {
         val resumedAt = System.currentTimeMillis()
         val answer = CompletableDeferred<Unit>()

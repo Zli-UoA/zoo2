@@ -24,7 +24,10 @@ internal class NotificationInbox {
  * 停止中に届いた行も捨てない。停止していないと分かったら、保留した行と後から届いた行のうち、停止の終わり [pauseEnd]
  * （サーバーの `dnd_resumed_at`、なければ知っている `dnd_until`）以後に作られた行（`created_at`。読めなければ受け取った
  * 時刻）だけを出し、それより前の行（停止中に作られた行。サーバーも Push を送らない）は出さない。
- * 保留は [MAX_HELD] 件までとし、超えたら古く届いた行から捨てる（停止中に作られた可能性が高い）。
+ * ただし、この端末の時計で期限に達しただけで、サーバーの設定でまだ確かめていない停止（[unconfirmedUntil]）では、
+ * ほかの端末で早めに再開していたかが分からないので、その期限より前に作られた行を捨てずに保留し続ける（期限以後の行は出す）。
+ * 渡すのは OS 通知の対象の行だけにする。保留する行だけを [MAX_HELD] 件までとし、超えたら古く届いた行から捨てる
+ * （停止中に作られた可能性が高い）。判断できるときに受け取った行は、件数によらず判断する。
  */
 internal class PausedArrivals {
     private class Held(val row: Row, val at: Long)
@@ -32,16 +35,38 @@ internal class PausedArrivals {
     /** 判断を保留している新着があるか。 */
     val holding: Boolean get() = held.isNotEmpty()
 
-    fun admit(arrivals: List<Row>, loaded: Boolean, paused: Boolean, pauseEnd: Long?, now: Long): List<Row> {
+    fun admit(
+        arrivals: List<Row>, loaded: Boolean, paused: Boolean, pauseEnd: Long?, now: Long,
+        unconfirmedUntil: Long? = null,
+    ): List<Row> {
         for (row in arrivals) {
             val id = row.text("id")
             if (id !in held) held[id] = Held(row, statusInstantMillis(row.text("created_at")) ?: now)
         }
-        while (held.size > MAX_HELD) held.remove(held.keys.first())
-        if (!loaded || paused) return emptyList()
-        val admitted = held.values.filter { pauseEnd == null || it.at >= pauseEnd }.map { it.row }
-        held.clear()
+        if (!loaded || paused) {
+            trim()
+            return emptyList()
+        }
+        val admitted = mutableListOf<Row>()
+        val iterator = held.values.iterator()
+        while (iterator.hasNext()) {
+            val item = iterator.next()
+            when {
+                pauseEnd == null || item.at >= pauseEnd -> {
+                    admitted += item.row
+                    iterator.remove()
+                }
+                // 停止の終わりをサーバーで確かめるまで残す。
+                unconfirmedUntil != null && item.at < unconfirmedUntil -> Unit
+                else -> iterator.remove()
+            }
+        }
+        trim()
         return admitted
+    }
+
+    private fun trim() {
+        while (held.size > MAX_HELD) held.remove(held.keys.first())
     }
 
     companion object {

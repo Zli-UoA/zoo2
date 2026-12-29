@@ -51,6 +51,11 @@ data class OwnPresence(
      * 再開でもサーバーの時刻で、新しい停止を始めると null に戻り、期限で終わった停止では変わらない。
      */
     val dndResumedAt: Long? = null,
+    /**
+     * この端末の時計で期限に達して「オン」にした停止の期限。サーバーの設定（読み込み・保存の応答）を受け取るまで残す。
+     * ほかの端末で期限より前に再開していたかは、サーバーの `dnd_resumed_at` を読むまで分からない。
+     */
+    val expiredUnconfirmed: Long? = null,
 ) {
     fun notificationsPaused(now: Long): Boolean = dndUntil != null && dndUntil > now
 }
@@ -480,17 +485,18 @@ class PresenceHub(
                 loaded = true,
             )
         }
-        expireDnd()
+        expireDnd(local = false)
     }
 
     /** 通知の一時停止の期限で「オン」に戻す。スリープで待機が遅れることがあるので、前面に戻したときにも確かめる。 */
-    private fun expireDnd() {
+    private fun expireDnd(local: Boolean = true) {
         dndTimer?.cancel()
         dndTimer = null
         val until = ownState.value.dndUntil ?: return
         val left = until - now()
         if (left <= 0) {
-            ownState.update { if (it.dndUntil == until) it.copy(dndUntil = null) else it }
+            // サーバーの設定で期限を過ぎていた（早めの再開はなかった）場合は確かめ済み。端末の時計で達した場合だけ残す。
+            ownState.update { if (it.dndUntil == until) it.copy(dndUntil = null, expiredUnconfirmed = until.takeIf { local }) else it }
             return
         }
         dndTimer = scope.launch {

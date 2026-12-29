@@ -128,6 +128,8 @@ class AndroidNotifications(
     /** 停止の終わりを知るために本人の設定を読み直した名簿の版。同じ版では読み直さない。 */
     private var pauseReadFor: Long? = null
     private var latestShapeRev: Long? = null
+    /** 端末の時計で達した期限を確かめるために読み直した期限。同じ期限では読み直さない。 */
+    private var expiryReadFor: Long? = null
 
     /**
      * 新着を保留している間に、名簿の本人の版がこの端末の設定の版より進んだら（ほかの端末での再開など）、本人の設定を
@@ -136,6 +138,14 @@ class AndroidNotifications(
      */
     private fun readPauseIfBehind() {
         if (closed || !arrivals.holding) return
+        // この端末の時計で期限に達した停止は、早めの再開がなかったかを期限ごとに 1 回確かめる。失敗したら保留したまま、
+        // 次に読めたとき（前面への復帰・オンラインへの復帰・名簿の版の進み）に判断する。
+        val expired = app.presence.own.value.expiredUnconfirmed
+        if (expired != null && expiryReadFor != expired) {
+            expiryReadFor = expired
+            app.scope.launch { app.presence.loadOwn(fresh = true) }
+            return
+        }
         val shape = latestShapeRev ?: return
         val held = app.presence.settingsRev ?: return
         if (shape <= held || pauseReadFor == shape) return
@@ -223,7 +233,8 @@ class AndroidNotifications(
                     readPauseIfBehind()
                 }
             }
-            val pause = app.presence.own.map { Triple(it.loaded, it.dndUntil, it.dndResumedAt) }.distinctUntilChanged()
+            val pause = app.presence.own.map { listOf(it.loaded, it.dndUntil, it.dndResumedAt, it.expiredUnconfirmed) }
+                .distinctUntilChanged()
             combine(table.connectionRows, table.displaySources, denied, pause) { rows, source, blocked, _ ->
                 Triple(rows, source, blocked)
             }.collectLatest { (rows, source, blocked) ->
@@ -277,17 +288,23 @@ class AndroidNotifications(
         val own = app.presence.own.value
         val now = System.currentTimeMillis()
         trackPause(own)
-        val admitted = arrivals.admit(inbox.update(rows), own.loaded, own.notificationsPaused(now), pauseEnd, now)
+        // OS 通知の対象の新着だけを保留・判断する（対象外の行で保留の枠を使わない）。
+        val targets = inbox.update(rows).filter { unread[it.text("id")]?.notifiesDevice() == true }
+        val admitted = arrivals.admit(targets, own.loaded, own.notificationsPaused(now), pauseEnd, now,
+            unconfirmedUntil = own.expiredUnconfirmed)
         readPauseIfBehind()
         for (arrival in admitted) {
             val row = unread[arrival.text("id")] ?: continue
-            if (allowed() && row.text("channel_id").isNotEmpty() && row.text("notification_type") != "missed_call") {
+            if (allowed() && row.notifiesDevice()) {
                 shown[row.text("id")] = row
                 post(row, refreshSummary = false, batch = posted, newPost = true)
             }
         }
         updateSummaries(posted)
     }
+
+    /** 端末の OS 通知の対象（会話の通知。不在着信は着信の処理が出す）。 */
+    private fun Row.notifiesDevice(): Boolean = text("channel_id").isNotEmpty() && text("notification_type") != "missed_call"
 
     fun allowed(): Boolean = manager.areNotificationsEnabled() &&
         (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
