@@ -180,17 +180,24 @@ class NotificationInbox internal constructor(private val session: Session) {
     }
 
     /** 離れていた画面をもう一度描く前に、削除や移動も含めて表示内容を照合する。 */
-    fun missingOnReturn(inbox: PreparedInbox): Set<String> {
+    fun missingOnReturn(inbox: PreparedInbox, restored: Boolean): Set<String> {
         val table = session.repo.notifications
-        val denied = table.displaySources.value.denied
-        val notices = if (denied) emptyMap()
-            else (table.connectionRows.value ?: table.displayRows.value).associateBy { it.text("id") }
-        val remote = session.activityPubNotifications.items.associateBy { it.text("id") }
-        return inbox.groups.filterValues { group ->
+        val local = table.displaySources.value
+        val notices = if (restored) local.current else table.connectionRows.value ?: table.displayRows.value
+        val activity = session.activityPubNotifications
+        val remote = if (restored) activity.displaySources.value.current?.items else activity.items
+        val noticesById = notices?.associateBy { it.text("id") }
+        val remoteById = remote?.associateBy { it.text("id") }
+        val revoked = if (restored) revoked(inbox) else emptySet()
+        return inbox.groups.filter { (id, group) ->
             val item = group.item
-            if (item != null) !current(item, remote[item.text("id")])
-            else denied || group.channel.orEmpty().any { !current(it, notices[it.text("id")]) } ||
-                group.mirrors.any { !current(it.item, remote[it.item.text("id")]) }
+            when {
+                id in revoked -> true
+                item != null -> remoteById != null && !current(item, remoteById[item.text("id")])
+                else -> local.denied ||
+                    (noticesById != null && group.channel.orEmpty().any { !current(it, noticesById[it.text("id")]) }) ||
+                    (remoteById != null && group.mirrors.any { !current(it.item, remoteById[it.item.text("id")]) })
+            }
         }.keys
     }
 

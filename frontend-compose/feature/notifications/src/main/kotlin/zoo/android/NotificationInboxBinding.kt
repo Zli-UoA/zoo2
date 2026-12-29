@@ -40,22 +40,30 @@ class NotificationInboxBinding(private val app: Session, startup: CachedNotifica
     private var initial = startup?.page
     private val inbox = app.notificationInbox
     private var displayed: InboxPage? = null
-    private data class Preview(val page: InboxPage, val locale: String, val responses: Map<String, FollowResponse>)
+    private var displayedRestored = false
+    private data class Preview(
+        val page: InboxPage, val restored: Boolean, val locale: String, val responses: Map<String, FollowResponse>,
+    )
     private var last: Preview? = null
 
     // 戻る途中と確定直後で同じ行を表示する。購読を始めず、削除や失効を確認する。
-    private fun previous(responses: Map<String, FollowResponse>): Pair<InboxPage, List<InboxItem>>? {
+    private fun previous(responses: Map<String, FollowResponse>): Preview? {
         val saved = last?.takeIf { it.locale == app.env.locale && it.responses == responses } ?: return null
         if (!app.env.homeVisible || app.repo.users.displaySources.value.denied) return null
-        val page = saved.page
-        val missing = inbox.missingOnReturn(page.inbox)
-        if (missing.isEmpty()) return page to page.items
-        val items = page.items.filterNot { it.id in missing }
-        return if (items.isEmpty()) null else page to items
+        return saved
+    }
+
+    private fun returnItems(previous: Preview): List<InboxItem> {
+        val page = previous.page
+        val missing = inbox.missingOnReturn(page.inbox, previous.restored)
+        return if (missing.isEmpty()) page.items else page.items.filterNot { it.id in missing }
     }
 
     fun preview(responses: Map<String, FollowResponse>): AndroidScreen.Notifications? =
-        previous(responses)?.let { (page, items) -> notificationScreen(page, items) }
+        previous(responses)?.let { saved ->
+            val items = returnItems(saved)
+            if (items.isEmpty() && saved.page.items.isNotEmpty()) null else notificationScreen(saved.page, items)
+        }
 
     private fun notificationScreen(page: InboxPage?, items: List<InboxItem>) =
         AndroidScreen.Notifications(items, nextCursor = page?.inbox?.source?.window?.cursor,
@@ -101,11 +109,12 @@ class NotificationInboxBinding(private val app: Session, startup: CachedNotifica
             onDispose { initial = null }
         }
         val previous = if (selected == null) previous(actions) else null
-        val page = selected ?: previous?.first
+        val page = selected ?: previous?.page
+        val restored = if (selected != null) selected === saved else previous?.restored == true
         val revoked = remember(selected, blocked, channels.denied, inbox) {
             derivedStateOf { selected?.let { inbox.revoked(it.inbox) }.orEmpty() }
         }.value
-        val items = previous?.second ?: remember(selected, revoked) {
+        val items = previous?.let(::returnItems) ?: remember(selected, revoked) {
             if (revoked.isEmpty()) selected?.items.orEmpty()
             else selected?.items.orEmpty().filterNot { it.id in revoked }
         }
@@ -113,10 +122,11 @@ class NotificationInboxBinding(private val app: Session, startup: CachedNotifica
             val unsubscribe = inbox.observe()
             onDispose { unsubscribe() }
         }
-        val returnPage = selected?.takeIf { it !== saved && prepared?.input === input }
-        DisposableEffect(this, page, returnPage, visible, locale, FeedRef(actions)) {
+        val returnPage = selected?.takeIf { it === saved || prepared?.input === input }
+        DisposableEffect(this, page, returnPage, restored, visible, locale, FeedRef(actions)) {
             displayed = page.takeIf { visible }
-            if (visible && returnPage != null) last = Preview(returnPage, locale, actions)
+            displayedRestored = restored
+            if (visible && returnPage != null) last = Preview(returnPage, restored, locale, actions)
             onDispose { displayed = null }
         }
         return notificationScreen(page, items)
@@ -124,7 +134,7 @@ class NotificationInboxBinding(private val app: Session, startup: CachedNotifica
 
     override fun accepts(action: AndroidUiAction): Boolean {
         val page = displayed ?: return false
-        if (page === initial) return action is AndroidUiAction.OpenNotification &&
+        if (displayedRestored) return action is AndroidUiAction.OpenNotification &&
             page.targets[action.path].orEmpty().any { inbox.canOpenRestored(page.inbox, it.id) }
         fun current(id: String) = inbox.current(page.inbox, id)
         return when (action) {
@@ -139,10 +149,10 @@ class NotificationInboxBinding(private val app: Session, startup: CachedNotifica
 
     override fun loadReactions(context: InboxReactionContext) {
         val page = displayed ?: return
-        if (context in page.contexts) inbox.loadReactions(context)
+        if (!displayedRestored && context in page.contexts) inbox.loadReactions(context)
     }
 
     fun dispatch(action: AndroidUiAction.ViewedNotification) {
-        displayed?.takeUnless { it === initial }?.let { inbox.viewed(it.inbox, action.id) }
+        if (!displayedRestored) displayed?.let { inbox.viewed(it.inbox, action.id) }
     }
 }

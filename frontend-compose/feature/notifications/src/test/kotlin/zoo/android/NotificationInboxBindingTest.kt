@@ -217,7 +217,7 @@ class NotificationInboxBindingTest {
         }
     }
 
-    @Test fun aPostRemovedInAnotherWindowCannotReturnDuringTheStartupHandoff() = runTest {
+    @Test fun aRestoredListReturnsBeforeConnectionWithoutBringingBackADeletedPost() = runTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val http = HttpClient(MockEngine { awaitCancellation() })
         val config = zoo.Config("https://feed.test", "/api/shapes", "me", false)
@@ -243,18 +243,40 @@ class NotificationInboxBindingTest {
         val inbox = NotificationInboxBinding(app, startup)
         val gone = AndroidUiAction.OpenNotification(assertNotNull(rows.first { it.id == "activitypub:gone" }.target))
         val kept = AndroidUiAction.OpenNotification(assertNotNull(rows.first { it.id == "activitypub:kept" }.target))
+        val showingList = mutableStateOf(true)
         var items = emptyList<InboxItem>()
+        var firstReturn: List<InboxItem>? = null
+        var recordingReturn = false
         var count = -1
         try {
             app.activityPubNotifications.ensureLoaded()
             runCurrent()
             controller.get().setContent {
-                val shown = inbox.screen(emptyMap(), visible = true)
+                val shown = if (showingList.value) inbox.screen(emptyMap(), visible = true) else null
                 val unread = notificationBadgeCount(app, startup)
-                SideEffect { items = shown.items; count = unread }
+                SideEffect {
+                    items = shown?.items.orEmpty()
+                    count = unread
+                    if (recordingReturn && firstReturn == null && shown != null) firstReturn = shown.items
+                }
             }
             ui.waitUntil(5000) { runCurrent(); items.size == 2 && count == 2 }
+            ui.runOnIdle { showingList.value = false }
+            ui.runOnIdle {
+                assertEquals(setOf(gone.path, kept.path), inbox.preview(emptyMap())?.items?.mapNotNull { it.target }?.toSet())
+            }
             app.activityPubAccess.revoke(ActivityPubAccess.Removal.Post("gone"))
+            ui.runOnIdle {
+                assertEquals(kept.path, inbox.preview(emptyMap())?.items?.singleOrNull()?.target)
+            }
+            ui.runOnUiThread {
+                recordingReturn = true
+                showingList.value = true
+            }
+            ui.runOnIdle {
+                assertEquals(kept.path, firstReturn?.singleOrNull()?.target)
+                assertFalse(inbox.accepts(AndroidUiAction.ViewedNotification("activitypub:kept")))
+            }
             assertFalse(inbox.accepts(gone))
             assertTrue(inbox.accepts(kept))
             ui.waitUntil(5000) { runCurrent(); items.singleOrNull()?.id == "activitypub:kept" && count == 1 }
