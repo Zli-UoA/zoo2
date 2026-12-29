@@ -457,7 +457,9 @@ fun ConnectedScreens(
     val statusDisplay = rememberUserStatusDisplay(session, usersById, state.workspaceEmojiIndex)
     val presenceDisplay = rememberPresenceDisplay(session, usersById)
     val emojiIndex = state.workspaceEmojiIndex
-    val editorEmoji = state.statusEditor?.let { listOfNotNull(it.emoji, it.savedNow?.emoji) }.orEmpty()
+    // 競合時のカードは、カードと同じ期限の判定で表示している間だけ数える。
+    val conflictShown = rememberShownConflictStatus(state.statusEditor?.savedNow, env.visible)
+    val editorEmoji = state.statusEditor?.let { listOfNotNull(it.emoji, conflictShown?.emoji) }.orEmpty()
     val detailUserId = state.channelWindow.userDetail?.userId
     val statusEmoji = remember(screen, sidebar, detailUserId, editorEmoji, statusDisplay.statuses, emojiIndex) {
         needsStatusEmojiCatalog(listOf(screen, sidebar), detailUserId, editorEmoji, statusDisplay.statuses, emojiIndex)

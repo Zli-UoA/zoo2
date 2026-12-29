@@ -25,6 +25,23 @@ internal fun rememberUserStatusDisplay(session: Session, usersById: Map<String, 
 }
 
 /**
+ * 競合時のカードに出している値。カードと同じく期限を判定し、過ぎたら（前面のままでも）null にする。
+ * 期限を過ぎたカードは「未設定」と示すので、その絵文字のために一覧を取得しない。
+ */
+@Composable
+internal fun rememberShownConflictStatus(
+    status: UserStatus?, visible: Boolean, now: () -> Long = System::currentTimeMillis,
+): UserStatus? = produceState(status?.activeAt(now())?.takeUnless { it.isEmpty }, status, visible) {
+    while (true) {
+        val at = now()
+        value = status?.activeAt(at)?.takeUnless { it.isEmpty }
+        val until = value?.expiresAt ?: break
+        if (!visible) break
+        kotlinx.coroutines.delay((until - at).coerceAtLeast(1))
+    }
+}.value
+
+/**
  * 表示中の画面でステータスの絵文字を出す行（会話・スレッドの発言者、DM 一覧の相手、メンバー一覧、メンバーの詳細）と
  * 編集中の下書きに、一覧で引けていないカスタム絵文字があるか。名簿全体ではなく画面に出す分だけを見て、ステータスを
  * 出さない画面ではカスタム絵文字の一覧を取得しない。
