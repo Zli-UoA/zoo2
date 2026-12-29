@@ -38,6 +38,7 @@ use crate::{
 pub(super) mod commands;
 mod inbox;
 mod keywords;
+pub(super) mod presence;
 pub(super) mod status;
 
 const NOTICE_TTL: Duration = Duration::from_secs(6);
@@ -88,9 +89,25 @@ pub enum AppEvent {
         before: status::OwnStatus,
         result: Result<(bool, status::OwnStatus), String>,
     },
-    /// Shape にない自分のステータスの取得の結果（取得の番号, プロフィール / 失敗の文）。
-    OwnStatusLoaded {
+    /// heartbeat の結果（本人の設定の世代, 自分の実効の在席）。
+    HeartbeatDone {
+        generation: u64,
+        result: Result<Option<String>, ()>,
+    },
+    /// 相手の在席の照会の結果。
+    PresenceQueried {
         seq: u64,
+        result: Result<Vec<crate::api::PresenceRow>, ()>,
+    },
+    /// 本人の設定（手動の離席・通知の一時停止）の取得。
+    OwnProfileLoaded {
+        generation: u64,
+        result: Result<crate::api::MyProfile, String>,
+    },
+    /// 本人メニューの保存の結果。
+    OwnSaved {
+        seq: u64,
+        action: presence::OwnAction,
         result: Result<crate::api::MyProfile, String>,
     },
     NoticesWritten(Vec<String>, bool),
@@ -392,6 +409,8 @@ pub enum Mode {
     UserDetail {
         user_id: String,
     },
+    /// 本人メニュー（在席の手動切替と通知の一時停止。状態は `App::own`）。
+    OwnMenu,
     /// 通知の未読 Shape に含まれる、メッセージを開ける通知。
     Inbox {
         index: usize,
@@ -550,6 +569,8 @@ pub struct App {
     pub(super) unread_messages: Vec<String>,
     pub(super) keywords: keywords::Editor,
     pub(super) status_editor: status::Editor,
+    /// 自分の在席・通知の一時停止と、相手の在席の照会。
+    pub(super) own: presence::Own,
     notice_since: HashMap<String, Instant>,
     notice_sent: HashSet<String>,
     notice_failed: HashSet<String>,
@@ -736,6 +757,7 @@ impl App {
             unread_messages: Vec::new(),
             keywords: keywords::Editor::default(),
             status_editor: status::Editor::default(),
+            own: presence::Own::default(),
             notice_failed: HashSet::new(),
             notice_busy: false,
             newest_shown: None,
@@ -1241,7 +1263,20 @@ impl App {
                 before,
                 result,
             } => self.finish_status(seq, before, result),
-            AppEvent::OwnStatusLoaded { seq, result } => self.finish_own_status(seq, result),
+            AppEvent::HeartbeatDone { generation, result } => {
+                self.finish_heartbeat(generation, result)
+            }
+            AppEvent::PresenceQueried { seq, result } => {
+                self.own.presences.finish(Instant::now(), seq, result)
+            }
+            AppEvent::OwnProfileLoaded { generation, result } => {
+                self.finish_own_profile(generation, result)
+            }
+            AppEvent::OwnSaved {
+                seq,
+                action,
+                result,
+            } => self.finish_own(seq, action, result),
             AppEvent::NoticesWritten(ids, ok) => {
                 self.notice_busy = false;
                 if !ok {
@@ -1917,6 +1952,7 @@ impl App {
             self.stop_typing();
         }
         self.mark_current_read();
+        self.poll_presence();
         self.ticks += 1;
     }
 
@@ -2506,12 +2542,19 @@ impl App {
                 self.read_poll.wake();
                 self.emoji_poll.wake();
                 self.typing_poll.wake();
+                self.wake_presence();
             } else {
                 self.forwards.clear();
                 self.stop_typing();
                 self.typing.clear();
             }
             return;
+        }
+        // 本人の操作として在席を更新する（内容は送らない）。
+        match &event {
+            Event::Key(key) if key.kind == KeyEventKind::Press => self.record_input(),
+            Event::Paste(_) | Event::Mouse(_) => self.record_input(),
+            _ => {}
         }
         let key = match event {
             Event::Key(key) => key,
@@ -2537,6 +2580,7 @@ impl App {
             Mode::Keywords => self.on_keyword_key(key),
             Mode::StatusEditor => self.on_status_key(key),
             Mode::UserDetail { user_id } => self.on_user_detail_key(key, user_id),
+            Mode::OwnMenu => self.on_own_menu_key(key),
             Mode::Forward(form) => self.on_forward_key(key, form),
             Mode::Links { targets, index } => self.on_links_key(key, targets, index),
             Mode::Shortcuts(picker) => self.on_shortcuts_key(key, picker),
@@ -2660,6 +2704,7 @@ impl App {
             }
             KeyCode::Char('s') => self.open_status_editor(),
             KeyCode::Char('U') => self.open_user_detail(),
+            KeyCode::Char('A') => self.open_own_menu(),
             KeyCode::Char('E') => {
                 self.mode = Mode::Encryption;
                 self.encryption.open();

@@ -6,29 +6,35 @@ import { LocaleProvider } from "../i18n/LocaleProvider";
 import { LiveUserStatus } from "./LiveUserStatus";
 import { useStatusView } from "./status-context";
 
+type Call = [string, { method?: string; body?: Record<string, unknown> }?];
 const state = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
+  profile: {} as Record<string, unknown>,
+  failPatch: false,
+  restored: false,
+  others: { peer: "active" } as Record<string, string>,
   ready: true,
-  config: {},
   outside: { status_emoji: "🌙", status_text: "", status_expires_at: null } as Record<
     string,
     string | null
   >,
   request: vi.fn(),
   get: vi.fn(),
+  // The real collections context keeps one config object for the session.
+  collections: { config: {} },
 }));
 vi.mock("../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => ({
     currentUserId: "me",
     me: { id: "me", user_name: "alice", display_name: "Alice" },
+    isRestored: state.restored,
   }),
 }));
 vi.mock("../../hooks/useRealtime", () => ({
   useUsers: () => ({ data: state.rows, isReady: state.ready }),
 }));
 vi.mock("../../lib/electric/collections-context", () => ({
-  // The real context keeps one config object; a new one per render would refetch.
-  useCollections: () => ({ config: state.config }),
+  useCollections: () => state.collections,
 }));
 vi.mock("../../lib/api/client", () => ({
   createConfiguredApiClient: () => ({ request: state.request, get: state.get }),
@@ -38,7 +44,10 @@ function Slots() {
   const status = useStatusView();
   return (
     <>
-      <span data-testid="peer">{status?.emoji("peer")}</span>
+      <span data-testid="peer">
+        {status?.emoji("peer")}
+        {status?.badge("peer")}
+      </span>
       <span data-testid="stale">{status?.emoji("stale")}</span>
       <span data-testid="outside">{status?.emoji("outside", state.outside)}</span>
       {status?.account}
@@ -56,6 +65,14 @@ function renderSlots() {
   );
 }
 
+function calls(path: string) {
+  return (state.request.mock.calls as Call[]).filter(([p]) => p === path);
+}
+
+async function openMenu() {
+  await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+}
+
 const DAY = 86_400_000;
 
 describe("LiveUserStatus", () => {
@@ -66,10 +83,41 @@ describe("LiveUserStatus", () => {
   beforeEach(() => {
     state.outside = { status_emoji: "🌙", status_text: "", status_expires_at: null };
     localStorage.setItem("zoo:locale", "ja");
-    state.request.mockReset();
-    state.get.mockReset();
-    state.get.mockResolvedValue({ id: "me", status_text: "", status_emoji: "" });
+    localStorage.removeItem("zoo:presence:activity:me");
+    state.failPatch = false;
+    state.restored = false;
     state.ready = true;
+    state.others = { peer: "active" };
+    state.profile = {
+      id: "me",
+      status_text: "",
+      status_emoji: "",
+      presence: "active",
+      presence_override: "auto",
+      dnd_until: null,
+    };
+    state.get.mockReset();
+    state.get.mockImplementation(async () => state.profile);
+    state.request.mockReset();
+    state.request.mockImplementation(async (path: string, options: Call[1]) => {
+      if (path === "/api/presence/heartbeat")
+        return { presence: state.profile.presence_override === "away" ? "away" : "active" };
+      if (path === "/api/presence/query") {
+        const users = (options?.body?.users ?? []) as { user_id: string }[];
+        return {
+          users: users
+            .filter((u) => state.others[u.user_id])
+            .map((u) => ({ user_id: u.user_id, presence: state.others[u.user_id] })),
+        };
+      }
+      if (path === "/api/users/me/profile") {
+        if (state.failPatch) throw new Error("offline");
+        state.profile = { ...state.profile, ...options?.body };
+        if (options?.body?.presence) state.profile.presence_override = options.body.presence;
+        return state.profile;
+      }
+      throw new Error(`unexpected ${path}`);
+    });
     state.rows = [
       { id: "me", user_name: "alice", display_name: "Alice", status_text: "", status_emoji: "" },
       {
@@ -91,55 +139,104 @@ describe("LiveUserStatus", () => {
     ];
   });
 
-  it("shows roster statuses and hides expired ones without fetching each user", async () => {
+  it("shows roster statuses and the lamps of shown users from one shared query", async () => {
     renderSlots();
     await waitFor(() => expect(screen.getByTestId("peer").textContent).toContain("🍱"));
     expect(screen.getByTestId("stale").textContent).toBe("");
     expect(screen.getByTestId("outside").textContent).toContain("🌙");
-    expect(state.get).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByTestId("peer").textContent).toContain("アクティブ"));
+    const queries = calls("/api/presence/query");
+    expect(queries).toHaveLength(1);
+    expect(queries[0]![1]?.body).toEqual({ users: [{ user_id: "peer" }] });
+    // Only the own profile is read; other users come from the roster.
+    expect(state.get).toHaveBeenCalledTimes(1);
+    // Opening zoo reports activity with the time left until the idle limit.
+    await waitFor(() => expect(calls("/api/presence/heartbeat").length).toBeGreaterThan(0));
+    expect(calls("/api/presence/heartbeat")[0]![1]?.body).toEqual({ remaining_seconds: 3600 });
   });
 
-  it("reads the own profile only when a synced roster lacks the own row", async () => {
-    state.rows = [];
-    state.ready = false;
-    const view = renderSlots();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(state.get).not.toHaveBeenCalled();
-    state.ready = true;
-    view.rerender(
-      <LocaleProvider>
-        <LiveUserStatus>
-          <Slots />
-        </LiveUserStatus>
-      </LocaleProvider>,
-    );
-    await waitFor(() => expect(state.get).toHaveBeenCalledTimes(1));
+  it("keeps statuses and the own menu without presence while showing restored offline data", async () => {
+    state.restored = true;
+    renderSlots();
+    await waitFor(() => expect(screen.getByTestId("peer").textContent).toContain("🍱"));
+    await openMenu();
+    expect(
+      await screen.findByRole("menuitem", { name: /ステータスを更新する/ }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /ログイン状態を/ })).not.toBeInTheDocument();
+    expect(screen.getByTestId("peer").textContent).not.toContain("アクティブ");
+    expect(state.request).not.toHaveBeenCalled();
   });
 
   it("saves all status fields together and keeps the input when saving fails", async () => {
-    state.request.mockRejectedValueOnce(new Error("offline"));
-    state.request.mockResolvedValueOnce({
-      id: "me",
-      status_text: "会議中",
-      status_emoji: "",
-      status_expires_at: null,
-    });
     renderSlots();
-    await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await openMenu();
     await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
     const dialog = await screen.findByRole("dialog", { name: "ステータスを編集" });
     await userEvent.type(screen.getByRole("textbox", { name: "ステータス" }), "会議中");
+    state.failPatch = true;
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     await screen.findByRole("alert");
     expect(screen.getByRole("textbox", { name: "ステータス" })).toHaveValue("会議中");
+    state.failPatch = false;
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    expect(state.request).toHaveBeenLastCalledWith(
-      "/api/users/me/profile",
-      expect.objectContaining({
-        method: "PATCH",
-        body: { status_text: "会議中", status_emoji: "", status_expires_at: null },
-      }),
+    expect(calls("/api/users/me/profile").at(-1)![1]).toMatchObject({
+      method: "PATCH",
+      body: { status_text: "会議中", status_emoji: "", status_expires_at: null },
+    });
+  });
+
+  it("switches to manual away and back, then reports activity at once", async () => {
+    renderSlots();
+    await openMenu();
+    await userEvent.click(await screen.findByRole("menuitem", { name: /ログイン状態を/ }));
+    await waitFor(() =>
+      expect(calls("/api/users/me/profile").at(-1)![1]?.body).toEqual({ presence: "away" }),
+    );
+    const before = calls("/api/presence/heartbeat").length;
+    await openMenu();
+    await userEvent.click(await screen.findByRole("menuitem", { name: /アクティブ.*変更/ }));
+    await waitFor(() =>
+      expect(calls("/api/users/me/profile").at(-1)![1]?.body).toEqual({ presence: "auto" }),
+    );
+    await waitFor(() => expect(calls("/api/presence/heartbeat").length).toBeGreaterThan(before));
+  });
+
+  it("offers manual away while automatic, even when the lease has run out", async () => {
+    // Away only because no heartbeat got through; not set by hand.
+    state.profile = { ...state.profile, presence: "away" };
+    const respond = state.request.getMockImplementation()!;
+    state.request.mockImplementation(async (path: string, options: Call[1]) => {
+      if (path === "/api/presence/heartbeat") throw new Error("offline");
+      return respond(path, options);
+    });
+    renderSlots();
+    await waitFor(() => expect(state.get).toHaveBeenCalled());
+    await openMenu();
+    await userEvent.click(await screen.findByRole("menuitem", { name: /ログイン状態を/ }));
+    await waitFor(() =>
+      expect(calls("/api/users/me/profile").at(-1)![1]?.body).toEqual({ presence: "away" }),
+    );
+  });
+
+  it("pauses notifications for the chosen period and resumes them", async () => {
+    renderSlots();
+    await openMenu();
+    await userEvent.hover(await screen.findByRole("menuitem", { name: /通知/ }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "30分" }));
+    await waitFor(() => {
+      const body = calls("/api/users/me/profile").at(-1)?.[1]?.body;
+      expect(typeof body?.dnd_until).toBe("string");
+      const left = Date.parse(body!.dnd_until as string) - Date.now();
+      expect(left).toBeGreaterThan(29 * 60_000);
+      expect(left).toBeLessThanOrEqual(30 * 60_000);
+    });
+    await openMenu();
+    await userEvent.hover(await screen.findByRole("menuitem", { name: /通知.*オフ/ }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "通知を再開" }));
+    await waitFor(() =>
+      expect(calls("/api/users/me/profile").at(-1)![1]?.body).toEqual({ dnd_until: null }),
     );
   });
 
@@ -166,7 +263,6 @@ describe("LiveUserStatus", () => {
       status_text: "会議中",
       status_expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
     };
-    state.request.mockResolvedValue({ id: "me" });
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     renderSlots();
     await user.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
@@ -174,12 +270,39 @@ describe("LiveUserStatus", () => {
     await screen.findByRole("dialog", { name: "ステータスを編集" });
     await act(async () => vi.advanceTimersByTime(11 * 60_000));
     await user.click(screen.getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(state.request).toHaveBeenCalledTimes(1));
-    const body = state.request.mock.calls[0][1].body;
+    await waitFor(() => expect(calls("/api/users/me/profile")).toHaveLength(1));
+    const body = calls("/api/users/me/profile")[0]![1]!.body as Record<string, string>;
     expect(body.status_text).toBe("会議中");
     const minutes = (Date.parse(body.status_expires_at) - Date.now()) / 60_000;
     expect(minutes).toBeGreaterThan(29);
     expect(minutes).toBeLessThanOrEqual(30);
+  });
+
+  it("follows a change made elsewhere after saving without an own roster row", async () => {
+    state.rows = state.rows.filter((row) => row.id !== "me");
+    renderSlots();
+    const openEditor = async () => {
+      await openMenu();
+      await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+      return screen.findByRole("textbox", { name: "ステータス" });
+    };
+    await userEvent.type(await openEditor(), "A");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    // Another tab saves a newer status; the shared own state reaches this tab.
+    const other = new BroadcastChannel("zoo:presence:own:me");
+    other.postMessage({
+      kind: "profile",
+      profile: { ...state.profile, status_text: "B", status_emoji: "", status_expires_at: null },
+    });
+    other.close();
+    await waitFor(async () => {
+      const input = await openEditor();
+      const value = input.getAttribute("value");
+      await userEvent.click(screen.getByRole("button", { name: "キャンセル" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(value).toBe("B");
+    });
   });
 
   it("keeps the latest of consecutive saves until the roster reaches it", async () => {
@@ -261,11 +384,13 @@ describe("LiveUserStatus", () => {
 
   it("does not start a second save after reopening while the first is in flight", async () => {
     let answer: (value: unknown) => void = () => {};
-    state.request.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
+    const respond = state.request.getMockImplementation()!;
+    state.request.mockImplementation((path: string, options: Call[1]) =>
+      path === "/api/users/me/profile"
+        ? new Promise((resolve) => {
+            answer = resolve;
+          })
+        : respond(path, options),
     );
     renderSlots();
     const openEditor = async () => {
@@ -282,7 +407,7 @@ describe("LiveUserStatus", () => {
     // Reopening waits for the first answer instead of offering a second save.
     expect((await screen.findByRole("status")).textContent).toBe("前の保存を待っています…");
     expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
-    expect(state.request).toHaveBeenCalledTimes(1);
+    expect(calls("/api/users/me/profile")).toHaveLength(1);
     await act(async () =>
       answer({ id: "me", status_text: "A", status_emoji: "", status_expires_at: null }),
     );
@@ -306,12 +431,12 @@ describe("LiveUserStatus", () => {
     };
     // The expiry timer moves the clock past the expiry.
     await act(async () => vi.advanceTimersByTime(11 * 60_000));
-    expect(screen.getByTestId("peer").textContent).toBe("");
+    expect(screen.getByTestId("peer").textContent).not.toContain("🍱");
     // The wall clock was ahead; after the correction the status shows again and still expires.
     await wake(start + 5 * 60_000);
     expect(screen.getByTestId("peer").textContent).toContain("🍱");
     await act(async () => vi.advanceTimersByTime(6 * 60_000));
-    expect(screen.getByTestId("peer").textContent).toBe("");
+    expect(screen.getByTestId("peer").textContent).not.toContain("🍱");
   });
 
   it("gives up a stalled save and lets the user edit and save again", async () => {

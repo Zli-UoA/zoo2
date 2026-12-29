@@ -1,19 +1,33 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
+import { toast } from "sonner";
+import { useTranslation } from "react-i18next";
 
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useUsers } from "../../hooks/useRealtime";
 import { createConfiguredApiClient } from "../../lib/api/client";
+import { desktopListen } from "../../lib/desktop";
 import { useCollections } from "../../lib/electric/collections-context";
+import { PresenceHub, type OwnPresence } from "../../lib/presence/presenceHub";
 import { liveStatus, parseInstant, useExpiryClock, type StatusRow } from "./status-context";
-import { UserStatusProvider, type StatusMember } from "./UserStatus";
+import { PresenceBadge, UserStatusProvider, type StatusMember } from "./UserStatus";
 
-type OwnProfile = StatusRow & { id: string };
+const HubContext = createContext<PresenceHub | null>(null);
+const unknownOwn: OwnPresence = { dndUntil: null };
+const noop = () => () => {};
 
 /** How long a status save may take before the editor gives up and allows another try. */
 const SAVE_TIMEOUT_MS = 15_000;
 
-/** Re-render when the nearest status expires and when the page becomes visible again. */
-function useStatusClock(expiries: (number | null)[]) {
+/** Re-render when the nearest deadline passes and when the page becomes visible again. */
+function useStatusClock(deadlines: (number | null)[]) {
   const [shown, setShown] = useState(() => Date.now());
   useEffect(() => {
     const wake = () => {
@@ -26,60 +40,80 @@ function useStatusClock(expiries: (number | null)[]) {
       window.removeEventListener("pageshow", wake);
     };
   }, []);
-  return useExpiryClock(expiries, shown);
+  return useExpiryClock(deadlines, shown);
 }
 
 /**
- * Supplies status display and editing from the shared users Shape. Saving goes through the
- * existing PATCH /api/users/me/profile; nothing is fetched per user.
+ * One hub per signed-in account; switching accounts drops all presence state. Returns the hub
+ * only while it belongs to `userId`, also in the render before the effect replaces it.
  */
-export function LiveUserStatus({ children }: { children: ReactNode }) {
+function usePresenceHub(enabled: boolean, userId: string | null) {
   const { config } = useCollections();
   const client = useMemo(() => createConfiguredApiClient(config), [config]);
-  const { currentUserId, me } = useCurrentUser();
+  const [hub, setHub] = useState<PresenceHub | null>(null);
+  useEffect(() => {
+    if (!enabled || !userId) return;
+    const next = new PresenceHub(client, userId);
+    next.start();
+    setHub(next);
+    // Desktop: closing the window to the tray counts as closing zoo.
+    let unlisten: (() => void) | null = null;
+    let cancelled = false;
+    void desktopListen<boolean>("zoo://main-window", (visible) =>
+      next.setHiddenToTray(!visible),
+    ).then((stop) => {
+      if (cancelled) stop();
+      else unlisten = stop;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+      next.stop();
+      setHub(null);
+    };
+  }, [client, enabled, userId]);
+  return { client, hub: enabled && userId && hub?.userId === userId ? hub : null };
+}
+
+function LivePresenceBadge({ userId, channelId }: { userId: string; channelId?: string }) {
+  const hub = useContext(HubContext);
+  useEffect(() => hub?.retain(userId, channelId), [hub, userId, channelId]);
+  const presence = useSyncExternalStore(hub?.subscribe ?? noop, () => hub?.presenceOf(userId));
+  return <PresenceBadge presence={presence} />;
+}
+
+/**
+ * Supplies status and presence from the shared users Shape and one presence hub. Saving goes
+ * through the existing PATCH /api/users/me/profile; nothing is fetched per user.
+ */
+export function LiveUserStatus({ children }: { children: ReactNode }) {
+  const { t } = useTranslation();
+  const { currentUserId, me, isRestored } = useCurrentUser();
+  // Restored offline data shows statuses and the own menu without presence.
+  const { client, hub } = usePresenceHub(!isRestored, currentUserId);
+  const own = useSyncExternalStore(hub?.subscribe ?? noop, () => hub?.getOwn() ?? unknownOwn);
   const usersQuery = useUsers();
   const rows = usersQuery.data;
-  // Saved profiles bridge the gap until the Shape delivers them.
-  const [saved, setSaved] = useState<Saved | null>(null);
-  const [fallback, setFallback] = useState<OwnProfile | null>(null);
-  const [fallbackFailed, setFallbackFailed] = useState(false);
-  const [fallbackAttempt, setFallbackAttempt] = useState(0);
-  const selfRow = rows?.find((row) => row.id === currentUserId);
   // useLiveQuery returns [] before the first sync; only a synced roster proves absence.
   const loaded = usersQuery.isReady;
-
-  // Guests and users without channels are absent from the shared Shape.
-  useEffect(() => {
-    if (!currentUserId || !loaded || selfRow) return;
-    const controller = new AbortController();
-    void client
-      .get<OwnProfile>("/api/users/me/profile", { signal: controller.signal })
-      .then((profile) => {
-        if (!controller.signal.aborted && profile.id === currentUserId) setFallback(profile);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setFallbackFailed(true);
-      });
-    return () => controller.abort();
-  }, [client, currentUserId, loaded, selfRow, fallbackAttempt]);
+  // Saved profiles bridge the gap until the Shape delivers them.
+  const [saved, setSaved] = useState<Saved | null>(null);
+  const selfRow = rows?.find((row) => row.id === currentUserId);
 
   // Switching accounts must not show the previous account's saved status.
-  useEffect(() => {
-    setSaved(null);
-    setFallback(null);
-    setFallbackFailed(false);
-  }, [currentUserId]);
-
+  useEffect(() => setSaved(null), [currentUserId]);
   // Our earlier saves arriving keep the later ones; any other change of the own row supersedes them.
   useEffect(() => {
     if (!saved || !selfRow) return;
     const next = settleSaved(saved, selfRow);
     if (next !== saved) setSaved(next);
   }, [saved, selfRow]);
-  const ownSource =
-    saved && saved.profiles.at(-1)?.id === currentUserId
-      ? saved.profiles.at(-1)
-      : (selfRow ?? (fallback?.id === currentUserId ? fallback : undefined));
+
+  // Guests and users without channels are absent from the shared Shape. The hub's own profile
+  // covers them without another request; it follows our saves, other tabs and each read, so
+  // pending saves would only hide a newer change made elsewhere.
+  const pending = saved?.owner === currentUserId ? saved.profiles.at(-1) : undefined;
+  const ownSource = selfRow ? (pending ?? selfRow) : hub ? own.status : pending;
   const sources = useMemo(() => {
     const list: (StatusRow & {
       id: string;
@@ -98,65 +132,98 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     }
     return list;
   }, [rows, currentUserId, ownSource, selfRow, me]);
-  const now = useStatusClock(sources.map((row) => parseInstant(row.status_expires_at)));
+  const now = useStatusClock([
+    ...sources.map((row) => parseInstant(row.status_expires_at)),
+    own.dndUntil,
+  ]);
   const members: StatusMember[] = sources.map((row) => ({
     id: row.id,
     name: row.display_name || row.user_name || row.id,
     handle: row.user_name ?? "",
     avatarUrl: row.avatar_url,
+    presence: row.id === currentUserId ? own.presence : undefined,
     ...liveStatus(row, now),
   }));
 
-  // Editing from an unknown value would save empty fields over the real ones.
+  // Editing from an unknown value would save empty fields over the real ones. Without an own
+  // row the value comes from the hub's one read of the own profile.
   const selfLoad: { state: "loading" | "failed"; retry: () => void } | undefined = ownSource
     ? undefined
     : {
-        state: loaded && fallbackFailed ? "failed" : "loading",
-        retry: () => {
-          setFallbackFailed(false);
-          setFallbackAttempt((attempt) => attempt + 1);
-        },
+        state: loaded && (!hub || own.profileFailed) ? "failed" : "loading",
+        retry: () => void hub?.loadOwn(),
       };
 
   if (!currentUserId) return children;
+  const failed = () => toast.error(t("userStatus.saveFailed"));
+  // Presence needs the hub of this account; statuses do not.
+  const presence = hub && {
+    renderBadge: (userId: string, channelId?: string) => (
+      <LivePresenceBadge userId={userId} channelId={channelId} />
+    ),
+    onManualAway: (away: boolean) =>
+      void hub.setManualAway(away).then((reported) => {
+        // Auto is saved; only the immediate report of activity failed.
+        if (!reported) toast.warning(t("userStatus.presenceFailed"));
+      }, failed),
+    manualAway: own.override === "away",
+    pausedUntil: own.dndUntil,
+    onPause: (until: number | null) => void hub.pauseNotifications(until).catch(failed),
+  };
   return (
-    <UserStatusProvider
-      members={members}
-      selfId={currentUserId}
-      now={now}
-      selfLoad={selfLoad}
-      onSave={async (next) => {
-        // A stalled answer must not block editing: give up, show the error and keep the input.
-        // Aborting also drops a late answer, so it cannot bring back an older value.
-        const controller = new AbortController();
-        const timer = window.setTimeout(() => controller.abort(), SAVE_TIMEOUT_MS);
-        // The profile API answers with the saved profile, not the { data, txid } envelope.
-        const profile = await client
-          .request<OwnProfile>("/api/users/me/profile", {
-            method: "PATCH",
-            signal: controller.signal,
-            body: {
-              status_text: next.text,
-              status_emoji: next.emoji,
-              status_expires_at:
-                next.expiresAt === null ? null : new Date(next.expiresAt).toISOString(),
-            },
-          })
-          .finally(() => window.clearTimeout(timer));
-        setSaved((prev) =>
-          prev
-            ? { ...prev, profiles: [...prev.profiles, profile] }
-            : { before: selfRow ? pickStatus(selfRow) : {}, profiles: [profile] },
-        );
-      }}
-    >
-      {children}
-    </UserStatusProvider>
+    <HubContext.Provider value={hub}>
+      <UserStatusProvider
+        members={members}
+        selfId={currentUserId}
+        now={now}
+        {...presence}
+        selfLoad={selfLoad}
+        onSave={async (next) => {
+          const profile = {
+            status_text: next.text,
+            status_emoji: next.emoji,
+            status_expires_at:
+              next.expiresAt === null ? null : new Date(next.expiresAt).toISOString(),
+          };
+          // A stalled answer must not block editing: give up, show the error and keep the input.
+          // Aborting also drops a late answer, so it cannot bring back an older value.
+          const controller = new AbortController();
+          const timer = window.setTimeout(() => controller.abort(), SAVE_TIMEOUT_MS);
+          try {
+            if (hub) await hub.patchOwn(profile, controller.signal);
+            else
+              await client.request("/api/users/me/profile", {
+                method: "PATCH",
+                body: profile,
+                signal: controller.signal,
+              });
+          } finally {
+            window.clearTimeout(timer);
+          }
+          // Without an own row the hub already holds the saved profile.
+          if (hub && !selfRow) return;
+          setSaved((prev) =>
+            prev?.owner === currentUserId
+              ? { ...prev, profiles: [...prev.profiles, profile] }
+              : {
+                  owner: currentUserId,
+                  before: selfRow ? pickStatus(selfRow) : {},
+                  profiles: [profile],
+                },
+          );
+        }}
+      >
+        {children}
+      </UserStatusProvider>
+    </HubContext.Provider>
   );
 }
 
-/** Saved profiles not yet in the Shape, in save order, and the own row before the first. */
-type Saved = { before: StatusRow; profiles: OwnProfile[] };
+/**
+ * Saved profiles not yet in the Shape, in save order, the own row before the first, and the
+ * account they belong to.
+ */
+type Saved = { owner: string; before: StatusRow; profiles: StatusRow[] };
 
 /**
  * When the own row reaches one of our saves, drop it and the earlier ones and keep the later
@@ -170,7 +237,7 @@ function settleSaved(saved: Saved, row: StatusRow): Saved | null {
   });
   if (reached < 0) return sameStatus(saved.before, row) ? saved : null;
   const profiles = saved.profiles.slice(reached + 1);
-  return profiles.length > 0 ? { before: pickStatus(row), profiles } : null;
+  return profiles.length > 0 ? { ...saved, before: pickStatus(row), profiles } : null;
 }
 
 function pickStatus(row: StatusRow): StatusRow {

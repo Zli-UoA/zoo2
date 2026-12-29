@@ -109,6 +109,9 @@ pub mod event {
     /// 中身なし。着信のトーストの「応答」が押された。`zoo_take_call_accept` で印を取りに来る合図で、
     /// このイベントだけでは応答しない。
     pub const CALL_ACCEPT: &str = "zoo://call-accept";
+    /// `bool`。メイン画面を表示したら true、閉じてトレイだけに残したら false。
+    /// 在席の送信は、トレイだけの状態を zoo を閉じたものとして止める（最小化は開いたまま）。
+    pub const MAIN_WINDOW: &str = "zoo://main-window";
 }
 
 /// どちらの画面で動いているか。

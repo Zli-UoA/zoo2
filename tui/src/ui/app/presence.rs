@@ -1,0 +1,1257 @@
+//! 在席と通知の一時停止（docs/user-status.md の「在席の判定と配信」「本人メニューと通知の一時停止」）。
+//!
+//! - 自分の在席: 対話セッションが動く間（端末のフォーカスが外れても）30 秒ごとに
+//!   `POST /api/presence/heartbeat` を送り、無操作 60 分までの残り秒数を添える。
+//! - 相手の在席: 画面に出している相手（サイドバーの 1 対 1 DM、`U` の詳細）を、
+//!   1 つの処理で 30 秒ごとにまとめて `POST /api/presence/query` で照会する。
+//! - 本人メニュー（`A`）: 手動の離席・自動への復帰と、通知の一時停止・再開。
+
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant, SystemTime},
+};
+
+use jiff::{Timestamp, ToSpan, tz::TimeZone};
+
+use super::{App, AppEvent, KeyCode, KeyEvent, Mode, SidebarItem};
+use crate::api::{MyProfile, PresenceRow, PresenceTarget};
+
+/// 最終操作からこの時間が過ぎたら送信を止める（次の操作まで）。
+pub(in crate::ui) const IDLE_LIMIT: Duration = Duration::from_secs(60 * 60);
+/// heartbeat の間隔。
+pub(in crate::ui) const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
+/// サーバーが 1 回の heartbeat で在席を延ばす長さ。最後の成功からこれを過ぎたら
+/// （ジョブの停止やスリープの後）、次の操作まで送信を再開しない。
+pub(in crate::ui) const LEASE: Duration = Duration::from_secs(90);
+/// 相手の照会の間隔と、失敗時に延ばす上限。
+pub(in crate::ui) const QUERY_INTERVAL: Duration = Duration::from_secs(30);
+pub(in crate::ui) const QUERY_MAX_DELAY: Duration = Duration::from_secs(5 * 60);
+/// 対象が変わったときの追加の照会は、この間隔に 1 回まで。
+pub(in crate::ui) const QUERY_CHANGE_GAP: Duration = Duration::from_secs(5);
+/// 1 回の照会の対象の上限（サーバーと同じ）。
+pub(in crate::ui) const QUERY_LIMIT: usize = 100;
+/// 本人の設定の読み直しに失敗したときの待ち時間。
+const PROFILE_RETRY: Duration = Duration::from_secs(60);
+
+/// 実効の在席。不明は `None` で表す（点を出さない）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::ui) enum Presence {
+    Active,
+    Away,
+}
+
+impl Presence {
+    pub(in crate::ui) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "active" => Some(Presence::Active),
+            "away" => Some(Presence::Away),
+            _ => None,
+        }
+    }
+
+    /// 一覧に添える記号。
+    pub(in crate::ui) fn mark(self) -> &'static str {
+        match self {
+            Presence::Active => "●",
+            Presence::Away => "○",
+        }
+    }
+
+    pub(in crate::ui) fn label(self) -> &'static str {
+        match self {
+            Presence::Active => "アクティブ",
+            Presence::Away => "離席中",
+        }
+    }
+}
+
+fn elapsed(since: SystemTime, now: SystemTime) -> Duration {
+    // 時計が戻ったときは 0 とみなす。
+    now.duration_since(since).unwrap_or(Duration::ZERO)
+}
+
+/// 自分の heartbeat の送信判定。時刻は壁時計（スリープ中も進む）で数える。
+#[derive(Debug)]
+pub(in crate::ui) struct Heartbeat {
+    last_input: SystemTime,
+    last_attempt: Option<SystemTime>,
+    last_success: Option<SystemTime>,
+    in_flight: bool,
+    /// 無操作 60 分か、最後の成功から 90 秒を過ぎて止めた。次の操作で再開する。
+    halted: bool,
+    /// 間隔を待たずに送る（「アクティブに変更」の直後）。送信中なら、その完了後に送る。
+    forced: bool,
+}
+
+impl Heartbeat {
+    /// 起動を最初の操作として数える。
+    pub(in crate::ui) fn new(now: SystemTime) -> Self {
+        Self {
+            last_input: now,
+            last_attempt: None,
+            last_success: None,
+            in_flight: false,
+            halted: false,
+            forced: false,
+        }
+    }
+
+    /// 送信を止めている、または次の判定で止める状態か（無操作 60 分・最後の成功から 90 秒超）。
+    fn lapsed(&self, now: SystemTime) -> bool {
+        self.halted
+            || elapsed(self.last_input, now) >= IDLE_LIMIT
+            || self.last_success.is_some_and(|at| elapsed(at, now) > LEASE)
+    }
+
+    /// 本人の操作（キー・貼り付け・マウス）。止めていた（止めるはずだった）なら、
+    /// tick を待たずに直ちに送れるようにし、true を返す。
+    pub(in crate::ui) fn input(&mut self, now: SystemTime) -> bool {
+        let lapsed = self.lapsed(now);
+        if lapsed {
+            self.halted = false;
+            self.last_attempt = None;
+            self.last_success = None;
+        }
+        self.last_input = now;
+        lapsed
+    }
+
+    /// サーバーの在席の期限が切れているか（成功がない、または最後の成功から 90 秒超）。
+    pub(in crate::ui) fn lease_over(&self, now: SystemTime) -> bool {
+        self.last_success.is_none_or(|at| elapsed(at, now) > LEASE)
+    }
+
+    /// 「アクティブに変更」: その操作を起点に数え直し、間隔を待たずに送る。
+    pub(in crate::ui) fn wake(&mut self, now: SystemTime) {
+        let _ = self.input(now);
+        self.forced = true;
+    }
+
+    /// 送るなら無操作 60 分までの残り秒数（1..=3600）を返し、送信中にする。
+    pub(in crate::ui) fn start(&mut self, now: SystemTime) -> Option<u32> {
+        if self.in_flight {
+            return None;
+        }
+        let idle = elapsed(self.last_input, now);
+        if !self.forced {
+            if self.lapsed(now) {
+                self.halted = true;
+            }
+            if self.halted
+                || self
+                    .last_attempt
+                    .is_some_and(|at| elapsed(at, now) < HEARTBEAT_INTERVAL)
+            {
+                return None;
+            }
+        }
+        let remaining = (IDLE_LIMIT.saturating_sub(idle))
+            .as_secs()
+            .clamp(1, IDLE_LIMIT.as_secs()) as u32;
+        self.forced = false;
+        self.in_flight = true;
+        self.last_attempt = Some(now);
+        Some(remaining)
+    }
+
+    pub(in crate::ui) fn finish(&mut self, now: SystemTime, ok: bool) {
+        self.in_flight = false;
+        if ok {
+            self.last_success = Some(now);
+        }
+    }
+
+    pub(in crate::ui) fn halted(&self) -> bool {
+        self.halted
+    }
+}
+
+/// 照会の対象を、優先順のまま重複を除き、自分を除いて上限までにする。
+pub(in crate::ui) fn batch(
+    targets: impl IntoIterator<Item = PresenceTarget>,
+    me: &str,
+) -> Vec<PresenceTarget> {
+    let mut seen = HashSet::new();
+    targets
+        .into_iter()
+        .filter(|target| target.user_id != me && seen.insert(target.user_id.clone()))
+        .take(QUERY_LIMIT)
+        .collect()
+}
+
+/// 相手の在席の照会。セッションで 1 つだけ持つ。
+#[derive(Debug)]
+pub(in crate::ui) struct Presences {
+    states: HashMap<String, Presence>,
+    /// 最後に照会した対象。
+    asked: Vec<PresenceTarget>,
+    in_flight: bool,
+    next: Option<Instant>,
+    delay: Duration,
+    last_start: Option<Instant>,
+    seq: u64,
+}
+
+impl Default for Presences {
+    fn default() -> Self {
+        Self {
+            states: HashMap::new(),
+            asked: Vec::new(),
+            in_flight: false,
+            next: None,
+            delay: QUERY_INTERVAL,
+            last_start: None,
+            seq: 0,
+        }
+    }
+}
+
+impl Presences {
+    pub(in crate::ui) fn get(&self, user_id: &str) -> Option<Presence> {
+        self.states.get(user_id).copied()
+    }
+
+    /// 照会するなら番号と対象を返す。`targets` は `batch` 済みのもの。
+    pub(in crate::ui) fn start(
+        &mut self,
+        now: Instant,
+        targets: Vec<PresenceTarget>,
+    ) -> Option<(u64, Vec<PresenceTarget>)> {
+        if self.in_flight || targets.is_empty() {
+            return None;
+        }
+        let due = self.next.is_none_or(|next| now >= next);
+        // 対象の追加は 5 秒に 1 回まで。失敗で間隔を延ばしている間は待つ。
+        let changed = targets.iter().any(|target| !self.asked.contains(target))
+            && self.delay == QUERY_INTERVAL
+            && self
+                .last_start
+                .is_none_or(|at| now.duration_since(at) >= QUERY_CHANGE_GAP);
+        if !due && !changed {
+            return None;
+        }
+        self.in_flight = true;
+        self.last_start = Some(now);
+        self.seq += 1;
+        self.asked = targets.clone();
+        Some((self.seq, targets))
+    }
+
+    /// 結果を反映する。失敗したら対象を不明にし、間隔を倍にする（5 分まで）。
+    pub(in crate::ui) fn finish(
+        &mut self,
+        now: Instant,
+        seq: u64,
+        result: Result<Vec<PresenceRow>, ()>,
+    ) {
+        if seq != self.seq || !self.in_flight {
+            return;
+        }
+        self.in_flight = false;
+        // 今の対象にない相手の値は捨てる（次に出したときに古い値を見せない）。
+        let asked: HashSet<&str> = self.asked.iter().map(|t| t.user_id.as_str()).collect();
+        self.states.clear();
+        match result {
+            Ok(rows) => {
+                self.delay = QUERY_INTERVAL;
+                // 結果にない相手（存在しない・閲覧できない）は不明。
+                for row in rows {
+                    if let (true, Some(presence)) = (
+                        asked.contains(row.user_id.as_str()),
+                        Presence::parse(&row.presence),
+                    ) {
+                        self.states.insert(row.user_id, presence);
+                    }
+                }
+            }
+            Err(()) => {
+                self.delay = (self.delay * 2).min(QUERY_MAX_DELAY);
+            }
+        }
+        self.next = Some(now + self.delay);
+    }
+
+    /// 前面に戻ったら、待たずに読み直す（失敗で延ばした間隔は保つ）。
+    pub(in crate::ui) fn wake(&mut self) {
+        if self.delay == QUERY_INTERVAL {
+            self.next = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn delay(&self) -> Duration {
+        self.delay
+    }
+}
+
+/// 本人メニューの操作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnAction {
+    /// 手動の離席。
+    Away,
+    /// 自動判定に戻す（「アクティブに変更」）。
+    Auto,
+    /// 通知を分だけ止める。
+    Pause(i64),
+    Resume,
+}
+
+impl OwnAction {
+    pub(in crate::ui) fn label(self) -> &'static str {
+        match self {
+            OwnAction::Away => "ログイン状態を離席中に変更",
+            OwnAction::Auto => "アクティブに変更",
+            OwnAction::Pause(30) => "通知を一時停止: 30分",
+            OwnAction::Pause(60) => "通知を一時停止: 1時間",
+            OwnAction::Pause(_) => "通知を一時停止: 2時間",
+            OwnAction::Resume => "通知を再開",
+        }
+    }
+}
+
+/// 本人メニューの状態。
+#[derive(Debug, Default)]
+pub(in crate::ui) struct OwnMenu {
+    pub(in crate::ui) choice: usize,
+    pub(in crate::ui) busy: bool,
+    pub(in crate::ui) error: Option<String>,
+    seq: u64,
+    /// 送った保存の番号と、その時点のステータスの保存の数。
+    started: Option<(u64, u64)>,
+}
+
+/// 自分の在席と通知の一時停止。
+#[derive(Debug)]
+pub(in crate::ui) struct Own {
+    pub(in crate::ui) heartbeat: Heartbeat,
+    pub(in crate::ui) presences: Presences,
+    pub(in crate::ui) menu: OwnMenu,
+    /// 自分の実効の在席（heartbeat の応答か本人の設定から）。
+    pub(in crate::ui) presence: Option<Presence>,
+    /// 手動で離席にしているか。未取得なら None。
+    pub(in crate::ui) manual_away: Option<bool>,
+    pub(in crate::ui) dnd_until: Option<Timestamp>,
+    /// 本人の設定の世代。保存のたびに進め、古い取得や heartbeat の応答で上書きしない。
+    generation: u64,
+    /// 本人の設定を読む時刻。None なら次の復帰まで読まない。
+    profile_due: Option<Instant>,
+    profile_in_flight: bool,
+    /// 最後に読んだ（または保存の応答で受け取った）本人のプロフィール。Shape に自分の行が
+    /// ないとき、ステータスの編集はこれを使い、同じものを取り直さない。
+    pub(in crate::ui) profile: Option<MyProfile>,
+    /// 受理された heartbeat の数と、取得中の本人の設定を読み始めた時点の数。
+    /// 読み始めた後に受理された heartbeat の在席を、古い設定の在席で上書きしない。
+    beats: u64,
+    profile_beats: u64,
+    /// 成功したステータスの保存の数と、取得中の本人の設定を読み始めた時点の数。
+    /// 読み始めた後に保存していたら、その取得の値は保存より古いかもしれない。
+    status_saves: u64,
+    profile_status_saves: u64,
+    /// 「アクティブに変更」の直後の heartbeat の結果を通知する（その世代の応答だけ）。
+    confirm_auto: Option<u64>,
+    /// 在席の送信・照会と本人の設定の取得をするか。単体テストでは、要求を数えるほかの
+    /// テストに混ざらないよう既定で止め、在席のテストだけで有効にする。
+    pub(in crate::ui) network: bool,
+}
+
+impl Default for Own {
+    fn default() -> Self {
+        Self {
+            heartbeat: Heartbeat::new(SystemTime::now()),
+            presences: Presences::default(),
+            menu: OwnMenu::default(),
+            presence: None,
+            manual_away: None,
+            dnd_until: None,
+            generation: 0,
+            profile_due: Some(Instant::now()),
+            profile_in_flight: false,
+            profile: None,
+            beats: 0,
+            profile_beats: 0,
+            status_saves: 0,
+            profile_status_saves: 0,
+            confirm_auto: None,
+            network: !cfg!(test),
+        }
+    }
+}
+
+impl Own {
+    /// `now` に通知を止めていれば、その期限。
+    pub(in crate::ui) fn dnd_at(&self, now: Timestamp) -> Option<Timestamp> {
+        self.dnd_until.filter(|until| *until > now)
+    }
+
+    /// 本人メニューの選択肢。
+    pub(in crate::ui) fn actions(&self, now: Timestamp) -> Vec<OwnAction> {
+        let mut actions = vec![if self.manual_away == Some(true) {
+            OwnAction::Auto
+        } else {
+            OwnAction::Away
+        }];
+        actions.extend([
+            OwnAction::Pause(30),
+            OwnAction::Pause(60),
+            OwnAction::Pause(120),
+        ]);
+        if self.dnd_at(now).is_some() {
+            actions.push(OwnAction::Resume);
+        }
+        actions
+    }
+
+    /// `keep_presence`: 読み始めた後に heartbeat が受理されたので、その在席を残す。
+    fn apply_profile(&mut self, profile: &MyProfile, keep_presence: bool) {
+        if let Some(value) = profile.presence_override.as_deref() {
+            self.manual_away = Some(value == "away");
+        }
+        if self.manual_away == Some(true) {
+            self.presence = Some(Presence::Away);
+        } else if !keep_presence
+            && let Some(presence) = profile.presence.as_deref().and_then(Presence::parse)
+        {
+            self.presence = Some(presence);
+        }
+        self.dnd_until = profile
+            .dnd_until
+            .as_deref()
+            .and_then(|value| value.parse::<Timestamp>().ok());
+    }
+}
+
+/// 通知の一時停止の期限を端末の時刻で「HH:MM」にする。
+pub(in crate::ui) fn clock_label(at: Timestamp) -> String {
+    at.to_zoned(TimeZone::system())
+        .strftime("%H:%M")
+        .to_string()
+}
+
+impl App {
+    /// 端末のキー・貼り付け・マウスの操作。
+    pub(super) fn record_input(&mut self) {
+        if self.own.heartbeat.input(SystemTime::now()) {
+            // 期限が切れていた。送信が成功するまで、自分の点は不明にする。
+            self.forget_own_presence();
+        }
+        self.poll_heartbeat();
+    }
+
+    /// この端末の在席の報告が止まった・失効したとき。他の端末が動いているかもしれないので、
+    /// 自分の点は不明にする。手動の離席は全端末で維持するので、離席のまま示す。
+    fn forget_own_presence(&mut self) {
+        if self.own.manual_away != Some(true) {
+            self.own.presence = None;
+        }
+    }
+
+    /// ステータスの保存が成功したとき。それより前に読み始めた本人の設定は使わない。
+    pub(super) fn note_status_saved(&mut self) {
+        self.own.status_saves += 1;
+    }
+
+    /// 毎 tick の在席の処理。
+    pub(super) fn poll_presence(&mut self) {
+        if !self.own.network {
+            return;
+        }
+        self.poll_heartbeat();
+        self.poll_own_profile();
+        if self.terminal_active {
+            self.poll_presence_query();
+        }
+    }
+
+    fn poll_heartbeat(&mut self) {
+        if !self.own.network {
+            return;
+        }
+        let Some(remaining) = self.own.heartbeat.start(SystemTime::now()) else {
+            // この端末の送信が止まったら、自分の点は不明にする（他の端末が動いている
+            // かもしれないため、アクティブのまま残さない）。手動の離席は維持する。
+            if self.own.heartbeat.halted() {
+                self.forget_own_presence();
+            }
+            return;
+        };
+        let generation = self.own.generation;
+        let api = self.api.clone();
+        let tx = self.app_tx.clone();
+        tokio::spawn(async move {
+            let result = api
+                .presence_heartbeat(remaining)
+                .await
+                .map(|reply| reply.presence)
+                .map_err(|_| ());
+            let _ = tx.send(AppEvent::HeartbeatDone { generation, result });
+        });
+    }
+
+    pub(super) fn finish_heartbeat(&mut self, generation: u64, result: Result<Option<String>, ()>) {
+        let now = SystemTime::now();
+        self.own.heartbeat.finish(now, result.is_ok());
+        if result.is_ok() {
+            self.own.beats += 1;
+        } else if self.own.heartbeat.lease_over(now) {
+            self.forget_own_presence();
+        }
+        if generation == self.own.generation
+            && let Ok(Some(presence)) = &result
+            && let Some(presence) = Presence::parse(presence)
+        {
+            self.own.presence = Some(presence);
+            // サーバーは手動の離席中（他の端末で設定した場合も）だけ away を返す。
+            self.own.manual_away = Some(presence == Presence::Away);
+        }
+        if self.own.confirm_auto == Some(generation) {
+            self.own.confirm_auto = None;
+            self.notify(match result {
+                Ok(_) => "ログイン状態をアクティブにしました".to_owned(),
+                Err(()) => "自動判定に戻しましたが、在席を更新できませんでした".to_owned(),
+            });
+        }
+        // 送信中に待たせた「アクティブに変更」の送信を続けて送る。
+        self.poll_heartbeat();
+    }
+
+    /// 本人の設定（手動の離席・通知の一時停止）を、起動時と前面への復帰時に読む。
+    fn poll_own_profile(&mut self) {
+        let now = Instant::now();
+        if self.own.profile_in_flight || self.own.profile_due.is_none_or(|due| now < due) {
+            return;
+        }
+        // 成功したら、次の復帰まで読まない。
+        self.own.profile_due = None;
+        self.own.profile_in_flight = true;
+        self.own.profile_beats = self.own.beats;
+        self.own.profile_status_saves = self.own.status_saves;
+        let generation = self.own.generation;
+        let api = self.api.clone();
+        let tx = self.app_tx.clone();
+        tokio::spawn(async move {
+            let result = api.my_profile().await.map_err(|err| err.to_string());
+            let _ = tx.send(AppEvent::OwnProfileLoaded { generation, result });
+        });
+    }
+
+    pub(super) fn finish_own_profile(
+        &mut self,
+        generation: u64,
+        result: Result<MyProfile, String>,
+    ) {
+        self.own.profile_in_flight = false;
+        match &result {
+            Ok(profile) => {
+                if generation == self.own.generation {
+                    let keep_presence = self.own.beats != self.own.profile_beats;
+                    self.own.apply_profile(profile, keep_presence);
+                }
+                // ステータスは世代によらず、読んだ時点の値として使える。ただし読み始めた後に
+                // ステータスを保存していたら、保存より古いかもしれないので使わない。
+                if self.own.profile_status_saves == self.own.status_saves {
+                    self.own.profile = Some(profile.clone());
+                    self.drop_saved_status_without_row();
+                }
+            }
+            Err(_) => self.own.profile_due = Some(Instant::now() + PROFILE_RETRY),
+        }
+        // この取得を待っているステータスの編集を開く。
+        self.finish_own_status(result);
+    }
+
+    /// 本人のプロフィールを今すぐ読む。取得中なら、その完了を待つ（要求は 1 つだけ）。
+    pub(super) fn load_own_profile(&mut self) {
+        if !self.own.profile_in_flight {
+            self.own.profile_due = Some(Instant::now());
+            self.poll_own_profile();
+        }
+    }
+
+    /// 前面に戻ったとき。相手の照会と本人の設定を読み直す。
+    pub(super) fn wake_presence(&mut self) {
+        self.own.presences.wake();
+        if !self.own.profile_in_flight {
+            self.own.profile_due = Some(Instant::now());
+        }
+    }
+
+    /// 画面に出している相手。`U` の詳細、サイドバーの 1 対 1 DM の順。
+    pub(in crate::ui) fn presence_targets(&self) -> Vec<PresenceTarget> {
+        let mut dms: Vec<PresenceTarget> = Vec::new();
+        for item in self.sidebar_items() {
+            let (SidebarItem::Channel(id) | SidebarItem::Pinned(id)) = item else {
+                continue;
+            };
+            if let Some(peer) = self
+                .store
+                .channel(&id)
+                .and_then(|channel| self.store.dm_peer(channel, &self.me.id))
+            {
+                dms.push(PresenceTarget {
+                    user_id: peer.to_owned(),
+                    channel_id: Some(id),
+                });
+            }
+        }
+        let mut targets = Vec::new();
+        if let Mode::UserDetail { user_id } = &self.mode {
+            // ゲストは共有するチャンネルを添える。DM があればそれを、なければ開いているチャンネル。
+            let channel_id = dms
+                .iter()
+                .find(|dm| &dm.user_id == user_id)
+                .and_then(|dm| dm.channel_id.clone())
+                .or_else(|| self.current.clone());
+            targets.push(PresenceTarget {
+                user_id: user_id.clone(),
+                channel_id,
+            });
+        }
+        targets.extend(dms);
+        batch(targets, &self.me.id)
+    }
+
+    fn poll_presence_query(&mut self) {
+        let targets = self.presence_targets();
+        let Some((seq, targets)) = self.own.presences.start(Instant::now(), targets) else {
+            return;
+        };
+        let api = self.api.clone();
+        let tx = self.app_tx.clone();
+        tokio::spawn(async move {
+            let result = api.query_presence(&targets).await.map_err(|_| ());
+            let _ = tx.send(AppEvent::PresenceQueried { seq, result });
+        });
+    }
+
+    /// 表示する在席。自分は heartbeat と本人の設定、相手は照会の結果。
+    pub(in crate::ui) fn presence_of(&self, user_id: &str) -> Option<Presence> {
+        if user_id == self.me.id {
+            self.own.presence
+        } else {
+            self.own.presences.get(user_id)
+        }
+    }
+
+    pub(super) fn open_own_menu(&mut self) {
+        self.own.menu.choice = 0;
+        self.own.menu.busy = false;
+        self.own.menu.error = None;
+        self.mode = Mode::OwnMenu;
+    }
+
+    pub(super) fn on_own_menu_key(&mut self, key: KeyEvent) {
+        let menu = &mut self.own.menu;
+        if matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | 'A')) {
+            // 保存中に閉じたら、応答は捨てる（失敗だけは通知に出す）。
+            menu.seq += 1;
+            menu.busy = false;
+            self.mode = Mode::Normal;
+            return;
+        }
+        if menu.busy {
+            return;
+        }
+        let actions = self.own.actions(Timestamp::now());
+        let menu = &mut self.own.menu;
+        menu.choice = menu.choice.min(actions.len() - 1);
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                menu.choice = (menu.choice + 1) % actions.len();
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                menu.choice = (menu.choice + actions.len() - 1) % actions.len();
+            }
+            KeyCode::Enter => {
+                let action = actions[menu.choice];
+                self.save_own(action);
+            }
+            _ => {}
+        }
+    }
+
+    fn save_own(&mut self, action: OwnAction) {
+        let menu = &mut self.own.menu;
+        menu.busy = true;
+        menu.error = None;
+        menu.seq += 1;
+        let seq = menu.seq;
+        menu.started = Some((seq, self.own.status_saves));
+        let api = self.api.clone();
+        let tx = self.app_tx.clone();
+        let now = Timestamp::now();
+        tokio::spawn(async move {
+            let result = match action {
+                OwnAction::Away => api.set_presence_override("away").await,
+                OwnAction::Auto => api.set_presence_override("auto").await,
+                OwnAction::Pause(minutes) => {
+                    api.set_dnd_until(Some((now + minutes.minutes()).to_string()))
+                        .await
+                }
+                OwnAction::Resume => api.set_dnd_until(None).await,
+            }
+            .map_err(|err| err.to_string());
+            let _ = tx.send(AppEvent::OwnSaved {
+                seq,
+                action,
+                result,
+            });
+        });
+    }
+
+    pub(super) fn finish_own(
+        &mut self,
+        seq: u64,
+        action: OwnAction,
+        result: Result<MyProfile, String>,
+    ) {
+        let current = seq == self.own.menu.seq && self.mode == Mode::OwnMenu;
+        let profile = match result {
+            Ok(profile) => profile,
+            Err(err) if current => {
+                self.own.menu.busy = false;
+                self.own.menu.error = Some(format!("変更できませんでした: {err}"));
+                return;
+            }
+            Err(err) => {
+                self.notify(format!("変更できませんでした: {err}"));
+                return;
+            }
+        };
+        // 保存は閉じたあとでも反映されているので、結果は取り込む。ステータスは、送った後に
+        // ステータスを保存していなければ、この応答が最新。
+        if self.own.menu.started == Some((seq, self.own.status_saves)) {
+            self.own.profile = Some(profile.clone());
+            self.drop_saved_status_without_row();
+        }
+        self.own.generation += 1;
+        self.own.apply_profile(&profile, false);
+        match action {
+            OwnAction::Away => {
+                self.own.manual_away = Some(true);
+                self.own.presence = Some(Presence::Away);
+            }
+            OwnAction::Auto => {
+                self.own.manual_away = Some(false);
+                // 自動判定に戻したら、この操作を起点に直ちに在席を更新する。結果は応答後に知らせる。
+                self.own.heartbeat.wake(SystemTime::now());
+                if current {
+                    self.own.confirm_auto = Some(self.own.generation);
+                }
+                self.poll_heartbeat();
+            }
+            OwnAction::Pause(_) | OwnAction::Resume => {}
+        }
+        if current {
+            self.own.menu.busy = false;
+            self.mode = Mode::Normal;
+            let message = match action {
+                OwnAction::Away => Some("ログイン状態を離席中にしました".to_owned()),
+                // heartbeat の結果を待って知らせる。
+                OwnAction::Auto => None,
+                OwnAction::Pause(_) => Some(match self.own.dnd_at(Timestamp::now()) {
+                    Some(until) => format!("通知を {} まで止めました", clock_label(until)),
+                    None => "通知を止めました".to_owned(),
+                }),
+                OwnAction::Resume => Some("通知を再開しました".to_owned()),
+            };
+            if let Some(message) = message {
+                self.notify(message);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::electric::{Batch, Change, ShapeEvent, ShapeId};
+    use crossterm::event::{Event, KeyModifiers};
+    use serde_json::{Value, json};
+    use tokio::time::timeout;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_json, method, path},
+    };
+
+    fn at(base: SystemTime, secs: u64) -> SystemTime {
+        base + Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn heartbeat_sends_the_time_left_every_30_seconds() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut beat = Heartbeat::new(t0);
+        assert_eq!(beat.start(t0), Some(3600));
+        // 送信中は次を送らない。
+        assert_eq!(beat.start(at(t0, 40)), None);
+        beat.finish(at(t0, 1), true);
+        assert_eq!(beat.start(at(t0, 29)), None);
+        assert_eq!(beat.start(at(t0, 30)), Some(3570));
+        beat.finish(at(t0, 30), true);
+        // 操作は残りを数え直すが、間隔は待つ。
+        let _ = beat.input(at(t0, 45));
+        assert_eq!(beat.start(at(t0, 50)), None);
+        assert_eq!(beat.start(at(t0, 60)), Some(3585));
+    }
+
+    #[test]
+    fn heartbeat_stops_after_an_hour_idle_and_resumes_on_input() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut beat = Heartbeat::new(t0);
+        let mut now = t0;
+        // 59 分 50 秒の時点の送信は、残り 10 秒だけ延ばす。
+        while elapsed(t0, now) < Duration::from_secs(3560) {
+            if beat.start(now).is_some() {
+                beat.finish(now, true);
+            }
+            now += Duration::from_secs(10);
+        }
+        assert_eq!(beat.start(at(t0, 3590)), Some(10));
+        beat.finish(at(t0, 3590), true);
+        assert_eq!(beat.start(at(t0, 3620)), None);
+        assert!(beat.halted());
+        assert_eq!(beat.start(at(t0, 3650)), None);
+        // 次の操作で直ちに送る。
+        let _ = beat.input(at(t0, 4000));
+        assert_eq!(beat.start(at(t0, 4000)), Some(3600));
+    }
+
+    #[test]
+    fn heartbeat_waits_for_input_after_a_gap_longer_than_the_lease() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut beat = Heartbeat::new(t0);
+        assert!(beat.start(t0).is_some());
+        beat.finish(t0, true);
+        // 90 秒以内の遅れなら続ける。
+        assert_eq!(beat.start(at(t0, 90)), Some(3510));
+        beat.finish(at(t0, 90), true);
+        // スリープなどで 90 秒を超えたら、操作まで送らない。
+        assert_eq!(beat.start(at(t0, 181)), None);
+        assert!(beat.halted());
+        assert_eq!(beat.start(at(t0, 300)), None);
+        let _ = beat.input(at(t0, 400));
+        assert_eq!(beat.start(at(t0, 400)), Some(3600));
+    }
+
+    #[test]
+    fn heartbeat_resumes_on_the_first_input_after_a_lapse_before_the_tick() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut beat = Heartbeat::new(t0);
+        assert!(beat.start(t0).is_some());
+        beat.finish(t0, true);
+        // スリープから戻り、tick より先にキー入力が届く。
+        let _ = beat.input(at(t0, 200));
+        assert_eq!(beat.start(at(t0, 200)), Some(3600));
+        assert!(!beat.halted());
+    }
+
+    #[test]
+    fn heartbeat_wake_counts_from_the_operation_and_follows_the_one_in_flight() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut beat = Heartbeat::new(t0);
+        assert!(beat.start(t0).is_some());
+        // 送信中の「アクティブに変更」は、完了を待ってから間隔を待たずに送る。
+        beat.wake(at(t0, 5));
+        assert_eq!(beat.start(at(t0, 5)), None);
+        beat.finish(at(t0, 6), true);
+        assert_eq!(beat.start(at(t0, 6)), Some(3599));
+        beat.finish(at(t0, 6), true);
+        // 90 秒を過ぎて止めたあとでも、変更の操作で再開する。
+        assert_eq!(beat.start(at(t0, 200)), None);
+        assert!(beat.halted());
+        beat.wake(at(t0, 300));
+        assert_eq!(beat.start(at(t0, 300)), Some(3600));
+    }
+
+    #[tokio::test]
+    async fn own_presence_becomes_unknown_when_this_device_stops_sending() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        app.own.network = true;
+        app.own.presence = Some(Presence::Active);
+        app.own.manual_away = Some(false);
+        let long_ago = SystemTime::now() - IDLE_LIMIT - Duration::from_secs(1);
+        app.own.heartbeat = Heartbeat::new(long_ago);
+        app.poll_heartbeat();
+        assert_eq!(app.presence_of(&app.me.id.clone()), None);
+        // 手動の離席は全端末で維持するので、離席のまま示す。
+        app.own.presence = Some(Presence::Away);
+        app.own.manual_away = Some(true);
+        app.poll_heartbeat();
+        assert_eq!(app.own.presence, Some(Presence::Away));
+    }
+
+    #[tokio::test]
+    async fn own_presence_becomes_unknown_when_reports_lapse_or_fail_past_the_lease() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let now = SystemTime::now();
+        app.own.manual_away = Some(false);
+        app.own.presence = Some(Presence::Active);
+        app.own.heartbeat = Heartbeat::new(now - Duration::from_secs(200));
+        assert!(
+            app.own
+                .heartbeat
+                .start(now - Duration::from_secs(200))
+                .is_some()
+        );
+        app.own
+            .heartbeat
+            .finish(now - Duration::from_secs(200), true);
+        // スリープから戻った最初のキー入力で、送信の成功までは不明にする。
+        app.record_input();
+        assert_eq!(app.own.presence, None);
+        // 期限切れの後の送信が失敗しても、アクティブには戻さない。
+        app.own.presence = Some(Presence::Active);
+        app.finish_heartbeat(0, Err(()));
+        assert_eq!(app.own.presence, None);
+        // 手動の離席は維持する。
+        app.own.manual_away = Some(true);
+        app.own.presence = Some(Presence::Away);
+        app.finish_heartbeat(0, Err(()));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+    }
+
+    #[tokio::test]
+    async fn an_older_profile_read_keeps_a_newer_heartbeat_and_follows_manual_away() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let profile = |presence: &str, manual: &str| -> MyProfile {
+            serde_json::from_value(json!({"presence":presence,"presence_override":manual})).unwrap()
+        };
+        // 起動時の設定の取得中に heartbeat が受理され、その後に古い設定が届く。
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        app.finish_heartbeat(0, Ok(Some("active".into())));
+        app.finish_own_profile(0, Ok(profile("away", "auto")));
+        assert_eq!(app.own.presence, Some(Presence::Active));
+        assert_eq!(app.own.manual_away, Some(false));
+        // 他の端末で手動の離席にすると、heartbeat は away を返す。
+        app.finish_heartbeat(0, Ok(Some("away".into())));
+        assert_eq!(app.own.manual_away, Some(true));
+        assert_eq!(app.own.actions(Timestamp::now())[0], OwnAction::Auto);
+    }
+
+    fn target(user: &str, channel: Option<&str>) -> PresenceTarget {
+        PresenceTarget {
+            user_id: user.into(),
+            channel_id: channel.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn batch_dedupes_skips_me_and_caps_at_100() {
+        let mut targets = vec![target("u1", None), target("u2", Some("d1"))];
+        targets.extend((0..150).map(|i| target(&format!("x{i}"), None)));
+        targets.push(target("u2", Some("d9")));
+        let batch = batch(targets, "u1");
+        assert_eq!(batch.len(), QUERY_LIMIT);
+        assert_eq!(batch[0], target("u2", Some("d1")));
+        assert_eq!(batch.iter().filter(|t| t.user_id == "u2").count(), 1);
+        assert!(batch.iter().all(|t| t.user_id != "u1"));
+    }
+
+    #[test]
+    fn query_runs_every_30_seconds_coalesces_changes_and_backs_off() {
+        let t0 = Instant::now();
+        let mut presences = Presences::default();
+        let row = |user: &str, presence: &str| PresenceRow {
+            user_id: user.into(),
+            presence: presence.into(),
+        };
+        assert!(presences.start(t0, Vec::new()).is_none());
+        let (seq, _) = presences.start(t0, vec![target("u2", None)]).unwrap();
+        // 1 件だけ飛ばす。
+        assert!(presences.start(t0, vec![target("u3", None)]).is_none());
+        presences.finish(t0, seq, Ok(vec![row("u2", "active"), row("zz", "away")]));
+        assert_eq!(presences.get("u2"), Some(Presence::Active));
+        assert_eq!(presences.get("zz"), None);
+        // 同じ対象は 30 秒待つ。
+        assert!(
+            presences
+                .start(t0 + Duration::from_secs(29), vec![target("u2", None)])
+                .is_none()
+        );
+        // 対象が増えたら、5 秒空けて追加で照会する。
+        let both = vec![target("u2", None), target("u3", None)];
+        assert!(
+            presences
+                .start(t0 + Duration::from_secs(4), both.clone())
+                .is_none()
+        );
+        let (seq, asked) = presences.start(t0 + Duration::from_secs(5), both).unwrap();
+        assert_eq!(asked.len(), 2);
+        // 失敗したら不明にして、間隔を倍にする（5 分まで）。
+        let mut now = t0 + Duration::from_secs(5);
+        presences.finish(now, seq, Err(()));
+        assert_eq!(presences.get("u2"), None);
+        assert_eq!(presences.delay(), Duration::from_secs(60));
+        for expected in [120, 240, 300, 300] {
+            assert!(
+                presences
+                    .start(
+                        now + presences.delay() - Duration::from_secs(1),
+                        vec![target("u4", None)]
+                    )
+                    .is_none()
+            );
+            now += presences.delay();
+            let (seq, _) = presences.start(now, vec![target("u4", None)]).unwrap();
+            presences.finish(now, seq, Err(()));
+            assert_eq!(presences.delay(), Duration::from_secs(expected));
+        }
+        now += presences.delay();
+        let (seq, _) = presences.start(now, vec![target("u4", None)]).unwrap();
+        presences.finish(now, seq, Ok(vec![row("u4", "away")]));
+        assert_eq!(presences.delay(), QUERY_INTERVAL);
+        assert_eq!(presences.get("u4"), Some(Presence::Away));
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.on_terminal_event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    }
+
+    async fn patches(server: &MockServer) -> Vec<Value> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| {
+                request.method.as_str() == "PATCH" && request.url.path() == "/api/users/me/profile"
+            })
+            .map(|request| request.body_json().unwrap())
+            .collect()
+    }
+
+    async fn heartbeats(server: &MockServer) -> Vec<Value> {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| request.url.path() == "/api/presence/heartbeat")
+            .map(|request| request.body_json().unwrap())
+            .collect()
+    }
+
+    async fn settle(app: &mut App, events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>) {
+        timeout(Duration::from_secs(5), async {
+            while app.own.menu.busy {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn own_menu_sends_away_auto_and_dnd_and_keeps_state_on_failure() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        app.own.network = true;
+        Mock::given(method("POST"))
+            .and(path("/api/presence/heartbeat"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"presence":"active"})))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(body_json(json!({"presence":"away"})))
+            .respond_with(ResponseTemplate::new(500).set_body_json(json!({"error":"boom"})))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(body_json(json!({"presence":"away"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","presence":"away","presence_override":"away","dnd_until":null
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(body_json(json!({"presence":"auto"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","presence":"active","presence_override":"auto","dnd_until":null
+            })))
+            .mount(&server)
+            .await;
+        let until = (Timestamp::now() + 1.hour()).to_string();
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(wiremock::matchers::body_string_contains("dnd_until\":\""))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","presence":"active","presence_override":"auto","dnd_until":until
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(body_json(json!({"dnd_until":null})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","presence":"active","presence_override":"auto","dnd_until":null
+            })))
+            .mount(&server)
+            .await;
+
+        // 離席: 失敗しても開いたまま、もう一度 Enter で保存できる。
+        press(&mut app, KeyCode::Char('A'));
+        assert_eq!(app.mode, Mode::OwnMenu);
+        assert_eq!(app.own.actions(Timestamp::now())[0], OwnAction::Away);
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert_eq!(app.mode, Mode::OwnMenu);
+        assert!(
+            app.own
+                .menu
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("変更できませんでした")
+        );
+        // 起動時の heartbeat の応答が先に届けば、自動（Some(false)）と分かる。
+        assert_ne!(app.own.manual_away, Some(true));
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.own.manual_away, Some(true));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+
+        // アクティブに変更したら、直ちに heartbeat を送る。
+        press(&mut app, KeyCode::Char('A'));
+        assert_eq!(app.own.actions(Timestamp::now())[0], OwnAction::Auto);
+        let before = heartbeats(&server).await.len();
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert_eq!(app.own.manual_away, Some(false));
+        // 起動時の heartbeat が送信中でも、その完了後に送り、結果を知らせる。
+        timeout(Duration::from_secs(5), async {
+            while app.own.confirm_auto.is_some() {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            app.notice.as_ref().map(|(text, _)| text.as_str()),
+            Some("ログイン状態をアクティブにしました")
+        );
+        let sent = heartbeats(&server).await;
+        assert!(sent.len() > before);
+        let remaining = sent.last().unwrap()["remaining_seconds"].as_u64().unwrap();
+        assert!((3590..=3600).contains(&remaining), "{remaining}");
+
+        // 通知の一時停止（1時間）と再開。
+        press(&mut app, KeyCode::Char('A'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert!(app.own.dnd_at(Timestamp::now()).is_some());
+        press(&mut app, KeyCode::Char('A'));
+        let actions = app.own.actions(Timestamp::now());
+        assert_eq!(actions.last(), Some(&OwnAction::Resume));
+        press(&mut app, KeyCode::Char('k'));
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        assert_eq!(app.own.dnd_at(Timestamp::now()), None);
+
+        let bodies = patches(&server).await;
+        assert_eq!(bodies[0], json!({"presence":"away"}));
+        assert_eq!(bodies[1], json!({"presence":"away"}));
+        assert_eq!(bodies[2], json!({"presence":"auto"}));
+        let sent: Timestamp = bodies[3]["dnd_until"].as_str().unwrap().parse().unwrap();
+        let minutes = (sent - Timestamp::now()).total(jiff::Unit::Minute).unwrap();
+        assert!((59.0..=60.0).contains(&minutes), "{minutes}");
+        assert_eq!(bodies[3].as_object().unwrap().len(), 1);
+        assert_eq!(bodies[4], json!({"dnd_until":null}));
+    }
+
+    #[tokio::test]
+    async fn presence_query_names_dm_peers_and_the_detail_user_with_channels() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        app.own.network = true;
+        Mock::given(method("POST"))
+            .and(path("/api/presence/query"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "users":[{"user_id":"u2","presence":"active"},{"user_id":"u3","presence":"away"}]
+            })))
+            .mount(&server)
+            .await;
+        let batch = |rows: Vec<(&str, Value)>| Batch {
+            reset: false,
+            changes: rows
+                .into_iter()
+                .map(|(key, row)| Change::Upsert {
+                    key: key.into(),
+                    row: row.as_object().unwrap().clone(),
+                })
+                .collect(),
+            up_to_date: true,
+        };
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            batch(vec![
+                (
+                    "u1",
+                    json!({"id":"u1","user_name":"alice","display_name":"Alice"}),
+                ),
+                (
+                    "u2",
+                    json!({"id":"u2","user_name":"bob","display_name":"Bob"}),
+                ),
+                (
+                    "u3",
+                    json!({"id":"u3","user_name":"carol","display_name":"Carol"}),
+                ),
+            ]),
+        ));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Channels,
+            batch(vec![(
+                "d1",
+                json!({"id":"d1","channel_name":"dm:u1:u2","is_private":"t","is_dm":"t"}),
+            )]),
+        ));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::ChannelUsers,
+            batch(vec![
+                ("a", json!({"user_id":"u1","channel_id":"d1"})),
+                ("b", json!({"user_id":"u2","channel_id":"d1"})),
+            ]),
+        ));
+        app.mode = Mode::UserDetail {
+            user_id: "u3".into(),
+        };
+        app.current = Some("c9".into());
+        assert_eq!(
+            app.presence_targets(),
+            vec![target("u3", Some("c9")), target("u2", Some("d1"))]
+        );
+        app.poll_presence_query();
+        timeout(Duration::from_secs(5), async {
+            while app.own.presences.get("u2").is_none() {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(app.presence_of("u2"), Some(Presence::Active));
+        assert_eq!(app.presence_of("u3"), Some(Presence::Away));
+        let queries: Vec<Value> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| request.url.path() == "/api/presence/query")
+            .map(|request| request.body_json().unwrap())
+            .collect();
+        assert_eq!(
+            queries,
+            vec![json!({"users":[
+                {"user_id":"u3","channel_id":"c9"},
+                {"user_id":"u2","channel_id":"d1"},
+            ]})]
+        );
+    }
+}

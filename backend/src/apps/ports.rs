@@ -740,10 +740,13 @@ impl Host for AppState {
         &self,
         tx: &mut Transaction<'_>,
         user_id: &str,
+        seconds: u32,
     ) -> Result<Option<Value>, AppError> {
-        Ok(citadel_core::user_profiles::record_activity(tx, user_id)
-            .await
-            .map_err(crate::error::AppError::from)?)
+        Ok(
+            citadel_core::user_profiles::record_activity(tx, user_id, seconds)
+                .await
+                .map_err(crate::error::AppError::from)?,
+        )
     }
     async fn set_guest_kind(
         &self,

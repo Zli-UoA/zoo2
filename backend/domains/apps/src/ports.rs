@@ -446,6 +446,7 @@ pub trait Host: Rbac {
         &self,
         tx: &mut Transaction<'_>,
         user_id: &str,
+        seconds: u32,
     ) -> Result<Option<Value>, AppError>;
     async fn set_guest_kind(
         &self,

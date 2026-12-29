@@ -60,7 +60,8 @@ export function useExpiryClock(
 export const StatusContext = createContext<{
   account: ReactNode;
   settings: ReactNode;
-  badge: (userId: string) => ReactNode;
+  /** `channelId` is a channel shared with the user; guests need one to see presence. */
+  badge: (userId: string, channelId?: string) => ReactNode;
   /** `row` covers users outside the shared roster, such as the full member list. */
   emoji: (userId: string, row?: StatusRow) => ReactNode;
   profile: (userId: string) => ReactNode;

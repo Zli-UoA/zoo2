@@ -162,8 +162,7 @@ pub(in crate::ui) struct Editor {
     seq: u64,
     /// 閉じたあとに届いた応答も、次の編集に使う。
     saved: Option<Saved>,
-    /// 自分のプロフィールの取得の番号と、取得中か（Shape に自分の行がないとき）。
-    fetch: u64,
+    /// Shape に自分の行がなく、本人のプロフィールの取得（在席と共有）を待っているか。
     fetching: bool,
     /// テストで短くする保存の上限。None なら [`SAVE_TIMEOUT`]。
     save_timeout: Option<std::time::Duration>,
@@ -193,8 +192,7 @@ impl Editor {
             text: clean(&text),
             seq: self.seq,
             saved: self.saved.take(),
-            // 開いたら、それより前に始めた取得の応答は使わない。
-            fetch: self.fetch + 1,
+            // 開いたら、それより前に始めた取得の応答は使わない（待つのをやめる）。
             fetching: false,
             save_timeout: self.save_timeout,
             ..Editor::default()
@@ -318,36 +316,32 @@ impl App {
         let status = match (saved, own) {
             (Some(saved), Some(_)) => saved,
             (None, Some(own)) => own,
-            // ゲストや、チャンネルに参加していないユーザーは共有の Shape にいない。保存の応答より
-            // 新しい値（別の端末での変更）もあり得るので、毎回読む。
-            (_, None) => return self.fetch_own_status(),
+            // ゲストや、チャンネルに参加していないユーザーは共有の Shape にいない。この端末で
+            // 保存した値、なければ在席の処理が読んだ本人のプロフィール（起動時と前面への復帰時に
+            // 読む）から始める。どちらもなければ、その取得を 1 つだけ待つ。
+            (Some(saved), None) => saved,
+            (None, None) => match &self.own.profile {
+                Some(profile) => OwnStatus::from_profile(profile),
+                None => return self.fetch_own_status(),
+            },
         };
         self.status_editor.open(status.live(now));
         self.mode = Mode::StatusEditor;
     }
 
-    /// Shape にない自分のステータスを `GET /api/users/me/profile` で読み、編集を開く。
+    /// Shape にない自分のステータスを、在席の処理と共有する `GET /api/users/me/profile` の
+    /// 取得で読み、編集を開く。取得中ならその完了を待ち、別の要求は出さない。
     fn fetch_own_status(&mut self) {
-        let editor = &mut self.status_editor;
-        if editor.fetching {
-            return;
-        }
-        editor.fetching = true;
-        editor.fetch += 1;
-        let seq = editor.fetch;
-        let api = self.api.clone();
-        let tx = self.app_tx.clone();
-        tokio::spawn(async move {
-            let result = api.my_profile().await.map_err(|err| err.to_string());
-            let _ = tx.send(AppEvent::OwnStatusLoaded { seq, result });
-        });
+        self.status_editor.fetching = true;
+        self.load_own_profile();
     }
 
-    pub(super) fn finish_own_status(&mut self, seq: u64, result: Result<MyProfile, String>) {
+    /// 本人のプロフィールの取得が終わったとき（`finish_own_profile` から）。
+    pub(super) fn finish_own_status(&mut self, result: Result<MyProfile, String>) {
         let editor = &mut self.status_editor;
         // 取得中に Shape から開いていたら、この応答は古いかもしれないので捨てる（編集中の値と、
         // 進行中の保存を残す）。
-        if seq != editor.fetch || !editor.fetching {
+        if !editor.fetching {
             return;
         }
         editor.fetching = false;
@@ -369,6 +363,14 @@ impl App {
             Err(err) => self.notify(format!(
                 "ステータスを読み込めないため、編集を開けません: {err}"
             )),
+        }
+    }
+
+    /// Shape に自分の行がないとき、保存の後に読んだ本人のプロフィールが届いたら、保存の応答は
+    /// 使わない（別の端末での後の変更を、古い応答で隠さない）。
+    pub(super) fn drop_saved_status_without_row(&mut self) {
+        if self.store.user(&self.me.id).is_none() {
+            self.status_editor.saved = None;
         }
     }
 
@@ -412,6 +414,7 @@ impl App {
     pub(super) fn on_user_detail_key(&mut self, key: KeyEvent, user_id: String) {
         match key.code {
             KeyCode::Char('s') if user_id == self.me.id => self.open_status_editor(),
+            KeyCode::Char('A') if user_id == self.me.id => self.open_own_menu(),
             KeyCode::Esc | KeyCode::Char('q' | 'U') | KeyCode::Enter => self.mode = Mode::Normal,
             _ => {}
         }
@@ -523,6 +526,9 @@ impl App {
         before: OwnStatus,
         result: Result<(bool, OwnStatus), String>,
     ) {
+        if result.is_ok() {
+            self.note_status_saved();
+        }
         let editor = &mut self.status_editor;
         if let Ok((_, profile)) = &result {
             editor
@@ -779,6 +785,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn status_editor_shares_the_own_profile_read_of_the_presence_code() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        Mock::given(method("GET"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","status_text":"休暇中","status_emoji":"🌴","presence_override":"auto"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![],
+                up_to_date: true,
+            },
+        ));
+        // 起動時の在席の処理が本人のプロフィールを読んでいる間に、編集を開こうとする。
+        app.load_own_profile();
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.mode, Mode::Normal);
+        timeout(Duration::from_secs(5), async {
+            while app.mode != Mode::StatusEditor {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(app.status_editor.text, "休暇中");
+        assert_eq!(app.own.manual_away, Some(false));
+        // 閉じて開き直しても、読んだ値を使い、取り直さない。
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Normal);
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.mode, Mode::StatusEditor);
+        assert_eq!(app.status_editor.emoji, "🌴");
+        let reads = server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.method.as_str() == "GET" && r.url.path() == "/api/users/me/profile")
+            .count();
+        assert_eq!(reads, 1);
+    }
+
+    #[tokio::test]
     async fn reediting_before_the_shape_catches_up_starts_from_the_saved_value() {
         let server = MockServer::start().await;
         let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
@@ -815,6 +870,78 @@ mod tests {
             &mut app,
             json!({"id":"u1","user_name":"alice","status_text":"C","status_emoji":"📅"}),
         );
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status_editor.text, "C");
+    }
+
+    #[tokio::test]
+    async fn without_an_own_row_a_profile_read_after_saving_replaces_the_saved_value() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![],
+                up_to_date: true,
+            },
+        ));
+        Mock::given(method("GET"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","status_text":"A","status_emoji":"","presence_override":"auto"
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","status_text":"B","status_emoji":"","status_expires_at":null
+            })))
+            .mount(&server)
+            .await;
+        // 起動時の読み込みが、保存より前に始まり保存の後に届く。
+        app.load_own_profile();
+        press(&mut app, KeyCode::Char('s'));
+        timeout(Duration::from_secs(5), async {
+            while app.mode != Mode::StatusEditor {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Backspace);
+        app.on_terminal_event(Event::Paste("B".into()));
+        press(&mut app, KeyCode::Enter);
+        settle(&mut app, &mut events).await;
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status_editor.text, "B");
+        press(&mut app, KeyCode::Esc);
+
+        // 別の端末が C にした後、前面への復帰で読み直したら、保存の応答ではなく C から始める。
+        Mock::given(method("GET"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","status_text":"C","status_emoji":"","presence_override":"auto"
+            })))
+            .mount(&server)
+            .await;
+        app.load_own_profile();
+        timeout(Duration::from_secs(5), async {
+            while app
+                .own
+                .profile
+                .as_ref()
+                .and_then(|p| p.status_text.as_deref())
+                != Some("C")
+            {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
         press(&mut app, KeyCode::Char('s'));
         assert_eq!(app.status_editor.text, "C");
     }
@@ -962,7 +1089,7 @@ mod tests {
         timeout(Duration::from_secs(5), async {
             loop {
                 let event = events.recv().await.unwrap();
-                let read = matches!(event, AppEvent::OwnStatusLoaded { .. });
+                let read = matches!(event, AppEvent::OwnProfileLoaded { .. });
                 app.on_app_event(event);
                 if read {
                     break;

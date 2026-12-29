@@ -107,7 +107,14 @@ export function DmListItem({
             <UsersIcon className="size-3.5" />
           </span>
         ) : (
-          <AppAvatar userId={peerId} label={label} src={avatarUrl} size="sm" aria-hidden />
+          <AppAvatar
+            userId={peerId}
+            channelId={channel.id}
+            label={label}
+            src={avatarUrl}
+            size="sm"
+            aria-hidden
+          />
         )}
         <span className="min-w-0 flex-1 truncate">{label}</span>
         {peerId && status?.emoji(peerId)}

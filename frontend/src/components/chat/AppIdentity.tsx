@@ -18,6 +18,7 @@ export function isAvatarSource(src: string | null | undefined): src is string {
 
 export function AppAvatar({
   userId,
+  channelId,
   label,
   isBot,
   src,
@@ -27,6 +28,8 @@ export function AppAvatar({
   "aria-hidden": ariaHidden,
 }: {
   userId?: string;
+  /** A channel shared with the user, for guests reading presence. */
+  channelId?: string;
   label?: string;
   isBot?: boolean;
   src?: string | null;
@@ -38,16 +41,17 @@ export function AppAvatar({
   const status = useStatusView();
   const FallbackIcon = isBot ? BotIcon : UserRoundIcon;
   return (
-    <Avatar size={size} className={className} title={title} aria-hidden={ariaHidden}>
+    // Hide only the picture: the presence lamp inside still reads its state aloud.
+    <Avatar size={size} className={className} title={title}>
       {isAvatarSource(src) ? <AvatarImage src={src} alt="" referrerPolicy="no-referrer" /> : null}
-      <AvatarFallback>
+      <AvatarFallback aria-hidden={ariaHidden}>
         {isBot || label === undefined ? (
           <FallbackIcon className="size-4" aria-hidden="true" />
         ) : (
           initials(label)
         )}
       </AvatarFallback>
-      {!isBot && userId && status?.badge(userId)}
+      {!isBot && userId && status?.badge(userId, channelId)}
     </Avatar>
   );
 }

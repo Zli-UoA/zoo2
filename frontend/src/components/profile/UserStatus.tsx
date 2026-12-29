@@ -72,16 +72,20 @@ function RowEmoji({ row, now, clock }: { row: StatusRow; now: number; clock: () 
   return emoji ? <InlineGlyph emoji={emoji} /> : null;
 }
 
-function Lamp({ member }: { member: StatusMember }) {
+/** Presence lamp on an avatar. Unknown presence shows nothing. */
+export function PresenceBadge({ presence }: { presence?: "active" | "away" }) {
   const { t } = useTranslation();
-  if (!member.presence) return null;
+  if (!presence) return null;
   return (
-    <AvatarBadge presence={member.presence}>
+    <AvatarBadge presence={presence}>
       <span className="sr-only">
-        {member.presence === "active" ? t("userStatus.active") : t("userStatus.away")}
+        {presence === "active" ? t("userStatus.active") : t("userStatus.away")}
       </span>
     </AvatarBadge>
   );
+}
+function Lamp({ member }: { member: StatusMember }) {
+  return <PresenceBadge presence={member.presence} />;
 }
 function StatusAvatar({ member, large = false }: { member: StatusMember; large?: boolean }) {
   return (
@@ -111,6 +115,7 @@ export function StatusMenu({
   clock,
   onEdit,
   onManualAway,
+  manualAway,
   pausedUntil,
   onPause,
 }: {
@@ -120,11 +125,14 @@ export function StatusMenu({
   clock: () => number;
   onEdit: () => void;
   onManualAway?: (away: boolean) => void;
+  /** Whether away is set by hand. Defaults to the shown presence (Storybook). */
+  manualAway?: boolean;
   pausedUntil?: number | null;
   onPause?: (until: number | null) => void;
 }) {
   const { t } = useTranslation();
-  const active = member.presence === "active";
+  // The toggle follows the manual setting; an unknown lamp still offers going away.
+  const active = !(manualAway ?? member.presence === "away");
   const paused = pausedUntil != null && pausedUntil > now;
   return (
     <DropdownMenu>
@@ -506,9 +514,11 @@ export function UserStatusProvider({
   children,
   onSave,
   onManualAway,
+  manualAway,
   onPause,
   pausedUntil,
   zone,
+  renderBadge,
   selfLoad,
 }: {
   members: StatusMember[];
@@ -522,10 +532,14 @@ export function UserStatusProvider({
   /** Rejects when saving fails; the editor stays open with the input. */
   onSave: (member: StatusMember) => Promise<void>;
   onManualAway?: (away: boolean) => void;
+  /** Whether away is set by hand; without it the own presence decides the toggle. */
+  manualAway?: boolean;
   onPause?: (until: number | null) => void;
   pausedUntil?: number | null;
   /** Time zone setting shown only in Settings. */
   zone?: { value: string; manual: boolean; onChange: (zone: string | null) => void };
+  /** Live lamps that read presence themselves instead of from `members`. */
+  renderBadge?: (userId: string, channelId?: string) => ReactNode;
 }) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
@@ -561,6 +575,7 @@ export function UserStatusProvider({
               setEditing(true);
             }}
             onManualAway={onManualAway}
+            manualAway={manualAway}
             pausedUntil={pausedUntil}
             onPause={onPause}
           />
@@ -568,7 +583,8 @@ export function UserStatusProvider({
         settings: zone && (
           <ZoneSettings zone={zone.value} manual={zone.manual} onChange={zone.onChange} />
         ),
-        badge: (id) => {
+        badge: (id, channelId) => {
+          if (renderBadge && id !== selfId) return renderBadge(id, channelId);
           const member = byId.get(id);
           return member && <Lamp member={member} />;
         },

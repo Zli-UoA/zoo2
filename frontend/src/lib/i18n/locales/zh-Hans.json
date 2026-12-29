@@ -33,6 +33,7 @@
     "auto": "自动设置",
     "visibility": "状态会显示给 zoo 成员和你允许读取的应用。",
     "saveFailed": "无法保存，请重试。",
+    "presenceFailed": "已恢复自动判断，但未能更新在线状态。",
     "loadFailed": "无法加载状态。",
     "retry": "重试",
     "saving": "正在等待上一次保存…",
