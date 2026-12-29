@@ -295,7 +295,8 @@ class AndroidNotificationsTest {
         }
         try {
             // ほかの端末が resumedAt に早めに再開したが、この端末の設定はまだ期限 deadline までの停止のまま。
-            val deadline = now + 300
+            // Fixture の準備の後に期限を決める（準備が遅くても、同期より先に期限切れにしない）。
+            val deadline = System.currentTimeMillis() + 300
             f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5,
                 "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(deadline).toString()))
             val rows = listOf(rowAt("during", resumedAt - 1_000), rowAt("after", resumedAt + 1_000))
@@ -355,7 +356,8 @@ class AndroidNotificationsTest {
             "dnd_resumed_at" to instant(resumedAt)).toString() }
         val f = Fixture(backgroundScope, engine = server.engine)
         try {
-            val deadline = now + 300
+            // Fixture の準備の後に期限を決める（準備が遅くても、同期より先に期限切れにしない）。
+            val deadline = System.currentTimeMillis() + 300
             f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5, "dnd_until" to instant(deadline)))
             // 期限を過ぎたが、端末のタイマーはまだ動いていない（仮想時間を進めない）。
             Thread.sleep(400)
@@ -406,7 +408,8 @@ class AndroidNotificationsTest {
         val server = ProfileServer { obj("presence_override" to "auto", "profile_rev" to 5).toString() }
         val f = Fixture(backgroundScope, engine = server.engine)
         try {
-            val deadline = now + 300
+            // Fixture の準備の後に期限を決める（準備が遅くても、同期より先に期限切れにしない）。
+            val deadline = System.currentTimeMillis() + 300
             f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5, "dnd_until" to instant(deadline)))
             Thread.sleep(400)
             advanceTimeBy(1_000)
