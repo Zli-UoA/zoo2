@@ -4,30 +4,17 @@ import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useUsers } from "../../hooks/useRealtime";
 import { createConfiguredApiClient } from "../../lib/api/client";
 import { useCollections } from "../../lib/electric/collections-context";
-import { liveStatus, parseInstant, type StatusRow } from "./status-context";
+import { liveStatus, parseInstant, useExpiryClock, type StatusRow } from "./status-context";
 import { UserStatusProvider, type StatusMember } from "./UserStatus";
 
 type OwnProfile = StatusRow & { id: string };
 
 /** Re-render when the nearest status expires and when the page becomes visible again. */
 function useStatusClock(expiries: (number | null)[]) {
-  const [now, setNow] = useState(() => Date.now());
-  const next = expiries.reduce<number | null>(
-    (soonest, at) => (at !== null && at > now && (soonest === null || at < soonest) ? at : soonest),
-    null,
-  );
-  useEffect(() => {
-    if (next === null) return;
-    // setTimeout overflows above 2^31-1 ms. A later wake-up simply re-arms.
-    const timer = window.setTimeout(
-      () => setNow(Date.now()),
-      Math.min(next - Date.now() + 50, 2_000_000_000),
-    );
-    return () => window.clearTimeout(timer);
-  }, [next]);
+  const [shown, setShown] = useState(() => Date.now());
   useEffect(() => {
     const wake = () => {
-      if (!document.hidden) setNow(Date.now());
+      if (!document.hidden) setShown(Date.now());
     };
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("pageshow", wake);
@@ -36,7 +23,7 @@ function useStatusClock(expiries: (number | null)[]) {
       window.removeEventListener("pageshow", wake);
     };
   }, []);
-  return now;
+  return useExpiryClock(expiries, shown);
 }
 
 /**
@@ -96,7 +83,7 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
         id: currentUserId,
         user_name: selfRow?.user_name ?? me?.user_name ?? "",
         display_name: selfRow?.display_name ?? me?.display_name ?? "",
-        avatar_url: selfRow?.avatar_url,
+        avatar_url: selfRow?.avatar_url ?? me?.avatar_url,
       });
     }
     return list;

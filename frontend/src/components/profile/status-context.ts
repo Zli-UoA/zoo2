@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
 /** Status columns replicated in the users Shape. */
 export type StatusRow = {
@@ -22,6 +22,33 @@ export function liveStatus(row: StatusRow, now: number) {
   const expiresAt = parseInstant(row.status_expires_at);
   if (expiresAt !== null && expiresAt <= now) return { emoji: "", text: "", expiresAt: null };
   return { emoji: row.status_emoji ?? "", text: row.status_text ?? "", expiresAt };
+}
+
+/**
+ * The current time, advanced when the nearest future expiry passes. `base` lets a caller move
+ * the clock forward (for example when the page becomes visible again); `clock` reads the time.
+ */
+export function useExpiryClock(
+  expiries: readonly (number | null)[],
+  base = 0,
+  clock: () => number = Date.now,
+) {
+  const [woke, setWoke] = useState(clock);
+  const now = Math.max(base, woke);
+  const next = expiries.reduce<number | null>(
+    (soonest, at) => (at !== null && at > now && (soonest === null || at < soonest) ? at : soonest),
+    null,
+  );
+  useEffect(() => {
+    if (next === null) return;
+    // setTimeout overflows above 2^31-1 ms. Waking early advances `now`, which re-arms the timer.
+    const timer = window.setTimeout(
+      () => setWoke(clock()),
+      Math.min(next - clock() + 50, 2_000_000_000),
+    );
+    return () => window.clearTimeout(timer);
+  }, [next, now, clock]);
+  return now;
 }
 
 // The shell can supply a shared status view. No provider means no status data.
