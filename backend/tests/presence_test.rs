@@ -108,6 +108,7 @@ async fn heartbeat_keeps_the_latest_deadline_and_expiry_reads_as_away() -> anyho
         let (s, v) = request(&app, "POST", "/api/presence/heartbeat", me, body).await;
         assert_eq!(s, StatusCode::OK, "{body}: {v}");
         assert_eq!(v["presence"], "active");
+        assert_eq!(v["effective_presence"], "active");
     }
     // A device close to its idle limit must not shorten another device's deadline.
     ok(
@@ -176,10 +177,11 @@ async fn heartbeat_keeps_the_latest_deadline_and_expiry_reads_as_away() -> anyho
     Ok(())
 }
 
-/// The answer is the presence once the row is written: a short extension that ran out while
-/// the heartbeat waited for the row reads as away, as it would in any later read.
+/// The effective presence in the answer is the one once the row is written: a short extension
+/// that ran out while the heartbeat waited for the row reads as away, as it would in any later
+/// read. That away is automatic, so `presence` (manual away) stays active.
 #[tokio::test]
-async fn a_heartbeat_that_waited_past_its_deadline_answers_away() -> anyhow::Result<()> {
+async fn a_heartbeat_that_waited_past_its_deadline_answers_automatic_away() -> anyhow::Result<()> {
     let (state, app, ids) = setup(1).await?;
     let me = &ids[0];
     sql(
@@ -213,8 +215,7 @@ async fn a_heartbeat_that_waited_past_its_deadline_answers_away() -> anyhow::Res
             .await
         }
     });
-    // The heartbeat is waiting for the row before its one second runs out.
-    let started = std::time::Instant::now();
+    // The heartbeat is waiting for the row; its one second runs out while it waits.
     let mut watch = state.db.clone();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
@@ -233,12 +234,12 @@ async fn a_heartbeat_that_waited_past_its_deadline_answers_away() -> anyhow::Res
         }
     })
     .await??;
-    assert!(started.elapsed() < std::time::Duration::from_millis(900));
     tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     held.commit().await?;
     let (s, v) = beat.await?;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["presence"], "away", "{v}");
+    assert_eq!(v["presence"], "active", "{v}");
+    assert_eq!(v["effective_presence"], "away", "{v}");
     assert_eq!(
         presence_of(&app, me, json!([{ "user_id": me }])).await[0]["presence"],
         "away"
@@ -268,6 +269,7 @@ async fn manual_away_survives_heartbeats_until_set_back_to_auto() -> anyhow::Res
     )
     .await;
     assert_eq!(v["presence"], "away");
+    assert_eq!(v["effective_presence"], "away");
     assert_eq!(
         presence_of(&app, other, json!([{"user_id":me}])).await[0]["presence"],
         "away"
@@ -466,88 +468,140 @@ async fn app_tokens_cannot_use_the_presence_query() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn stored_presence(state: &AppState, users: &[String]) -> anyhow::Result<Vec<String>> {
-    let mut db = state.db.clone();
-    let mut tx = db.transaction().await?;
-    let rows = test_db::query(
-        &mut tx,
-        "SELECT json_build_object('p',presence)::text FROM user_event_settings WHERE user_id = ANY($1::text[]) ORDER BY user_id",
-        &[&format!("{{{}}}", users.join(","))],
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(rows
-        .iter()
-        .map(|row| row["p"].as_str().unwrap_or("").to_owned())
-        .collect())
+/// Tables of their own for the expiry tests: a schema with copies of public's `users` and
+/// `user_event_settings` (indexes included), read first through `search_path`. Neither the other
+/// tests' nor a running backend's maintenance ticks see these rows, so a test prepares them
+/// already expired, holds the ones in use and then sweeps, in that order and without a time
+/// budget.
+struct ExpiryTables {
+    schema: String,
+    client: tokio_postgres::Client,
+    /// Connections that read the copies first (maintenance falls back to public for the rest).
+    db: toasty::Db,
+}
+
+impl ExpiryTables {
+    /// `rows` users active until long ago, 1 ms apart in the order of the returned ids.
+    async fn new(rows: usize) -> anyhow::Result<(Self, Vec<String>)> {
+        let config = Config::from_env();
+        let schema = format!("expiry_{}", Uuid::new_v4().simple());
+        let (client, connection) =
+            tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
+        tokio::spawn(connection);
+        client
+            .batch_execute(&format!(
+                "CREATE SCHEMA {schema};
+                 CREATE TABLE {schema}.users (LIKE public.users INCLUDING ALL);
+                 CREATE TABLE {schema}.user_event_settings (LIKE public.user_event_settings INCLUDING ALL);"
+            ))
+            .await?;
+        let ids: Vec<String> = (0..rows).map(|_| Uuid::new_v4().to_string()).collect();
+        client
+            .execute(
+                &format!("INSERT INTO {schema}.user_event_settings(user_id,presence,active_until) SELECT u,'active',timestamptz '2000-01-01 00:00:00+00'+(n*interval '1 millisecond') FROM unnest($1::text[]) WITH ORDINALITY AS t(u,n)"),
+                &[&ids],
+            )
+            .await?;
+        let mut url = reqwest::Url::parse(&config.database_url)?;
+        url.query_pairs_mut()
+            .append_pair("options", &format!("-csearch_path={schema},public"));
+        let db = init_db_with_pool(url.as_str(), 3).await?;
+        Ok((Self { schema, client, db }, ids))
+    }
+
+    /// Holds the rows of `users` as a heartbeat in flight would, until the transaction ends.
+    async fn hold(&self, users: &[String]) -> anyhow::Result<tokio_postgres::Client> {
+        let (holder, connection) =
+            tokio_postgres::connect(&Config::from_env().database_url, tokio_postgres::NoTls)
+                .await?;
+        tokio::spawn(connection);
+        holder.batch_execute("BEGIN").await?;
+        holder
+            .execute(
+                &format!(
+                    "SELECT 1 FROM {}.user_event_settings WHERE user_id = ANY($1) FOR UPDATE",
+                    self.schema
+                ),
+                &[&users],
+            )
+            .await?;
+        Ok(holder)
+    }
+
+    /// The stored presence of `users`, in that order.
+    async fn presence(&self, users: &[String]) -> anyhow::Result<Vec<String>> {
+        let rows = self
+            .client
+            .query(
+                &format!("SELECT presence FROM {}.user_event_settings WHERE user_id = ANY($1) ORDER BY array_position($1,user_id)", self.schema),
+                &[&users],
+            )
+            .await?;
+        Ok(rows.iter().map(|row| row.get(0)).collect())
+    }
+
+    /// Maintenance ticks until `users` read as away. Each tick must finish without waiting for
+    /// rows in use. The expiry cursor is shared in the process (another test's tick may move it),
+    /// and a tick that finds nothing after it starts over, so this allows a few ticks.
+    async fn sweep_until_away(&self, users: &[String]) -> anyhow::Result<()> {
+        for _ in 0..20 {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                backend::apps::events::maintain(&self.db),
+            )
+            .await
+            .expect("the sweep does not wait for rows in use")?;
+            if self.presence(users).await?.iter().all(|p| p == "away") {
+                return Ok(());
+            }
+        }
+        anyhow::bail!(
+            "the rows were not expired: {:?}",
+            self.presence(users).await?
+        )
+    }
+
+    async fn drop_tables(self) -> anyhow::Result<()> {
+        self.client
+            .batch_execute(&format!("DROP SCHEMA {} CASCADE", self.schema))
+            .await?;
+        Ok(())
+    }
 }
 
 /// Expiry goes in short batches, each committed on its own: a backlog larger than one batch is
-/// still cleared within one maintenance tick, and a row held by a heartbeat in flight is
-/// skipped instead of making the sweep (and every other expired row) wait for it.
+/// still cleared, and a row held by a heartbeat in flight is skipped instead of making the sweep
+/// (and every other expired row) wait for it.
 #[tokio::test]
 async fn expiry_sweeps_a_backlog_in_batches_and_skips_rows_in_use() -> anyhow::Result<()> {
     let backlog = (backend::apps::events::EXPIRY_BATCH * 2 + 5) as usize;
-    let (state, _app, ids) = setup(backlog).await?;
-    let deadline = expire_soon(&state, &ids).await?;
+    let (tables, ids) = ExpiryTables::new(backlog).await?;
     // A heartbeat of the first user is in flight and holds its row.
-    let mut db = state.db.clone();
-    let mut held = db.transaction().await?;
-    test_db::query(
-        &mut held,
-        "SELECT '{}'::text FROM user_event_settings WHERE user_id=$1 FOR UPDATE",
-        &[&ids[0]],
-    )
-    .await?;
-    wait_until_expired(deadline).await?;
+    let held = tables.hold(&ids[..1]).await?;
     // Waiting for the held row would never finish while it is held.
-    sweep(&state).await?;
-    let mut sorted = ids.clone();
-    sorted.sort();
-    let presence = stored_presence(&state, &sorted).await?;
-    let first = sorted.iter().position(|id| id == &ids[0]).unwrap();
-    for (i, p) in presence.iter().enumerate() {
-        assert_eq!(
-            p,
-            if i == first { "active" } else { "away" },
-            "{}",
-            sorted[i]
-        );
-    }
-    held.commit().await?;
-    sweep(&state).await?;
-    assert_eq!(stored_presence(&state, &ids[..1]).await?, ["away"]);
-    Ok(())
+    tables.sweep_until_away(&ids[1..]).await?;
+    assert_eq!(tables.presence(&ids[..1]).await?, ["active"]);
+    held.batch_execute("COMMIT").await?;
+    tables.sweep_until_away(&ids[..1]).await?;
+    tables.drop_tables().await
 }
 
-/// Makes the rows active until shortly after now, 1 ms apart in the order of `ids`. Other tests
-/// run maintenance ticks at any time, so rows must not expire before the test holds them.
-async fn expire_soon(
-    state: &AppState,
-    ids: &[String],
-) -> anyhow::Result<(jiff::Timestamp, jiff::Timestamp)> {
-    let start = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(1);
-    sql(
-        state,
-        "INSERT INTO user_event_settings(user_id,presence,active_until) SELECT u,'active',$2::timestamptz+(n*interval '1 millisecond') FROM unnest($1::text[]) WITH ORDINALITY AS t(u,n) ON CONFLICT(user_id) DO UPDATE SET presence='active',active_until=EXCLUDED.active_until",
-        &[&format!("{{{}}}", ids.join(",")), &start.to_string()],
-    )
-    .await?;
-    Ok((
-        start,
-        start + jiff::SignedDuration::from_millis(ids.len() as i64 + 1),
-    ))
-}
-
-/// Fails if the rows expired before the test held them; otherwise waits until all have expired.
-async fn wait_until_expired(
-    (first, last): (jiff::Timestamp, jiff::Timestamp),
-) -> anyhow::Result<()> {
-    let now = jiff::Timestamp::now();
-    anyhow::ensure!(now < first, "the rows expired before the test held them");
-    let left = now.duration_until(last).unsigned_abs();
-    tokio::time::sleep(left + std::time::Duration::from_millis(50)).await;
-    Ok(())
+/// More rows in use than one scan reads (4 x the batch) must not stop the rows behind them.
+#[tokio::test]
+async fn expiry_goes_on_past_more_locked_rows_than_one_scan_reads() -> anyhow::Result<()> {
+    let locked = (backend::apps::events::EXPIRY_BATCH * 4 + 5) as usize;
+    let (tables, ids) = ExpiryTables::new(locked + 10).await?;
+    // The locked rows expired first, so they come first in the expiry order.
+    let held = tables.hold(&ids[..locked]).await?;
+    tables.sweep_until_away(&ids[locked..]).await?;
+    assert_eq!(
+        tables.presence(&ids[..locked]).await?,
+        vec!["active"; locked]
+    );
+    // Once released, a later tick comes back for the skipped rows.
+    held.batch_execute("COMMIT").await?;
+    tables.sweep_until_away(&ids[..locked]).await?;
+    tables.drop_tables().await
 }
 
 /// A few maintenance ticks. The expiry goes on from where the previous tick stopped and starts
@@ -561,39 +615,6 @@ async fn sweep(state: &AppState) -> anyhow::Result<()> {
         .await
         .expect("the sweep does not wait for rows in use")?;
     }
-    Ok(())
-}
-
-/// More rows in use than one scan reads (4 x the batch) must not stop the rows behind them.
-#[tokio::test]
-async fn expiry_goes_on_past_more_locked_rows_than_one_scan_reads() -> anyhow::Result<()> {
-    let locked = (backend::apps::events::EXPIRY_BATCH * 4 + 5) as usize;
-    let (state, _app, ids) = setup(locked + 10).await?;
-    // The locked rows expire first, so they come first in the expiry order.
-    let deadline = expire_soon(&state, &ids).await?;
-    let mut db = state.db.clone();
-    let mut held = db.transaction().await?;
-    test_db::query(
-        &mut held,
-        "SELECT '{}'::text FROM user_event_settings WHERE user_id = ANY($1::text[]) FOR UPDATE",
-        &[&format!("{{{}}}", ids[..locked].join(","))],
-    )
-    .await?;
-    wait_until_expired(deadline).await?;
-    sweep(&state).await?;
-    let mut behind = ids[locked..].to_vec();
-    behind.sort();
-    assert_eq!(stored_presence(&state, &behind).await?, vec!["away"; 10]);
-    let mut first = ids[..locked].to_vec();
-    first.sort();
-    assert_eq!(
-        stored_presence(&state, &first).await?,
-        vec!["active"; locked]
-    );
-    // Once released, a later tick comes back for the skipped rows.
-    held.commit().await?;
-    sweep(&state).await?;
-    assert_eq!(stored_presence(&state, &first).await?, vec!["away"; locked]);
     Ok(())
 }
 

@@ -91,7 +91,13 @@ type OwnMessage =
    * `presence` null is unknown, absent keeps it. `sentAt` is when a heartbeat the server
    * accepted was sent; its answer predates any save that answered before that.
    */
-  | { kind: "presence"; presence?: Presence | null; sentAt?: number }
+  | {
+      kind: "presence";
+      presence?: Presence | null;
+      /** Whether away is set by hand, from the same heartbeat (absent from older tabs). */
+      override?: "auto" | "away";
+      sentAt?: number;
+    }
   /** A save's outcome is unknown (no answer in time): read the own profile again. */
   | { kind: "reload" };
 
@@ -143,6 +149,12 @@ function limited<T>(signal: AbortSignal, run: (signal: AbortSignal) => Promise<T
   }).finally(() => window.clearTimeout(timer));
 }
 
+/**
+ * `presence` is away only while away is set by hand; `effective_presence` is what readers see
+ * once the heartbeat is written (absent from older servers).
+ */
+type HeartbeatAnswer = { presence?: string; effective_presence?: string };
+
 function isPresence(value: unknown): value is Presence {
   return value === "active" || value === "away";
 }
@@ -186,8 +198,6 @@ export class PresenceHub {
   private queryAt = 0;
   /** The query in flight; aborted when going offline, hidden, to the tray or suspended. */
   private queryAbort: AbortController | null = null;
-  /** Users in the query in flight, with the channel each was asked through. */
-  private asking = new Map<string, string | undefined>();
   private querying = false;
   private dirty = false;
   private dirtyWake = false;
@@ -231,8 +241,8 @@ export class PresenceHub {
     const rev = typeof profile.profile_rev === "number" ? profile.profile_rev : undefined;
     if (rev !== undefined && this.own.rev !== undefined && rev < this.own.rev) return false;
     const presence = isPresence(profile.presence) ? profile.presence : undefined;
-    // A heartbeat answered after this read also settled the manual setting (it answers away
-    // only while away is set by hand, on any device), so both stay as the heartbeat left them.
+    // A heartbeat answered after this read also settled the manual setting (its `presence` is
+    // away only while away is set by hand, on any device), so both stay as the heartbeat left them.
     this.setOwn({
       ...(keepPresence
         ? {}
@@ -249,9 +259,13 @@ export class PresenceHub {
     });
     return true;
   }
-  /** The heartbeat answers away only while away is set by hand (on any device). */
-  private applyHeartbeat(presence: Presence) {
-    this.setOwn({ presence, override: presence === "away" ? "away" : "auto" });
+  /**
+   * A heartbeat's answer: `override` from its `presence` (away only while away is set by hand,
+   * on any device), the lamp from `effective_presence` (also away when the lease ran out while
+   * the heartbeat waited, which is not manual away).
+   */
+  private applyHeartbeat(presence: Presence, override: "auto" | "away") {
+    this.setOwn({ presence, override });
   }
   private post(message: OwnMessage) {
     try {
@@ -284,7 +298,10 @@ export class PresenceHub {
         message.presence &&
         !(message.sentAt !== undefined && message.sentAt <= this.lastSavedAt)
       )
-        this.applyHeartbeat(message.presence);
+        this.applyHeartbeat(
+          message.presence,
+          message.override ?? (message.presence === "away" ? "away" : "auto"),
+        );
     }
   }
   /**
@@ -340,7 +357,8 @@ export class PresenceHub {
       void this.heartbeat();
       this.scheduleQuery(0, true);
     });
-    // An answer read before going offline or hidden is not shown afterwards.
+    // An answer read before going offline or hidden is not shown afterwards; offline, the
+    // others' lamps go unknown until the query after coming back online.
     listen("offline", () => this.cancelQuery(true));
     listen("pagehide", () => this.suspend());
     listen("pageshow", () => this.resume());
@@ -562,7 +580,7 @@ export class PresenceHub {
       // Cancelled only before it leaves; a request on the wire finishes under the lock.
       this.sendWaits.delete(wait);
       const result = await limited(this.abort.signal, (signal) =>
-        this.client.request<{ presence?: string }>("/api/presence/heartbeat", {
+        this.client.request<HeartbeatAnswer>("/api/presence/heartbeat", {
           method: "POST",
           body: { remaining_seconds: remaining },
           signal,
@@ -596,15 +614,19 @@ export class PresenceHub {
       }
       // Closed to the tray while it was in flight: the own lamp stays unknown (the send still
       // counts for the lease).
-      const presence =
-        seq === this.beatSeq &&
-        gen === this.ownGen &&
-        !this.hiddenToTray &&
-        isPresence(outcome.result.presence)
-          ? outcome.result.presence
-          : undefined;
-      if (presence) this.applyHeartbeat(presence);
-      this.post({ kind: "presence", presence, sentAt });
+      const answer = outcome.result;
+      const current = seq === this.beatSeq && gen === this.ownGen && !this.hiddenToTray;
+      const override = answer.presence === "away" ? "away" : "auto";
+      // An older server answers only `presence` (then away is always manual).
+      const presence = !current
+        ? undefined
+        : isPresence(answer.effective_presence)
+          ? answer.effective_presence
+          : isPresence(answer.presence)
+            ? answer.presence
+            : undefined;
+      if (presence) this.applyHeartbeat(presence, override);
+      this.post({ kind: "presence", presence, override: presence && override, sentAt });
       return true;
     } catch {
       if (this.stopped || wait.signal.aborted) return false;
@@ -668,9 +690,11 @@ export class PresenceHub {
     const beats = this.beatsAccepted;
     if (this.own.profileFailed) this.setOwn({ profileFailed: false });
     try {
-      const profile = await this.client.get<OwnProfile>("/api/users/me/profile", {
-        signal: this.abort.signal,
-      });
+      // Given up after the time limit like other requests, so a read asked for meanwhile (a
+      // newer revision, a save whose outcome is unknown) goes ahead.
+      const profile = await limited(this.abort.signal, (signal) =>
+        this.client.get<OwnProfile>("/api/users/me/profile", { signal }),
+      );
       // A save that answered meanwhile has a higher revision (or, without revisions, moved the
       // generation). A heartbeat accepted meanwhile is newer than the presence read here.
       const current = profile.profile_rev !== undefined || gen === this.ownGen;
@@ -866,18 +890,18 @@ export class PresenceHub {
   /**
    * Gives up the query in flight without counting a failure: its answer is not shown. The
    * event that ends the pause (online, shown, resumed) queries again. `forget`: going offline
-   * leaves the users it was reading unknown.
+   * leaves every other user unknown, not only those of a query in flight: no lamp stays lit
+   * from before the connection dropped, and coming back online reads them again.
    */
   private cancelQuery(forget: boolean) {
     const controller = this.queryAbort;
-    if (forget) {
-      for (const id of this.asking.keys()) this.others.delete(id);
-      if (this.asking.size) this.emit();
+    if (forget && this.others.size) {
+      this.others.clear();
+      this.emit();
     }
     if (!controller) return;
     this.queryAbort = null;
     this.querying = false;
-    this.asking = new Map();
     controller.abort(CANCELLED);
   }
 
@@ -893,9 +917,7 @@ export class PresenceHub {
     // Targets beyond the limit stay unknown instead of growing the request.
     for (const [id] of sorted.slice(MAX_TARGETS)) this.others.delete(id);
     const controller = new AbortController();
-    const asking = new Map(chosen);
     this.queryAbort = controller;
-    this.asking = asking;
     this.querying = true;
     this.dirty = false;
     this.dirtyWake = false;
@@ -937,7 +959,6 @@ export class PresenceHub {
     } finally {
       if (this.queryAbort === controller) {
         this.queryAbort = null;
-        this.asking = new Map();
         this.querying = false;
       }
     }

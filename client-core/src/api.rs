@@ -246,9 +246,13 @@ pub struct ProfileConflict {
 /// `POST /api/presence/heartbeat` の応答。
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct HeartbeatReply {
-    /// 自分の実効の在席。手動の離席中は `away`。
+    /// 手動の離席中（他の端末で設定した場合も）だけ `away`、ほかは `active`。
     #[serde(default)]
     pub presence: Option<String>,
+    /// 書き込んだ時点の実効の在席。行ロックを待つ間に期限が切れていれば、手動でなくても
+    /// `away`（自動の離席）。旧サーバーは返さない。
+    #[serde(default)]
+    pub effective_presence: Option<String>,
 }
 
 /// `POST /api/presence/query` の対象。ゲストは相手と共有するチャンネルを添える。

@@ -211,6 +211,8 @@ pub(in crate::ui) struct Presences {
     delay: Duration,
     last_start: Option<Instant>,
     seq: u64,
+    /// 接続が切れている（heartbeat が届かなかった）間。
+    offline: bool,
 }
 
 impl Default for Presences {
@@ -223,6 +225,7 @@ impl Default for Presences {
             delay: QUERY_INTERVAL,
             last_start: None,
             seq: 0,
+            offline: false,
         }
     }
 }
@@ -295,6 +298,25 @@ impl Presences {
     /// 前面に戻ったら、待たずに読み直す（失敗で延ばした間隔は保つ）。
     pub(in crate::ui) fn wake(&mut self) {
         if self.delay == QUERY_INTERVAL {
+            self.next = None;
+        }
+    }
+
+    /// 接続が切れた（heartbeat が届かなかった）。照会の最中でなくても、切断前の値を点のまま
+    /// 残さないよう相手を全員不明にする。照会中の応答は使わない。
+    pub(in crate::ui) fn disconnected(&mut self) {
+        self.states.clear();
+        if self.in_flight {
+            self.in_flight = false;
+            self.seq += 1;
+        }
+        self.offline = true;
+    }
+
+    /// 接続が戻った（heartbeat が届いた）。切断中に不明にした相手を、次の tick で読み直す。
+    pub(in crate::ui) fn reconnected(&mut self) {
+        if std::mem::take(&mut self.offline) {
+            self.delay = QUERY_INTERVAL;
             self.next = None;
         }
     }
@@ -537,20 +559,24 @@ impl App {
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         tokio::spawn(async move {
-            let result = api
-                .presence_heartbeat(remaining)
-                .await
-                .map(|reply| reply.presence)
-                .map_err(|_| ());
+            let result = api.presence_heartbeat(remaining).await.map_err(|_| ());
             let _ = tx.send(AppEvent::HeartbeatDone { generation, result });
         });
     }
 
-    pub(super) fn finish_heartbeat(&mut self, generation: u64, result: Result<Option<String>, ()>) {
+    pub(super) fn finish_heartbeat(
+        &mut self,
+        generation: u64,
+        result: Result<crate::api::HeartbeatReply, ()>,
+    ) {
         let now = SystemTime::now();
         let alive = self.own.heartbeat.finish(now, result.is_ok());
         if result.is_ok() {
             self.own.beats += 1;
+            self.own.presences.reconnected();
+        } else {
+            // Web の offline と同じく、相手の在席も不明にする（戻ったら読み直す）。
+            self.own.presences.disconnected();
         }
         if !alive && self.own.heartbeat.lease_over(now) {
             // 失敗したか、送信から 90 秒を過ぎて届いた応答。サーバーではもう切れているので
@@ -559,12 +585,18 @@ impl App {
         }
         if alive
             && generation == self.own.generation
-            && let Ok(Some(presence)) = &result
-            && let Some(presence) = Presence::parse(presence)
+            && let Ok(reply) = &result
+            && let Some(manual) = reply.presence.as_deref().and_then(Presence::parse)
         {
-            self.own.presence = Some(presence);
-            // サーバーは手動の離席中（他の端末で設定した場合も）だけ away を返す。
-            self.own.manual_away = Some(presence == Presence::Away);
+            // `presence` は手動の離席中（他の端末で設定した場合も）だけ away。点は実効の在席
+            // （行ロックを待つ間に期限が切れた自動の離席も away）。旧サーバーは `presence` だけ。
+            let shown = reply
+                .effective_presence
+                .as_deref()
+                .and_then(Presence::parse)
+                .unwrap_or(manual);
+            self.own.presence = Some(shown);
+            self.own.manual_away = Some(manual == Presence::Away);
         }
         if self.own.confirm_auto == Some(generation) {
             self.own.confirm_auto = None;
@@ -1033,8 +1065,16 @@ mod tests {
         assert_eq!(app.own.presence, Some(Presence::Away));
     }
 
+    /// heartbeat の応答（`effective`: 実効の在席。None は旧サーバー）。
+    fn beat(presence: &str, effective: Option<&str>) -> crate::api::HeartbeatReply {
+        crate::api::HeartbeatReply {
+            presence: Some(presence.into()),
+            effective_presence: effective.map(Into::into),
+        }
+    }
+
     /// 今送った heartbeat の応答を処理する。
-    fn answer_heartbeat(app: &mut App, result: Result<Option<String>, ()>) {
+    fn answer_heartbeat(app: &mut App, result: Result<crate::api::HeartbeatReply, ()>) {
         let now = SystemTime::now();
         app.own.heartbeat.wake(now);
         assert!(app.own.heartbeat.start(now).is_some());
@@ -1068,7 +1108,7 @@ mod tests {
         app.own.heartbeat = Heartbeat::new(sent);
         assert!(app.own.heartbeat.start(sent).is_some());
         // 200 秒前に送った heartbeat の成功が、スリープからの復帰後に処理される。
-        app.finish_heartbeat(0, Ok(Some("active".into())));
+        app.finish_heartbeat(0, Ok(beat("active", None)));
         assert_eq!(app.own.presence, None);
         assert_eq!(app.own.beats, 1);
         // 送信の再開も、次の本人の操作を待つ。
@@ -1085,12 +1125,27 @@ mod tests {
         // 起動時の設定の取得中に heartbeat が受理され、その後に古い設定が届く。
         app.own.profile_in_flight = true;
         app.own.profile_beats = app.own.beats;
-        answer_heartbeat(&mut app, Ok(Some("active".into())));
+        answer_heartbeat(&mut app, Ok(beat("active", None)));
         app.finish_own_profile(0, Ok(profile("away", "auto")));
         assert_eq!(app.own.presence, Some(Presence::Active));
         assert_eq!(app.own.manual_away, Some(false));
         // 他の端末で手動の離席にすると、heartbeat は away を返す。
-        answer_heartbeat(&mut app, Ok(Some("away".into())));
+        answer_heartbeat(&mut app, Ok(beat("away", None)));
+        assert_eq!(app.own.manual_away, Some(true));
+        assert_eq!(app.own.actions(Timestamp::now())[0], OwnAction::Auto);
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_whose_lease_ran_out_while_it_waited_is_not_manual_away() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        app.own.manual_away = Some(false);
+        // 行ロックを待つ間に期限が切れた: 点は離席、手動の離席ではない。
+        answer_heartbeat(&mut app, Ok(beat("active", Some("away"))));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+        assert_eq!(app.own.manual_away, Some(false));
+        assert_ne!(app.own.actions(Timestamp::now())[0], OwnAction::Auto);
+        // 手動の離席は `presence` で分かる。
+        answer_heartbeat(&mut app, Ok(beat("away", Some("away"))));
         assert_eq!(app.own.manual_away, Some(true));
         assert_eq!(app.own.actions(Timestamp::now())[0], OwnAction::Auto);
     }
@@ -1168,6 +1223,44 @@ mod tests {
         presences.finish(now, seq, Ok(vec![row("u4", "away")]));
         assert_eq!(presences.delay(), QUERY_INTERVAL);
         assert_eq!(presences.get("u4"), Some(Presence::Away));
+    }
+
+    #[tokio::test]
+    async fn a_failed_heartbeat_forgets_the_others_and_the_next_one_reads_them_again() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let t0 = Instant::now();
+        let (seq, _) = app
+            .own
+            .presences
+            .start(t0, vec![target("u2", None)])
+            .unwrap();
+        app.own.presences.finish(
+            t0,
+            seq,
+            Ok(vec![PresenceRow {
+                user_id: "u2".into(),
+                presence: "active".into(),
+            }]),
+        );
+        assert_eq!(app.presence_of("u2"), Some(Presence::Active));
+        // 照会の最中でなくても、接続が切れたら相手の点を消す。
+        answer_heartbeat(&mut app, Err(()));
+        assert_eq!(app.presence_of("u2"), None);
+        // 30 秒を待たずに、戻ったときに読み直す。
+        let later = t0 + Duration::from_secs(1);
+        assert!(
+            app.own
+                .presences
+                .start(later, vec![target("u2", None)])
+                .is_none()
+        );
+        answer_heartbeat(&mut app, Ok(beat("active", None)));
+        assert!(
+            app.own
+                .presences
+                .start(later, vec![target("u2", None)])
+                .is_some()
+        );
     }
 
     fn press(app: &mut App, code: KeyCode) {
@@ -1431,7 +1524,7 @@ mod tests {
         );
         assert_eq!(app.own.manual_away, Some(true));
         // A heartbeat sent before that answers from before the change.
-        app.finish_heartbeat(generation, Ok(Some("active".into())));
+        app.finish_heartbeat(generation, Ok(beat("active", None)));
         assert_eq!(app.own.manual_away, Some(true));
         assert_eq!(app.own.presence, Some(Presence::Away));
     }
