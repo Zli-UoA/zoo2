@@ -39,6 +39,14 @@ class StatusEmojiCatalogTest {
     }
 
     @Test
+    fun theDetailEmojiReadForSomeoneOutsideTheRosterNeedsTheCatalog() {
+        // 名簿にいない相手を個別に読んだステータスは名簿の値にないので、詳細に示す絵文字として渡す。
+        val none = zoo.UserStatuses.Empty
+        assertTrue(needsStatusEmojiCatalog(shownStatusEmoji(listOf(AndroidScreen.Settings(emptyList())), ":party:", emptyList(), none), emptyMap()))
+        assertFalse(needsStatusEmojiCatalog(shownStatusEmoji(listOf(AndroidScreen.Settings(emptyList())), null, emptyList(), none), emptyMap()))
+    }
+
+    @Test
     fun hiddenDmsInTheChannelListDoNotNeedTheCatalog() {
         val channels = AndroidScreen.Channels(listOf(
             ChannelSection("チャンネル", listOf(ChannelItem("dev", "開発"))),
