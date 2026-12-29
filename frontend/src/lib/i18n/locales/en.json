@@ -40,7 +40,8 @@
     "conflict": "The saved profile is newer than the one this edit started from. Check the current value and save again.",
     "savedNow": "Status saved now",
     "useSaved": "Edit from this status",
-    "settingConflict": "The saved settings are newer than the ones shown. Showing the current settings; please choose again."
+    "settingConflict": "The saved settings are newer than the ones shown. Showing the current settings; please choose again.",
+    "alreadyCleared": "Your status is already cleared."
   },
   "integrationStatus": {
     "slackQueueDescription": "Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.",

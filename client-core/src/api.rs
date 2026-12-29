@@ -213,6 +213,11 @@ pub struct CreatedChannel {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct MyProfile {
+    /// 表示名とユーザー名。[`ApiClient::user_profile`]（名簿にいない相手）で使う。
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub user_name: Option<String>,
     /// timestamptz の JSON 文字列。`notify::parse_dnd_until` で読む。
     #[serde(default)]
     pub dnd_until: Option<String>,
@@ -733,6 +738,14 @@ impl ApiClient {
     /// `dnd_until` は `preferences:read` の scope がないと返らない (None になる)。
     pub async fn my_profile(&self) -> Result<MyProfile> {
         self.get("/api/users/me/profile").await
+    }
+
+    /// `GET /api/users/{id}/profile`。名簿（users Shape）にいない相手のステータスを、詳細を
+    /// 開いたときだけ読む（docs/user-status.md）。閲覧してよいかはサーバーが確認し、期限切れは
+    /// 空のステータスで返る。
+    pub async fn user_profile(&self, id: &str) -> Result<MyProfile> {
+        self.get(&format!("/api/users/{}/profile", segment(id)))
+            .await
     }
 
     /// `PATCH /api/users/me/profile` で自分のステータスを保存する（docs/user-status.md）。

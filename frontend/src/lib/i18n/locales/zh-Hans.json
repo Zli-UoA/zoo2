@@ -40,7 +40,8 @@
     "conflict": "已保存的个人资料比本次编辑时读取的版本更新。请确认当前内容后再次保存。",
     "savedNow": "当前已保存的状态",
     "useSaved": "以此内容编辑",
-    "settingConflict": "已保存的设置比显示的设置更新。现在显示当前设置，请重新选择。"
+    "settingConflict": "已保存的设置比显示的设置更新。现在显示当前设置，请重新选择。",
+    "alreadyCleared": "状态已清除。"
   },
   "integrationStatus": {
     "slackQueueDescription": "已到计划执行时间的任务。统计不考虑租约和提前唤醒信号。",
