@@ -411,13 +411,7 @@ async fn stored_presence(state: &AppState, users: &[String]) -> anyhow::Result<V
 async fn expiry_sweeps_a_backlog_in_batches_and_skips_rows_in_use() -> anyhow::Result<()> {
     let backlog = (backend::apps::events::EXPIRY_BATCH * 2 + 5) as usize;
     let (state, _app, ids) = setup(backlog).await?;
-    let list = format!("{{{}}}", ids.join(","));
-    sql(
-        &state,
-        "INSERT INTO user_event_settings(user_id,presence,active_until) SELECT u,'active',now()-interval '1 second' FROM unnest($1::text[]) u ON CONFLICT(user_id) DO UPDATE SET presence='active',active_until=EXCLUDED.active_until",
-        &[&list],
-    )
-    .await?;
+    let deadline = expire_soon(&state, &ids).await?;
     // A heartbeat of the first user is in flight and holds its row.
     let mut db = state.db.clone();
     let mut held = db.transaction().await?;
@@ -427,6 +421,7 @@ async fn expiry_sweeps_a_backlog_in_batches_and_skips_rows_in_use() -> anyhow::R
         &[&ids[0]],
     )
     .await?;
+    wait_until_expired(deadline).await?;
     // Waiting for the held row would never finish while it is held.
     sweep(&state).await?;
     let mut sorted = ids.clone();
@@ -444,6 +439,36 @@ async fn expiry_sweeps_a_backlog_in_batches_and_skips_rows_in_use() -> anyhow::R
     held.commit().await?;
     sweep(&state).await?;
     assert_eq!(stored_presence(&state, &ids[..1]).await?, ["away"]);
+    Ok(())
+}
+
+/// Makes the rows active until shortly after now, 1 ms apart in the order of `ids`. Other tests
+/// run maintenance ticks at any time, so rows must not expire before the test holds them.
+async fn expire_soon(
+    state: &AppState,
+    ids: &[String],
+) -> anyhow::Result<(jiff::Timestamp, jiff::Timestamp)> {
+    let start = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(1);
+    sql(
+        state,
+        "INSERT INTO user_event_settings(user_id,presence,active_until) SELECT u,'active',$2::timestamptz+(n*interval '1 millisecond') FROM unnest($1::text[]) WITH ORDINALITY AS t(u,n) ON CONFLICT(user_id) DO UPDATE SET presence='active',active_until=EXCLUDED.active_until",
+        &[&format!("{{{}}}", ids.join(",")), &start.to_string()],
+    )
+    .await?;
+    Ok((
+        start,
+        start + jiff::SignedDuration::from_millis(ids.len() as i64 + 1),
+    ))
+}
+
+/// Fails if the rows expired before the test held them; otherwise waits until all have expired.
+async fn wait_until_expired(
+    (first, last): (jiff::Timestamp, jiff::Timestamp),
+) -> anyhow::Result<()> {
+    let now = jiff::Timestamp::now();
+    anyhow::ensure!(now < first, "the rows expired before the test held them");
+    let left = now.duration_until(last).unsigned_abs();
+    tokio::time::sleep(left + std::time::Duration::from_millis(50)).await;
     Ok(())
 }
 
@@ -466,15 +491,8 @@ async fn sweep(state: &AppState) -> anyhow::Result<()> {
 async fn expiry_goes_on_past_more_locked_rows_than_one_scan_reads() -> anyhow::Result<()> {
     let locked = (backend::apps::events::EXPIRY_BATCH * 4 + 5) as usize;
     let (state, _app, ids) = setup(locked + 10).await?;
-    // The locked rows expired first, so they come first in the expiry order.
-    for (i, id) in ids.iter().enumerate() {
-        sql(
-            &state,
-            "INSERT INTO user_event_settings(user_id,presence,active_until) VALUES($1,'active',now()-interval '1 hour'+($2::int*interval '1 millisecond')) ON CONFLICT(user_id) DO UPDATE SET presence='active',active_until=EXCLUDED.active_until",
-            &[id, &i.to_string()],
-        )
-        .await?;
-    }
+    // The locked rows expire first, so they come first in the expiry order.
+    let deadline = expire_soon(&state, &ids).await?;
     let mut db = state.db.clone();
     let mut held = db.transaction().await?;
     test_db::query(
@@ -483,6 +501,7 @@ async fn expiry_goes_on_past_more_locked_rows_than_one_scan_reads() -> anyhow::R
         &[&format!("{{{}}}", ids[..locked].join(","))],
     )
     .await?;
+    wait_until_expired(deadline).await?;
     sweep(&state).await?;
     let mut behind = ids[locked..].to_vec();
     behind.sort();
