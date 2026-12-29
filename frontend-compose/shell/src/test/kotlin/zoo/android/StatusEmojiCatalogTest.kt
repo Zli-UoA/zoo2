@@ -85,13 +85,24 @@ class StatusEmojiCatalogTest {
 
     @Test
     fun aMemberOutsideTheLoadedRosterIsNotShownAsUnset() {
-        // 名簿に行があれば、その値（なければ未設定）を示す。
-        assertEquals(zoo.android.ui.MemberStatusLoad.Known, memberStatusLoad(listed = true, synced = false, failed = false))
-        // 名簿が今の接続で追いつく前に行がなければ、「未設定」とせず読み込み中とする。
-        assertEquals(zoo.android.ui.MemberStatusLoad.Loading, memberStatusLoad(listed = false, synced = false, failed = false))
-        // 同期に失敗していれば、再読み込みを示す。
-        assertEquals(zoo.android.ui.MemberStatusLoad.Failed, memberStatusLoad(listed = false, synced = false, failed = true))
-        // 追いついた名簿（全員を含む）にもいなければ、未設定として示す。
-        assertEquals(zoo.android.ui.MemberStatusLoad.Known, memberStatusLoad(listed = false, synced = true, failed = true))
+        // 名簿に行があれば、その値（なければ未設定）を示す。プロフィールは読まない。
+        assertEquals(MemberStatusSource.Roster, memberStatusSource(listed = true, synced = false, failed = false))
+        assertEquals(MemberStatusSource.Roster, memberStatusSource(listed = true, synced = true, failed = false))
+        // 名簿が今の接続で追いつく前に行がなければ、「未設定」とせず待つ。同期に失敗していれば再読み込みを示す。
+        assertEquals(MemberStatusSource.Waiting, memberStatusSource(listed = false, synced = false, failed = false))
+        assertEquals(MemberStatusSource.RosterFailed, memberStatusSource(listed = false, synced = false, failed = true))
+        // 追いついた名簿にもいない（ゲストから見た、共通のチャンネルがない相手など）なら、プロフィールを読む。
+        assertEquals(MemberStatusSource.Profile, memberStatusSource(listed = false, synced = true, failed = true))
+    }
+
+    @Test
+    fun accountEmojiCanBeFoundInThePickerByNameAndDisplayName() {
+        // ステータスの絵文字シートは、共有のアカウント一覧からアカウント絵文字を選択肢に入れる。@名でも表示名でも見つかる。
+        val choices = accountEmojiChoices(listOf(
+            obj("username" to "nagi", "display_name" to "凪", "avatar_url" to "https://avatar.test/nagi.png"),
+            obj("username" to "tsumugi", "display_name" to "つむぎ", "avatar_url" to null),
+        ), "アカウント")
+        assertEquals(listOf(":@nagi:"), zoo.android.ui.rankEmojiChoices(choices, "nagi").map { it.value })
+        assertEquals(listOf(":@tsumugi:"), zoo.android.ui.rankEmojiChoices(choices, "つむぎ").map { it.value })
     }
 }

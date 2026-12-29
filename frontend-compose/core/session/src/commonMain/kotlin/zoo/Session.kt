@@ -193,6 +193,13 @@ class Session(
     }
     private var reloadOwnProfile = false
 
+    /**
+     * 名簿（users Shape）にいない相手のステータス。ゲストの名簿は共通のチャンネルの相手だけなので、共通のチャンネルを
+     * 離れた相手などが当たる。メンバーの詳細を開いたときに 1 回だけ読み、名簿にいる相手には使わない。
+     */
+    suspend fun readUserStatus(userId: String): UserStatus =
+        (api.request("/api/users/${userId.encodeURLParameter()}/profile") as JsonObject).userStatus()
+
     /** 本人の値の読み込み（名簿に本人がいないとき）に失敗していれば、読み直す。 */
     fun retryOwnUserStatus() {
         if (userStatusClock.own.value.loadFailed) reloadOwnProfile = true

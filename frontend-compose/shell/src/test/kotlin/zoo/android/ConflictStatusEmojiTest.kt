@@ -30,7 +30,7 @@ class ConflictStatusEmojiTest {
         var needs: Boolean? = null
         ui.mainClock.autoAdvance = false
         activity.get().setContent {
-            val shown = rememberShownConflictStatus(UserStatus(":party:", "移動中", start + 60_000), visible = true) { clock }
+            val shown = rememberActiveStatus(UserStatus(":party:", "移動中", start + 60_000), visible = true) { clock }
             val result = needsStatusEmojiCatalog(shownStatusEmoji(listOf(AndroidScreen.Settings(emptyList())), null,
                 listOfNotNull("", shown?.emoji), zoo.UserStatuses.Empty), emptyMap())
             SideEffect { needs = result }
@@ -47,7 +47,7 @@ class ConflictStatusEmojiTest {
         val start = 1_798_340_400_000L
         var shown: UserStatus? = UserStatus.Empty
         activity.get().setContent {
-            val current = rememberShownConflictStatus(UserStatus(":party:", "移動中", start), visible = true) { start }
+            val current = rememberActiveStatus(UserStatus(":party:", "移動中", start), visible = true) { start }
             SideEffect { shown = current }
         }
         ui.runOnIdle { assertNull(shown) }

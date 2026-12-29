@@ -466,7 +466,7 @@ fun ConnectedScreens(
     val emojiIndex = state.workspaceEmojiIndex
     // 競合時のカードは、カードと同じ期限の判定で表示している間だけ数える。
     val shownEditor = state.statusEditor?.takeIf { statusEditorShown }
-    val conflictShown = rememberShownConflictStatus(shownEditor?.savedNow, env.visible)
+    val conflictShown = rememberActiveStatus(shownEditor?.savedNow, env.visible)
     val editorEmoji = shownEditor?.let { listOfNotNull(it.emoji, conflictShown?.emoji) }.orEmpty()
     val detailUserId = state.channelWindow.userDetail?.userId?.takeIf { !showFullCall }
     // DM 一覧は、一覧と同じ絞り込みと開閉を反映し、今出ている相手だけを数える。
