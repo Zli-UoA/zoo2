@@ -183,8 +183,7 @@ final class WorkspaceStore {
     /// 取得中に届いた要求。完了後に 1 回だけ取り直す（取得前に始まった管理者の変更を取りこぼさない）。
     @ObservationIgnored private var themeTopicsReloadPending = false
     let themeTopicFolders: ThemeTopicFolderState
-    /// チャンネルのメンバー一覧。共有名簿にいない行のステータスの期限も、共有タイマーに含める。
-    private(set) var channelMembers: [String: [Person]] = [:] { didSet { scheduleStatusClock() } }
+    private(set) var channelMembers: [String: [Person]] = [:]
     private(set) var memberErrors: [String: String] = [:]
     private var memberRequests: [String: Task<Void, Never>] = [:]
     private var memberRevisions: [String: UUID] = [:]
@@ -381,15 +380,24 @@ final class WorkspaceStore {
     @ObservationIgnored private var statusClockTask: Task<Void, Never>?
     @ObservationIgnored private var statusClockTarget: Date?
 
-    /// 画面が名簿の外から渡された行を表示している間、その期限を共有タイマーに含める（`hideStatusRow` で外す）。
-    @ObservationIgnored private var shownStatusRows: [UUID: Person] = [:]
+    /// 表示中の画面が名簿の外から持つ行（メンバー一覧・メンバー詳細）のうち、期限つきのステータスがある行。
+    /// 表示している間だけ共有タイマーに含め（`showStatusRows`）、閉じたら外す（`hideStatusRows`）。
+    /// 閉じた一覧の保持中の行（`channelMembers` のキャッシュ）は数えない。
+    @ObservationIgnored private var shownStatusRows: [UUID: [Person]] = [:]
 
-    func showStatusRow(_ person: Person, id: UUID) {
-        shownStatusRows[id] = person
+    /// `rows` を表示している間、名簿から読めない行の期限を共有タイマーに含める。同じ `id` で呼ぶと置き換える。
+    func showStatusRows(_ rows: [Person], id: UUID) {
+        let expiring = rows.filter { (!$0.status_text.isEmpty || !$0.status_emoji.isEmpty) && $0.statusExpiresAt != nil }
+        if expiring.isEmpty {
+            hideStatusRows(id: id)
+            return
+        }
+        guard shownStatusRows[id] != expiring else { return }
+        shownStatusRows[id] = expiring
         scheduleStatusClock()
     }
 
-    func hideStatusRow(id: UUID) {
+    func hideStatusRows(id: UUID) {
         guard shownStatusRows.removeValue(forKey: id) != nil else { return }
         scheduleStatusClock()
     }
@@ -412,9 +420,10 @@ final class WorkspaceStore {
         }
         people.values.forEach(consider)
         directory?.values.forEach(consider)
-        // 名簿の外の行（チャンネルのメンバー一覧、表示中のメンバー詳細が持つ行）も、表示している間は含める。
-        channelMembers.values.forEach { $0.forEach(consider) }
-        shownStatusRows.values.forEach(consider)
+        // 表示中の画面が名簿の外から持つ行は、名簿から読めないもの（名簿の値は上で数えた）だけを含める。
+        for rows in shownStatusRows.values {
+            for person in rows where people[person.id] == nil && directory?[person.id] == nil { consider(person) }
+        }
         guard active, next != statusClockTarget else { return }
         statusClockTask?.cancel()
         statusClockTarget = next

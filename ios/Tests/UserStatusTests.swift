@@ -528,21 +528,35 @@ struct UserStatusTests {
         #expect(client.requests("ownStatus").isEmpty)
     }
 
+    /// 取り消しに応じない処理を、テストが再開するまで止めておく。
+    @MainActor private final class Gate {
+        var continuation: CheckedContinuation<Void, Never>?
+        var finished = false
+    }
+
     @Test("保存の待ちは期限で打ち切り、処理が取り消しに応じなくても期限で戻る")
     func saveDeadline() async throws {
         #expect(NativeChatClient.statusSaveTimeout == .seconds(15))
-        let started = ContinuousClock.now
+        let gate = Gate()
         do {
             _ = try await RequestDeadline.run(.milliseconds(200)) { () async throws -> Int in
-                // 共有のトークン更新を待つ場合のように、取り消しに応じない処理。
-                while ContinuousClock.now - started < .seconds(5) { try? await Task.sleep(for: .milliseconds(50)) }
+                // 共有のトークン更新を待つ場合のように、取り消しに応じない処理。テストが再開するまで止まる。
+                await withCheckedContinuation { gate.continuation = $0 }
+                gate.finished = true
                 return 1
             }
             Issue.record("期限を過ぎても戻りませんでした")
         } catch {
             #expect((error as? URLError)?.code == .timedOut)
         }
-        #expect(ContinuousClock.now - started < .seconds(2))
+        // 期限で戻った時点で、処理はまだ止まったまま。
+        #expect(gate.continuation != nil)
+        #expect(!gate.finished)
+        // 止めていた処理を再開して終える（結果は捨てられる）。
+        gate.continuation?.resume()
+        gate.continuation = nil
+        try await waitUntil { gate.finished }
+        #expect(gate.finished)
         // 期限内に終われば、その結果を返す。
         #expect(try await RequestDeadline.run(.seconds(5)) { 7 } == 7)
     }
@@ -578,17 +592,35 @@ struct UserStatusTests {
         let expiry = Date.now.addingTimeInterval(0.4)
         let row = outsider(expiring: expiry)
         #expect(row.status(at: workspace.statusNow) != nil)
-        workspace.showStatusRow(row, id: shown)
+        workspace.showStatusRows([row], id: shown)
         try await waitUntil { workspace.statusNow >= expiry }
         #expect(row.status(at: workspace.statusNow) == nil)
-        workspace.hideStatusRow(id: shown)
+        workspace.hideStatusRows(id: shown)
         // 外した行の期限では起こさない。
         let hidden = UUID()
         let before = workspace.statusNow
-        workspace.showStatusRow(outsider(expiring: Date.now.addingTimeInterval(0.3)), id: hidden)
-        workspace.hideStatusRow(id: hidden)
+        workspace.showStatusRows([outsider(expiring: Date.now.addingTimeInterval(0.3))], id: hidden)
+        workspace.hideStatusRows(id: hidden)
         try await Task.sleep(for: .milliseconds(600))
         #expect(workspace.statusNow == before)
+    }
+
+    @Test("表示中の一覧でも、名簿にいる人の行は名簿の値で数え、一覧が持つ古い行の期限では起こさない")
+    func timerSkipsRowsTheRosterProvides() async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        let colleague = "44444444-4444-4444-8444-444444444444"
+        try await waitUntil { workspace.people[colleague] != nil }
+        // 一覧が持つ行は、名簿（期限は 2099 年）より古い、すぐに切れる期限を持つ。
+        var stale = try #require(workspace.people[colleague])
+        stale.status_expires_at = Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(Date.now.addingTimeInterval(0.3))
+        let list = UUID()
+        let before = workspace.statusNow
+        workspace.showStatusRows([stale], id: list)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(workspace.statusNow == before)
+        workspace.hideStatusRows(id: list)
     }
 
     @Test("絵文字の一覧は、応答が遅れても画面ごとに要求を重ねず、空の一覧も取得済みとして扱う")

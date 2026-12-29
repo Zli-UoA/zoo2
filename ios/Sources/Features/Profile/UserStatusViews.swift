@@ -247,8 +247,6 @@ struct UserStatusEditor: View {
 struct MemberStatusView: View {
     let person: Person
     let workspace: WorkspaceStore
-    /// 名簿の外から渡された `person` の期限を、表示している間だけ共有タイマーに登録する鍵。
-    @State private var timerKey = UUID()
     @Environment(\.dismiss) private var dismiss
 
     /// 開いている間に名簿が更新されたら、その値を使う。
@@ -294,7 +292,27 @@ struct MemberStatusView: View {
         }
         .presentationDetents([.medium, .large])
         // 対象が名簿から外れても、渡された行の期限で表示を消せるようにする。
-        .onAppear { workspace.showStatusRow(person, id: timerKey) }
-        .onDisappear { workspace.hideStatusRow(id: timerKey) }
+        .statusExpiries([person], workspace: workspace)
+    }
+}
+
+/// 名簿の外から持つ行（メンバー一覧・メンバー詳細）を表示している間だけ、その期限を共有タイマーに登録する。
+private struct StatusExpiryRegistration: ViewModifier {
+    let rows: [Person]
+    let workspace: WorkspaceStore
+    @State private var key = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { workspace.showStatusRows(rows, id: key) }
+            .onChange(of: rows) { _, rows in workspace.showStatusRows(rows, id: key) }
+            .onDisappear { workspace.hideStatusRows(id: key) }
+    }
+}
+
+extension View {
+    /// `rows` の期限を、この画面を表示している間だけ共有タイマーに含める。
+    func statusExpiries(_ rows: [Person], workspace: WorkspaceStore) -> some View {
+        modifier(StatusExpiryRegistration(rows: rows, workspace: workspace))
     }
 }
