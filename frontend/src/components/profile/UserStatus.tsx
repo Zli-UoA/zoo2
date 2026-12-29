@@ -290,6 +290,7 @@ function StatusEditor({
   };
   const [emoji, setEmoji] = useState(member.emoji);
   const [text, setText] = useState(member.text);
+  const textInput = useRef<HTMLInputElement>(null);
 
   const [picked, setExpiry] = useState(member.expiresAt ? "keep" : "never");
   const keepAt = kept !== null && kept > now ? kept : null;
@@ -347,6 +348,7 @@ function StatusEditor({
           </Button>
           <ReactionPicker open={picker} onOpenChange={setPicker} onSelect={setEmoji} />
           <Input
+            ref={textInput}
             className="min-w-0 flex-1"
             aria-label={t("userStatus.status")}
             aria-invalid={tooLong}
@@ -408,6 +410,10 @@ function StatusEditor({
           status={conflict}
           now={now}
           onUse={() => {
+            // Continue in the input. Move focus before the panel (and this button) goes away:
+            // otherwise the dialog moves focus from the removed button to itself on the next
+            // frame, and what the user has started typing by then stops reaching the input.
+            textInput.current?.focus();
             // Judge the expiry when copying, as shown: an expired status copies as unset.
             const at = clock();
             const live = conflict.expiresAt !== null && conflict.expiresAt <= at ? null : conflict;

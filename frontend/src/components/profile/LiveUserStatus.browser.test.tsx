@@ -389,11 +389,22 @@ describe("LiveUserStatus", () => {
     const saved = await screen.findByRole("region", { name: "保存されている今のステータス" });
     expect(saved.textContent).toContain("まで");
 
+    // A slow frame: the dialog restores focus lost with a removed button on the next frame, which
+    // here comes only after typing has begun.
+    const frame = window.requestAnimationFrame.bind(window);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((step) => {
+      setTimeout(() => frame(step), 30);
+      return 0;
+    });
     await userEvent.click(screen.getByRole("button", { name: "この内容を編集する" }));
     expect(screen.queryByRole("region", { name: "保存されている今のステータス" })).toBeNull();
     expect(input).toHaveValue("他の端末");
+    expect(input).toHaveFocus();
     expect(screen.getByRole("combobox", { name: "ステータスの解除" })).toHaveValue("keep");
     await userEvent.type(input, " (確認済み)");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("他の端末 (確認済み)");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(state.request.mock.calls[1][1].body).toEqual({
