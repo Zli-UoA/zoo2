@@ -410,7 +410,8 @@ struct UserStatusTests {
         #expect(tracker.rev == 5)
         // 版 5 以上の行が届けば、その値を表示する。
         let newer = UserStatusRow(OwnProfile(status: text("B"), rev: 6))
-        #expect(tracker.receive(newer))
+        let r413 = tracker.receive(newer)
+        #expect(r413)
         #expect(tracker.shown == newer && tracker.rev == 6)
     }
 

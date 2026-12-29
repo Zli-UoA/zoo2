@@ -10,14 +10,16 @@ struct HeartbeatScheduleTests {
     @Test("開いたら直ちに送り、以後は 30 秒ごとに、無操作 60 分までの残り秒数を添える。60 分で止め、次の操作で直ちに再開する")
     func sendsUntilIdleLimit() {
         var schedule = HeartbeatSchedule()
-        #expect(schedule.input(at: at(0)))
+        let r13 = schedule.input(at: at(0))
+        #expect(r13)
         var sent: [TimeInterval: Int] = [:]
         var now: TimeInterval = 0
         while let remaining = schedule.start(at: at(now)) {
             sent[now] = remaining
             schedule.finish(sentAt: at(now), ok: true)
             // 間隔の途中では送らない。
-            #expect(schedule.start(at: at(now + 29)) == nil)
+            let r20 = schedule.start(at: at(now + 29))
+            #expect(r20 == nil)
             now += 30
         }
         #expect(sent[0] == 3600)
@@ -28,8 +30,10 @@ struct HeartbeatScheduleTests {
         #expect(now == 3600)
         #expect(schedule.halted)
         #expect(schedule.nextAttempt(after: at(3600)) == nil)
-        #expect(schedule.input(at: at(4000)))
-        #expect(schedule.start(at: at(4000)) == 3600)
+        let r31 = schedule.input(at: at(4000))
+        #expect(r31)
+        let r32 = schedule.start(at: at(4000))
+        #expect(r32 == 3600)
     }
 
     @Test("最後の成功から 90 秒を過ぎたら（OS による停止やスリープ）、直前に操作していても、次の操作まで再開しない")
@@ -38,19 +42,25 @@ struct HeartbeatScheduleTests {
         _ = short.input(at: at(0))
         _ = short.start(at: at(0))
         short.finish(sentAt: at(0), ok: true)
-        #expect(!short.input(at: at(20)))
+        let r41 = short.input(at: at(20))
+        #expect(!r41)
         // 90 秒以内に実行が戻れば、そのまま続ける。
-        #expect(short.start(at: at(80)) == 3540)
+        let r43 = short.start(at: at(80))
+        #expect(r43 == 3540)
 
         var long = HeartbeatSchedule()
         _ = long.input(at: at(0))
         _ = long.start(at: at(0))
         long.finish(sentAt: at(0), ok: true)
-        #expect(!long.input(at: at(20)))
-        #expect(long.start(at: at(120)) == nil)
+        let r49 = long.input(at: at(20))
+        #expect(!r49)
+        let r50 = long.start(at: at(120))
+        #expect(r50 == nil)
         #expect(long.halted)
-        #expect(long.input(at: at(125)))
-        #expect(long.start(at: at(125)) == 3600)
+        let r52 = long.input(at: at(125))
+        #expect(r52)
+        let r53 = long.start(at: at(125))
+        #expect(r53 == 3600)
     }
 
     @Test("送信の失敗が最後の成功から 90 秒を超えたら止める")
@@ -60,10 +70,12 @@ struct HeartbeatScheduleTests {
         _ = schedule.start(at: at(0))
         schedule.finish(sentAt: at(0), ok: true)
         for now in [30.0, 60, 90] {
-            #expect(schedule.start(at: at(now)) != nil)
+            let r63 = schedule.start(at: at(now))
+            #expect(r63 != nil)
             schedule.finish(sentAt: at(now), ok: false)
         }
-        #expect(schedule.start(at: at(120)) == nil)
+        let r66 = schedule.start(at: at(120))
+        #expect(r66 == nil)
         #expect(schedule.halted)
     }
 
@@ -73,27 +85,36 @@ struct HeartbeatScheduleTests {
         _ = schedule.input(at: at(0))
         _ = schedule.start(at: at(0))
         schedule.finish(sentAt: at(0), ok: true)
-        #expect(schedule.start(at: at(30)) == 3570)
+        let r76 = schedule.start(at: at(30))
+        #expect(r76 == 3570)
         // 応答を待つ間に期限が切れ、本人が操作する。
-        #expect(schedule.input(at: at(125)))
-        #expect(schedule.start(at: at(125)) == nil)
+        let r78 = schedule.input(at: at(125))
+        #expect(r78)
+        let r79 = schedule.start(at: at(125))
+        #expect(r79 == nil)
         schedule.finish(sentAt: at(30), ok: true)
         #expect(!schedule.lapsed(at: at(126)))
-        #expect(schedule.start(at: at(126)) == 3599)
+        let r82 = schedule.start(at: at(126))
+        #expect(r82 == 3599)
     }
 
     @Test("まだ成功していなくても、最初の送信から 90 秒を過ぎたら、次の操作まで送らない")
     func firstAttemptLapses() {
         var schedule = HeartbeatSchedule()
         _ = schedule.input(at: at(0))
-        #expect(schedule.start(at: at(0)) == 3600)
+        let r89 = schedule.start(at: at(0))
+        #expect(r89 == 3600)
         schedule.finish(sentAt: at(0), ok: false)
-        #expect(schedule.start(at: at(30)) == 3570)
+        let r91 = schedule.start(at: at(30))
+        #expect(r91 == 3570)
         schedule.finish(sentAt: at(30), ok: false)
-        #expect(schedule.start(at: at(120)) == nil)
+        let r93 = schedule.start(at: at(120))
+        #expect(r93 == nil)
         #expect(schedule.halted)
-        #expect(schedule.input(at: at(125)))
-        #expect(schedule.start(at: at(125)) == 3600)
+        let r95 = schedule.input(at: at(125))
+        #expect(r95)
+        let r96 = schedule.start(at: at(125))
+        #expect(r96 == 3600)
     }
 
     @Test("「アクティブに変更」の後でも、その操作より後に期限が切れたら送らずに止める")
@@ -102,12 +123,15 @@ struct HeartbeatScheduleTests {
         _ = schedule.input(at: at(0))
         _ = schedule.start(at: at(0))
         schedule.finish(sentAt: at(0), ok: true)
-        #expect(schedule.start(at: at(30)) == 3570)
+        let r105 = schedule.start(at: at(30))
+        #expect(r105 == 3570)
         _ = schedule.input(at: at(35))
-        #expect(schedule.forceIfRunning())
+        let r107 = schedule.forceIfRunning()
+        #expect(r107)
         // 30 秒の送信の応答が、最後の成功から 90 秒を過ぎて届く。
         schedule.finish(sentAt: at(30), ok: false)
-        #expect(schedule.start(at: at(130)) == nil)
+        let r110 = schedule.start(at: at(130))
+        #expect(r110 == nil)
         #expect(schedule.halted)
         #expect(!schedule.forced)
     }
@@ -132,11 +156,14 @@ struct HeartbeatScheduleTests {
         _ = schedule.start(at: at(0))
         schedule.finish(sentAt: at(0), ok: true)
         _ = schedule.input(at: at(80))
-        #expect(schedule.start(at: at(91)) == nil)
+        let r135 = schedule.start(at: at(91))
+        #expect(r135 == nil)
         #expect(schedule.halted)
-        #expect(!schedule.forceIfRunning())
+        let r137 = schedule.forceIfRunning()
+        #expect(!r137)
         #expect(!schedule.forced)
-        #expect(schedule.start(at: at(92)) == nil)
+        let r139 = schedule.start(at: at(92))
+        #expect(r139 == nil)
     }
 
     @Test("回線の切断で送信中と即時送信の予約を取り消し、戻ったら保った時刻で期限を判定する")
@@ -145,18 +172,22 @@ struct HeartbeatScheduleTests {
         _ = schedule.input(at: at(0))
         _ = schedule.start(at: at(0))
         schedule.finish(sentAt: at(0), ok: true)
-        #expect(schedule.start(at: at(30)) == 3570)
+        let r148 = schedule.start(at: at(30))
+        #expect(r148 == 3570)
         _ = schedule.input(at: at(35))
-        #expect(schedule.forceIfRunning())
+        let r150 = schedule.forceIfRunning()
+        #expect(r150)
         // 30 秒の送信中に回線が切れる。応答は待たない。
         schedule.abort()
         #expect(!schedule.inFlight && !schedule.forced)
         #expect(schedule.lastSuccess == at(0) && schedule.lastInput == at(35))
         // 期限内に戻れば、間隔を待ってから送る（予約で間隔を飛ばさない）。
-        #expect(schedule.start(at: at(40)) == nil)
+        let r156 = schedule.start(at: at(40))
+        #expect(r156 == nil)
         #expect(!schedule.halted)
         // 最後の成功から 90 秒を過ぎて戻ったら、次の操作まで送らない。
-        #expect(schedule.start(at: at(130)) == nil)
+        let r159 = schedule.start(at: at(130))
+        #expect(r159 == nil)
         #expect(schedule.halted)
     }
 
@@ -164,13 +195,17 @@ struct HeartbeatScheduleTests {
     func forcedSendAfterInFlight() {
         var schedule = HeartbeatSchedule()
         _ = schedule.input(at: at(0))
-        #expect(schedule.start(at: at(0)) == 3600)
+        let r167 = schedule.start(at: at(0))
+        #expect(r167 == 3600)
         _ = schedule.input(at: at(5))
-        #expect(schedule.forceIfRunning())
-        #expect(schedule.start(at: at(5)) == nil)
+        let r169 = schedule.forceIfRunning()
+        #expect(r169)
+        let r170 = schedule.start(at: at(5))
+        #expect(r170 == nil)
         schedule.finish(sentAt: at(0), ok: true)
         #expect(schedule.nextAttempt(after: at(6)) == at(6))
-        #expect(schedule.start(at: at(6)) == 3599)
+        let r173 = schedule.start(at: at(6))
+        #expect(r173 == 3599)
     }
 }
 
@@ -182,16 +217,23 @@ struct PresenceQueryScheduleTests {
     @Test("同じ相手は 30 秒ごと、相手が増えたときの追加の照会は前回から 5 秒に 1 回まで")
     func intervalAndChangeGap() throws {
         var schedule = PresenceQuerySchedule()
-        let first = try #require(schedule.start(at: at(0), targets: one))
+        let r185 = schedule.start(at: at(0), targets: one)
+        let first = try #require(r185)
         // 応答を待つ間は重ねない。
-        #expect(schedule.start(at: at(1), targets: two) == nil)
-        #expect(schedule.finish(at: at(1), sequence: first, ok: true))
-        #expect(schedule.start(at: at(2), targets: one) == nil)
+        let r187 = schedule.start(at: at(1), targets: two)
+        #expect(r187 == nil)
+        let r188 = schedule.finish(at: at(1), sequence: first, ok: true)
+        #expect(r188)
+        let r189 = schedule.start(at: at(2), targets: one)
+        #expect(r189 == nil)
         #expect(schedule.due(for: one) == at(31))
         #expect(schedule.due(for: two) == at(5))
-        #expect(schedule.start(at: at(4), targets: two) == nil)
-        let second = try #require(schedule.start(at: at(5), targets: two))
-        #expect(schedule.finish(at: at(6), sequence: second, ok: true))
+        let r192 = schedule.start(at: at(4), targets: two)
+        #expect(r192 == nil)
+        let r193 = schedule.start(at: at(5), targets: two)
+        let second = try #require(r193)
+        let r194 = schedule.finish(at: at(6), sequence: second, ok: true)
+        #expect(r194)
         #expect(schedule.due(for: two) == at(36))
         // 前面へ戻ったら 30 秒を待たずに読み直す（前回の照会から 5 秒は空ける）。
         schedule.wake()
@@ -201,8 +243,10 @@ struct PresenceQueryScheduleTests {
     @Test("回線が戻ったら、失敗で延ばした待ちも打ち切り、前回から 5 秒の間隔を守って読み直す")
     func reconnectedSkipsBackoff() throws {
         var schedule = PresenceQuerySchedule()
-        let first = try #require(schedule.start(at: at(0), targets: one))
-        #expect(schedule.finish(at: at(1), sequence: first, ok: false))
+        let r204 = schedule.start(at: at(0), targets: one)
+        let first = try #require(r204)
+        let r205 = schedule.finish(at: at(1), sequence: first, ok: false)
+        #expect(r205)
         #expect(schedule.due(for: one) == at(61))
         // 前面への復帰だけでは、延ばした待ちは保つ。
         schedule.wake()
@@ -215,17 +259,21 @@ struct PresenceQueryScheduleTests {
     @Test("回線の復帰に続けて前面へ戻っても、前回の照会から 5 秒の間隔を守る")
     func reconnectThenWakeKeepsGap() throws {
         var schedule = PresenceQuerySchedule()
-        let first = try #require(schedule.start(at: at(0), targets: one))
+        let r218 = schedule.start(at: at(0), targets: one)
+        let first = try #require(r218)
         schedule.abort()
         // 照会の直後に非表示になり、その間に回線が戻り、5 秒たつ前に前面へ戻る。
         schedule.reconnected()
         schedule.wake()
         #expect(schedule.due(for: one) == at(5))
-        #expect(schedule.start(at: at(3), targets: one) == nil)
-        let second = try #require(schedule.start(at: at(5), targets: one))
+        let r224 = schedule.start(at: at(3), targets: one)
+        #expect(r224 == nil)
+        let r225 = schedule.start(at: at(5), targets: one)
+        let second = try #require(r225)
         #expect(second > first)
         // 前面への復帰に続けて回線が戻っても同じ。
-        #expect(schedule.finish(at: at(6), sequence: second, ok: true))
+        let r228 = schedule.finish(at: at(6), sequence: second, ok: true)
+        #expect(r228)
         schedule.wake()
         schedule.reconnected()
         #expect(schedule.due(for: one) == at(10))
@@ -234,23 +282,30 @@ struct PresenceQueryScheduleTests {
     @Test("取り消した照会の直後に前面へ戻っても、前回の照会の開始から 5 秒は空ける")
     func cancelledQueryKeepsGap() throws {
         var schedule = PresenceQuerySchedule()
-        let first = try #require(schedule.start(at: at(0), targets: one))
-        #expect(schedule.finish(at: at(0), sequence: first, ok: true))
+        let r237 = schedule.start(at: at(0), targets: one)
+        let first = try #require(r237)
+        let r238 = schedule.finish(at: at(0), sequence: first, ok: true)
+        #expect(r238)
         // 30 秒の定期の照会を 31 秒に画面を離れて取り消し、32 秒に戻る。
-        _ = try #require(schedule.start(at: at(30), targets: one))
+        let r240 = schedule.start(at: at(30), targets: one)
+        _ = try #require(r240)
         schedule.abort()
         schedule.wake()
         #expect(schedule.due(for: one) == at(35))
-        #expect(schedule.start(at: at(32), targets: one) == nil)
-        #expect(schedule.start(at: at(35), targets: one) != nil)
+        let r244 = schedule.start(at: at(32), targets: one)
+        #expect(r244 == nil)
+        let r245 = schedule.start(at: at(35), targets: one)
+        #expect(r245 != nil)
     }
 
     @Test("取り消した照会の応答は捨て、失敗に数えず、復帰後は待たずに読み直す")
     func abortDiscardsAnswer() throws {
         var schedule = PresenceQuerySchedule()
-        let first = try #require(schedule.start(at: at(0), targets: one))
+        let r251 = schedule.start(at: at(0), targets: one)
+        let first = try #require(r251)
         schedule.abort()
-        #expect(!schedule.finish(at: at(1), sequence: first, ok: true))
+        let r253 = schedule.finish(at: at(1), sequence: first, ok: true)
+        #expect(!r253)
         #expect(schedule.delay == PresenceQuerySchedule.interval)
         schedule.wake()
         #expect(schedule.due(for: one) == at(5))
@@ -262,8 +317,10 @@ struct PresenceQueryScheduleTests {
         var now: TimeInterval = 0
         var delays: [TimeInterval] = []
         for _ in 0..<5 {
-            let sequence = try #require(schedule.start(at: at(now), targets: one))
-            #expect(schedule.finish(at: at(now), sequence: sequence, ok: false))
+            let r265 = schedule.start(at: at(now), targets: one)
+            let sequence = try #require(r265)
+            let r266 = schedule.finish(at: at(now), sequence: sequence, ok: false)
+            #expect(r266)
             let due = try #require(schedule.due(for: one))
             delays.append(due.timeIntervalSince(at(now)))
             now = due.timeIntervalSince(start)
@@ -272,8 +329,10 @@ struct PresenceQueryScheduleTests {
         #expect(schedule.due(for: two) == at(now))
         schedule.wake()
         #expect(schedule.due(for: one) == at(now))
-        let sequence = try #require(schedule.start(at: at(now), targets: one))
-        #expect(schedule.finish(at: at(now), sequence: sequence, ok: true))
+        let r275 = schedule.start(at: at(now), targets: one)
+        let sequence = try #require(r275)
+        let r276 = schedule.finish(at: at(now), sequence: sequence, ok: true)
+        #expect(r276)
         #expect(schedule.due(for: one) == at(now + 30))
     }
 }
