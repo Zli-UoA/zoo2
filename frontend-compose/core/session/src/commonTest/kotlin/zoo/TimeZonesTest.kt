@@ -209,6 +209,47 @@ class TimeZonesTest {
     }
 
     @Test
+    fun aSaveWithoutAnAnswerSendsTheNextDetectionEvenIfTheDeviceWentBack() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        var device = "Europe/Paris"
+        val sync = sync(account, store, { device })
+        // 届いたかが分からない失敗（サーバーには Europe/Paris が入ったかもしれない）。
+        account.fail = IllegalStateException("timeout")
+        sync.start()
+        runCurrent()
+        account.fail = null
+        device = "Asia/Tokyo"
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        runCurrent()
+        // 端末は前回の検出に戻ったが、サーバーの値が分からないので送る。
+        assertEquals(listOf<Pair<String, Boolean?>>("Europe/Paris" to null, "Asia/Tokyo" to null), account.sent)
+        sync.check()
+        runCurrent()
+        assertEquals(2, account.sent.size)
+    }
+
+    @Test
+    fun aChangeWhileSendingIsSentAfterTheSave() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        var device = "Europe/Paris"
+        val sync = sync(account, store, { device })
+        account.gate = CompletableDeferred()
+        sync.start()
+        runCurrent()
+        // 送る間に ACTION_TIMEZONE_CHANGED が届く。
+        device = "America/New_York"
+        sync.check()
+        runCurrent()
+        assertEquals(1, account.sent.size)
+        account.gate!!.complete(Unit)
+        runCurrent()
+        assertEquals(listOf<Pair<String, Boolean?>>("Europe/Paris" to null, "America/New_York" to null), account.sent)
+        assertEquals("America/New_York", store.value)
+    }
+
+    @Test
     fun aFailureIsRetriedOnceAfterAMinuteAndOnlyInTheForeground() = runTest {
         val account = Account("Asia/Tokyo")
         val store = Store().apply { value = "Asia/Tokyo" }
@@ -453,6 +494,89 @@ class TimeZonesTest {
         // 版 4 を受け取ったので、手動の離席も受け取る（古い値のまま版 4 で保存しない）。
         assertEquals(true, hub.own.value.manualAway)
         assertEquals(Presence.Away, hub.own.value.presence)
+        hub.stop()
+    }
+
+    @Test
+    fun aZoneSaveFailsAfterFifteenSecondsEvenDuringASlowTokenRefreshAndIsNotSentLater() = runTest {
+        var patches = 0
+        val hub = PresenceHub("me", backgroundScope, { path, method, _ ->
+            when {
+                path == "/api/presence/heartbeat" -> obj("presence" to "active")
+                method == "GET" -> obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+                    "time_zone" to "Asia/Tokyo", "time_zone_automatic" to true)
+                else -> {
+                    // 取り消せないトークンの更新が長くかかる。
+                    withContext(NonCancellable) { delay(USER_STATUS_SAVE_TIMEOUT_MS * 2) }
+                    currentCoroutineContext().ensureActive()
+                    patches++
+                    obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+                        "time_zone" to "Europe/Paris", "time_zone_automatic" to true)
+                }
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        val save = async { runCatching { hub.saveZone("Europe/Paris") } }
+        advanceTimeBy(USER_STATUS_SAVE_TIMEOUT_MS + 1)
+        runCurrent()
+        assertTrue(save.isCompleted)
+        assertTrue(save.await().isFailure)
+        // 更新が終わった後も、期限を過ぎた保存は送らない（後の手動の選択を上書きしない）。
+        advanceTimeBy(USER_STATUS_SAVE_TIMEOUT_MS * 2)
+        runCurrent()
+        assertEquals(0, patches)
+        assertEquals(OwnZone("Asia/Tokyo", true), hub.zone.value)
+        hub.stop()
+    }
+
+    @Test
+    fun aZoneSaveAnswerOlderThanTheKnownRevisionIsNotUsed() = runTest {
+        val hub = PresenceHub("me", backgroundScope, { path, method, _ ->
+            when {
+                path == "/api/presence/heartbeat" -> obj("presence" to "active")
+                method == "GET" -> obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 5,
+                    "time_zone" to "Asia/Kolkata", "time_zone_automatic" to false)
+                else -> obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 4,
+                    "time_zone" to "Europe/Paris", "time_zone_automatic" to true)
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(OwnZone("Asia/Kolkata", false), hub.zone.value)
+        hub.saveZone("Europe/Paris")
+        // 版 5 を読んだ後に届いた版 4 の応答で、タイムゾーンを戻さない。
+        assertEquals(OwnZone("Asia/Kolkata", false), hub.zone.value)
+        hub.stop()
+    }
+
+    @Test
+    fun aZoneSaveDoesNotDropAHeartbeatAnswerInFlight() = runTest {
+        val beat = CompletableDeferred<Unit>()
+        var reads = 0
+        val hub = PresenceHub("me", backgroundScope, { path, method, _ ->
+            when {
+                path == "/api/presence/heartbeat" -> {
+                    beat.await()
+                    obj("presence" to "active", "effective_presence" to "active")
+                }
+                method == "GET" -> {
+                    reads++
+                    obj("presence" to "away", "presence_override" to "auto", "profile_rev" to 3,
+                        "time_zone" to "Asia/Tokyo", "time_zone_automatic" to true)
+                }
+                else -> obj("presence" to "away", "presence_override" to "auto", "profile_rev" to 3,
+                    "time_zone" to "Europe/Paris", "time_zone_automatic" to true)
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(1, reads)
+        hub.saveZone("Europe/Paris")
+        // 保存の前に送った heartbeat の応答（アクティブ）を、タイムゾーンの保存で捨てない。
+        beat.complete(Unit)
+        runCurrent()
+        assertEquals(Presence.Active, hub.own.value.presence)
         hub.stop()
     }
 

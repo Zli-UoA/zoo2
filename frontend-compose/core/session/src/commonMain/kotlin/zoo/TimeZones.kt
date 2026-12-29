@@ -99,6 +99,10 @@ class DeviceZoneSync(
     private var sending = false
     /** 送れなかった後、送り直すまでの間。 */
     private var cooling = false
+    /** 結果の分からない失敗の後。届いたかもしれないので、端末が前回の値に戻っても次の検出を送る（Web・TUI と同じ）。 */
+    private var unsure = false
+    /** 送る間に確かめ直しを頼まれた。送り終えたら確かめる。 */
+    private var recheck = false
     private var retry: Job? = null
     private var watch: Job? = null
 
@@ -115,6 +119,7 @@ class DeviceZoneSync(
                     // 手動になったら、待っている送り直しもやめる。
                     retry?.cancel()
                     cooling = false
+                    unsure = false
                 }
             }
         }
@@ -128,12 +133,16 @@ class DeviceZoneSync(
 
     /** 端末のタイムゾーンを読み直し、必要なら送る。 */
     fun check() {
-        if (stopped || sending || cooling || !online()) return
+        if (stopped || cooling || !online()) return
+        if (sending) {
+            recheck = true
+            return
+        }
         val current = zone.value ?: return
         if (!current.automatic) return
         // 端末が値を返さなければ、最後の有効な値を保つ。
         val detected = device()?.takeIf { it.isNotBlank() } ?: return
-        when (zoneAction(detected, store.read(), current)) {
+        when (if (unsure) ZoneAction.Send else zoneAction(detected, store.read(), current)) {
             ZoneAction.Skip -> return
             ZoneAction.Keep -> return store.write(detected)
             ZoneAction.Send -> Unit
@@ -144,6 +153,7 @@ class DeviceZoneSync(
             try {
                 val saved = save(detected, null)
                 if (stopped) return@launch
+                unsure = false
                 store.write(detected)
                 if (first && saved?.name == detected) onFirst(detected)
             } catch (cancelled: CancellationException) {
@@ -152,8 +162,10 @@ class DeviceZoneSync(
                 if (stopped) return@launch
                 if (failure is ApiException && failure.status == 400) {
                     // サーバーが知らない名前。端末の設定が変わるまで送らない。
+                    unsure = false
                     store.write(detected)
                 } else if (zone.value?.automatic == true) {
+                    unsure = true
                     // 送る間に手動になっていれば、送り直さない。
                     cooling = true
                     retry?.cancel()
@@ -166,6 +178,11 @@ class DeviceZoneSync(
             } finally {
                 sending = false
             }
+            // 送る間に端末の値が変わっていれば（ACTION_TIMEZONE_CHANGED など）、送り終えたところで確かめる。
+            if (recheck) {
+                recheck = false
+                check()
+            }
         }
     }
 
@@ -177,6 +194,7 @@ class DeviceZoneSync(
         val detected = if (name == null) device()?.takeIf { it.isNotBlank() } else null
         val value = name ?: detected ?: zone.value?.name ?: return null
         val saved = save(value, name == null)
+        unsure = false
         if (detected != null && !stopped) store.write(detected)
         return saved
     }

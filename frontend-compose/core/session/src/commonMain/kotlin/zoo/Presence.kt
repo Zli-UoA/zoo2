@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -554,9 +553,10 @@ class PresenceHub(
                 as? JsonObject ?: return
             if (stopped) return
             // 読む間にタイムゾーンを保存していれば、その応答のほうが新しい（タイムゾーンの保存では版が進まない）。
-            profile.ownZone()?.let { if (zones == zoneGen) zoneState.value = it }
             // 版が分かれば版で、分からなければ読む間に保存がなかったかで、古い読み込みが新しい値を戻さないようにする。
             val rev = profile.profileRev()
+            // 知っている版より古い応答のタイムゾーンも使わない（待っている読み直しが新しい値を読む）。
+            if (rev == null || !olderThanKnown(rev)) profile.ownZone()?.let { if (zones == zoneGen) zoneState.value = it }
             val adopted = if (rev != null) !olderThanKnown(rev) else gen == ownGen
             if (adopted) {
                 // 読む間に受理された heartbeat の在席と手動の設定のほうが新しい。
@@ -583,16 +583,20 @@ class PresenceHub(
     private fun olderThanKnown(rev: Long): Boolean = latestRev()?.let { rev < it } ?: false
 
     /** 保存の応答（本人のプロフィール）を採用する。ステータスの保存の応答と 409 の現在値もここに渡す。 */
-    fun adoptProfile(profile: JsonObject, keepPresence: Boolean = false, lampCleared: Boolean = false): Boolean {
+    fun adoptProfile(
+        profile: JsonObject, keepPresence: Boolean = false, lampCleared: Boolean = false, zoneOnly: Boolean = false,
+    ): Boolean {
         if (stopped) return false
-        // 保存は 1 件ずつ（[profileWrite]）なので、応答のタイムゾーンはそれまでのどの読み込みより新しい。版とは別に扱う。
+        // 知っている版より古い応答は、タイムゾーンを含めて使わない。
+        val rev = profile.profileRev()
+        if (rev != null && olderThanKnown(rev)) return false
+        // 保存は 1 件ずつ（[profileWrite]）なので、応答のタイムゾーンはそれまでのどの読み込みより新しい。
         profile.ownZone()?.let {
             zoneGen++
             zoneState.value = it
         }
-        val rev = profile.profileRev()
-        if (rev != null && olderThanKnown(rev)) return false
-        ownGen++
+        // タイムゾーンだけの保存は在席を変えないので、送信中の heartbeat の応答を無効にしない。
+        if (!zoneOnly) ownGen++
         applyProfile(profile, keepPresence = keepPresence, lampCleared = lampCleared)
         return true
     }
@@ -694,7 +698,9 @@ class PresenceHub(
             profileWrite.withLock {
                 beats = beatsAccepted
                 cleared = lampsCleared
-                withTimeoutOrNull(USER_STATUS_SAVE_TIMEOUT_MS) { request("/api/users/me/profile", "PATCH", body) }
+                // トークンの更新が遅くても15秒で失敗とする。版を送らない保存なので、期限後には送らない（後の手動の選択を
+                // 上書きしない）。
+                awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = true) { request("/api/users/me/profile", "PATCH", body) }
                     ?: error("Time zone save timed out")
             } as? JsonObject ?: error("Unexpected profile response")
         } catch (cancelled: CancellationException) {
@@ -707,7 +713,9 @@ class PresenceHub(
         // 手動の離席・通知の一時停止・ステータスとその版も同じ応答から受け取る。ほかの端末の変更で版が進んでいれば、
         // その手動の離席も受け取る。保存中に受理された heartbeat の在席と、画面オフ・失効で不明にしたランプは戻さない。
         val lampCleared = cleared != lampsCleared || !interactive || !online
-        if (adoptProfile(profile, keepPresence = beats != beatsAccepted, lampCleared = lampCleared)) onProfile(profile)
+        if (adoptProfile(profile, keepPresence = beats != beatsAccepted, lampCleared = lampCleared, zoneOnly = true)) {
+            onProfile(profile)
+        }
         return profile.ownZone()
     }
 
