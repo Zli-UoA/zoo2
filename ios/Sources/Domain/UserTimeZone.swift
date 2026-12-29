@@ -71,6 +71,8 @@ struct LocalTimeText: Equatable, Sendable {
         let here = calendar.dateComponents([.year, .month, .day], from: now)
         let formatter = DateFormatter()
         formatter.locale = locale
+        // 日付の比較と同じグレゴリオ暦で書く（端末の暦によらない）。
+        formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = target
         formatter.setLocalizedDateFormatFromTemplate(there == here ? "HHmm" : "MMMdEEEHHmm")
         time = formatter.string(from: now)
