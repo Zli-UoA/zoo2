@@ -204,7 +204,7 @@ Summalyの画像は周囲の余白と枠線を置かず、サイト名は1行、
 画面の幅だけでボタンを拡大・縮小しない。通常は `IconButton` の標準寸法を使う。ホームとチャンネル一覧の右端、会話の入力列のように操作が密集するときは、20dpの図柄を試す。補助操作は透明または無彩色、主操作はテーマの強調色で区別する。文字ボタンは内容に合わせ、拡大時は高さを伸ばす。
 狭い画面では操作のグループごとに改行するか、書式などの一列をスクロールできるようにする。表示面を小さくしても、重ならない48×48dp以上の操作領域を確保し、境界でも隣を押さずに済むか確認する。
 
-[WCAG 2.2のTarget Size (Minimum)](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum/)
+[WCAG 2.2のTarget Size (Minimum)](https://www.w3.org/TR/WCAG22/#target-size-minimum)
 には24×24 CSS pxというWeb向けの基準がある。Androidの物理pxやdpの規則とは区別し、
 Android公式の「24dpのアイコンと48dpのタッチ領域を分ける」例を採用する。
 
