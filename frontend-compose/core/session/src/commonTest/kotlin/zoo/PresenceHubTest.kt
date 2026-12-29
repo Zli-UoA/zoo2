@@ -452,6 +452,68 @@ class PresenceHubTest {
     }
 
     @Test
+    fun goingOfflineClearsOthersLampsAndReconnectingQueriesThemAgain() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        hub.retain("a")
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(Presence.Active, hub.others.value["a"])
+        // 切断中は確かめられないので、相手のランプを残さない。
+        hub.update(online = false, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(emptyMap(), hub.others.value)
+        advanceTimeBy(2 * minute)
+        assertEquals(1, server.queries().size, "切断中は照会しない")
+        // オンラインに戻ったら、30秒を待たずに照会し直す。
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(2, server.queries().size)
+        assertEquals(Presence.Active, hub.others.value["a"])
+    }
+
+    @Test
+    fun aPauseSaveKeepsTheSettingUnsettledUntilItsAnswerOrALaterRead() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertFalse(hub.own.value.pauseUnsettled)
+        // 保存の応答を待つ間は、サーバーではもう停止しているかもしれない。
+        server.patchGate = CompletableDeferred()
+        val saved = async { hub.pauseNotifications(testScheduler.currentTime + 60 * minute) }
+        runCurrent()
+        assertTrue(hub.own.value.pauseUnsettled)
+        server.patchGate!!.complete(Unit)
+        server.patchGate = null
+        runCurrent()
+        saved.await()
+        assertFalse(hub.own.value.pauseUnsettled)
+        assertNotNull(hub.own.value.dndUntil)
+
+        // 応答がなく結果が分からない保存は、その後に始めた読み込みで確かめるまで保留する。
+        server.patchGate = CompletableDeferred()
+        server.profileGate = CompletableDeferred()
+        val resumed = async { runCatching { hub.pauseNotifications(null) } }
+        advanceTimeBy(USER_STATUS_SAVE_TIMEOUT_MS + 1)
+        runCurrent()
+        assertTrue(resumed.await().isFailure)
+        assertTrue(hub.own.value.pauseUnsettled)
+        val reads = server.reads().size
+        assertTrue(reads >= 2, "結果が分からなければ本人の設定を読み直す")
+        // 読み直しでサーバーの設定（再開は届かず、停止中のまま）を確かめてから保留を解く。
+        server.patchGate = null
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        assertFalse(hub.own.value.pauseUnsettled)
+        assertNotNull(hub.own.value.dndUntil)
+    }
+
+    @Test
     fun guestsKeepTheChannelOfEachShownPlaceAndChooseAgainWhenItGoesAway() = runTest {
         val server = Server(this)
         server.active += "a"

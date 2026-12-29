@@ -58,6 +58,11 @@ data class OwnPresence(
      * 受け取ったら確かめ済みとして消す。端末のタイマーで達したときも、期限前に読んだ応答が期限後に届いたときも残す。
      */
     val expiredUnconfirmed: Long? = null,
+    /**
+     * 通知の一時停止・再開を保存している、または保存の結果が分からず（応答がない・失敗）、その後の読み込みで確かめていない。
+     * サーバーではもう変わっているかもしれないので、新着を通知するかの判断を保留する。
+     */
+    val pauseUnsettled: Boolean = false,
 ) {
     fun notificationsPaused(now: Long): Boolean = dndUntil != null && dndUntil > now
 }
@@ -269,9 +274,11 @@ class PresenceHub(
             scope.launch { heartbeat(Beat.Periodic) }
         }
         if (!online && wasOnline) {
-            // 切断中の送信の応答でランプを戻さない。進行中の照会も取り消す。
+            // 切断中の送信の応答でランプを戻さない。進行中の照会も取り消し、相手のランプも消す（切断中は確かめられない。
+            // オンラインに戻ったら直ちに照会し直す）。
             pauseGen++
             cancelQuery()
+            othersState.value = emptyMap()
         }
         if (online && !wasOnline) {
             scope.launch { heartbeat(Beat.Periodic) }
@@ -460,16 +467,23 @@ class PresenceHub(
     private suspend fun readOwn() {
         val gen = ownGen
         val beats = beatsAccepted
+        val started = ++readStarts
         try {
             val profile = request("/api/users/me/profile", "GET", null) as? JsonObject ?: return
             if (stopped) return
             // 版が分かれば版で、分からなければ読む間に保存がなかったかで、古い読み込みが新しい値を戻さないようにする。
             val rev = profile.profileRev()
-            if (if (rev != null) !olderThanKnown(rev) else gen == ownGen) {
+            val adopted = if (rev != null) !olderThanKnown(rev) else gen == ownGen
+            if (adopted) {
                 // 読む間に受理された heartbeat の在席と手動の設定のほうが新しい。
                 applyProfile(profile, keepPresence = beats != beatsAccepted)
                 onRead(profile)
             }
+            // 結果の分からない保存の後に読み始めた値を採用したか、それより新しい版の設定を持っていれば、サーバーの設定を
+            // 確かめた。設定を反映してから保留を解く。
+            val confirmed = adopted || rev != null && ownRev.let { it != null && rev <= it }
+            pauseUnknownSince?.let { since -> if (started > since && confirmed) pauseUnknownSince = null }
+            markPauseUnsettled()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -509,6 +523,7 @@ class PresenceHub(
                 dndUntil = statusInstantMillis(profile.text("dnd_until")),
                 dndResumedAt = statusInstantMillis(profile.text("dnd_resumed_at")),
                 loaded = true,
+                pauseUnsettled = it.pauseUnsettled,
             )
         }
         expireDnd()
@@ -573,11 +588,51 @@ class PresenceHub(
         return heartbeat(Beat.Force)
     }
 
-    /** [until]（エポックミリ秒）まで通知を一時停止する。null で再開する。在席とステータスは変えない。 */
+    /**
+     * [until]（エポックミリ秒）まで通知を一時停止する。null で再開する。在席とステータスは変えない。
+     * 保存中は新着の判断を保留し（[OwnPresence.pauseUnsettled]）、結果が分からなければ（応答がない・失敗）本人の設定を
+     * 読み直して、読めるまで保留を続ける。応答（409 の現在値を含む）を受け取れば、その値で判断する。
+     */
     suspend fun pauseNotifications(until: Long?) {
-        patchOwn(buildJsonObject {
-            put("dnd_until", until?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString() })
-        })
+        pauseSaves++
+        markPauseUnsettled()
+        var unknown = false
+        try {
+            patchOwn(buildJsonObject {
+                put("dnd_until", until?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString() })
+            })
+        } catch (cancelled: CancellationException) {
+            unknown = true
+            throw cancelled
+        } catch (failure: OwnProfileConflict) {
+            throw failure
+        } catch (failure: OwnProfileUnavailable) {
+            // 送っていない。
+            throw failure
+        } catch (failure: Exception) {
+            unknown = true
+            throw failure
+        } finally {
+            pauseSaves--
+            if (unknown) {
+                // この後に始めた読み込みで確かめるまで保留する。
+                pauseUnknownSince = readStarts
+                refreshOwn(fresh = true)
+            }
+            markPauseUnsettled()
+        }
+    }
+
+    /** 進行中の通知の一時停止・再開の保存。 */
+    private var pauseSaves = 0
+    /** 結果の分からない保存があったときの読み込みの通し番号。これより後に始めた読み込みを採用したら確かめ済みにする。 */
+    private var pauseUnknownSince: Int? = null
+    /** 始めた本人のプロフィールの読み込みの通し番号。 */
+    private var readStarts = 0
+
+    private fun markPauseUnsettled() {
+        val unsettled = pauseSaves > 0 || pauseUnknownSince != null
+        ownState.update { if (it.pauseUnsettled == unsettled) it else it.copy(pauseUnsettled = unsettled) }
     }
 
     /**

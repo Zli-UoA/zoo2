@@ -199,6 +199,14 @@ private fun applySettingsAction(
         }
         is AndroidUiAction.OpenSetting -> {
             val id = action.id
+            // 在席の行は押した行が示していた操作をする。押した後にほかの端末の変更で行が描き変わっても（同じ場所に
+            // 反対の操作の行がある）、その操作に置き換えず、行の消えた操作も捨てない。
+            if (id == PRESENCE_SET_AWAY || id == PRESENCE_SET_ACTIVE) {
+                if (online && (view.entry(PRESENCE_SET_AWAY) ?: view.entry(PRESENCE_SET_ACTIVE)) != null) {
+                    state.setManualAway(id == PRESENCE_SET_AWAY)
+                }
+                return
+            }
             val entry = view.entry(id) ?: return
             when {
                 entry is SettingsEntry.Information || entry is SettingsEntry.Toggle -> return
@@ -206,7 +214,6 @@ private fun applySettingsAction(
                 id.startsWith("open-tab:") -> platform.tabs.shortcut(id)?.let(state::navigateTab)
                 id == "account-profile" -> platform.issuer?.let(::accountProfileUrl)?.let { platform.action("open:$it") }
                 id == "user-status" -> state.openStatusEditor()
-                id == PRESENCE_SET_AWAY || id == PRESENCE_SET_ACTIVE -> if (online) state.setManualAway(id == PRESENCE_SET_AWAY)
                 id == "notification-pause" -> state.openNotificationPause()
                 id == "public-page" -> platform.action("open:" +
                     endpoint(app.config.apiBaseUrl, "/public/users/${app.config.userId.encodeURLParameter()}"))

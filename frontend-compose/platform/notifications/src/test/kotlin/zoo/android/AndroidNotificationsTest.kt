@@ -486,6 +486,34 @@ class AndroidNotificationsTest {
     }
 
     @Test @Config(sdk = [35])
+    fun rowsSyncedWhileAPauseIsBeingSavedWaitForItsAnswer() = runTest {
+        val pausedAt = System.currentTimeMillis()
+        val answer = CompletableDeferred<Unit>()
+        val f = Fixture(backgroundScope, engine = MockEngine {
+            answer.await()
+            respond(obj("presence_override" to "auto", "profile_rev" to 6,
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(pausedAt + 3_600_000).toString()).toString())
+        })
+        try {
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5))
+            val pause = launch(Dispatchers.Default) { f.app.presence.pauseNotifications(pausedAt + 3_600_000) }
+            // サーバーで停止が確定してから応答が届くまでに、新着が同期した。停止前の設定では出さず、応答を待つ。
+            withTimeout(5_000) { while (!f.app.presence.own.value.pauseUnsettled) yield() }
+            val rows = listOf(rowAt("during", pausedAt + 1_000))
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty())
+            answer.complete(Unit)
+            pause.join()
+            // 停止中に作られた行と分かったので、出さない。
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty())
+        } finally {
+            answer.complete(Unit)
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
     fun rowsCreatedDuringAKnownPauseThatSyncLateNeverNotify() = runTest {
         val pauseEnd = kotlinx.datetime.Instant.parse("2026-11-16T00:30:00Z").toEpochMilliseconds()
         org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0).edit()

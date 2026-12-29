@@ -59,7 +59,7 @@ class UserStatusTest {
     @Test
     fun theEditorStartsFromTheNewestOfTheRosterTheProfileReadAndTheSaves() = runTest {
         val rows = MutableStateFlow(listOf(userAt(5, "名簿")))
-        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, now = { 0L })
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, synced = rows, now = { 0L })
         backgroundScope.launch { clock.statuses.collect {} }
         runCurrent()
         // 本人のプロフィールの読み込み（版 6）が名簿（版 5）より新しい。
@@ -81,6 +81,25 @@ class UserStatusTest {
         rows.value = listOf(userAt(8, "保存"))
         runCurrent()
         assertEquals(OwnUserStatus(UserStatus("", "保存"), 8), clock.own.value.current)
+    }
+
+    @Test
+    fun aReadWithTheSameRevisionAsTheCachedRowOpensTheEditorBeforeTheRosterSyncs() = runTest {
+        // 端末のキャッシュの行（版 5）だけがあり、今の接続の名簿はまだ届いていない。
+        val cached = MutableStateFlow(listOf(userAt(5, "キャッシュ")))
+        val synced = MutableStateFlow<List<Row>?>(null)
+        val clock = UserStatusClock(cached, "me", MutableStateFlow(0), backgroundScope, synced = synced, now = { 0L })
+        backgroundScope.launch { clock.statuses.collect {} }
+        runCurrent()
+        assertFalse(clock.own.value.synced)
+        // 本人のプロフィールの読み込みで同じ版を確かめたら、その値から編集を開ける。
+        clock.read(OwnUserStatus(UserStatus("", "読み込み"), 5))
+        runCurrent()
+        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "読み込み"), 5), false, synced = true), clock.own.value)
+        // 今の接続で同じ版の名簿が届いたら、名簿を使う。
+        synced.value = listOf(userAt(5, "名簿"))
+        runCurrent()
+        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "名簿"), 5), false, synced = true), clock.own.value)
     }
 
     @Test

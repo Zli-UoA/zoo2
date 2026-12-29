@@ -280,8 +280,11 @@ class UserStatusClock(
         val listed = (network ?: list).firstOrNull { it.text("id") == selfId }?.ownUserStatus()
         // 今の接続で受け取った名簿に本人がいなければ、API で読んだ値（版付き）を使う。
         val shape = (listed ?: read.value.takeIf { network != null })?.let(::newest)
-        // 名簿の行と本人のプロフィールの読み込みのうち、版の新しいほう（同じ版なら名簿）。
-        val newer = profile?.takeIf { read -> read.rev != null && shape?.rev.let { it == null || read.rev > it } }
+        // 名簿の行と本人のプロフィールの読み込みのうち、版の新しいほう。同じ版なら、今の接続で受け取った名簿を使い、
+        // 同期前（端末のキャッシュ）なら読み込みを使う（サーバーで確かめた値と版なので、名簿の同期を待たずに編集を開ける）。
+        val newer = profile?.takeIf { read ->
+            read.rev != null && shape?.rev.let { it == null || read.rev > it || read.rev == it && network == null }
+        }
         val row = newer ?: shape
         val settled = own?.settle(row)
         if (own != null && settled !== own) pending.compareAndSet(own, settled)

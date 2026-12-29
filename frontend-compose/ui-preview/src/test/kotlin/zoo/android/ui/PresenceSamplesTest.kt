@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -100,6 +101,24 @@ class PresenceSamplesTest {
         capture("presence-members-light")
         ui.runOnIdle { dark = true }
         capture("presence-members-dark")
+    }
+
+    @Test
+    fun aLampHiddenBehindAConversationStopsQueryingItsUser() {
+        // 1ペインで会話を開くと、背後に残した DM 一覧の行は LocalHomeRowVisible が false になる。
+        var visible by mutableStateOf<Boolean?>(null)
+        ui.setContent {
+            CompositionLocalProvider(LocalPresenceDisplay provides display, LocalHomeRowVisible provides visible) {
+                PresenceLamp("mizuki", AndroidColors(false), 40.dp)
+            }
+        }
+        ui.runOnIdle { assertEquals(setOf("mizuki"), retained) }
+        ui.runOnIdle { visible = false }
+        ui.runOnIdle { assertEquals(emptySet<String>(), retained) }
+        assertEquals(0, ui.onAllNodesWithTag("presence-lamp", useUnmergedTree = true).fetchSemanticsNodes().size)
+        // 会話を閉じて一覧に戻ったら、また照会の対象に加える。
+        ui.runOnIdle { visible = null }
+        ui.runOnIdle { assertEquals(setOf("mizuki"), retained) }
     }
 
     @Test

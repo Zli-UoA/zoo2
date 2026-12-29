@@ -38,11 +38,13 @@ val LocalPresenceDisplay = compositionLocalOf { PresenceDisplay() }
 
 /**
  * アバターの右下に重ねる在席のランプ。アクティブは緑の丸、離席は灰色の輪。未取得・通信失敗は何も出さない。
- * 文字は出さず、読み上げに状態名を渡す。
+ * 文字は出さず、読み上げに状態名を渡す。[LocalHomeRowVisible] が false の行では出さず、照会の対象にも加えない。
  */
 @Composable
 fun PresenceLamp(userId: String, colors: AndroidColors, avatar: Dp, modifier: Modifier = Modifier, channelId: String? = null) {
     if (userId.isEmpty()) return
+    // 表示していない行（1ペインで会話の背後に残した DM 一覧、画面外に先読みした行）は照会の対象から外す。
+    if (LocalHomeRowVisible.current == false) return
     val display = LocalPresenceDisplay.current
     val retain = display.retain
     DisposableEffect(userId, channelId, retain) {
