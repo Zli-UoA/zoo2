@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { PresenceHub, OwnPresence, OwnProfile } from "./presenceHub";
 import { syncDeviceZone, zoneAction, ZONE_CHECK_MS } from "./deviceZone";
+import { ApiError } from "../api/client";
 
 describe("zoneAction", () => {
   const auto = (name: string | null) => ({ name, automatic: true });
@@ -156,6 +157,29 @@ describe("syncDeviceZone", () => {
     document.dispatchEvent(new Event("visibilitychange"));
     await vi.advanceTimersByTimeAsync(0);
     expect(saves).toEqual(["Asia/Tokyo", "Asia/Tokyo"]);
+    stop();
+  });
+  it("does not repeat a refused zone in a browser without storage", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("localStorage", {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("denied");
+      },
+    });
+    deviceZone("Mars/Olympus");
+    const { hub, saves } = fakeHub({ name: null, automatic: true });
+    hub.saveZone.mockImplementation(async (name: string) => {
+      saves.push(name);
+      throw new ApiError(400, "unknown time zone");
+    });
+    const stop = syncDeviceZone(hub as unknown as PresenceHub);
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS * 3);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves).toEqual(["Mars/Olympus"]);
     stop();
   });
 });

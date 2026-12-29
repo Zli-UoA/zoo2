@@ -53,19 +53,25 @@ export function watchDeviceZone(check: () => void): () => void {
 function detectedKey(userId: string) {
   return `zoo:time-zone:detected:${userId}`;
 }
+/** The same per page, for a browser without storage (or one that refuses writes). */
+const detectedInPage = new Map<string, string>();
 function readDetected(userId: string): string | null {
   try {
-    return localStorage.getItem(detectedKey(userId));
+    const stored = localStorage.getItem(detectedKey(userId));
+    if (stored !== null) return stored;
   } catch {
-    return null;
+    // Fall back to this page's memory below.
   }
+  return detectedInPage.get(userId) ?? null;
 }
 export function writeDetected(userId: string, zone: string) {
+  // Kept in memory too: without storage a refused (400) zone is still not sent again while
+  // this page is open.
+  detectedInPage.set(userId, zone);
   try {
     localStorage.setItem(detectedKey(userId), zone);
   } catch {
-    // Without storage the device sends its zone once per page, which the server ignores when
-    // nothing changed.
+    // Without storage the device sends its zone once per page.
   }
 }
 
