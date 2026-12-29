@@ -404,7 +404,6 @@ class AndroidNotificationsTest {
 
     @Test @Config(sdk = [35])
     fun aPauseConfirmedToHaveRunToItsDeadlineDropsTheRowsBeforeIt() = runTest {
-        val now = System.currentTimeMillis()
         val server = ProfileServer { obj("presence_override" to "auto", "profile_rev" to 5).toString() }
         val f = Fixture(backgroundScope, engine = server.engine)
         try {
