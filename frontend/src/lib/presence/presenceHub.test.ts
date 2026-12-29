@@ -152,6 +152,8 @@ function setup({
     others: {} as Record<string, string>,
     failQuery: false,
     failBeat: false,
+    /** The heartbeat waited for the row past its lease: automatic away (absent: older server). */
+    beatEffective: undefined as string | undefined,
     profile: { presence: "active", presence_override: "auto" } as Record<string, unknown>,
     profileDelay: Promise.resolve() as Promise<unknown>,
     /** Holds answers after the server handled the request; aborting the request ends it. */
@@ -185,7 +187,9 @@ function setup({
         } finally {
           inFlightBeats -= 1;
         }
-        return { presence };
+        return server.beatEffective === undefined
+          ? { presence }
+          : { presence, effective_presence: server.beatEffective };
       }
       if (path === "/api/presence/query") {
         if (server.failQuery) throw new Error("offline");
@@ -512,6 +516,41 @@ describe("PresenceHub", () => {
     expect(env.client.get).toHaveBeenCalledTimes(2);
   });
 
+  it("gives up a hanging own profile read after the time limit and goes on to the next one", async () => {
+    env = setup();
+    env.server.profileDelay = new Promise(() => {});
+    const hub = env.open();
+    // A read asked for while the first hangs (a save whose outcome is unknown, say).
+    const asked = hub.loadOwn();
+    env.server.profileDelay = Promise.resolve();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 4 };
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS);
+    await asked;
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    expect(hub.getOwn()).toMatchObject({ rev: 4, dndKnown: true });
+  });
+
+  it("shows a lease that ran out while the heartbeat waited as away, not as manual away", async () => {
+    const locks = new FakeLocks();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    env.server.beatEffective = "away";
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    for (const hub of [a, b])
+      expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
+    // Manual away still comes from `presence`.
+    env.server.beatEffective = undefined;
+    env.server.profile = { presence: "away", presence_override: "away" };
+    await vi.advanceTimersByTimeAsync(30_000);
+    channels.flush();
+    for (const hub of [a, b])
+      expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
+  });
+
   it("reads the own profile before a change, so the change carries its revision", async () => {
     env = setup();
     env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 3 };
@@ -720,6 +759,30 @@ describe("PresenceHub", () => {
     env.fire(env.doc, "visibilitychange");
     await vi.advanceTimersByTimeAsync(5_000);
     expect(env.count("/api/presence/query")).toBe(4);
+    expect(hub.presenceOf("peer")).toBe("away");
+  });
+
+  it("forgets the others' presence on going offline between queries and reads it when back", async () => {
+    env = setup();
+    env.server.others.peer = "active";
+    const hub = env.open();
+    hub.retain("peer");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(hub.presenceOf("peer")).toBe("active");
+    // No query is in flight when the connection drops: the lamp still goes.
+    const nav = navigator as { onLine: boolean };
+    nav.onLine = false;
+    env.fire(env.win, "offline");
+    expect(hub.presenceOf("peer")).toBeUndefined();
+    // Nothing is asked while offline, even when the interval comes round.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/query")).toBe(1);
+    expect(hub.presenceOf("peer")).toBeUndefined();
+    env.server.others.peer = "away";
+    nav.onLine = true;
+    env.fire(env.win, "online");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.count("/api/presence/query")).toBe(2);
     expect(hub.presenceOf("peer")).toBe("away");
   });
 

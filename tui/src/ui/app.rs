@@ -88,10 +88,10 @@ pub enum AppEvent {
         seq: u64,
         result: Result<(bool, crate::api::MyProfile), status::SaveError>,
     },
-    /// heartbeat の結果（本人の設定の世代, 自分の実効の在席）。
+    /// heartbeat の結果（本人の設定の世代, 応答）。
     HeartbeatDone {
         generation: u64,
-        result: Result<Option<String>, ()>,
+        result: Result<crate::api::HeartbeatReply, ()>,
     },
     /// 相手の在席の照会の結果。
     PresenceQueried {
