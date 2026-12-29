@@ -94,6 +94,7 @@ internal fun ComponentActivity.showMotionSample(dark: Boolean) {
             LocalImageMotionOrigin provides imageOrigin) {
             AndroidScreens(screen, dark, true, language = "ja", backGesture = gesture,
                 backPreview = { navigation.previous?.path?.let(::page) }, historyEntryIds = navigation.entryIds,
+                sidebar = if (reviewMotion) page("/") as AndroidScreen.Channels else null,
                 dispatch = { action ->
                     when (action) {
                         is AndroidUiAction.Navigate -> navigation.navigate(when (action.page) {

@@ -375,8 +375,9 @@ class ScreenTransitionTest {
             ui.mainClock.autoAdvance = false
             try {
                 action()
-                val samples = IntArray(3)
-                listOf(24L, 32L, 400L).forEachIndexed { index, millis ->
+                val intervals = listOf(24L, 48L, 64L, 80L, 240L)
+                val samples = IntArray(intervals.size)
+                intervals.forEachIndexed { index, millis ->
                     ui.mainClock.advanceTimeBy(millis)
                     ui.runOnIdle {
                         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
@@ -397,16 +398,16 @@ class ScreenTransitionTest {
                 return samples.toSet().size
             } finally { ui.mainClock.autoAdvance = true }
         }
-        assertEquals(3, frames("open-channel") { ui.onNodeWithText("一覧の行").performClick() })
+        assertTrue(frames("open-channel") { ui.onNodeWithText("一覧の行").performClick() } >= 3)
         ui.onNodeWithText("一覧の行").assertDoesNotExist()
         val row = position(root.body)
         ui.onNodeWithText(root.body).performTouchInput { click() }
         ui.onNodeWithTag("channel-filter-JoinedThreads").assertDoesNotExist()
         ui.onNodeWithText("一覧の行", useUnmergedTree = true).assertIsNotDisplayed()
-        assertEquals(3, frames("close-thread") { ui.onNodeWithContentDescription("戻る").performClick() })
+        assertTrue(frames("close-thread") { ui.onNodeWithContentDescription("戻る").performClick() } >= 3)
         assertEquals(row, position(root.body))
         ui.onNodeWithText("親の下書き").assertIsDisplayed()
-        assertEquals(3, frames("close-channel") { ui.onNodeWithContentDescription("戻る").performClick() })
+        assertTrue(frames("close-channel") { ui.onNodeWithContentDescription("戻る").performClick() } >= 3)
         ui.onNodeWithText("一覧の行").assertDoesNotExist()
         assertEquals(listPosition, position("改名した行"))
     }

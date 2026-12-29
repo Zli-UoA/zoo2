@@ -344,7 +344,7 @@ fun AndroidScreens(
         val fromVisit = transition.segment.initialState
         val toVisit = transition.segment.targetState
         val forwardOrigin = remember(fromVisit.key, toVisit.key) {
-            origins.between(fromVisit.key, toVisit.key, anchor).takeUnless { fromVisit.isDetailOf(toVisit) }
+            origins.between(fromVisit.key, toVisit.key, anchor, opening = true).takeUnless { fromVisit.isDetailOf(toVisit) }
         }
         val returnOrigin = remember(fromVisit.key, toVisit.key) {
             origins.between(toVisit.key, fromVisit.key, anchor).takeUnless { toVisit.isDetailOf(fromVisit) }
@@ -478,7 +478,9 @@ fun AndroidScreens(
                     state.key == fromVisit.key -> returnOrigin
                     else -> null
                 }
-                val surfaceMotion = anchoredPageMotion(origin, released, dark)
+                val coveredByChild = state.key == fromVisit.key &&
+                    (toVisit.isDetailOf(fromVisit) || chat && to.chatDepth() > from.chatDepth())
+                val surfaceMotion = anchoredPageMotion(origin, released, dark, coveredByChild)
                 val motion = if (pagePreview && state == route && preview != null) previewMotion
                 else if (surfaceMotion != null) surfaceMotion
                 else if (anchored) Modifier else if (pageOffset != 0f) {
@@ -521,12 +523,14 @@ fun AndroidScreens(
 
 /** 先に退出し始めた面は、その後で別の画面を閉じても元の行へ向かい続ける。 */
 @Composable
-private fun AnimatedVisibilityScope.anchoredPageMotion(origin: Rect?, released: Float, dark: Boolean): Modifier? {
+private fun AnimatedVisibilityScope.anchoredPageMotion(
+    origin: Rect?, released: Float, dark: Boolean, coveredByChild: Boolean = false,
+): Modifier? {
     val visibility = transition.targetState
     val anchor = remember(visibility) { origin }
     var openingAnchor by remember { mutableStateOf<Rect?>(null) }
     if (visibility == EnterExitState.Visible && anchor != null) SideEffect { openingAnchor = anchor }
-    val start = anchor ?: openingAnchor ?: return null
+    val start = anchor ?: openingAnchor.takeIf { coveredByChild } ?: return null
     val closing = visibility == EnterExitState.PostExit && anchor != null
     val release = remember(visibility) {
         if (closing) {
@@ -674,11 +678,11 @@ private class ScreenMotionOrigins(initialRoute: String) {
         route = next
     }
 
-    fun between(parent: String, child: String, match: Match?): Rect? {
+    fun between(parent: String, child: String, match: Match?, opening: Boolean = false): Rect? {
         val edge = parent to child
         if (edge.first == edge.second) return null
         if (match != null && match.parent == edge.first && match.child == edge.second) return match.bounds
-        if (route == edge.first) return null
+        if (opening && route == edge.first) return null
         return origins[edge]
     }
 }
@@ -941,7 +945,7 @@ private fun ChatPanes(
         val source = transition.segment.initialState.value
         val target = transition.segment.targetState.value
         val forwardOrigin = remember(reduced, source.key, target.key) {
-            if (reduced) null else origins.between(source.key, target.key, anchor)
+            if (reduced) null else origins.between(source.key, target.key, anchor, opening = true)
         }
         val returnOrigin = remember(reduced, source.key, target.key) {
             if (reduced) null else origins.between(target.key, source.key, anchor)
