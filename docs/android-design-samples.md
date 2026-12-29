@@ -1,6 +1,6 @@
 # Zoo2 Android の UI デザインサンプル
 
-作り直しブランチの描画は [新しい Compose 実キャプチャ](android-rebuild-samples.md) を参照する。
+画面を変更するときは [Android の共通基準](android-design.md#共通基準)と[画面・入口ごとの操作](android-design.md#画面と入口ごとの操作)を参照する。追加の画面と状態は [Compose キャプチャ一覧](android-rebuild-samples.md) にある。
 
 **デザインモック**は画面を作るときの参照画像。**Compose 実キャプチャ**は固定データで実際の部品を描画したもの。特記のない画像は Robolectric（API 35）で撮影した。入力中のキーボードとチャンネルのフォルダーは Android 16 エミュレーターで確認した。現行の操作は[設計規則](android-design.md)と以下の実キャプチャを参照する。
 
