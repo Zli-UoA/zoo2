@@ -193,6 +193,11 @@ struct ChannelDetailsView: View {
                     // 撮影の画像と確認を固定するため、期限つきのステータスの人（固定データのさくら）を選ぶ。
                     memberDetail = members.first(where: { $0.id != workspace.user.id && $0.status(at: .now)?.expiresAt != nil })
                 }
+                if workspace.captureMemberLocalTime {
+                    workspace.captureMemberLocalTime = false
+                    // 撮影の画像を固定するため、カトマンズ（UTC+05:45）の固定データのあおいを選ぶ。
+                    memberDetail = workspace.channelMembers[channel.id]?.first(where: { $0.user_name == "aoi" })
+                }
                 #endif
             }
             .sheet(item: $memberDetail) { person in MemberStatusView(person: person, workspace: workspace, channelID: channel.id) }

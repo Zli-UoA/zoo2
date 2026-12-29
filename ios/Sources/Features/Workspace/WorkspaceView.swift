@@ -193,6 +193,7 @@ struct WorkspaceView: View {
             if phase == .active { workspace.refreshStatusClock() }
         }
         .modifier(PresenceLifecycle(workspace: workspace))
+        .modifier(TimeZoneLifecycle(store: workspace.timeZone))
     }
 
     /// iPhone のタブ。Android と同じく ホーム・チャンネル（DM を含む）・検索・通知 の順に並べ、

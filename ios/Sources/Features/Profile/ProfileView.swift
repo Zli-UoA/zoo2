@@ -315,6 +315,8 @@ private struct ProfileSettingsView: View {
                 }
             }
             SiriSettingsSection(workspace: session.workspace)
+            // タイムゾーンは全員に公開するアカウントの設定。ステータスの編集や本人メニューには置かない。
+            if let workspace = session.workspace { TimeZoneSettingsSection(store: workspace.timeZone) }
             if let webSettings {
                 Section {
                     Link("Web版の設定を開く", destination: webSettings)

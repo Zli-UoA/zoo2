@@ -87,8 +87,14 @@ final class PreviewChatClient: ChatClient {
     var previewRev: Int64 = 1
     var previewOwnProfile: OwnProfile {
         OwnProfile(status: previewStatus, rev: presenceWithoutRev ? nil : previewRev, presence: previewManualAway ? .away : .active,
-                   manualAway: previewManualAway, dndUntil: previewDndUntil)
+                   manualAway: previewManualAway, dndUntil: previewDndUntil, timeZone: previewTimeZone)
     }
+    /// 本人のタイムゾーンの設定。撮影の `29-time-zone-manual` だけ手動にする。保存しても版は進めない（サーバーと同じ）。
+    var previewTimeZone = ProcessInfo.processInfo.arguments.contains("--capture-screen=29-time-zone-manual")
+        ? OwnTimeZone(name: "America/New_York", automatic: false) : OwnTimeZone(name: "Asia/Tokyo", automatic: true)
+    /// 相手のタイムゾーン（`GET /api/users/{id}/profile` の `time_zone`）。さくらは東京、あおいは UTC+05:45 のカトマンズ。
+    var previewMemberTimeZones = ["44444444-4444-4444-8444-444444444444": "Asia/Tokyo",
+                                  "99999999-9999-4999-8999-999999999999": "Asia/Kathmandu"]
     /// テスト用：名簿（共有ユーザー・全件名簿）が返す本人の行。Shape の反映の遅れを試すときに、保存前の値と版を入れる。
     /// `nil` なら今の値を返す。
     var shapeOwnRow: OwnProfile?
@@ -124,7 +130,7 @@ final class PreviewChatClient: ChatClient {
     /// テスト用：この種類の取得は、受けた順番が `heldRequests` から外されるまで応答しない。
     var heldKinds: Set<String> = []
     var heldRequests: Set<Int> = []
-    /// テスト用：この種類の取得は、受けた後に失敗する（`people`・`directory`・`channels`・`ownStatus`・`memberProfile`）。
+    /// テスト用：この種類の取得は、受けた後に失敗する（`people`・`directory`・`channels`・`ownStatus`・`memberProfile`・`updateTimeZone`）。
     var failingKinds: Set<String> = []
     /// テスト用：共有ユーザーに含めない人（全件名簿にだけいる人を試す）。
     var hiddenFromShared: Set<String> = []
@@ -757,7 +763,7 @@ final class PreviewChatClient: ChatClient {
         if failingKinds.contains("memberProfile") { throw ZooError.rejected(503, "") }
         guard let person else { throw ZooError.rejected(404, "ユーザーがいません。") }
         return MemberProfile(id: person.id, status_text: person.status_text, status_emoji: person.status_emoji,
-                             status_expires_at: person.status_expires_at)
+                             status_expires_at: person.status_expires_at, time_zone: previewMemberTimeZones[person.id])
     }
     func readStates(allowCached: Bool) async throws -> [ChannelReadState] {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-directory-read-error") {

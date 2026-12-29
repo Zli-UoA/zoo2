@@ -1,0 +1,255 @@
+import Foundation
+import Observation
+
+/// 本人のタイムゾーンの保存（docs/user-status.md「タイムゾーンの API」）。
+@MainActor
+protocol TimeZoneClient: Sendable {
+    /// `PATCH /api/users/me/profile` に `time_zone` を送り、保存後の本人のプロフィールを返す。`automatic` が `nil` なら端末の検出で、
+    /// サーバーは自動のときだけ反映する（手動なら何も書かずに今の値を返す）。`automatic` を添えると、モードと名前を一緒に保存する。
+    /// 版（`profile_rev`）は進まないので `base_rev` は送らない。15 秒で応答がなければ `URLError(.timedOut)` で失敗にする。
+    func updateTimeZone(_ name: String, automatic: Bool?) async throws -> OwnProfile
+}
+
+extension TimeZoneClient {
+    static func timeZoneBody(_ name: String, automatic: Bool?) -> [String: JSONValue] {
+        var body: [String: JSONValue] = ["time_zone": .string(name)]
+        if let automatic { body["time_zone_automatic"] = .bool(automatic) }
+        return body
+    }
+}
+
+extension NativeChatClient {
+    func updateTimeZone(_ name: String, automatic: Bool?) async throws -> OwnProfile {
+        let data = try await presenceRequest("api/users/me/profile", method: "PATCH", body: Self.timeZoneBody(name, automatic: automatic))
+        return try JSONDecoder().decode(OwnProfile.self, from: data)
+    }
+}
+
+/// 本人のタイムゾーンの設定と、端末のタイムゾーンの自動送信。アカウント（`WorkspaceStore`）ごとに 1 つだけ持ち、
+/// サインアウト・アカウント切替で止める。
+///
+/// - 設定は本人のプロフィール（`WorkspaceStore` の 1 回の取得と、保存の応答・409）から受け取る。取得の通信は増やさない。
+/// - 自動の間は、前面に来たときと端末のタイムゾーンの変更（`NSSystemTimeZoneDidChange`）で `TimeZone.autoupdatingCurrent` を読み直し、
+///   この端末がこのアカウントで前回検出した値から変わったときだけ送る（位置情報や IP からは推定しない）。
+/// - 送信に失敗したら、60 秒後に 1 回だけ送り直す（バックグラウンドの間は送らず、前面に戻ったときに確かめる）。
+///   サーバーが名前を拒否した（400）なら、端末の設定が変わるまで送らない。
+@Observable @MainActor
+final class TimeZoneStore {
+    /// 本人の設定。本人のプロフィールを読むまでと、返さない旧サーバーでは `nil`（設定画面に出さない）。
+    private(set) var setting: OwnTimeZone?
+    /// 端末の今のタイムゾーン（IANA 名）。
+    private(set) var detected: String
+    /// 設定画面の切り替え・選択を保存中か。応答まで次の操作を受け付けない。
+    private(set) var saving = false
+    /// 設定画面の保存の失敗。
+    var error: String?
+    /// アカウントに値がなかったところへ、この端末の値を自動で設定した（全員に公開されることを伝える）。
+    var notice: String?
+    @ObservationIgnored var onExpiredSession: (() -> Void)?
+
+    @ObservationIgnored private let client: any TimeZoneClient
+    @ObservationIgnored private let memory: DetectedTimeZoneMemory
+    @ObservationIgnored private let device: () -> TimeZone
+    @ObservationIgnored private let now: () -> Date
+    /// 送信の失敗から次に送るまでの間隔。テストは短くする。
+    @ObservationIgnored var retryDelay: Duration = .seconds(60)
+    @ObservationIgnored private var foreground = false
+    @ObservationIgnored private var stopped = false
+    /// 保存の応答を受け取るたびに進める。それより前に読み始めた取得の値で戻さない（保存しても版が進まないため）。
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var sendTask: Task<Void, Never>?
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    /// 最後の送信の失敗の時刻。そこから `retryDelay` の間は送らない。
+    @ObservationIgnored private var failedAt: Date?
+    /// 失敗の後の、時間をおいた送り直しを使ったか。
+    @ObservationIgnored private var retried = false
+
+    init(client: any TimeZoneClient, server: String, userID: String, defaults: UserDefaults?,
+         device: @escaping () -> TimeZone = { TimeZone.autoupdatingCurrent }, now: @escaping () -> Date = { Date() }) {
+        self.client = client
+        memory = DetectedTimeZoneMemory(server: server, userID: userID, defaults: defaults)
+        self.device = device
+        self.now = now
+        detected = device().identifier
+    }
+
+    private var sending: Bool { sendTask != nil }
+
+    // MARK: - 本人のプロフィール
+
+    /// 本人のプロフィールを読み始める。結果は `receiveRead(_:from:)` に渡す。
+    func beginRead() -> Int { generation }
+
+    /// 読んだ本人のプロフィールの設定。読み始めた後に保存の応答を受け取っていたら、古い値なので使わない。
+    func receiveRead(_ profile: OwnProfile, from read: Int) {
+        guard !stopped, read == generation else { return }
+        apply(profile.timeZone)
+    }
+
+    /// 保存の応答と 409 で返った本人のプロフィール（ステータス・在席・通知の一時停止・タイムゾーンのどの保存でも）。
+    func receiveSaved(_ profile: OwnProfile) {
+        guard !stopped, let zone = profile.timeZone else { return }
+        generation += 1
+        apply(zone)
+    }
+
+    private func apply(_ zone: OwnTimeZone?) {
+        guard let zone else { return }
+        if setting != zone { setting = zone }
+        // 自動になった（自動のまま受け取った）なら、この端末の値と合っているかを確かめる。
+        check()
+    }
+
+    // MARK: - 端末の検出
+
+    /// シーンが前面に来た・離れた。前面に来たら端末のタイムゾーンを読み直す。
+    func sceneChanged(active: Bool) {
+        guard !stopped else { return }
+        foreground = active
+        if active { check() }
+    }
+
+    /// 端末のタイムゾーンが変わった（`NSSystemTimeZoneDidChange`）。
+    func deviceZoneChanged() {
+        guard !stopped else { return }
+        let zone = device().identifier
+        if detected != zone { detected = zone }
+        check()
+    }
+
+    /// 自動の間、端末の値を送るか決める。`resend` は失敗の後の送り直し（待つ間隔を過ぎている）。
+    private func check(resend: Bool = false) {
+        let zone = device().identifier
+        if detected != zone { detected = zone }
+        guard !stopped, foreground, let setting, setting.automatic, !sending, !saving else { return }
+        switch TimeZoneDetection.action(detected: zone, last: memory.value, zone: setting) {
+        case .skip: return
+        case .keep: memory.value = zone
+        case .send:
+            if !resend, let failedAt, now().timeIntervalSince(failedAt) < retryDelay.seconds { return }
+            send(zone, first: setting.name == nil, resend: resend)
+        }
+    }
+
+    private func send(_ zone: String, first: Bool, resend: Bool) {
+        retryTask?.cancel(); retryTask = nil
+        // 時間をおいた送り直しは、失敗ごとに 1 回だけ。送り直し以外の送信（前面への復帰・端末の変更）から数え直す。
+        if !resend { retried = false }
+        let client = self.client
+        sendTask = Task { [weak self] in
+            let result: Result<OwnProfile, any Error>
+            do { result = .success(try await client.updateTimeZone(zone, automatic: nil)) } catch { result = .failure(error) }
+            // サインアウト・アカウント切替の後は、結果を使わず、失敗も示さない。
+            guard let self, !stopped else { return }
+            sendTask = nil
+            switch result {
+            case .success(let profile):
+                failedAt = nil
+                retried = false
+                memory.value = zone
+                receiveSaved(profile)
+                if first, profile.timeZone?.name == zone { notice = UserTimeZoneText.applied(zone) }
+            case .failure(let error):
+                if case ZooError.expiredSession = error { onExpiredSession?(); return }
+                // サーバーが知らない名前は、端末の設定が変わるまで送らない。
+                if case ZooError.rejected(400, _) = error { memory.value = zone; return }
+                failedAt = now()
+                scheduleRetry()
+            }
+        }
+    }
+
+    /// 失敗の後、`retryDelay` の後に 1 回だけ送り直す。バックグラウンドの間は送らず、前面に戻ったときの確認に任せる。
+    private func scheduleRetry() {
+        guard !retried else { return }
+        retried = true
+        let delay = retryDelay
+        retryTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self else { return }
+            retryTask = nil
+            check(resend: true)
+        }
+    }
+
+    // MARK: - 設定画面
+
+    /// 「自動で設定する」の切り替え。自動に戻すときは端末の今の値を、手動にするときは今の値をそのまま保存する。
+    func setAutomatic(_ on: Bool) {
+        guard let setting, setting.automatic != on else { return }
+        let device = self.device().identifier
+        save(on ? device : (setting.name ?? device), automatic: on, detected: on ? device : nil)
+    }
+
+    /// 手動の間に選んだタイムゾーン。
+    func choose(_ name: String) {
+        guard let setting, !setting.automatic, setting.name != name else { return }
+        save(name, automatic: false, detected: nil)
+    }
+
+    private func save(_ name: String, automatic: Bool, detected: String?) {
+        guard !stopped, !saving else { return }
+        saving = true
+        error = nil
+        let client = self.client
+        let pending = sendTask
+        saveTask = Task { [weak self] in
+            // 自動の送信と重ねず、その応答の後に保存する（遅れた応答で設定画面の変更を戻さない）。
+            await pending?.value
+            let result: Result<OwnProfile, any Error>
+            do { result = .success(try await client.updateTimeZone(name, automatic: automatic)) } catch { result = .failure(error) }
+            guard let self, !stopped else { return }
+            saveTask = nil
+            saving = false
+            switch result {
+            case .success(let profile):
+                if let detected { memory.value = detected }
+                receiveSaved(profile)
+            case .failure(let error):
+                if case ZooError.expiredSession = error { onExpiredSession?(); return }
+                if case ZooError.rejected(400, _) = error { self.error = UserTimeZoneText.invalid } else { self.error = UserTimeZoneText.saveFailed }
+            }
+        }
+    }
+
+    /// サインアウト・アカウント切替。以後の応答は捨て、失敗も示さない。
+    func shutdown() {
+        stopped = true
+        sendTask?.cancel(); sendTask = nil
+        saveTask?.cancel(); saveTask = nil
+        retryTask?.cancel(); retryTask = nil
+        setting = nil
+        saving = false
+        error = nil
+        notice = nil
+    }
+}
+
+private extension Duration {
+    var seconds: TimeInterval {
+        let parts = components
+        return TimeInterval(parts.seconds) + TimeInterval(parts.attoseconds) / 1e18
+    }
+}
+
+#if DEBUG
+extension PreviewChatClient {
+    func updateTimeZone(_ name: String, automatic: Bool?) async throws -> OwnProfile {
+        if failingKinds.contains("updateTimeZone") {
+            await respond("updateTimeZone", ())
+            throw ZooError.rejected(503, "")
+        }
+        // サーバーと同じく、端末が解釈できない名前と固定の時差は拒否する。
+        guard TimeZone(identifier: name) != nil, !name.hasPrefix("GMT+"), !name.hasPrefix("GMT-") else {
+            throw ZooError.rejected(400, "unknown time zone")
+        }
+        if let automatic {
+            previewTimeZone = OwnTimeZone(name: name, automatic: automatic)
+        } else if previewTimeZone.automatic {
+            previewTimeZone.name = name
+        }
+        return await respond("updateTimeZone", previewOwnProfile)
+    }
+}
+#endif

@@ -74,6 +74,8 @@ final class WorkspaceStore {
     let appSurfaces: AppSurfaces
     /// 在席と通知の一時停止（アカウントごとに 1 つ）。
     let presence: PresenceStore
+    /// 本人のタイムゾーンの設定と、端末のタイムゾーンの自動送信（アカウントごとに 1 つ）。
+    let timeZone: TimeZoneStore
     let calls: CallStore
     @ObservationIgnored weak var systemCalls: SystemCallController?
     let videoPlayback = AttachmentVideoPlayback()
@@ -91,6 +93,8 @@ final class WorkspaceStore {
     var captureStatusEditor = false
     /// 撮影で、チャンネル詳細からステータスのあるメンバーの詳細を開く（`24-member-status`）。
     var captureMemberStatus = false
+    /// 撮影で、チャンネル詳細からカトマンズ（UTC+05:45）のメンバーの詳細を開く（`30-member-local-time`）。
+    var captureMemberLocalTime = false
 
     private func openCaptureScreen() {
         guard let screen = pendingCapture else { return }
@@ -104,12 +108,15 @@ final class WorkspaceStore {
             profileSettingsShown = true
         case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details",
              "10-attachment-size", "12-blocked-attachment", "13-encrypted-video", "23-warm-mention", "24-member-status",
-             "26-presence-lamps":
+             "26-presence-lamps", "30-member-local-time":
             guard let channel = channels.first(where: { $0.id == PreviewChatClient.channelID }) else { return }
             selectedTab = .channels
             channelPath = [.channel(channel.id)]
-            if ["04-channel-details", "24-member-status", "26-presence-lamps"].contains(screen) { presentedSheet = .channelDetails(channel) }
+            if ["04-channel-details", "24-member-status", "26-presence-lamps", "30-member-local-time"].contains(screen) {
+                presentedSheet = .channelDetails(channel)
+            }
             if screen == "24-member-status" { captureMemberStatus = true }
+            if screen == "30-member-local-time" { captureMemberLocalTime = true }
         case "05-direct-messages": selectedTab = .directMessages
         case "06-notifications": selectedTab = .notifications
         case "07-profile": selectedTab = .profile
@@ -131,7 +138,7 @@ final class WorkspaceStore {
             selectedTab = .profile
             profileSettingsShown = true
             captureNotificationKeywords = true
-        case "08-settings":
+        case "08-settings", "28-time-zone-settings", "29-time-zone-manual":
             selectedTab = .profile
             profileSettingsShown = true
         case "15-pdf-navigation":
@@ -378,6 +385,7 @@ final class WorkspaceStore {
         search = GlobalSearchStore(client: client)
         appSurfaces = AppSurfaces(client: client)
         presence = PresenceStore(client: client, userID: user.id)
+        timeZone = TimeZoneStore(client: client, server: client.serverURL, userID: user.id, defaults: recentEmojiDefaults)
         self.calls.onWillStart = { [weak self] in self?.videoPlayback.stop() }
         self.calls.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         inbox.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
@@ -388,6 +396,7 @@ final class WorkspaceStore {
         search.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         presence.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
+        timeZone.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         // 在席・通知の一時停止の保存も `profile_rev` で競合を判定する（`base_rev` は表示している設定の版）。
         // 在席・通知の一時停止の保存の応答は、受け入れた本人の行より版が新しいときだけステータスもそろえる（同じ版なら名簿を優先し、
         // 版のない旧 API の応答では書き戻さない）。
@@ -430,9 +439,10 @@ final class WorkspaceStore {
     /// `people` のうち、共有ユーザー（名簿 Shape・保存済みの名簿）の行の id。`people` には、ステータスを返さない
     /// `GET /api/users/{id}` で補った投稿の作者の行も入るので、ステータスの表示と取得の要否にはこちらを使う。
     @ObservationIgnored private var sharedPeopleIDs: Set<String> = []
-    /// 表示中のメンバー詳細が、名簿にいない人について `GET /api/users/{id}/profile` で読んだステータス。閉じたら捨てる。
+    /// 表示中のメンバー詳細が `GET /api/users/{id}/profile` で読んだ相手のプロフィール。名簿にいない人はステータスに、
+    /// すべての人はタイムゾーン（名簿にない）に使う。閉じたら捨てる（永続キャッシュしない）。
     private(set) var memberProfiles: [String: MemberProfile] = [:]
-    /// 名簿にいない人の行を読めなかった人。メンバー詳細が再読み込みを示す。
+    /// 相手のプロフィールを読めなかった人。名簿にいない人のメンバー詳細は再読み込みを示す（名簿にいる人は現地時刻を省く）。
     private(set) var memberProfileFailed: Set<String> = []
     @ObservationIgnored private var memberProfileTasks: [String: Task<Void, Never>] = [:]
 
@@ -451,10 +461,20 @@ final class WorkspaceStore {
         return memberProfileFailed.contains(row.id) ? .failed : .loading
     }
 
-    /// メンバー詳細が、相手のプロフィールを読む必要があるか。名簿の初回の同期の後も名簿にいない人だけ（名簿にいる人には読まない）。
-    /// 表示中に名簿から外れたときや、同期が後から終わったときも読むよう、詳細の取得のキーにする。読んだ後と失敗の後は、再読み込みまで読まない。
+    /// メンバー詳細が、相手のプロフィールを読む必要があるか。名簿にいる人は、名簿にないタイムゾーンのために開いたときに読む
+    /// （ステータスは名簿の値を使う）。名簿にいない人は、名簿の初回の同期の後に読む（起動直後に、行が届いていないだけの人を読まない）。
+    /// 本人は読まない（タイムゾーンは本人のプロフィールの値を使う）。表示中に名簿から外れたときや、同期が後から終わったときも
+    /// 読むよう、詳細の取得のキーにする。読んだ後と失敗の後は、再読み込みまで読まない。
     func memberNeedsProfile(_ row: Person) -> Bool {
-        peopleSynced && memberStatusLoad(row) == .loading
+        if row.id == user.id { return peopleSynced && memberStatusLoad(row) == .loading }
+        guard memberProfiles[row.id] == nil, !memberProfileFailed.contains(row.id) else { return false }
+        return sharedPerson(row.id) != nil || directory?[row.id] != nil || peopleSynced
+    }
+
+    /// メンバー詳細に出す相手のタイムゾーン（IANA 名）。本人は本人のプロフィールの設定、ほかの人は開いたときに読んだ値。
+    /// 読むまでと、未設定・失敗のときは `nil`（現地時刻の行を出さない）。
+    func memberTimeZone(_ row: Person) -> String? {
+        row.id == user.id ? timeZone.setting?.name : memberProfiles[row.id]?.time_zone
     }
 
     /// メンバー詳細の再読み込み。名簿の初回の同期ができていなければ共有ユーザーの取得をやり直し（同期の後も名簿にいなければ、
@@ -465,7 +485,7 @@ final class WorkspaceStore {
         await retryPeopleSync()
     }
 
-    /// 名簿にいない人のプロフィールを 1 回読む。同じ人の取得が進行中なら共有する。`retry` は失敗の後の再読み込み。
+    /// 相手のプロフィールを 1 回読む。同じ人の取得が進行中なら共有する。`retry` は失敗の後の再読み込み。
     func loadMemberProfile(_ row: Person, retry: Bool = false) async {
         guard active else { return }
         if retry { memberProfileFailed.remove(row.id) }
@@ -618,13 +638,16 @@ final class WorkspaceStore {
         peopleChanged()
         // 応答は保存後の本人のプロフィール全体なので、在席・通知の一時停止の表示と、その版もそろえる。
         presence.adopt(profile)
+        timeZone.receiveSaved(profile)
     }
 
     /// 在席・通知の一時停止の保存の応答（保存後の本人のプロフィール全体）。受け入れた本人の行より版が新しいときだけ、
     /// ステータスもその値にそろえる（同じ版なら名簿の行を優先し、まだ名簿に届いていない、より新しい保存は表示を保つ）。
     /// 版を返さない旧 API（#1295 より前の契約）の応答では、ステータスを変えない。
     func receiveOwnProfileAnswer(_ profile: OwnProfile) {
-        guard active, ownStatus.receiveProfile(UserStatusRow(profile)) else { return }
+        guard active else { return }
+        timeZone.receiveSaved(profile)
+        guard ownStatus.receiveProfile(UserStatusRow(profile)) else { return }
         ownStatusConfirmed = true
         showOwnStatus()
         peopleChanged()
@@ -638,6 +661,7 @@ final class WorkspaceStore {
         showOwnStatus()
         peopleChanged()
         presence.adopt(profile)
+        timeZone.receiveSaved(profile)
     }
 
     /// 取得で届いた本人の行を受け取り、名簿に置く本人の行を返す。`fresh` はサーバーから届いた行か
@@ -742,6 +766,7 @@ final class WorkspaceStore {
         ownProfileFailed = false
         ownProfileReading = true
         let read = presence.beginProfileRead()
+        let zoneRead = timeZone.beginRead()
         let client = self.client
         let timeout = ownProfileTimeout
         ownStatusTask = Task { [weak self] in
@@ -761,6 +786,7 @@ final class WorkspaceStore {
             }
             guard active, sessionToken == token else { return }
             presence.receive(profile, from: read)
+            timeZone.receiveRead(profile, from: zoneRead)
             // 版の分かる値は、名簿の同じ版の行より優先しない。版を返さない旧 API は、そのまま使う。
             if profile.rev == nil { ownStatus.receive(UserStatusRow(profile)) } else { ownStatus.receiveProfile(UserStatusRow(profile)) }
             ownStatusConfirmed = true
@@ -2079,6 +2105,7 @@ final class WorkspaceStore {
         ownStatusTask?.cancel(); ownStatusTask = nil; ownRowMissing = false; ownStatusFailed = false; ownStatusConfirmed = false; ownProfileFailed = false
         ownProfileReading = false; ownProfileReadAgain = false; ownProfileRequestedRev = nil
         presence.shutdown()
+        timeZone.shutdown()
         directoryFailed = false
         peopleDirectoryLoading = false
         directoryStamp = 0; peopleAppliedStamp = 0

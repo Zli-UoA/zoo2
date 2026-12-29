@@ -80,15 +80,19 @@ struct OwnProfile: Decodable, Equatable, Sendable {
     var manualAway: Bool
     /// 通知の一時停止の期限。止めていなければ `nil`。
     var dndUntil: Date?
+    /// タイムゾーンの設定。返さない旧サーバーでは `nil`。保存しても版（`profile_rev`）は進まない。
+    var timeZone: OwnTimeZone?
 
-    private enum CodingKeys: String, CodingKey { case profile_rev, presence, presence_override, dnd_until }
+    private enum CodingKeys: String, CodingKey { case profile_rev, presence, presence_override, dnd_until, time_zone, time_zone_automatic }
 
-    init(status: UserStatus, rev: Int64? = nil, presence: Presence? = nil, manualAway: Bool = false, dndUntil: Date? = nil) {
+    init(status: UserStatus, rev: Int64? = nil, presence: Presence? = nil, manualAway: Bool = false, dndUntil: Date? = nil,
+         timeZone: OwnTimeZone? = nil) {
         self.status = status
         self.rev = rev
         self.presence = presence
         self.manualAway = manualAway
         self.dndUntil = dndUntil
+        self.timeZone = timeZone
     }
 
     /// `now` の時点で表示するステータス。未設定・期限切れは `nil`（名簿の行の `Person.status(at:)` と同じ）。
@@ -106,6 +110,11 @@ struct OwnProfile: Decodable, Equatable, Sendable {
         presence = (try? values.decodeIfPresent(String.self, forKey: .presence)).flatMap { Presence(rawValue: $0) }
         manualAway = (try? values.decodeIfPresent(String.self, forKey: .presence_override)) == "away"
         dndUntil = (try? values.decodeIfPresent(String.self, forKey: .dnd_until)).flatMap { UserStatus.parseExpiry($0) }
+        // 自動かどうかが分からなければ（旧サーバー）、設定は分からないものとして扱う。
+        if let automatic = try? values.decodeIfPresent(Bool.self, forKey: .time_zone_automatic) {
+            let name = (try? values.decodeIfPresent(String.self, forKey: .time_zone)).flatMap { $0 }
+            timeZone = OwnTimeZone(name: name, automatic: automatic)
+        }
     }
 
     /// `profile_rev` を読む。REST は数値、Electric（bigint）は文字列で返す。読めない値・ない列は `nil`。
@@ -172,22 +181,25 @@ extension Person {
     }
 }
 
-/// 名簿にいない相手のプロフィール（`GET /api/users/{id}/profile`）のうち、メンバー詳細が使うステータスの項目。
-/// 応答は id・user_name・display_name・avatar_url・ステータス・fields・guest_kind・presence で、`is_bot` や `profile_rev` を持たない
-/// （`Person` では読めない）。ステータスの項目がなければ未設定として読む。
+/// 相手のプロフィール（`GET /api/users/{id}/profile`）のうち、メンバー詳細が使うステータスとタイムゾーンの項目。
+/// 応答は id・user_name・display_name・avatar_url・ステータス・fields・guest_kind・presence・time_zone で、`is_bot` や `profile_rev` を
+/// 持たない（`Person` では読めない）。ステータスの項目がなければ未設定として読む。名簿にいる相手は、タイムゾーンだけを使う。
 struct MemberProfile: Decodable, Equatable, Sendable {
     let id: String
     var status_text = ""
     var status_emoji = ""
     var status_expires_at: String?
+    /// 相手の IANA 名。未設定と、返さない旧サーバーは `nil`（現地時刻の行を出さない）。
+    var time_zone: String?
 
-    private enum CodingKeys: String, CodingKey { case id, status_text, status_emoji, status_expires_at }
+    private enum CodingKeys: String, CodingKey { case id, status_text, status_emoji, status_expires_at, time_zone }
 
-    init(id: String, status_text: String = "", status_emoji: String = "", status_expires_at: String? = nil) {
+    init(id: String, status_text: String = "", status_emoji: String = "", status_expires_at: String? = nil, time_zone: String? = nil) {
         self.id = id
         self.status_text = status_text
         self.status_emoji = status_emoji
         self.status_expires_at = status_expires_at
+        self.time_zone = time_zone
     }
 
     init(from decoder: any Decoder) throws {
@@ -196,6 +208,8 @@ struct MemberProfile: Decodable, Equatable, Sendable {
         status_text = try values.decodeIfPresent(String.self, forKey: .status_text) ?? ""
         status_emoji = try values.decodeIfPresent(String.self, forKey: .status_emoji) ?? ""
         status_expires_at = try values.decodeIfPresent(String.self, forKey: .status_expires_at)
+        // 読めない値でもステータスは使えるようにする。
+        time_zone = (try? values.decodeIfPresent(String.self, forKey: .time_zone)).flatMap { $0 }
     }
 }
 

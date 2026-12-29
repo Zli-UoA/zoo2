@@ -30,7 +30,7 @@ extension NativeChatClient {
     /// 在席の通信は 15 秒で応答がなければ失敗にする（遅い応答で次の送信・照会・保存を長く止めない）。
     /// 期限は認証の待ち（`api.request` のアクセストークンの更新）から応答の受信までをまとめて数える。
     /// トークンの更新そのものは取り消さず、共有したまま続ける（この呼び出しだけが待つのをやめる）。
-    private func presenceRequest(_ path: String, method: String, body: [String: JSONValue]) async throws -> Data {
+    func presenceRequest(_ path: String, method: String, body: [String: JSONValue]) async throws -> Data {
         let api = self.api
         return try await RequestDeadline.run(.seconds(15)) {
             var request = try await api.request(path, method: method, body: body)

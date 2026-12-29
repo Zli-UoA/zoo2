@@ -48,6 +48,11 @@ final class ScreenCaptureUITests: XCTestCase {
             ("18-home", { $0.staticTexts["あなたさんがリノート"] }),
             ("19-home-hidden", { $0.buttons["channel-11111111-1111-4111-8111-111111111111"] }),
             ("20-home-setting", { $0.switches["home-visible-toggle"] }),
+            // 設定の「アカウントとプロフィール」のタイムゾーン（自動で端末の値を表示・手動で選択の行を表示）。
+            ("28-time-zone-settings", { $0.switches["time-zone-automatic"] }),
+            ("29-time-zone-manual", { $0.buttons["time-zone-picker"] }),
+            // メンバー詳細の現地時刻（あおいは UTC+05:45 のカトマンズ）。
+            ("30-member-local-time", { $0.descendants(matching: .any)["member-local-time"].firstMatch }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {
@@ -64,6 +69,11 @@ final class ScreenCaptureUITests: XCTestCase {
             if name == "26-presence-lamps" {
                 // 撮影する 2 人（さくら・あおい）の行を表示してから、ランプの状態を待つ。
                 scrollToMembers(app, ["44444444-4444-4444-8444-444444444444", "99999999-9999-4999-8999-999999999999"])
+            }
+            if name == "28-time-zone-settings" || name == "29-time-zone-manual" {
+                // タイムゾーンは設定の下の方にあるので、表示範囲に入るまで送る。
+                XCTAssertTrue(app.navigationBars["設定"].waitForExistence(timeout: 15))
+                XCTAssertTrue(app.revealSetting(ready(app)).wait(for: \.isHittable, toEqual: true, timeout: 5), name)
             }
             XCTAssertTrue(ready(app).waitForExistence(timeout: 15), name)
             if name == "14-call-video-zoom" {
@@ -134,6 +144,18 @@ final class ScreenCaptureUITests: XCTestCase {
             }
             if name == "24-member-status" {
                 XCTAssertEqual(app.staticTexts["member-status-text"].label, "昼休み")
+            }
+            if name == "28-time-zone-settings" {
+                XCTAssertEqual(app.switches["time-zone-automatic"].value as? String, "1")
+                XCTAssertTrue(app.descendants(matching: .any)["time-zone-detected"].exists)
+            }
+            if name == "29-time-zone-manual" {
+                XCTAssertEqual(app.switches["time-zone-automatic"].value as? String, "0")
+                XCTAssertTrue(app.buttons["time-zone-picker"].label.contains("America/New_York"), app.buttons["time-zone-picker"].label)
+            }
+            if name == "30-member-local-time" {
+                let label = ready(app).label
+                XCTAssertTrue(label.contains("Asia/Kathmandu") && label.contains("UTC+05:45"), label)
             }
             if name == "26-presence-lamps" {
                 XCTAssertTrue(memberRow(app, "99999999-9999-4999-8999-999999999999", containing: "離席中").waitForExistence(timeout: 5))

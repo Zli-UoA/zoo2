@@ -1,0 +1,344 @@
+import Foundation
+import Testing
+@testable import Zoo
+
+@MainActor
+@Suite("タイムゾーン", .timeLimit(.minutes(1)))
+struct UserTimeZoneTests {
+    /// 2026-12-27T03:00:00Z
+    private static let instant = Date(timeIntervalSince1970: 1_798_340_400)
+    private static let tokyo = TimeZone(identifier: "Asia/Tokyo")!
+    private static let utc = TimeZone(identifier: "UTC")!
+
+    // MARK: - 応答の読み取り
+
+    @Test("本人のプロフィールからタイムゾーンと自動かを読み、返さない旧サーバーでは設定を分からないものとする")
+    func decodesOwnTimeZone() throws {
+        func decode(_ json: String) throws -> OwnProfile { try JSONDecoder().decode(OwnProfile.self, from: Data(json.utf8)) }
+        let saved = try decode(#"{"id":"u1","status_text":"","status_emoji":"","profile_rev":3,"time_zone":"Asia/Tokyo","time_zone_automatic":false}"#)
+        #expect(saved.timeZone == OwnTimeZone(name: "Asia/Tokyo", automatic: false))
+        // 行がなければ、サーバーは null と true を返す。
+        let unset = try decode(#"{"id":"u1","status_text":"","status_emoji":"","time_zone":null,"time_zone_automatic":true}"#)
+        #expect(unset.timeZone == OwnTimeZone(name: nil, automatic: true))
+        let old = try decode(#"{"id":"u1","status_text":"在宅","status_emoji":"","profile_rev":3}"#)
+        #expect(old.timeZone == nil)
+        #expect(old.status.text == "在宅")
+    }
+
+    @Test("保存は端末の検出なら time_zone だけ、切り替えならモードも一緒に送り、15 秒の期限の通信で送る")
+    func sendsTimeZone() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        func answer(expecting body: [String: JSONValue]) {
+            harness.stub { request in
+                #expect(request.url?.path == "/api/users/me/profile")
+                #expect(request.httpMethod == "PATCH")
+                #expect(request.timeoutInterval == 15)
+                // `base_rev` は送らない（タイムゾーンの保存は版を進めない）。
+                #expect(try JSONDecoder().decode([String: JSONValue].self, from: StubProtocol.body(request)) == body)
+                return (200, [:], Data(#"{"id":"u1","status_text":"","status_emoji":"","profile_rev":2,"time_zone":"Asia/Tokyo","time_zone_automatic":true}"#.utf8))
+            }
+        }
+        answer(expecting: ["time_zone": .string("Asia/Tokyo")])
+        let saved = try await harness.client.updateTimeZone("Asia/Tokyo", automatic: nil)
+        #expect(saved.timeZone == OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        answer(expecting: ["time_zone": .string("America/New_York"), "time_zone_automatic": .bool(false)])
+        _ = try await harness.client.updateTimeZone("America/New_York", automatic: false)
+    }
+
+    // MARK: - 現地時刻
+
+    @Test("45 分の時差（カトマンズ）は UTC+05:45 で示し、端末が解釈できない名前は識別子だけにする")
+    func formatsQuarterHourOffset() throws {
+        let kathmandu = try #require(LocalTimeText(now: Self.instant, zone: "Asia/Kathmandu", viewer: Self.utc))
+        #expect(kathmandu.offset == "UTC+05:45")
+        #expect(kathmandu.time.contains("8:45"))
+        #expect(kathmandu.text.hasSuffix("（Asia/Kathmandu、UTC+05:45）"))
+        #expect(LocalTimeText.offset(seconds: -12_600) == "UTC-03:30")
+        #expect(LocalTimeText(now: Self.instant, zone: "Nowhere/City", viewer: Self.utc) == nil)
+    }
+
+    @Test("夏時間の切り替えの前後で、その瞬間の時差を使う")
+    func followsDaylightSaving() throws {
+        // 2026-03-08 07:00Z にニューヨークは UTC-05:00 から UTC-04:00 へ移る。
+        let switchAt = Date(timeIntervalSince1970: 1_772_953_200)
+        let viewer = try #require(TimeZone(identifier: "America/New_York"))
+        let before = try #require(LocalTimeText(now: switchAt.addingTimeInterval(-60), zone: "America/New_York", viewer: viewer))
+        let after = try #require(LocalTimeText(now: switchAt, zone: "America/New_York", viewer: viewer))
+        #expect(before.offset == "UTC-05:00")
+        #expect(before.time.contains("1:59"))
+        #expect(after.offset == "UTC-04:00")
+        #expect(after.time.contains("3:00"))
+    }
+
+    @Test("日付変更線をはさんで閲覧者と日付が違えば日付も添え、同じ日なら時刻だけにする")
+    func addsDateAcrossDateLine() throws {
+        // キリバスのライン諸島（UTC+14）は 12 月 27 日 17:00、パゴパゴ（UTC-11）は 12 月 26 日 16:00。
+        let pagoPago = try #require(TimeZone(identifier: "Pacific/Pago_Pago"))
+        let kiritimati = try #require(LocalTimeText(now: Self.instant, zone: "Pacific/Kiritimati", viewer: pagoPago))
+        #expect(kiritimati.offset == "UTC+14:00")
+        #expect(kiritimati.time.contains("27"))
+        #expect(kiritimati.time.contains("17:00"))
+        let sameDay = try #require(LocalTimeText(now: Self.instant, zone: "Asia/Tokyo", viewer: Self.tokyo))
+        #expect(!sameDay.time.contains("27"))
+        #expect(sameDay.time.contains("12:00"))
+    }
+
+    // MARK: - 端末の検出
+
+    @Test("初めての自動の設定は送って公開を知らせ、その後は端末の値が変わったときだけ送る")
+    func sendsOnlyChanges() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: nil, automatic: true))
+        let store = harness.store()
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { store.notice != nil }
+        #expect(harness.client.sent == [["time_zone": .string("Asia/Tokyo")]])
+        #expect(store.setting == OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        #expect(store.notice == UserTimeZoneText.applied("Asia/Tokyo"))
+        // 変わらない復帰と変更の通知では送らない。
+        store.sceneChanged(active: false)
+        store.sceneChanged(active: true)
+        store.deviceZoneChanged()
+        try await settle()
+        #expect(harness.client.sent.count == 1)
+        // 端末のタイムゾーンが変わったら送る。2 回目なので公開の案内は出さない。
+        store.notice = nil
+        harness.device = TimeZone(identifier: "Europe/London")!
+        store.deviceZoneChanged()
+        try await waitUntil { store.setting?.name == "Europe/London" }
+        #expect(harness.client.sent.last == ["time_zone": .string("Europe/London")])
+        #expect(store.notice == nil)
+    }
+
+    @Test("ほかの端末が後から送った値を、動いていない端末は取り戻さない")
+    func keepsAnotherDevicesZone() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        let store = harness.store()
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await settle()
+        // 同じ値なので送らず、この端末の値として覚えた。
+        #expect(harness.client.sent.isEmpty)
+        // ほかの端末がロンドンを送った。この端末は東京のまま動いていないので、送らない。
+        store.receiveSaved(OwnProfile(status: .empty, timeZone: OwnTimeZone(name: "Europe/London", automatic: true)))
+        store.sceneChanged(active: false)
+        store.sceneChanged(active: true)
+        try await settle()
+        #expect(harness.client.sent.isEmpty)
+        #expect(store.setting?.name == "Europe/London")
+    }
+
+    @Test("手動の間は端末に従わず、自動に戻すと端末の値を直ちに保存する。手動にすると今の値を保ち、選んだ値を保存する")
+    func switchesBetweenManualAndAutomatic() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "America/New_York", automatic: false))
+        let store = harness.store()
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        store.deviceZoneChanged()
+        try await settle()
+        #expect(harness.client.sent.isEmpty)
+        store.setAutomatic(true)
+        try await waitUntil { store.setting?.automatic == true }
+        #expect(harness.client.sent == [["time_zone": .string("Asia/Tokyo"), "time_zone_automatic": .bool(true)]])
+        #expect(store.setting == OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        // 自動に戻した値はこの端末の検出値なので、続けて送り直さない。
+        try await settle()
+        #expect(harness.client.sent.count == 1)
+        store.setAutomatic(false)
+        try await waitUntil { store.setting?.automatic == false }
+        store.choose("Asia/Kathmandu")
+        try await waitUntil { store.setting?.name == "Asia/Kathmandu" }
+        #expect(Array(harness.client.sent.dropFirst()) == [
+            ["time_zone": .string("Asia/Tokyo"), "time_zone_automatic": .bool(false)],
+            ["time_zone": .string("Asia/Kathmandu"), "time_zone_automatic": .bool(false)],
+        ])
+        // 手動の値は端末が動いても保つ。
+        harness.device = TimeZone(identifier: "Europe/London")!
+        store.deviceZoneChanged()
+        try await settle()
+        #expect(harness.client.sent.count == 3)
+        #expect(store.setting == OwnTimeZone(name: "Asia/Kathmandu", automatic: false))
+    }
+
+    @Test("前回の検出値はアカウントごとに覚え、別のアカウントの送信で抑えない。サインアウトした後は送らず、失敗も示さない")
+    func separatesAccounts() async throws {
+        let suite = "zoo.test.time-zone.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = ZoneHarness(zone: OwnTimeZone(name: nil, automatic: true), userID: "a", defaults: defaults)
+        let firstStore = first.store()
+        firstStore.sceneChanged(active: true)
+        firstStore.receiveRead(first.profile, from: firstStore.beginRead())
+        try await waitUntil { firstStore.setting?.name == "Asia/Tokyo" }
+        // 別のアカウントは、同じ端末の値でも自分のアカウントに送る。
+        let second = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true), userID: "b", defaults: defaults)
+        let secondStore = second.store()
+        secondStore.sceneChanged(active: true)
+        second.client.hold = true
+        secondStore.receiveRead(second.profile, from: secondStore.beginRead())
+        try await waitUntil { second.client.waiting }
+        #expect(second.client.sent == [["time_zone": .string("Asia/Tokyo")]])
+        // 応答の前にサインアウトした。失敗の応答でも何も示さず、送り直さない。
+        secondStore.shutdown()
+        second.client.failures = [URLError(.notConnectedToInternet)]
+        second.client.hold = false
+        secondStore.sceneChanged(active: true)
+        try await settle()
+        #expect(second.client.sent.count == 1)
+        #expect(secondStore.setting == nil && secondStore.error == nil && secondStore.notice == nil)
+        // 最初のアカウントは、覚えた値と同じなので送らない。
+        firstStore.sceneChanged(active: false)
+        firstStore.sceneChanged(active: true)
+        try await settle()
+        #expect(first.client.sent.count == 1)
+    }
+
+    @Test("送信に失敗したら、間をおいて 1 回だけ送り直す。バックグラウンドの間は送らず、前面に戻ったときに送る")
+    func retriesOnceAfterFailure() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
+        harness.client.failures = [URLError(.timedOut), URLError(.timedOut)]
+        let store = harness.store()
+        store.retryDelay = .milliseconds(200)
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.sent.count == 2 }
+        // 送り直しにも失敗した。それ以上は時間では送り直さない。失敗は画面に示さない。
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(harness.client.sent.count == 2)
+        #expect(store.error == nil)
+        // 次の前面への復帰で送り、また失敗したら 1 回送り直す。バックグラウンドの間は待つ。
+        harness.client.failures = [URLError(.timedOut)]
+        store.sceneChanged(active: false)
+        store.sceneChanged(active: true)
+        try await waitUntil { harness.client.sent.count == 3 }
+        store.sceneChanged(active: false)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(harness.client.sent.count == 3)
+        store.sceneChanged(active: true)
+        try await waitUntil { store.setting?.name == "Asia/Tokyo" }
+        #expect(harness.client.sent.count == 4)
+    }
+
+    @Test("サーバーが拒否した名前は、端末の設定が変わるまで送らない。設定画面の保存の失敗は文言で示す")
+    func stopsAfterRejection() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
+        harness.client.failures = [ZooError.rejected(400, "unknown time zone")]
+        let store = harness.store()
+        store.retryDelay = .milliseconds(50)
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { !harness.client.sent.isEmpty }
+        store.sceneChanged(active: false)
+        store.sceneChanged(active: true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(harness.client.sent.count == 1)
+        harness.client.failures = [ZooError.rejected(400, "unknown time zone")]
+        store.setAutomatic(false)
+        try await waitUntil { store.error != nil }
+        #expect(store.error == UserTimeZoneText.invalid)
+        #expect(store.setting?.automatic == true)
+        #expect(!store.saving)
+    }
+
+    @Test("保存の応答を受け取った後に、それより前に読み始めた取得が届いても、古い設定に戻さない")
+    func ignoresOlderRead() {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        let store = harness.store()
+        let read = store.beginRead()
+        store.receiveSaved(OwnProfile(status: .empty, timeZone: OwnTimeZone(name: "Asia/Kathmandu", automatic: false)))
+        store.receiveRead(harness.profile, from: read)
+        #expect(store.setting == OwnTimeZone(name: "Asia/Kathmandu", automatic: false))
+    }
+
+    // MARK: - メンバー詳細
+
+    @Test("メンバー詳細は、名簿にいる人もタイムゾーンのためにプロフィールを 1 回読み、ステータスは名簿の値を使う。本人は読まずに本人の設定を使う")
+    func memberDetailReadsTimeZone() async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        let sakura = "44444444-4444-4444-8444-444444444444"
+        try await waitUntil { workspace.sharedPerson(sakura) != nil && workspace.peopleSynced }
+        let shown = Person(id: sakura, user_name: "sakura", display_name: "さくら")
+        #expect(workspace.memberTimeZone(shown) == nil)
+        #expect(workspace.memberNeedsProfile(shown))
+        await workspace.loadMemberProfile(shown)
+        #expect(workspace.memberTimeZone(shown) == "Asia/Tokyo")
+        #expect(workspace.statusRow(shown).status_text == "昼休み")
+        // 開いている間は読み直さない。閉じたら捨て、次に開いたらもう一度読む。
+        #expect(!workspace.memberNeedsProfile(shown))
+        #expect(client.requests("memberProfile").count == 1)
+        workspace.forgetMemberProfile(id: sakura)
+        #expect(workspace.memberTimeZone(shown) == nil)
+        #expect(workspace.memberNeedsProfile(shown))
+        // 本人は相手のプロフィールを読まず、本人のプロフィールの設定を使う。
+        #expect(!workspace.memberNeedsProfile(client.currentUser))
+        await workspace.loadOwnProfile()
+        #expect(workspace.memberTimeZone(client.currentUser) == "Asia/Tokyo")
+        // 未設定の人は現地時刻を出さない。
+        client.previewMemberTimeZones[sakura] = nil
+        await workspace.loadMemberProfile(shown)
+        #expect(workspace.memberStatusLoad(shown) == .known)
+        #expect(workspace.memberTimeZone(shown) == nil)
+    }
+
+    // MARK: - 補助
+
+    /// 条件を満たすまで、少しずつ待つ（上限 2 秒）。
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        for _ in 0..<100 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(condition())
+    }
+
+    /// 送るべきでない通信が始まっていないことを確かめる前に、進行中の処理を待つ。
+    private func settle() async throws { try await Task.sleep(for: .milliseconds(100)) }
+}
+
+/// 端末のタイムゾーンと、本人のタイムゾーンを保存するサーバー（外部の境界）。
+@MainActor
+private final class ZoneHarness {
+    let client: ZoneClient
+    var device = TimeZone(identifier: "Asia/Tokyo")!
+    let userID: String
+    let defaults: UserDefaults?
+
+    init(zone: OwnTimeZone, userID: String = "u1", defaults: UserDefaults? = nil) {
+        client = ZoneClient(zone: zone)
+        self.userID = userID
+        self.defaults = defaults ?? UserDefaults(suiteName: "zoo.test.time-zone.\(UUID().uuidString)")
+    }
+
+    /// サーバーの今の本人のプロフィール。
+    var profile: OwnProfile { OwnProfile(status: .empty, rev: 1, timeZone: client.zone) }
+
+    func store() -> TimeZoneStore {
+        TimeZoneStore(client: client, server: "https://ui.test.invalid", userID: userID, defaults: defaults,
+                      device: { [unowned self] in self.device })
+    }
+}
+
+@MainActor
+private final class ZoneClient: TimeZoneClient {
+    var zone: OwnTimeZone
+    /// 受けた本文（受けた順）。
+    var sent: [[String: JSONValue]] = []
+    /// 先頭から順に、次の保存を失敗させる。
+    var failures: [any Error] = []
+    /// 真の間は応答を返さない。
+    var hold = false
+    private(set) var waiting = false
+
+    init(zone: OwnTimeZone) { self.zone = zone }
+
+    func updateTimeZone(_ name: String, automatic: Bool?) async throws -> OwnProfile {
+        sent.append(Self.timeZoneBody(name, automatic: automatic))
+        waiting = true
+        while hold { try? await Task.sleep(for: .milliseconds(10)) }
+        waiting = false
+        if !failures.isEmpty { throw failures.removeFirst() }
+        // サーバーと同じく、端末の検出は自動のときだけ反映する。
+        if let automatic { zone = OwnTimeZone(name: name, automatic: automatic) } else if zone.automatic { zone.name = name }
+        return OwnProfile(status: .empty, rev: 1, timeZone: zone)
+    }
+}

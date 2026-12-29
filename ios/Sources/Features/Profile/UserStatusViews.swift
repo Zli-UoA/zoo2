@@ -257,7 +257,8 @@ struct UserStatusEditor: View {
     }
 }
 
-/// メンバーの詳細（アイコン・名前・ハンドル・ステータスの全文と期限）。名簿の値をそのまま使い、個別に取り直さない。
+/// メンバーの詳細（アイコン・名前・ハンドル・ステータスの全文と期限・現地時刻）。ステータスは名簿の値を使い、
+/// 名簿にないタイムゾーン（名簿にいない人はステータスも）は、開いたときに相手のプロフィールを 1 回だけ読む。
 struct MemberStatusView: View {
     let person: Person
     let workspace: WorkspaceStore
@@ -287,13 +288,16 @@ struct MemberStatusView: View {
                 Section("ステータス") {
                     MemberStatusSection(member: member, load: workspace.memberStatusLoad(person), now: now, workspace: workspace)
                 }
+                // 未設定・読む前・読めなかったときは出さない。
+                if let zone = workspace.memberTimeZone(person) { MemberLocalTimeSection(zone: zone) }
             }
             .navigationTitle("メンバー")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } } }
             .task { await workspace.loadStatusEmojis() }
-            // 名簿の初回の同期の後も名簿にいない人（共通のチャンネルを離れた人など）は、個別に取得した行にステータスがないので、
-            // 相手のプロフィールを 1 回読む。開いた後に名簿から外れた場合も読むよう、取得が要るかをキーにする（失敗後は「再読み込み」）。
+            // 相手のプロフィールを 1 回読む（名簿にいる人はタイムゾーンだけを使う）。名簿の初回の同期の後も名簿にいない人
+            // （共通のチャンネルを離れた人など）は、個別に取得した行にステータスがないので、その応答のステータスも使う。
+            // 開いた後に名簿から外れた場合も読むよう、取得が要るかをキーにする（失敗後は「再読み込み」）。
             .task(id: workspace.memberNeedsProfile(person)) { await workspace.loadMemberProfile(person) }
             .onDisappear { workspace.forgetMemberProfile(id: person.id) }
         }

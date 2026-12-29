@@ -106,9 +106,15 @@ struct UserStatusTests {
         let row = Person(id: id, user_name: "aoi", display_name: "あおい（詳細）").applying(profile)
         #expect(row.display_name == "あおい（詳細）")
         #expect(row.status(at: Self.expiry.addingTimeInterval(-60)) == UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry))
-        // ステータスの項目がない応答は、未設定として読む。
+        #expect(profile.time_zone == nil)
+        // ステータスとタイムゾーンの項目がない応答（旧サーバー）は、未設定として読む。
         let bare = try JSONDecoder().decode(MemberProfile.self, from: Data(#"{"id":"u3","user_name":"x","display_name":"","presence":"away"}"#.utf8))
         #expect(bare == MemberProfile(id: "u3"))
+        // タイムゾーンは全員に公開する（#1299）。
+        let zoned = try JSONDecoder().decode(MemberProfile.self, from: Data(#"{"id":"u3","status_text":"","status_emoji":"","time_zone":"Asia/Kathmandu"}"#.utf8))
+        #expect(zoned.time_zone == "Asia/Kathmandu")
+        let unset = try JSONDecoder().decode(MemberProfile.self, from: Data(#"{"id":"u3","time_zone":null}"#.utf8))
+        #expect(unset.time_zone == nil)
     }
 
     @Test("解除は空文字と null を送り、版が分からなければ base_rev を送らない")
@@ -843,12 +849,6 @@ struct UserStatusTests {
         #expect(client.requests("directory").isEmpty)
         workspace.forgetMemberProfile(id: aoi)
         #expect(workspace.memberStatusLoad(fetched) == .loading)
-        // 名簿にいる人には読まない。
-        let sakura = Person(id: "44444444-4444-4444-8444-444444444444", user_name: "sakura", display_name: "さくら")
-        #expect(workspace.memberStatusLoad(sakura) == .known)
-        #expect(!workspace.memberNeedsProfile(sakura))
-        await workspace.loadMemberProfile(sakura)
-        #expect(client.requests("memberProfile").count == 2)
     }
 
     @Test("名簿の初回の同期に失敗したら、名簿にいない人の詳細は失敗を示し、再読み込みで名簿を取り直してからプロフィールを読む")
@@ -930,7 +930,7 @@ struct UserStatusTests {
         #expect(workspace.statusRow(author).display_name == "あおい")
     }
 
-    @Test("詳細を開いた時点で共有ユーザーにいた人が、表示中に共有ユーザーから外れたら、プロフィールの取得が要ると判定し、読んで補う")
+    @Test("詳細を開いた時点で共有ユーザーにいた人の取得に失敗し、表示中に共有ユーザーから外れたら、ステータスの再読み込みを示し、読み直して補う")
     func memberLeavingSharedRosterReadsProfile() async throws {
         let client = PreviewChatClient()
         let sakura = "44444444-4444-4444-8444-444444444444"
@@ -938,18 +938,23 @@ struct UserStatusTests {
         await workspace.refresh()
         try await waitUntil { workspace.people[sakura] != nil }
         let shown = Person(id: sakura, user_name: "sakura", display_name: "さくら")
-        // 開いた時点では共有ユーザーにいるので、読まない。
+        // 開いた時点では共有ユーザーにいる。タイムゾーンのために読むが失敗した。ステータスは名簿の値を示す。
+        client.failingKinds = ["memberProfile"]
+        await workspace.loadMemberProfile(shown)
+        #expect(workspace.memberStatusLoad(shown) == .known)
+        #expect(workspace.memberTimeZone(shown) == nil)
         #expect(!workspace.memberNeedsProfile(shown))
-        // 表示中に共有ユーザーから外れた。全件名簿もないので、詳細のタスクのキーが変わり、読む。
+        // 表示中に共有ユーザーから外れた。全件名簿もないので、ステータスも分からず、再読み込みを示す。
         client.hiddenFromShared = [sakura]
         try await sync(workspace)
         #expect(workspace.people[sakura] == nil)
-        #expect(workspace.memberNeedsProfile(shown))
-        #expect(workspace.memberStatusLoad(shown) == .loading)
-        await workspace.loadMemberProfile(shown)
+        #expect(workspace.memberStatusLoad(shown) == .failed)
+        client.failingKinds = []
+        await workspace.retryMemberStatus(shown)
         #expect(!workspace.memberNeedsProfile(shown))
-        #expect(client.requests("memberProfile").count == 1)
+        #expect(client.requests("memberProfile").count == 2)
         #expect(workspace.statusRow(shown).status_text == "昼休み")
+        #expect(workspace.memberTimeZone(shown) == "Asia/Tokyo")
     }
 
     @Test("解除がサーバーで確定した後に解除を再試行して 409 になったら、解除済みと示す。別の値が保存されていたら共通の文言にする")
