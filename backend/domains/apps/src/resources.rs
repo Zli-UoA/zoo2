@@ -267,7 +267,12 @@ async fn my_profile(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, 
     a.require("users:read")?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let mut v = own_profile(&mut tx, &a.user.id).await?;
+    let v = own_profile(&mut tx, &a.user.id).await?;
+    Ok(Json(readable_own_profile(&a, v)))
+}
+/// The own profile as `a` may read it: Apps without `preferences:read` do not get the private settings.
+/// GET and the 409 of a save from an older `base_rev` both answer through this.
+fn readable_own_profile(a: &Actor, mut v: Value) -> Value {
     if a.principal
         .as_ref()
         .is_some_and(|p| !p.scopes.iter().any(|s| s == "preferences:read"))
@@ -276,7 +281,7 @@ async fn my_profile(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, 
             v.as_object_mut().unwrap().remove(key);
         }
     }
-    Ok(Json(v))
+    v
 }
 async fn user_profile(
     State(s): State<AppState>,
@@ -338,6 +343,10 @@ async fn profile(
     if b.preferences.is_some() || b.presence.is_some() || b.dnd_until.is_some() {
         a.require("preferences:write")?;
     }
+    // A conflict answers with the current profile, so `base_rev` needs the scope that GET needs.
+    if b.base_rev.is_some() {
+        a.require("users:read")?;
+    }
     if let Some(name) = &b.display_name {
         s.host.validate_display_name(name)?;
     }
@@ -369,7 +378,8 @@ async fn profile(
         && old["profile_rev"].as_i64() != Some(base)
     {
         let mut extra = serde_json::Map::new();
-        extra.insert("profile".into(), own_profile(&mut tx, &a.user.id).await?);
+        let current = own_profile(&mut tx, &a.user.id).await?;
+        extra.insert("profile".into(), readable_own_profile(&a, current));
         return Err(AppError::Coded {
             status: axum::http::StatusCode::CONFLICT,
             code: "profile_conflict",

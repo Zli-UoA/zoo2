@@ -15,6 +15,21 @@ import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.TopPage
 
 class StartupPageStoreTest {
+    @Test fun onlyACompletedHomePageInTheSameWindowAndLanguageCanReplaceTheRenderedRows() {
+        val home = SavedHomeDisplay("home", null, emptyMap())
+        val rendered = listOf(zoo.android.ui.TimelineItem("a", "作者", "保存済み", ""))
+        home.present("ja", rendered)
+        val source = StartupHomeSource(home)
+        val target = StartupDestination("one", TopPage.Home, null, null, null, null, null)
+        val page = StartupPageState(target, true, source)
+        assertSame(rendered, page.homeRows("ja"))
+        assertNull(page.homeRows("en"))
+        assertNull(page.forDisplay(target, true, StartupHomeSource(home.copy())).homeRows("ja"))
+        assertEquals(emptyList(), page.copy(timeline = StartupTimeline(source, emptyList())).homeRows("ja"))
+        home.clear()
+        assertNull(page.homeRows("ja"))
+    }
+
     @Test fun leavingAndReturningToTheSamePostDropsLateContentAndActionsButKeepsTheBadge() = runTest {
         val reads = mutableListOf<CompletableDeferred<AndroidScreen>>()
         var inboxReads = 0

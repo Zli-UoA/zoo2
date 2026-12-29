@@ -518,6 +518,10 @@ class E2eeDeviceManager(
     override val setup: E2eeSetup? =
         setupApi?.let { api -> E2eeSetup(api, userId, store = { ready.filterNotNull().first() }, io = io) }
 
+    override val directory: DeviceDirectory? = (setupApi as? E2eeRevocationApi)?.let { api ->
+        DeviceListReads(background, io, ready, checkNotNull(setup), api::listDevices)
+    }
+
     /**
      * 失効の手順（#362）。初回設定と解錠の API が失効の API（[E2eeRevocationApi]）も持つときに作る。
      * [readyStore] の暗号ストアを使う。

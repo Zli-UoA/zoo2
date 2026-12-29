@@ -383,7 +383,9 @@ pub enum Mode {
     Search(String),
     /// 全文検索（状態は `App::global_search`）。
     GlobalSearch,
-    Help,
+    Help {
+        scroll: usize,
+    },
     Keywords,
     /// 自分のステータスを編集する（状態は `App::status_editor`）。
     StatusEditor,
@@ -2559,7 +2561,19 @@ impl App {
             Mode::Search(query) => self.on_search_key(key, query),
             Mode::GlobalSearch => self.on_global_search_key(key),
             Mode::React { message_id, input } => self.on_react_key(key, message_id, input),
-            Mode::Help => self.mode = Mode::Normal,
+            Mode::Help { scroll } => {
+                self.mode = match key.code {
+                    KeyCode::Char('j') | KeyCode::Down => Mode::Help {
+                        scroll: scroll.saturating_add(1),
+                    },
+                    KeyCode::Char('k') | KeyCode::Up => Mode::Help {
+                        scroll: scroll.saturating_sub(1),
+                    },
+                    KeyCode::Char('g') | KeyCode::Home => Mode::Help { scroll: 0 },
+                    KeyCode::Char('G') | KeyCode::End => Mode::Help { scroll: usize::MAX },
+                    _ => Mode::Normal,
+                };
+            }
             Mode::Encryption => {
                 let user_id = self.me.id.clone();
                 if !self.encryption.on_key(key, &user_id) {
@@ -2644,7 +2658,7 @@ impl App {
     fn on_normal_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Char('q') => self.should_quit = true,
-            KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Char('?') => self.mode = Mode::Help { scroll: 0 },
             KeyCode::Char('n') => self.mode = Mode::Inbox { index: 0 },
             KeyCode::Char('K') => {
                 self.mode = Mode::Keywords;

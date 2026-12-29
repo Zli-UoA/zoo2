@@ -8,6 +8,12 @@ import io.ktor.http.URLProtocol
 import io.ktor.http.Url
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import zoo.ApiException
+import zoo.DisplayRead
+import zoo.publicServiceEndpoint
+import zoo.prohibitsStorage
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -78,7 +84,7 @@ class AndroidMediaProxy(context: Context, private val base: String, private val 
         if (!online && !push) throw IOException("Image is unavailable offline")
         suspend fun resolve(url: String): ImageRequest {
             if (!push) return request(url, http, online)
-            val saved = imageRequest(base, url, prefs.getString(base, "").orEmpty())
+            val saved = withContext(Dispatchers.IO) { imageRequest(base, url, savedEndpoint()) }
             return withTimeoutOrNull(750) { request(url, http, online, timeoutMillis = 700) }
                 ?: requireNotNull(saved) { "Image proxy lookup timed out" }
         }
@@ -87,39 +93,56 @@ class AndroidMediaProxy(context: Context, private val base: String, private val 
         return cache.download(route, limit, bypassCache, cacheSource, redirectRoute = ::resolve, push = push)
     }
 
+    private fun savedEndpoint(): String = runCatching {
+        publicServiceEndpoint("text/plain", prefs.getString(base, "").orEmpty())
+    }.getOrDefault("")
+
+    private class Route(val endpoint: String, val reusable: Boolean)
+
     internal suspend fun request(source: String, http: HttpClient, online: Boolean, timeoutMillis: Long = 5_000): ImageRequest {
         imageRequest(base, source, "")?.let { return it }
-        val proxy = lock.withLock {
-            val now = clock()
-            val saved = prefs.getString(base, "").orEmpty()
-            if (!online || now < retryAfter || (saved.isNotEmpty() && now - prefs.getLong("$base:checked", 0L) < 24 * 60 * 60 * 1000L)) {
-                return@withLock saved
-            }
-            val lookup = try {
-                withTimeoutOrNull(timeoutMillis) {
-                    val response = http.get(endpoint(base, "/media-proxy-endpoint"))
-                    val endpoint = if (response.status.value == 404) ""
-                    else if (response.status.value == 200 && response.headers["Content-Type"].orEmpty().startsWith("text/plain")) {
-                        response.bodyAsText().trim()
-                    } else null
-                    Result.success(endpoint)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                Result.failure<String?>(failure)
-            }
-            val configured = lookup?.getOrNull()
-            if (configured == null) {
-                retryAfter = now + 30_000
-                require(lookup != null || saved.isNotBlank()) { "Image proxy lookup timed out" }
-                saved
-            } else {
-                if (configured.isBlank()) retryAfter = now + 30_000
-                prefs.edit().putString(base, configured).putLong("$base:checked", now).apply()
-                configured
-            }
+        val proxy = withContext(Dispatchers.IO) {
+            lock.withLock { route(http, online, timeoutMillis) }
         }
         return requireNotNull(imageRequest(base, source, proxy)) { "Image media-proxy is unavailable" }
+    }
+
+    private suspend fun route(http: HttpClient, online: Boolean, timeoutMillis: Long): String {
+        val now = clock()
+        var selected = savedEndpoint()
+        val checked = prefs.getLong("$base:checked", 0L)
+        if (!online || now < retryAfter || selected.isNotEmpty() && now - checked in 0 until 86_400_000L)
+            return selected
+
+        fun accept(route: Route) {
+            selected = route.endpoint
+            if (selected.isBlank()) retryAfter = now + 30_000
+            if (route.reusable && selected.isNotEmpty()) {
+                prefs.edit().putString(base, selected).putLong("$base:checked", now).apply()
+            } else {
+                prefs.edit().remove(base).remove("$base:checked").apply()
+            }
+        }
+
+        val result = try {
+            withTimeoutOrNull(timeoutMillis) {
+                DisplayRead {
+                    val response = http.get(endpoint(base, "/media-proxy-endpoint"))
+                    if (response.status.value != 200) throw ApiException(response.status.value)
+                    Route(publicServiceEndpoint(response.headers["Content-Type"], response.bodyAsText()),
+                        !response.headers.prohibitsStorage)
+                }.collect({ true }, onDenied = { accept(Route("", false)) }) { route, _ -> accept(route) }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            retryAfter = now + 30_000
+            return selected
+        }
+        if (result == null) {
+            retryAfter = now + 30_000
+            require(selected.isNotBlank()) { "Image proxy lookup timed out" }
+        }
+        return selected
     }
 }

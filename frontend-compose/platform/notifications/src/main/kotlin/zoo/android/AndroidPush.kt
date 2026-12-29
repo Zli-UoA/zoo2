@@ -125,6 +125,15 @@ class PushBinding(private val context: Context) : DirectShareAccess {
         prefs.getString("endpoint", null)?.let { deferRemoval(base, user, it) }
     }
 
+    /** 以前の接続の完了が新しいログインの配信先を消さないよう、照合と登録を同じロックで行う。 */
+    suspend fun bindLogin(expected: PushIdentity, base: String, user: String, telecomAvailable: Boolean): PushIdentity =
+        withContext(Dispatchers.IO) {
+            synchronized(lock) {
+                if (identity() != expected) throw CancellationException("Login binding changed")
+                PushIdentity(base, user, bind(base, user, telecomAvailable))
+            }
+        }
+
     fun bind(base: String, user: String, telecomAvailable: Boolean = false): String = synchronized(lock) {
         context.cacheDir.resolve("push-images").deleteRecursively()
         if (prefs.getString("base", null) == base && prefs.getString("user", null) == user) {
@@ -334,10 +343,15 @@ class AndroidPushRegistration(
     private val context: Context,
     private val app: Session,
     private val logoutApi: RequestApi,
+    delivery: PushIdentity,
     private val telecomAvailable: Boolean = false,
 ) {
     private val store = PushBinding(context)
-    private val binding = store.bind(app.repo.config.apiBaseUrl, app.repo.config.userId, telecomAvailable)
+    private val binding = checkNotNull(delivery.binding)
+
+    init {
+        check(delivery.server == app.config.apiBaseUrl && delivery.user == app.config.userId && delivery == store.identity())
+    }
     private val updates = Channel<Unit>(Channel.CONFLATED)
     private var closed = false
     private val registration = PushSubscriptionRegistration(store, app.config.apiBaseUrl, app.config.userId, binding) { method, endpoint ->
@@ -351,28 +365,50 @@ class AndroidPushRegistration(
             if (online) refresh()
         }
     }
+    private data class Project(val id: String, val dmCalls: Boolean, val atomic: Boolean)
+
+    private suspend fun checkProject(current: () -> Boolean): Project? {
+        var result: Project? = null
+        DisplayRead {
+            val response = app.readDisplay("/api/push/config")
+            app.prepareDisplay {
+                val row = response as Row
+                Project(row.text("fcmProjectId"), row.flag("fcmDmCalls"), row.flag("fcmAtomicRegistration"))
+            }
+        }.collect(current) { project, _ -> result = project }
+        return result
+    }
+
     private val worker = app.scope.launch {
-        var pushConfig: Row? = null
-        for (ignored in updates) {
-            try {
-                if (!app.env.online) continue
-                val config = pushConfig ?: app.api.request("/api/push/config") as? Row ?: continue
-                val projectId = config.text("fcmProjectId")
-                if (projectId.isEmpty()) continue
-                // Keep checking on resume or reconnect until the server can switch endpoints atomically.
-                pushConfig = config.takeIf { it.flag("fcmAtomicRegistration") }
-                if (!notificationsAllowed(context)) continue
-                val firebase = FirebaseApp.initializeApp(context) ?: continue
-                if (projectId != firebase.options.projectId) continue
-                val messaging = FirebaseMessaging.getInstance()
-                messaging.isAutoInitEnabled = true
-                val token = messaging.token.awaitPushTask()
-                registration.refresh(token, telecomAvailable && config.flag("fcmDmCalls"), config.flag("fcmAtomicRegistration"))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // Retry on the next lifecycle/network/token event; never log registration tokens.
-                android.util.Log.w("ZooPush", "Android push registration failed")
+        snapshotFlow { app.networkRevision to app.env.online }.collectLatest { (connection, online) ->
+            if (!online) return@collectLatest
+            fun current() = !closed && app.scope.isActive && app.env.online && app.networkRevision == connection &&
+                store.matches(binding, app.config.userId)
+            // 登録の構成は今回の接続でだけ使う。以前の通信を待たず、回線が替わったら確認し直す。
+            var verified: Project? = null
+            updates.trySend(Unit)
+            for (ignored in updates) {
+                if (!current()) continue
+                try {
+                    val project = verified ?: checkProject(::current) ?: continue
+                    if (project.id.isBlank() || !current()) continue
+                    // 原子的な置換に未対応のサーバーは、復帰やトークン更新のときにも再確認する。
+                    if (project.atomic) verified = project
+                    if (!notificationsAllowed(context)) continue
+                    val firebase = FirebaseApp.initializeApp(context) ?: continue
+                    if (project.id != firebase.options.projectId) continue
+                    val messaging = FirebaseMessaging.getInstance()
+                    messaging.isAutoInitEnabled = true
+                    val token = messaging.token.awaitPushTask()
+                    if (current() && notificationsAllowed(context)) {
+                        registration.refresh(token, telecomAvailable && project.dmCalls, project.atomic)
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Retry on the next lifecycle/network/token event; never log registration tokens.
+                    android.util.Log.w("ZooPush", "Android push registration failed")
+                }
             }
         }
     }
@@ -393,11 +429,13 @@ class AndroidPushRegistration(
         }
     }
 
-    fun forget(expired: Boolean = false) {
-        synchronized(PushBinding.lock) {
-            if (store.clear(binding, expired)) clearNotifications(context, app.repo.config.userId, expired)
-        }
+    suspend fun forget(expired: Boolean = false) {
         close()
+        withContext(NonCancellable + Dispatchers.IO) {
+            synchronized(PushBinding.lock) {
+                if (store.clear(binding, expired)) clearNotifications(context, app.repo.config.userId, expired)
+            }
+        }
     }
 
     fun open(intent: Intent, dismissed: (String) -> Unit = {}, navigate: (String) -> Unit = app::navigate): Boolean {

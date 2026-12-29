@@ -40,6 +40,7 @@ internal class DirectoryInput(
     val encrypted: Boolean,
     private val pending: List<Row>,
     private val canInvite: Boolean,
+    private val access: Any? = null,
     private val text: (String) -> String,
 ) : ListProjection<DirectoryRows> {
     override fun prepare(): DirectoryRows {
@@ -94,19 +95,26 @@ internal class DirectoryInput(
         return DirectoryRows(results, id, encryption, valid)
     }
 
+    fun keeps(old: DirectoryInput): Boolean =
+        old.kind == kind && old.query == query && old.scope == scope && old.me == me &&
+            old.targets == targets && old.encrypted == encrypted && old.canInvite == canInvite &&
+            old.denied === denied && old.access === access &&
+            (kind != DirectoryKind.Thread || old.thread.text("id") == thread.text("id"))
+
     fun current(host: ChannelListHost): Boolean {
         val repo = host.repo
         if (host.state.query != query || host.state.overlay != kind.route) return false
+        val directory = repo.directory.value
         return when (kind) {
             DirectoryKind.People -> people === host.data.people()
             DirectoryKind.Bubble -> true
             DirectoryKind.Thread -> thread === host.state.threadDetails && host.state.navigation.thread == scope &&
                 host.state.navigation.channelId !in repo.channelsWithoutAccess.value
-            DirectoryKind.Browse -> channels === repo.channels.rows.value && denied === repo.channelsWithoutAccess.value
-            DirectoryKind.Dm -> users === repo.users.displayRows.value && channels === repo.channels.rows.value &&
+            DirectoryKind.Browse -> channels === repo.channels.displayRows.value && denied === repo.channelsWithoutAccess.value
+            DirectoryKind.Dm -> users === directory.users && channels === directory.channels &&
                 denied === repo.channelsWithoutAccess.value && targets == host.state.dmTargets && encrypted == host.state.encryptedDm
             DirectoryKind.Invite, DirectoryKind.Members -> scope == host.state.navigation.channelId &&
-                scope !in repo.channelsWithoutAccess.value && members === repo.members.rows.value && users === repo.users.displayRows.value
+                scope !in repo.channelsWithoutAccess.value && members === directory.members && users === directory.users
         }
     }
 }
@@ -121,9 +129,16 @@ private fun directoryInput(
     val locale = host.env.locale
     val roster = kind == DirectoryKind.Invite || kind == DirectoryKind.Members
     val dm = kind == DirectoryKind.Dm
-    val users = if (roster || dm) repo.users.displayRows.collectChannelState().value else emptyList()
-    val channels = if (dm || kind == DirectoryKind.Browse) repo.channels.rows.collectChannelState().value else emptyList()
-    val members = if (roster) repo.members.rows.collectChannelState().value else emptyList()
+    val directory = if (roster || dm) repo.directory.collectChannelState().value else null
+    val users = directory?.users.orEmpty()
+    val channels = when {
+        dm -> directory?.channels.orEmpty()
+        kind == DirectoryKind.Browse -> repo.channels.displayRows.collectChannelState().value
+        else -> emptyList()
+    }
+    val members = if (roster) directory?.members.orEmpty() else emptyList()
+    val access = if (kind == DirectoryKind.Browse) repo.channels.displaySources.collectChannelState().value.denied
+        else directory?.access
     val people = if (kind == DirectoryKind.People) host.data.people() else emptyList()
     val bubble = if (kind == DirectoryKind.Bubble) participants else emptyList()
     val thread = if (kind == DirectoryKind.Thread) state.threadDetails else EmptyThread
@@ -136,10 +151,10 @@ private fun directoryInput(
         else -> null
     }
     val canInvite = kind == DirectoryKind.Invite && channel != null && !channel.isDmChannel() && state.canEditMembers(channel)
-    return remember(state, kind, query, scope, locale, ListRef(users), ListRef(channels), ListRef(members),
+    return remember(state, kind, query, scope, locale, access, ListRef(users), ListRef(channels), ListRef(members),
         ListRef(denied), ListRef(people), ListRef(bubble), ListRef(thread), targets, encrypted, ListRef(pending), canInvite) {
         DirectoryInput(kind, query, scope, host.me, users, channels, members, denied, people, bubble, thread,
-            targets, encrypted, pending, canInvite, host.platform.conversationLabels(locale))
+            targets, encrypted, pending, canInvite, access, host.platform.conversationLabels(locale))
     }
 }
 
@@ -178,7 +193,7 @@ private fun ChannelListHost.directoryAction(
                 when (action.id) {
                     "encrypted-dm" -> if (rows.encryption != null && rows.encryptedDmId == null) perform(action, intent.source)
                     "submit-dm" -> if (rows.validTargets && platform.env.online && !state.saving &&
-                        state.selectedEncryptedDmId(repo.channels.rows.value) == rows.encryptedDmId &&
+                        state.selectedEncryptedDmId(repo.directory.value.channels) == rows.encryptedDmId &&
                         (intent.source as? AndroidScreen.Directory)?.encryptedDmId == rows.encryptedDmId) {
                         perform(action, intent.source)
                     }
@@ -214,11 +229,12 @@ fun rememberDirectoryPage(
     val visible = host.visible && host.visit.channel !in denied
     val input = if (visible) directoryInput(host, kind, channel, participants, denied) else null
     val (prepared, dispatch) = rememberListRows(host, visible, input, act = host::directoryAction)
-    val ready = prepared?.takeIf { it.input === input && input.current(host) }?.rows
+    val ready = prepared?.takeIf { input != null && input.keeps(it.input as DirectoryInput) }?.rows
+    val fresh = prepared?.input === input && input?.current(host) == true
     val dm = kind == DirectoryKind.Dm
     val screen = AndroidScreen.Directory(host.session.t(kind.title), host.state.query, ready?.items.orEmpty(),
         submit = if (dm) host.session.t("android.dm.start") else null,
-        canSubmit = dm && host.env.online && !host.state.saving && ready?.validTargets == true,
+        canSubmit = dm && fresh && host.env.online && !host.state.saving && ready?.validTargets == true,
         encryption = ready?.encryption, scopeId = input?.scope, encryptedDmId = ready?.encryptedDmId, parent = kind.parent)
     return ListPage(screen, dispatch)
 }

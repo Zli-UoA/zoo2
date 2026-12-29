@@ -1,6 +1,12 @@
 package zoo
 
+import io.ktor.http.Headers
+import io.ktor.http.HttpHeaders
 import kotlinx.serialization.json.*
+
+val Headers.prohibitsStorage: Boolean get() = getAll(HttpHeaders.CacheControl).orEmpty().any { line ->
+    line.split(',').any { it.substringBefore('=').trim().equals("no-store", ignoreCase = true) }
+}
 
 class ApiException(val status: Int, val body: JsonObject? = null) : Exception("HTTP $status")
 

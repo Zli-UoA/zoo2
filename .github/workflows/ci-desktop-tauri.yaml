@@ -13,8 +13,12 @@ on:
       - "desktop-tauri/**"
       - "rust-toolchain.toml"
       - ".cargo/**"
-      - ".github/scripts/*test-selection*.mjs"
-      - ".github/workflows/select-tests.yaml"
+      - ".github/workflows/select-apple-tests.yaml"
+      - ".github/workflows/merge-queue.yaml"
+      - ".github/scripts/apple-test-selection.mjs"
+      - ".github/scripts/ci-changes.mjs"
+      - ".github/scripts/merge-queue-changes.mjs"
+      - ".github/scripts/workflow-test-selection.mjs"
       - ".github/workflows/ci-desktop-tauri.yaml"
   push:
     branches: [main]
@@ -27,26 +31,29 @@ on:
       - "desktop-tauri/**"
       - "rust-toolchain.toml"
       - ".cargo/**"
-      - ".github/scripts/*test-selection*.mjs"
-      - ".github/workflows/select-tests.yaml"
+      - ".github/workflows/select-apple-tests.yaml"
+      - ".github/workflows/merge-queue.yaml"
+      - ".github/scripts/apple-test-selection.mjs"
+      - ".github/scripts/ci-changes.mjs"
+      - ".github/scripts/merge-queue-changes.mjs"
+      - ".github/scripts/workflow-test-selection.mjs"
       - ".github/workflows/ci-desktop-tauri.yaml"
 permissions:
   contents: read
 concurrency:
-  # PR と merge queue は新しい実行で古いものを止める。main は実行中のものを止めない（待機中の古いものは最新に置き換わる）。
-  # 止めると、成功したジョブの最後に保存する Rust などのキャッシュが main に残らず、PR が cold build になる。
-  group: desktop-tauri-${{ github.event.pull_request.number || github.ref }}
+  # main は push ごとの差分を検証するため、待機中の実行も別の push で置き換えない。
+  group: desktop-tauri-${{ github.event_name == 'push' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 # WebKitGTK などの apt パッケージが要るため、GitHub ホストの実行先を使う。
 # AppImage は NixOS では作れないので、ここで deb と一緒に作って成果物にする。
 jobs:
   test-selection:
-    uses: ./.github/workflows/select-tests.yaml
+    uses: ./.github/workflows/select-apple-tests.yaml
     with:
       workflow: ci-desktop-tauri
 
   check:
-    if: fromJSON(needs.test-selection.outputs.desktopTauri).check
+    if: fromJSON(needs.test-selection.outputs.plan).check
     needs: test-selection
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -128,7 +135,7 @@ jobs:
   # macOS でもビルドできることを確かめる。リリース (cd-desktop-tauri-release.yaml) と同じ universal の
   # .app を作る。Developer ID の署名と公証はまだしない (ad-hoc 署名だけ)。
   macos:
-    if: fromJSON(needs.test-selection.outputs.desktopTauri).macos
+    if: fromJSON(needs.test-selection.outputs.plan).macos
     needs: test-selection
     runs-on: macos-15
     timeout-minutes: 60
@@ -196,7 +203,7 @@ jobs:
 
   # Windows でもビルドと Inno Setup インストーラー生成ができることを確かめる。
   windows:
-    if: fromJSON(needs.test-selection.outputs.desktopTauri).windows
+    if: fromJSON(needs.test-selection.outputs.plan).windows
     needs: test-selection
     runs-on: windows-latest
     timeout-minutes: 60

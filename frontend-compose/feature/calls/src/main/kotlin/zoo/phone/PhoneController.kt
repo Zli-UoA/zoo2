@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -14,6 +15,9 @@ import zoo.*
 
 const val SFU_AUDIO_READY = "sfu_audio_ready"
 private val SFU_OPS = setOf("join", "cf/publish", "cf/pull", "cf/answer")
+/** 永続化禁止の回線情報。許可、回線一覧、機能の有効状態を一度に差し替える。 */
+internal class SipLines(val enabled: Boolean, val rows: List<Row>)
+
 class PhoneController(
     parent: CoroutineScope,
     private val request: suspend (String, String, Row?) -> JsonElement,
@@ -46,6 +50,8 @@ class PhoneController(
     /** 映像タイルの文言（WebView には翻訳がない）。キーは `video.ts` の `parseVideoLabels`。 */
     private val videoLabels: () -> Row = { obj() },
     private val requestMicrophone: suspend () -> Unit = prepare,
+    private val connection: () -> Int = { 0 },
+    private val dataDispatcher: CoroutineDispatcher? = null,
 ) {
     private val lifetime = SupervisorJob(parent.coroutineContext[Job])
     val isOpen: Boolean get() = lifetime.isActive
@@ -53,10 +59,12 @@ class PhoneController(
     var call by mutableStateOf<PhoneCall?>(null); private set
     var remoteAudioLevel by mutableFloatStateOf(0f); private set
     var registration by mutableStateOf(SipRegistration()); private set
-    var lines by mutableStateOf<List<Row>>(emptyList()); private set
-    var enabled by mutableStateOf(false); private set
+    private val directory = DisplayHistory<SipLines>(null)
+    internal val lineSources by derivedStateOf { directory.sources(connection()) }
+    val lines get() = directory.value?.rows.orEmpty()
+    val enabled get() = directory.value?.enabled == true
     var loading by mutableStateOf(false); private set
-    var loaded by mutableStateOf(false); private set
+    val loaded get() = directory.value != null
     var loadError by mutableStateOf(false); private set
     var error by mutableStateOf(false); private set
     var sipConnectionError by mutableStateOf<String?>(null); private set
@@ -168,6 +176,7 @@ class PhoneController(
     var dmWaiting by mutableStateOf(false); private set
     private var read: Job? = null
     private var readAgain = false
+    private var readConnection = 0
     private var screenReaders = 0
     private var sessionRead = false
     private var sipEpoch = 0
@@ -216,6 +225,12 @@ class PhoneController(
 
     private fun refreshLines(force: Boolean, session: Boolean) {
         if (!lifetime.isActive) return
+        val network = connection()
+        if (readConnection != network) {
+            readConnection = network
+            read?.cancel()
+            read = null
+        }
         if (read?.isActive == true) {
             if (session) sessionRead = true
             if (force) readAgain = true
@@ -228,18 +243,35 @@ class PhoneController(
             try {
                 do {
                     readAgain = false
-                    val result = api("/api/sip/lines").jsonObject
-                    ensureActive()
-                    if (read !== owner) return@launch
-                    // An accepted write invalidates a read which started before the write.
-                    if (readAgain) continue
-                    enabled = result.flag("enabled"); lines = result["lines"]?.rows().orEmpty(); loaded = true
-                    registration.lineId?.let { id -> if (lines.none { it.text("id") == id && it.flag("can_connect") }) disconnectSip() }
-                } while (readAgain)
-            } catch (_: TimeoutCancellationException) { if (read === owner) loadError = true }
-            catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { if (read === owner) loadError = true }
-            finally {
+                    fun current() = read === owner && !readAgain && connection() == network && lifetime.isActive
+                    try {
+                        DisplayRead {
+                            val result = api("/api/sip/lines").jsonObject
+                            withContext(dataDispatcher ?: EmptyCoroutineContext) {
+                                val enabled = result.getValue("enabled").jsonPrimitive.boolean
+                                val lines = result.getValue("lines").confirmedRows()
+                                require(lines.all { it.text("id").isNotBlank() && "password" !in it })
+                                SipLines(enabled, if (enabled) lines else emptyList())
+                            }
+                        }.collect(::current, onDenied = {
+                            directory.clear()
+                            disconnectSip()
+                        }) { current, _ ->
+                            directory.confirm(current, network)
+                            loadError = false
+                            registration.lineId?.let { id ->
+                                if (lines.none { it.text("id") == id && it.flag("can_connect") }) disconnectSip()
+                            }
+                        }
+                    } catch (_: TimeoutCancellationException) {
+                        if (current()) loadError = true
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        if (current()) loadError = true
+                    }
+                } while (readAgain && read === owner && network == connection())
+            } finally {
                 if (read === owner) { loading = false; read = null; sessionRead = false }
             }
         }
@@ -264,7 +296,14 @@ class PhoneController(
         if (writing || !lifetime.isActive) return
         writing = true; writeError = false
         scope.launch {
-            try { api(path(id), "DELETE"); ensureActive(); if (registration.lineId == id) disconnectSip(); done(); refresh(true) }
+            try {
+                api(path(id), "DELETE")
+                ensureActive()
+                directory.remove { list -> SipLines(list.enabled, list.rows.filterNot { it.text("id") == id }) }
+                if (registration.lineId == id) disconnectSip()
+                done()
+                refresh(true)
+            }
             catch (_: TimeoutCancellationException) { writeError = true }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { writeError = true }
@@ -1142,7 +1181,6 @@ class PhoneController(
         waiting(false)
         read?.cancel()
         lifetime.cancel()
-        lines = emptyList()
-        loaded = false
+        directory.clear()
     }
 }

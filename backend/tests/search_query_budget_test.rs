@@ -109,13 +109,21 @@ async fn search_queries_have_bounded_work() -> anyhow::Result<()> {
     let history = n - R;
     // 本文の分布（今月も履歴も同じ）: 30% に「です」、2% に「会議」、今月の 1 件だけ「レア語」。
     // 7 行に 1 行は削除済み。チャンネルは公開・非公開（actor は 1/5 だけ所属）・暗号化を巡回する。
-    let content = "CASE WHEN i%10<3 THEN 'よろしくお願いします、です '||i WHEN i%50 IN (3,4) THEN '明日の会議の資料 '||i ELSE 'hello world message '||i END";
+    // 所属外のメッセージも含め、本文から温かいメンションを探す条件を通す。
+    let content = "CASE WHEN i%10<3 THEN 'よろしくお願いします、です '||i WHEN i%50 IN (3,4) THEN '明日の会議の資料 '||i ELSE 'hello world message '||i END \
+                   || CASE WHEN i%33=0 THEN ' **@@search-actor**' WHEN i%33=11 THEN ' @@search-actor.' \
+                           WHEN i%33=22 THEN ' @@search-actor..' WHEN i%33=8 THEN ' https://example.org/(x[y])~~@@search-actor' \
+                           WHEN i%33=7 THEN ' [docs](https://example.org)~~@@search-actor~~' ELSE '' END";
     let channels = PUBLIC + PRIVATE + ENCRYPTED;
     let noise = n / 10;
     db.batch_execute(&format!(r#"
 SET session_replication_role = replica;
 INSERT INTO users(id,user_name,display_name) VALUES('{ACTOR}','search-actor','A'),('{NOISE}','search-noise','N');
 INSERT INTO users(id,user_name,display_name,is_guest) VALUES('{LONELY}','search-lonely','G',true);
+-- 末尾にピリオドがある別人と、規模に応じて増える無関係な人も含め、users の全走査を検出する。
+INSERT INTO users(id,user_name,display_name) VALUES('search-dot','search-actor.','D');
+INSERT INTO users(id,user_name,display_name)
+SELECT 'noise-user-'||i,'noise-user-'||i,'N' FROM generate_series(1,{noise}/10) i;
 INSERT INTO channels(id,channel_name,created_user_id,is_private,encrypted,created_at)
 SELECT 'sc-'||i,'search-'||i,'{NOISE}',i>{PUBLIC},i>{PUBLIC}+{PRIVATE},LOCALTIMESTAMP-interval '60 months' FROM generate_series(1,{channels}) i;
 INSERT INTO channel_user(channel_id,user_id,joined_at)

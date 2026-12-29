@@ -158,6 +158,8 @@ enum MentionInput {
     struct Query: Equatable {
         let range: Range<String.Index>
         let text: String
+        let prefix: String
+        var warm: Bool { prefix == "@@" }
     }
     struct Candidate: Identifiable {
         let username: String
@@ -165,7 +167,7 @@ enum MentionInput {
         let avatarURL: URL?
         var id: String { username }
     }
-    private static let pattern = try! NSRegularExpression(pattern: #"(?:^|[\s(\[{<（「『\"'。、])@([\p{L}\p{M}\p{N}._-]*)\z"#)
+    private static let pattern = try! NSRegularExpression(pattern: #"\#(MentionSyntax.boundary)(@@?)([\p{L}\p{M}\p{N}._-]*)\z"#)
     private static let code = try! NSRegularExpression(pattern: #"(?s)```.*?(?:```|$)|`[^`\n]*(?:`|$)"#)
 
     static func query(in text: String, caret: String.Index) -> Query? {
@@ -173,25 +175,29 @@ enum MentionInput {
               caret == text.endIndex || text.indices.contains(caret) else { return nil }
         let prefix = String(text[..<caret])
         let full = NSRange(prefix.startIndex..., in: prefix)
-        guard let match = pattern.firstMatch(in: prefix, range: full) else { return nil }
-        let name = match.range(at: 1)
-        let token = NSRange(location: name.location - 1, length: name.length + 1)
+        guard let match = MentionSyntax.matches(pattern, in: text, range: full).first else { return nil }
+        let marker = match.range(at: 1)
+        let name = match.range(at: 2)
+        let token = NSUnionRange(marker, name)
         guard !code.matches(in: prefix, range: full).contains(where: { NSIntersectionRange($0.range, token).length > 0 }),
               let start = Range(token, in: text)?.lowerBound,
               let nameRange = Range(name, in: prefix) else { return nil }
-        var end = caret
-        // カーソルが名前の途中にある場合も、置換後に元の接尾辞を残さない。
-        while end < text.endIndex, text[end].unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.union(.init(charactersIn: "._-")).contains($0) }) {
-            end = text.index(after: end)
-        }
-        return Query(range: start..<end, text: String(prefix[nameRange]).precomposedStringWithCompatibilityMapping)
+        // 全角英数字も候補検索と同じ範囲で置換し、後ろの日本語や文末の句点は残す。
+        let suffix = text.range(of: #"[A-Za-z0-9._０-９Ａ-Ｚａ-ｚ＿－．-]+"#, options: [.regularExpression, .anchored], range: caret..<text.endIndex)
+        var end = suffix?.upperBound ?? caret
+        if end < text.endIndex, "@＠".contains(text[end]) { return nil }
+        while end > caret, ".．".contains(text[text.index(before: end)]) { text.formIndex(before: &end) }
+        if end < text.endIndex, text[end] == " " { end = text.index(after: end) }
+        return Query(range: start..<end, text: String(prefix[nameRange]).precomposedStringWithCompatibilityMapping,
+                     prefix: (prefix as NSString).substring(with: marker))
     }
 
-    static func candidates(people: [Person], query: String) -> [Candidate] {
-        let broad = [Candidate(username: "channel", name: "チャンネル全員", avatarURL: nil),
+    static func candidates(people: [Person], query: String, warm: Bool = false) -> [Candidate] {
+        let broad = warm ? [] : [Candidate(username: "channel", name: "チャンネル全員", avatarURL: nil),
                      Candidate(username: "here", name: "オンラインのメンバー", avatarURL: nil)]
         let users = people.filter {
-            !$0.is_deactivated && !["channel", "here"].contains($0.user_name.lowercased()) &&
+            !$0.is_deactivated && (!warm || !$0.is_bot) &&
+            $0.user_name.range(of: #"^(channel|here)\.*$"#, options: [.regularExpression, .caseInsensitive]) == nil &&
             $0.user_name.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             .map { Candidate(username: $0.user_name, name: $0.name, avatarURL: $0.avatarURL) }

@@ -224,7 +224,7 @@ export function Composer({
             label: t(`mfm.functions.${name}`),
           }))
         : range
-          ? mentionOptions(mentionUsers, mentionMemberIds, range.query)
+          ? mentionOptions(mentionUsers, mentionMemberIds, range.query, range.warm)
           : [];
   const selectedOption = Math.min(activeOption, Math.max(0, options.length - 1));
   function selectOption(option: (typeof options)[number]) {
@@ -642,7 +642,7 @@ export function Composer({
                     ? `#${option.name}`
                     : mfmRange
                       ? `$[${option.name}]`
-                      : `@${option.name}`}
+                      : `${range?.warm ? "@@" : "@"}${option.name}`}
               </span>
               <span className="truncate text-muted-foreground">{option.label}</span>
             </li>

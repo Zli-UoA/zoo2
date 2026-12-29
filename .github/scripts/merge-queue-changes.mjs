@@ -4,6 +4,8 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { pathMatcher, pullRequestPaths, readChanges } from './ci-changes.mjs';
+export { pathMatcher, pullRequestPaths } from './ci-changes.mjs';
 import { backendPackages, domainBudgets } from './backend-test-selection.mjs';
 
 // Budget workflows are called from pr-ci and merge-queue. Use the full git
@@ -56,6 +58,7 @@ const sharedBudgetInputs = [
   'backend/src/error.rs', 'backend/src/state.rs', 'backend/src/metrics.rs',
   'backend/src/models/**', 'backend/src/apps/mod.rs', 'backend/src/routes/mod.rs',
   'backend/src/routes/response.rs', '.github/scripts/merge-queue-changes.mjs',
+  '.github/scripts/ci-changes.mjs',
 ];
 
 export const WORKFLOWS = ['ci-rpc', 'ci-backend', ...BUDGET_WORKFLOWS, 'ci-frontend', 'ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e', 'ci-tui', 'ci-desktop-tauri', 'ci-crypto', 'ci-zoo-app-sdk', 'ci-zoobot', 'ci-sfu-bridge', 'ci-ios', 'ci-github-bot', 'ci-mcp', 'ci-flux-status', 'ci-db-erd', 'terraform-r2', 'ci-android'];
@@ -63,37 +66,12 @@ export const WORKFLOWS = ['ci-rpc', 'ci-backend', ...BUDGET_WORKFLOWS, 'ci-front
 // These workflows are called by PR CI and use the same paths as main.
 export const PR_WORKFLOWS = ['ci-backend', 'ci-frontend', 'ci-tui', 'ci-github-bot'];
 
-// 指定した on イベントの paths を読む。既定は pull_request。
-export function pullRequestPaths(yaml, event = 'pull_request') {
-  const on = yaml.split(/^on:\s*$/m)[1]?.split(/^\S/m)[0] ?? '';
-  const eventBlock = on.split(new RegExp(`^  ${event}:\\s*$`, 'm'))[1]?.split(/^  \S/m)[0] ?? '';
-  const paths = eventBlock.split(/^    paths:\s*$/m)[1]?.split(/^    \S/m)[0] ?? '';
-  return [...paths.matchAll(/^      - ["']?([^"'\n]+?)["']?\s*$/gm)].map(m => m[1]);
-}
-
-// GitHub evaluates matching patterns in order, with ! excluding a path.
-export function pathMatcher(patterns) {
-  const rules = patterns.map(pattern => {
-    const exclude = pattern.startsWith('!');
-    const glob = exclude ? pattern.slice(1) : pattern;
-    const source = glob.split(/(\*\*\/|\*\*|\*)/).map(part => {
-      if (part === '**/') return '(?:.*/)?';
-      if (part === '**') return '.*';
-      if (part === '*') return '[^/]*';
-      return part.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-    }).join('');
-    return { exclude, regex: new RegExp(`^${source}$`) };
-  });
-  return path => rules.reduce((included, { exclude, regex }) =>
-    regex.test(path) ? !exclude : included, rules.length === 0);
-}
-
 export function testWorkflowPaths(workflow, source, eventName) {
   if (BUDGET_WORKFLOWS.includes(workflow)) {
     return [...sharedBudgetInputs, ...budgetInputs[workflow], `.github/workflows/${workflow}.yaml`];
   }
   const usePush = PR_WORKFLOWS.includes(workflow) ||
-    (workflow === 'ci-frontend-e2ee-e2e' && eventName !== 'pull_request');
+    (['ci-frontend-e2ee-e2e', 'ci-ios'].includes(workflow) && eventName !== 'pull_request');
   const paths = pullRequestPaths(source, usePush ? 'push' : 'pull_request');
   // The Bot's main push also publishes its image. Cargo config only affects
   // the SDK Wasm test, so add it to PR and queue plans without a new publish.
@@ -103,30 +81,17 @@ export function testWorkflowPaths(workflow, source, eventName) {
 
 export function selectWorkflows(changed, readWorkflow) {
   // merge-queue 自体の変更では呼び出し方が変わるので、すべて実行する。
-  const self = ['.github/workflows/merge-queue.yaml', '.github/scripts/merge-queue-changes.mjs'];
+  const self = ['.github/workflows/merge-queue.yaml', '.github/scripts/merge-queue-changes.mjs', '.github/scripts/ci-changes.mjs'];
   return Object.fromEntries(WORKFLOWS.map(workflow => {
     const matches = pathMatcher(testWorkflowPaths(workflow, readWorkflow(workflow)));
     return [workflow, changed.some(file => self.includes(file) || matches(file))];
   }));
 }
 
-export function parseChanges(diff) {
-  const fields = diff.split('\0');
-  if (fields.pop() !== '' || fields.length % 2) throw new Error('Invalid git diff');
-  const changes = [];
-  for (let i = 0; i < fields.length; i += 2) {
-    const [status, path] = [fields[i], fields[i + 1]];
-    if (!['A', 'M', 'D', 'T'].includes(status) || !path) throw new Error('Unrecognized git diff entry');
-    changes.push({ status, path });
-  }
-  return changes;
-}
-
 export function selectMergeQueue(base, readWorkflow, git = execFileSync) {
   let changes;
   try {
-    git('git', ['fetch', '--no-tags', '--depth=1', 'origin', base], { stdio: 'inherit' });
-    changes = parseChanges(git('git', ['diff', '--no-renames', '--name-status', '-z', base, 'HEAD'], { encoding: 'utf8' }));
+    changes = readChanges(base, git);
   } catch {
     console.warn('::warning::Merge queue diff unavailable; running all workflows');
     return Object.fromEntries(WORKFLOWS.map(workflow => [workflow, true]));

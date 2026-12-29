@@ -17,7 +17,7 @@ pub fn render_with_accounts(
     me: Option<&str>,
     profiles: &zoo2_client_core::store::AccountProfiles,
 ) -> Vec<Line<'static>> {
-    render_linked(content, me, profiles, &Default::default())
+    render_linked(content, me, profiles, None, &Default::default())
 }
 
 /// [`render_with_accounts`] のうえで、URL の文字そのものを書いたリンクを `short` の短い表示にする
@@ -26,9 +26,10 @@ pub fn render_linked(
     content: &str,
     me: Option<&str>,
     profiles: &zoo2_client_core::store::AccountProfiles,
+    dotted_names: Option<&std::collections::HashSet<String>>,
     short: &std::collections::HashMap<String, String>,
 ) -> Vec<Line<'static>> {
-    core_mfm::parse_with_accounts(content, me, profiles)
+    core_mfm::parse_with_user_names(content, me, profiles, dotted_names)
         .into_iter()
         .map(|line| {
             Line::from(

@@ -342,6 +342,8 @@ struct ChannelOperationsTests {
         defer { workspace.shutdown() }
         workspace.addAndOpen(channel)
         await workspace.loadMembers(channelID: channel.id)
+        let conversation = workspace.conversation(for: channel)
+        #expect(conversation.userIDForName(target.user_name) == nil)
         let pending = Task { defer { started.continuation.finish() }; await workspace.loadMembers(channelID: channel.id) }
         defer { pending.cancel() }
         var iterator = started.stream.makeAsyncIterator()
@@ -350,7 +352,11 @@ struct ChannelOperationsTests {
         release.continuation.finish()
         await pending.value
         #expect(workspace.channelMembers[channel.id]?.map(\.id) == [target.id])
+        #expect(workspace.people[target.id] == nil)
+        let mentions = EncryptedMentions.extract(from: "@@\(target.user_name)", userIDForName: conversation.userIDForName)
+        #expect(mentions.userIds == [target.id] && mentions.warmUserIds == [target.id])
         await workspace.loadMembers(channelID: channel.id)
+        #expect(conversation.userIDForName(target.user_name) == nil)
         #expect(workspace.channelMembers[channel.id]?.isEmpty == true)
     }
 

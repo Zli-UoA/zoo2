@@ -180,7 +180,10 @@ fn mention_len(rest: &str) -> Option<usize> {
 fn leading_url(text: &str) -> Option<&str> {
     let scheme = ["https://", "http://"]
         .into_iter()
-        .find(|scheme| text.starts_with(scheme))?
+        .find(|scheme| {
+            text.get(..scheme.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+        })?
         .len();
     let mut open: Vec<(usize, char)> = Vec::new();
     let mut end = text.len();
@@ -448,6 +451,18 @@ mod tests {
                 "https://example.test/a",
                 "https://en.wikipedia.org/wiki/A_(B)",
                 "https://x.test/c"
+            ]
+        );
+        // URL 内の @@ と、本文中の温かいメンションを別の目印として保護する。
+        let (protected, kept) =
+            protect("HTTP://x.test/~~@@alice~~ と hTtPs://x.test/(@@bob)です @@carol");
+        assert_eq!(protected, "[[0]] と [[1]]です [[2]]");
+        assert_eq!(
+            kept,
+            [
+                "HTTP://x.test/~~@@alice~~",
+                "hTtPs://x.test/(@@bob)",
+                "@@carol"
             ]
         );
         // ユーザー名の `.`・`-` とリモートのホストまで。文末の `.` は含めない。メールアドレスは

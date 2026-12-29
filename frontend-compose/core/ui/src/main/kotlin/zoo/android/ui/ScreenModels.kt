@@ -84,6 +84,7 @@ data class TimelineItem(
     val readOnlyPost: Boolean = false,
     val mcpAppName: String? = null,
     val replyParticipants: List<ReplyParticipant> = emptyList(),
+    val postUpdatedAt: String = "",
 )
 enum class EntryDelivery { Sending, AwaitingSync, Failed }
 enum class EntryOperationStatus { Sending, Offline, Denied, Failed }
@@ -118,6 +119,7 @@ enum class ChannelListFilter { All, Unread, JoinedThreads }
 
 data class ChannelSection(
     val label: String, val channels: List<ChannelItem>, val kind: ChannelSectionKind = ChannelSectionKind.Joined,
+    val folders: ChannelFolders? = null,
 )
 
 /** プロフィールのフォローボタンの状態。表示する文字は ProfileHeader で翻訳する。 */
@@ -209,6 +211,7 @@ sealed interface AndroidScreen {
         val headerAction: ThreadHeaderAction? = null,
         val archivedBadge: Boolean = false,
         val lockedTitle: Boolean = false,
+        val readOnly: Boolean = false,
         val returnToLatest: (() -> Unit)? = null,
         val initialViewport: ConversationViewport? = null,
         val onViewport: ((ConversationViewport) -> Unit)? = null,
@@ -217,15 +220,12 @@ sealed interface AndroidScreen {
     ) : AndroidScreen
     data class OpeningConversation(
         val key: String, val title: String, val online: Boolean, val failed: Boolean = false,
+        val threadChannelName: String? = null, val lockedTitle: Boolean = false,
         val loadingDetail: String? = null,
         val retry: (() -> Unit)? = null,
-        val showSaved: (() -> Unit)? = null,
     ) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（投稿を開いた元の画面のタブ）。 */
-    data class PostLoading(
-        val online: Boolean, val failed: Boolean, val parent: TopPage = TopPage.Home, val id: String? = null,
-        val showSaved: (() -> Unit)? = null,
-    ) : AndroidScreen
+    data class PostLoading(val online: Boolean, val failed: Boolean, val parent: TopPage = TopPage.Home, val id: String? = null) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（会話の投稿リンクから開いたらチャンネル）。 */
     data class Post(
         val root: TimelineItem, val replies: List<TimelineItem>, val input: InputState,
@@ -264,8 +264,9 @@ sealed interface AndroidScreen {
         val nameHint: String? = null,
         val description2: String? = null,
         val loading: Boolean = false,
-        /** 既存の値を読めなかった（編集欄の代わりに、取得エラーと再試行を出す）。 */
+        /** 最新の値を確認できなかったため、取得エラーと再試行を出す。 */
         val loadFailed: Boolean = false,
+        val hasCachedValues: Boolean = false,
         /** 既存の値をまだ読めておらず、オフラインのため取得を始めていない。 */
         val offline: Boolean = false,
         val notice: String? = null,

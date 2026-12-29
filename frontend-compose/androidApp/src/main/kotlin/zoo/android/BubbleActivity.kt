@@ -3,6 +3,10 @@ package zoo.android
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import zoo.android.ui.contentArrival
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.*
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -127,17 +131,20 @@ class BubbleActivity : ConversationHostActivity() {
             val back = { store.dispatch(BubbleIntent.Back(visit)) }
             // 再接続で参加者の応答を待つ間も、同じログインの入力欄と添付は破棄しない。
             val current = store.sessionForDisplay(state)?.running
+            val reducedMotion = windowReducedMotion()
+            Box(Modifier.fillMaxSize().contentArrival(current != null, enabled = !reducedMotion)) {
             if (current == null) {
                 CompositionLocalProvider(
                     LocalConversationWindow provides true,
+                    LocalReducedMotion provides reducedMotion,
                     LocalAndroidTranslation provides { key, args -> translator.t(key, *args) },
                 ) {
                     AndroidScreens(AndroidScreen.OpeningConversation(target.id, "Zoo", true),
                         androidDark(androidTheme(prefs), systemDark), navigation.visible,
                         dispatch = { if (it == AndroidUiAction.Back) back() },
-                        language = androidLanguage(prefs, deviceLanguageTags(this))) { _, _ -> }
+                        language = androidLanguage(prefs, deviceLanguageTags(this@BubbleActivity))) { _, _ -> }
                 }
-                return@setContent
+                return@Box
             }
             val session = current.session
             LaunchedEffect(current, systemDark) {
@@ -146,16 +153,19 @@ class BubbleActivity : ConversationHostActivity() {
             }
             CompositionLocalProvider(
                 LocalConversationWindow provides true,
+                LocalReducedMotion provides reducedMotion,
                 LocalActivityActions provides screen,
                 LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                 LocalEmbedPolicy provides rememberEmbedPolicy(session.previews.embedPolicy, session.config.apiBaseUrl),
             ) {
                 ConnectedScreens(session, current.platform, current.phone.controller, current.registry,
+                    reducedMotion = reducedMotion,
                     shortcut = ShareShortcut(::recordConversation),
                     enableNotifications = {}, background = back, navigation = navigation,
                     // 通知のバブルは元の会話に固定し、リンク先の閲覧可否は新しい画面で確認する。
                     openBubbleChannel = { id -> store.dispatch(BubbleIntent.Open(visit, id)) },
                     homeScroll = remember { HomeScrollState() }, shareList = remember { ShareDestinationListState() })
+            }
             }
         }
     }

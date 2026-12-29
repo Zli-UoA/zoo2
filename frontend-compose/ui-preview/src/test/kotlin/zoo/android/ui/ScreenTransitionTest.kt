@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
@@ -36,7 +37,7 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreenTransitionTest {
-    private var durationScale = 1f
+    private var durationScale by mutableFloatStateOf(1f)
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>(
         effectContext = object : MotionDurationScale {
             override val scaleFactor get() = durationScale
@@ -44,11 +45,14 @@ class ScreenTransitionTest {
     )
 
     @Test
-    fun tabsShowTheFinalFrameImmediatelyAndRetainTheFilter() {
+    fun tabsShowNewContentImmediatelyAndKeepNavigationStationaryDuringMotion() {
         val channels = AndroidScreen.Channels(emptyList())
         val home = AndroidScreen.Home(listOf(TimelineItem("post", "Alice", "Hello", "12:00")), timeline = "home")
         var screen by mutableStateOf<AndroidScreen>(channels)
-        ui.setContent { AndroidScreens(screen, false, true, {}) { _, _ -> } }
+        ui.setContent {
+            AndroidScreens(screen, false, true, {},
+                interaction = AndroidInteractionSettings(reducedMotion = windowReducedMotion())) { _, _ -> }
+        }
         ui.onNodeWithTag("channel-unread-only").performClick()
         ui.waitForIdle()
         val view = ui.activity.findViewById<View>(android.R.id.content)
@@ -57,17 +61,27 @@ class ScreenTransitionTest {
         }
         ui.mainClock.autoAdvance = false
         try {
-            for (target in listOf(home, channels)) {
-                ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target } }
-                ui.mainClock.advanceTimeByFrame()
-                val first = snapshot()
+            val tab = ui.onNode(hasContentDescription("ホーム") and isSelectable())
+            val navPosition = tab.getUnclippedBoundsInRoot()
+            for (reduced in listOf(false, true)) {
+                ui.runOnIdle { durationScale = if (reduced) 0f else 1f }
                 ui.mainClock.advanceTimeBy(300)
-                val settled = snapshot()
-                try {
-                    assertTrue("タブ切替の最初のフレーム: ${target::class.simpleName}", first.sameAs(settled))
-                } finally {
-                    first.recycle()
-                    settled.recycle()
+                for ((target, visible) in listOf(home to hasText("Hello"), channels to hasTestTag("channel-unread-only"))) {
+                    ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target } }
+                    ui.mainClock.advanceTimeBy(32)
+                    ui.onNode(visible).assertIsDisplayed()
+                    if (target == home) ui.onNodeWithTag("channel-unread-only").assertDoesNotExist()
+                    else ui.onNodeWithText("Hello").assertDoesNotExist()
+                    assertEquals(navPosition, tab.getUnclippedBoundsInRoot())
+                    val first = snapshot()
+                    ui.mainClock.advanceTimeBy(300)
+                    val settled = snapshot()
+                    try {
+                        assertEquals("タブ切替と端末の倍率: ${target::class.simpleName}", reduced, first.sameAs(settled))
+                    } finally {
+                        first.recycle()
+                        settled.recycle()
+                    }
                 }
             }
             ui.onNodeWithTag("channel-unread-only").assertIsSelected()
@@ -396,6 +410,40 @@ class ScreenTransitionTest {
     }
 
     @Test
+    fun authorOpensOverThePostAndLeavesTheSamePostInPlace() {
+        val post = AndroidScreen.Post(TimelineItem("1", "Writer", "Original post", "12:00"), emptyList(), InputState())
+        val profile = AndroidScreen.Profile("Author", "", emptyList(), id = "writer")
+        var screen by mutableStateOf<AndroidScreen>(post)
+        ui.setContent {
+            AndroidScreens(screen, false, true, {}, feedDepth = if (screen == post) 1 else 2) { _, _ -> }
+        }
+        fun x(text: String) = ui.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
+        fun change(page: AndroidScreen) {
+            ui.runOnIdle { androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = page } }
+            ui.mainClock.advanceTimeBy(96)
+        }
+        val parent = x("Original post")
+        ui.mainClock.autoAdvance = false
+        try {
+            change(profile.copy(postsPending = true))
+            val entering = x("Author")
+            assertEquals(parent, x("Original post"))
+            change(profile)
+            val updated = x("Author")
+            ui.mainClock.advanceTimeBy(300)
+            val resting = x("Author")
+            assertTrue("本文の到着後も同じ向きに移動する", entering > updated && updated > resting)
+            change(post)
+            assertEquals(parent, x("Original post"))
+            assertTrue("作者だけが手前から退出する", x("Author") > resting)
+            ui.mainClock.advanceTimeBy(300)
+            ui.onNodeWithText("Author", useUnmergedTree = true).assertDoesNotExist()
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     fun conversationSlidesInAndOutOverTheSameSearchResult() {
         val search = AndroidScreen.Search(SearchScreenState("report", "report", GlobalSearchType.All,
             results = (1..24).map { SearchResultItem("m$it", "Alice", "report $it", "12:00", "Team") }, loaded = true))
@@ -507,13 +555,12 @@ class ScreenTransitionTest {
     @Test
     fun threadFromChannelListKeepsSlidingWhenItsParentArrives() {
         val channels = AndroidScreen.Channels(emptyList())
-        val opening = AndroidScreen.OpeningConversation("thread:root", "スレッド", online = true)
+        val opening = AndroidScreen.OpeningConversation("thread:root", "スレッド", online = true, threadChannelName = "Team")
         val root = TimelineItem("root", "Alice", "Parent message", "12:00")
         val thread = AndroidScreen.Thread("Team", root, emptyList(), InputState())
         var screen by mutableStateOf<AndroidScreen>(channels)
-        var reducedMotion by mutableStateOf(false)
         ui.setContent {
-            AndroidScreens(screen, false, true, {}, interaction = AndroidInteractionSettings(reducedMotion = reducedMotion)) { _, _ -> }
+            AndroidScreens(screen, false, true, {}, interaction = AndroidInteractionSettings(reducedMotion = windowReducedMotion())) { _, _ -> }
         }
         fun change(target: AndroidScreen) = ui.runOnIdle {
             androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot { screen = target }
@@ -526,17 +573,22 @@ class ScreenTransitionTest {
             change(opening)
             ui.mainClock.advanceTimeBy(64)
             val beforeLoad = titleX()
+            val titleSize = title.fetchSemanticsNode().size
+            val channel = ui.onNodeWithText("# Team", useUnmergedTree = true)
+            val channelTop = channel.fetchSemanticsNode().positionInRoot.y
             ui.onNodeWithText(root.body).assertDoesNotExist()
             change(thread)
             ui.mainClock.advanceTimeBy(64)
             val afterLoad = titleX()
+            assertEquals(titleSize, title.fetchSemanticsNode().size)
+            assertEquals(channelTop, channel.fetchSemanticsNode().positionInRoot.y, 1f)
             ui.mainClock.advanceTimeBy(400)
             assertTrue("読み込み前: $beforeLoad, 読み込み後: $afterLoad, 停止位置: ${titleX()}",
                 beforeLoad > afterLoad && afterLoad > titleX())
             ui.onNodeWithText(root.body).assertIsDisplayed()
             ui.runOnIdle {
                 androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
-                    reducedMotion = true
+                    durationScale = 0f
                     screen = channels
                 }
             }

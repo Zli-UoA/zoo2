@@ -2,11 +2,18 @@ package zoo.android.phone
 
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import java.io.File
 import java.security.MessageDigest
 import kotlin.io.path.createTempDirectory
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -75,6 +82,53 @@ class DeepFilterDownloadTest {
             restored.join()
             assertEquals(DeepFilterStatus.Ready, restored.state.status)
         } finally { dir.deleteRecursively() }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun refreshStartsDuringRestoreAndAnOutageKeepsTheInstalledVersion() = runTest {
+        val dir = createTempDirectory().toFile()
+        val release = CompletableDeferred<Unit>()
+        val network = StandardTestDispatcher(testScheduler)
+        var requests = 0
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = network
+            addHandler {
+                requests++
+                release.await()
+                respond("", HttpStatusCode.ServiceUnavailable)
+            }
+        }))
+        try {
+            val base = "https://zoo.example"
+            client(files).use { DeepFilterDownload(dir, base, it, this).apply { ensure(); join() } }
+            val reads = mutableListOf<Runnable>()
+            var blocked = true
+            val io = object : CoroutineDispatcher() {
+                override fun dispatch(context: CoroutineContext, block: Runnable) {
+                    if (blocked) reads += block else Dispatchers.IO.dispatch(context, block)
+                }
+            }
+            val restored = DeepFilterDownload(dir, base, http, this, io)
+            restored.ensure()
+            restored.ensure()
+            runCurrent()
+            val concurrent = requests
+            blocked = false
+            reads.forEach { it.run() }
+            runCurrent()
+            val duringRefresh = restored.state.status
+            release.complete(Unit)
+            restored.join()
+            assertEquals(1, concurrent)
+            assertEquals(1, requests)
+            assertEquals(DeepFilterStatus.Ready, duringRefresh)
+            assertEquals(DeepFilterStatus.Ready, restored.state.status)
+            assertArrayEquals(files.getValue("model.bin"), restored.asset("denoise/dfn/$version/model.bin")!!.readBytes())
+        } finally {
+            release.complete(Unit)
+            http.close()
+            dir.deleteRecursively()
+        }
     }
 
     @Test fun anotherServerDoesNotUseTheInstalledFiles() = runTest {

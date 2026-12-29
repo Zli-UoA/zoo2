@@ -1,5 +1,8 @@
 package zoo.android.ui
 
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -23,7 +26,8 @@ import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -76,6 +80,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
@@ -106,22 +111,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-
-@Composable
-fun BoxScope.SavedScreenAction(colors: AndroidColors, showSaved: () -> Unit) {
-    TextAction(androidLabel("android.signIn.showSaved", "保存済みの画面を見る"), colors,
-        style = TextActionStyle.Outlined, modifier = Modifier.align(Alignment.BottomCenter).padding(PageHeaderDesign.inset),
-        click = showSaved)
-}
 
 @Composable
 fun LoadingStatus(online: Boolean, failed: Boolean, colors: AndroidColors, retry: (() -> Unit)?, detail: String? = null) {
@@ -300,7 +299,7 @@ fun ColumnScope.TimelineWithInput(
     onUnreadPositioned: (() -> Unit)? = null,
     noticeReads: MessageNoticeReads? = null,
     onReadThrough: ((String?) -> Unit)? = null,
-    reducedMotion: Boolean = false,
+    reducedMotion: Boolean = LocalReducedMotion.current,
     imeInsets: WindowInsets = WindowInsets.ime.exclude(WindowInsets.systemBars),
     conversationRoute: String? = null,
     conversationPreviews: Boolean = false,
@@ -310,6 +309,7 @@ fun ColumnScope.TimelineWithInput(
     threadParentId: String? = null,
     composerHint: String? = null,
     awaitingViewport: Boolean = false,
+    animateRowPlacement: Boolean = false,
 ) {
     val previewPosition = LocalPreviewPosition.current
     val scroll = rememberLazyListState()
@@ -385,7 +385,7 @@ fun ColumnScope.TimelineWithInput(
     if (!awaitingViewport && preview != null && conversationRoute != null) {
         DisposableEffect(preview, conversationRoute, scroll) {
             onDispose {
-                preview.position = anchor?.takeUnless { followEnd }?.let {
+                preview.position = anchor?.takeUnless { followEnd && threadParentId == null }?.let {
                     ConversationPosition(conversationRoute, it, scroll.firstVisibleItemScrollOffset)
                 }
             }
@@ -682,7 +682,7 @@ fun ColumnScope.TimelineWithInput(
                             viewport = top to (top + it.size.height)
                         }, dispatch, posts = posts,
                         swipeReply = swipeReply, allowThreads = allowThreads, scroll = scroll, topContentPadding = topContentPadding,
-                        conversationPreviews = conversationPreviews,
+                        conversationPreviews = conversationPreviews, animateRowPlacement = animateRowPlacement,
                         // A thread without a jump starts at its parent without a positioning request.
                         noticeReads = noticeReads.takeIf { historyReady && !focusPending && (positioned || !allowThreads) && !restorePending &&
                             !unreadPositionPending && !seekUnread },
@@ -931,6 +931,7 @@ fun Timeline(
     conversationPreviews: Boolean = false,
     homeForeground: Boolean? = null,
     onVisibleHomePosts: ((List<TimelineItem>) -> Unit)? = null,
+    animateRowPlacement: Boolean = false,
 ) {
     if (entries.isEmpty() && header == null) return
     var menuTarget by remember { mutableStateOf<TimelineMenuTarget?>(null) }
@@ -962,14 +963,12 @@ fun Timeline(
         EntryActionSheet(
             entry = entry,
             colors = colors,
-            translate = translate?.let { request -> { menuTarget = null; request() } },
-            dismiss = { menuTarget = null },
+            translate = translate,
+            dismiss = { if (menuTarget == selected) menuTarget = null },
             action = { operation, value ->
-                menuTarget = null
                 dispatch(AndroidUiAction.ActOnEntry(entry, operation, value))
             },
             openThread = if (allowThreads) ({
-                menuTarget = null
                 dispatch(AndroidUiAction.OpenThread(entry.id))
             }) else null,
         )
@@ -1021,6 +1020,7 @@ fun Timeline(
     }
     // 会話の既読判定は上の NoticeTimer が担当する。前面に出入りするたびに行を作り直さない。
     val postNoticeReads = noticeReads.takeIf { showReplyContext }
+    val moveRows = (animateRowPlacement || homeForeground == true) && !LocalReducedMotion.current && LocalPageActive.current
     WithHeaderBringIntoView(headerOverlayHeight) { inheritedBringIntoView ->
         val viewportModifier = if (homeForeground == null) modifier else modifier.onGloballyPositioned { coordinates ->
             val origin = coordinates.positionInRoot()
@@ -1083,7 +1083,8 @@ fun Timeline(
                     entry.dateDivider?.let { ConversationDivider(it, colors) }
                     entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
                     Column(
-                        Modifier.fillMaxWidth().testTag("timeline-entry-${entry.id}")
+                        (if (moveRows) selectionPlacement(false) else Modifier)
+                            .fillMaxWidth().testTag("timeline-entry-${entry.id}")
                             .then(if (showReplyContext) postNoticeModifier(entry, postNoticeReads, scroll,
                                 headerOverlayHeight + noticeTopInset, menuTarget != null, parent, homeViewport) else Modifier)
                             .then(if (replyLabel != null) Modifier.semantics { stateDescription = replyLabel } else Modifier)
@@ -1438,7 +1439,6 @@ private fun PostActions(
     var choosingRenote by remember(entry.id, entry.canQuoteRenote) { mutableStateOf(false) }
     if (choosingRenote) {
         RenoteSheet(entry, colors, dismiss = { choosingRenote = false }) { operation ->
-            choosingRenote = false
             dispatch(AndroidUiAction.ActOnEntry(entry, operation))
         }
     }
@@ -1492,36 +1492,55 @@ internal fun swipeReplyGesture(open: (() -> Unit)?): Modifier {
     if (open == null) return Modifier
     val currentOpen by rememberUpdatedState(open)
     val haptics = LocalHapticFeedback.current
+    val reduced = LocalReducedMotion.current
+    val insets = WindowInsets.systemGestures
+    val density = LocalDensity.current
+    val direction = androidx.compose.ui.platform.LocalLayoutDirection.current
     var drag by remember { mutableFloatStateOf(0f) }
-    return Modifier.offset { IntOffset(drag.roundToInt(), 0) }.pointerInput(haptics) {
-        val threshold = 64.dp.toPx()
-        val maxDrag = 96.dp.toPx()
-        val edge = 8.dp.toPx()
-        var reached = false
-        var allowed = false
-        detectHorizontalDragGestures(
-            onDragStart = { start ->
-                drag = 0f
-                reached = false
-                allowed = start.x in edge..(size.width - edge)
-            },
-            onDragCancel = { drag = 0f },
-            onDragEnd = {
-                val openThread = drag <= -threshold
-                drag = 0f
-                if (openThread) currentOpen()
-            },
-        ) { change, dx ->
-            if (allowed) {
-                change.consume()
-                drag = (drag + dx).coerceIn(-maxDrag, 0f)
-                if (!reached && drag <= -threshold) {
-                    reached = true
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+    return Modifier.pointerInput(haptics, reduced, direction, insets) {
+        val threshold = ReplyDesign.swipeThreshold.toPx()
+        val limit = ReplyDesign.maxSwipe.toPx()
+        val reserve = SelectionTrackDesign.backEdge.toPx()
+        coroutineScope {
+            var returning: Job? = null
+            try {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (down.position.x < maxOf(reserve, insets.getLeft(density, direction).toFloat()) ||
+                        size.width - down.position.x < maxOf(reserve, insets.getRight(density, direction).toFloat())) {
+                        return@awaitEachGesture
+                    }
+                    // 途中でつかみ直した場合も、確定には今回の指の移動量だけを使う。
+                    var distance = 0f
+                    fun move(delta: Float) {
+                        distance = (distance + delta).coerceIn(-limit, 0f)
+                        drag = (drag + delta).coerceIn(-limit, 0f)
+                    }
+                    val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, overSlop ->
+                        returning?.cancel()
+                        change.consume()
+                        move(overSlop)
+                    } ?: return@awaitEachGesture
+                    val released = horizontalDrag(start.id) { change ->
+                        move(change.positionChange().x)
+                        change.consume()
+                    }
+                    if (reduced) drag = 0f
+                    else if (drag != 0f) returning = launch {
+                        animate(drag, 0f, animationSpec = tween(BackMotion.cancelMillis, easing = LinearOutSlowInEasing)) { x, _ ->
+                            drag = x
+                        }
+                    }
+                    if (released && distance <= -threshold) {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        currentOpen()
+                    }
                 }
+            } finally {
+                drag = 0f
             }
         }
-    }
+    }.graphicsLayer { translationX = drag }
 }
 
 /** スクロール開始時は押下を出さず、短いタップは実際に開ける行だけ解放時に表示する。 */

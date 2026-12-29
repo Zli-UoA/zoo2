@@ -202,13 +202,11 @@ async fn with_token(
 
 /// App tokens keep the old PATCH contract (past expiries accepted, the short response), while
 /// every GET, App v1 included, already reads an expired status as empty.
-#[tokio::test]
-async fn app_tokens_keep_the_patch_contract_and_read_expired_statuses_as_empty()
--> anyhow::Result<()> {
-    let (_, app, owner, _) = setup().await?;
+/// Creates, submits and installs an App with `scopes` and returns its access token.
+async fn app_token(app: &Router, owner: &str, scopes: &[&str]) -> String {
     let admin = backend::auth::DEFAULT_DEV_USER_ID.to_string();
     let status = request(
-        &app,
+        app,
         "POST",
         "/api/users",
         &admin,
@@ -217,28 +215,34 @@ async fn app_tokens_keep_the_patch_contract_and_read_expired_statuses_as_empty()
     .await
     .0;
     assert!(status == StatusCode::OK || status == StatusCode::CONFLICT);
-    let manifest =
-        json!({"scopes":["users:read","users:write"],"events":[],"transport":"websocket"});
+    let manifest = json!({"scopes":scopes,"events":[],"transport":"websocket"});
     let (s, created) = request(
-        &app,
+        app,
         "POST",
         "/api/apps",
-        &owner,
+        owner,
         json!({"name":"Status app","description":"Status","manifest":manifest}),
     )
     .await;
     assert_eq!(s, StatusCode::OK, "{created}");
     let action = |a: &str| format!("/api/apps/{}/actions/{a}", created["id"].as_str().unwrap());
     for (path, actor, body) in [
-        (action("submit"), &owner, Value::Null),
-        (action("install"), &admin, json!({"revision":1})),
+        (action("submit"), owner, Value::Null),
+        (action("install"), admin.as_str(), json!({"revision":1})),
     ] {
-        let (s, v) = request(&app, "POST", &path, actor, body).await;
+        let (s, v) = request(app, "POST", &path, actor, body).await;
         assert_eq!(s, StatusCode::OK, "{path}: {v}");
     }
-    let (s, token) = request(&app, "POST", &action("token"), &owner, Value::Null).await;
+    let (s, token) = request(app, "POST", &action("token"), owner, Value::Null).await;
     assert_eq!(s, StatusCode::OK, "{token}");
-    let token = token["access_token"].as_str().unwrap();
+    token["access_token"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn app_tokens_keep_the_patch_contract_and_read_expired_statuses_as_empty()
+-> anyhow::Result<()> {
+    let (_, app, owner, _) = setup().await?;
+    let token = &app_token(&app, &owner, &["users:read", "users:write"]).await;
 
     let path = "/api/apps/v1/users/me/profile";
     let (s, v) = with_token(
@@ -260,6 +264,71 @@ async fn app_tokens_keep_the_patch_contract_and_read_expired_statuses_as_empty()
     assert_eq!(v["status_text"], "", "{v}");
     assert_eq!(v["status_emoji"], "", "{v}");
     assert!(v["status_expires_at"].is_null(), "{v}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_conflict_answers_apps_only_what_their_read_scopes_allow() -> anyhow::Result<()> {
+    let (_, app, owner, _) = setup().await?;
+    let path = "/api/apps/v1/users/me/profile";
+    // An App acts as its bot user. It may write private settings but not read them back.
+    let reader = &app_token(
+        &app,
+        &owner,
+        &["users:read", "users:write", "preferences:write"],
+    )
+    .await;
+    let (s, v) = with_token(
+        &app,
+        "PATCH",
+        path,
+        reader,
+        json!({"status_text":"Now","presence":"away","dnd_until":"2099-01-01T00:00:00Z"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, read) = with_token(&app, "GET", path, reader, Value::Null).await;
+    let rev = read["profile_rev"].as_i64().unwrap();
+    assert!(rev >= 1, "{read}");
+    let (s, v) = with_token(
+        &app,
+        "PATCH",
+        path,
+        reader,
+        json!({"status_text":"Stale","base_rev":rev - 1}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"], "profile_conflict", "{v}");
+    let profile = &v["profile"];
+    assert_eq!(profile["profile_rev"], rev, "{v}");
+    assert_eq!(profile["status_text"], "Now", "{v}");
+    for key in ["preferences", "presence_override", "dnd_until"] {
+        assert!(profile.get(key).is_none(), "{key} leaked: {v}");
+    }
+    // The same keys GET returns to this App.
+    let keys = |v: &Value| {
+        let mut k: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    assert_eq!(keys(profile), keys(&read), "{read}");
+
+    // Without `users:read` an App cannot read the profile, so it cannot ask for a conflict answer.
+    let writer = &app_token(&app, &owner, &["users:write"]).await;
+    let (s, v) = with_token(
+        &app,
+        "PATCH",
+        path,
+        writer,
+        json!({"status_text":"Stale","base_rev":rev - 1}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    // Neither stale save wrote anything.
+    let (_, v) = with_token(&app, "GET", path, reader, Value::Null).await;
+    assert_eq!(v["status_text"], "Now", "{v}");
+    assert_eq!(v["profile_rev"], rev, "{v}");
     Ok(())
 }
 

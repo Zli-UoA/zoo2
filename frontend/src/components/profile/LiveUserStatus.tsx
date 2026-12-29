@@ -162,7 +162,11 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
             const current = conflictProfile(error);
             if (!current) throw error;
             learn(current);
-            throw new StatusConflictError(revision(current));
+            throw new StatusConflictError(revision(current), {
+              emoji: current.status_emoji ?? "",
+              text: current.status_text ?? "",
+              expiresAt: parseInstant(current.status_expires_at),
+            });
           })
           .finally(() => window.clearTimeout(timer));
         learn(profile);

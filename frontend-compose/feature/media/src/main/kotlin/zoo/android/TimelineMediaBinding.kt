@@ -92,9 +92,7 @@ fun MediaPreviewRoute(
         }
     }
     state.documentPreview?.let { source ->
-        val id = (source as? DocumentSource.Signed)?.attachmentId
-        val version = remember(state, source) { id?.let(session.attachmentLinks::accessVersion) }
-        val revoked = channelDenied || id != null && version != session.attachmentLinks.accessVersion(id)
+        val revoked = channelDenied || source.access?.revoked(session) == true
         if (revoked) {
             SideEffect { if (state.documentPreview === source) state.documentPreview = null }
             return

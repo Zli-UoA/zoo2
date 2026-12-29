@@ -12,6 +12,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
+import com.connectrpc.Code
 import com.connectrpc.ProtocolClientConfig
 import com.connectrpc.ResponseMessage
 import com.connectrpc.extensions.GoogleJavaLiteProtobufStrategy
@@ -27,6 +28,7 @@ import jp.zli.zoo.rpc.session.v1.SessionServiceClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import zoo.ApiException
 import zoo.KeywordChange
 import zoo.NotificationKeyword
 import zoo.NotificationKeywordRpc
@@ -109,7 +111,11 @@ class SessionHttpEngine(
         fun NotificationKeyword.wire() = RpcKeyword.newBuilder().setKeyword(word).setInAppOnly(inAppOnly)
         fun <T> ResponseMessage<T>.result(): T = when (this) {
             is ResponseMessage.Success -> message
-            is ResponseMessage.Failure -> throw cause
+            is ResponseMessage.Failure -> throw when (cause.code) {
+                Code.UNAUTHENTICATED -> ApiException(401)
+                Code.PERMISSION_DENIED -> ApiException(403)
+                else -> cause
+            }
         }
         return withTimeoutOrNull(8_000) {
             val service = KeywordServiceClient(protocol(base))

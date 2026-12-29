@@ -90,6 +90,18 @@ class AndroidPushTest {
         assertTrue(manager.activeNotifications.isEmpty())
     }
 
+    @Test fun aDelayedRestoreCannotRetireANewerDeliveryBinding() = runTest {
+        val store = PushBinding(context)
+        val old = store.identity()
+        store.bind("https://different.test", "other")
+        val current = store.identity()
+        assertFailsWith<kotlinx.coroutines.CancellationException> {
+            store.bindLogin(old, "https://zoo.example", user, false)
+        }
+        assertEquals(current, store.identity())
+        assertEquals(current, store.bindLogin(current, "https://different.test", "other", false))
+    }
+
     @Test fun discardsLegacyPushImageCacheOnBindingReuse() {
         val store = PushBinding(context)
         val binding = store.bind("https://zoo.example", user)

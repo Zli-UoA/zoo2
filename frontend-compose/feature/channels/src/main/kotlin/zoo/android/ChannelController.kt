@@ -3,6 +3,10 @@ package zoo.android
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -38,13 +42,12 @@ class ChannelController(
 
     val pendingDmRows get() = pendingDms.values
     fun pendingMembers() = pendingDms.entries.associate { it.value.text("id") to it.key.members }
-    fun pinSnapshot() = channelPins.snapshot()
 
     var memberReturnOverlay: String? = "channel-settings"
         private set
     override var memberToRemove by mutableStateOf<SelectionItem?>(null)
     override var userDetail by mutableStateOf<UserDetailRequest?>(null)
-    private val channelPins = ChannelPins(app, platform)
+    private val channelPins get() = app.channelPins
     override val pins get() = channelPins.ids
     private data class DmSelection(val members: Set<String>, val encrypted: Boolean)
     private val pendingDms = mutableStateMapOf<DmSelection, Row>()
@@ -53,7 +56,8 @@ class ChannelController(
     private suspend fun openDm(selection: DmSelection, expectedEncryptedId: String? = null) {
         // 作成を待つ間に別の画面へ移っていたら、DM の登録だけして移動しない（あとから選んだ画面を優先する）。
         val startedAt = listVisit()
-        clearSyncedDms(app.repo.channels.rows.value, app.repo.members.rows.value)
+        val directory = app.repo.conversationDirectory.value
+        clearSyncedDms(directory.channels, directory.members)
         val cached = if (selection.members.size == 1 && !selection.encrypted) {
             pendingDms[DmSelection(selection.members, true)] ?: pendingDms[selection]
         } else {
@@ -159,8 +163,9 @@ class ChannelController(
             } finally { saving = false }
         }
     }
-    override var threadDetails by mutableStateOf<Row>(obj())
-        private set
+    private val unknownThread = obj()
+    override val threadDetails get() =
+        app.threadDetails.get(navigation.channelId, navigation.thread) ?: unknownThread
     private val joinedThreads get() = app.joinedThreads
     override var leaveTarget by mutableStateOf<Pair<String, String?>?>(null)
     override var channelSaveError by mutableStateOf<String?>(null)
@@ -177,34 +182,30 @@ class ChannelController(
 
     /** Serializes notification-level PATCHes per channel so the last selection is saved last. */
     private val notificationLevelLocks = mutableMapOf<String, Mutex>()
-    suspend fun loadCachedPins() = channelPins.restore()
-    suspend fun refreshPins() = channelPins.refresh()
+    suspend fun loadCachedPins() = channelPins.read(refresh = false)
+    suspend fun refreshPins() = channelPins.read(refresh = true)
 
-    private var threadRequest = 0L
+    private var readingThread: Pair<String, Job>? = null
 
-    /** `refreshList` が false のときは、参加中スレッドの一覧を読み直さない（続く操作のあとに 1 回だけ読み直す）。 */
+    /** 一度離れて同じスレッドへ戻った場合も、前の訪問で始めた取得を引き継がない。 */
     override suspend fun loadThread(id: String, operation: String?, refreshList: Boolean) {
-        val requestId = ++threadRequest
         val visit = navigation.visitId
-        val path = "/api/threads/${id.encodeURLParameter()}"
-        val result = try {
-            if (operation == null) app.api.request(path) else app.api.request("$path/$operation", "POST")
-        } catch (failure: ApiException) {
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (operation == null && requestId == threadRequest && navigation.visitId == visit &&
-                navigation.thread == id && failure.status in setOf(403, 404, 410)) {
-                threadDetails = obj()
-                joinedThreads.removeThread(id)
+        val channel = navigation.channelId ?: return
+        fun visible() = navigation.visitId == visit && navigation.channelId == channel && navigation.thread == id
+        if (operation == null) coroutineScope {
+            val prior = readingThread
+            val task = coroutineContext.job
+            readingThread = id to task
+            try {
+                if (prior?.first == id) prior.second.cancelAndJoin() else prior?.second?.cancel()
+                app.threadDetails.refresh(channel, id, ::visible)
+            } finally {
+                if (readingThread?.second === task) readingThread = null
             }
-            throw failure
+        } else {
+            app.threadDetails.change(channel, id, operation, ::visible)
+            if (refreshList) app.refreshJoinedThreads()
         }
-        if (operation == null) kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        if (requestId == threadRequest && navigation.visitId == visit && navigation.thread == id &&
-            navigation.channelId !in app.repo.channelsWithoutAccess.value) {
-            threadDetails = result.jsonObject.nested("data")
-        }
-        if (operation == "leave") joinedThreads.removeThread(id)
-        if (operation != null && refreshList) app.refreshJoinedThreads()
     }
 
     /** [includeSelfDmRow] は、サイドバーの一覧だけで true にする（共有先では、作る前のセルフ DM を選べない）。 */
@@ -283,7 +284,7 @@ class ChannelController(
                 }
                 action.id == "submit-dm" && dmTargets.isNotEmpty() && !saving -> {
                     val expectedId = (screen as? AndroidScreen.Directory)?.encryptedDmId
-                        ?: selectedEncryptedDmId(app.repo.channels.rows.value)
+                        ?: selectedEncryptedDmId(app.repo.directory.value.channels)
                     val selection = DmSelection(dmTargets, encryptedDm && expectedId == null)
                     if (selection.encrypted && selection.members.size == 1) {
                         confirmingEncryptDm = DmConfirmation.Create(selection.members)
@@ -321,12 +322,12 @@ class ChannelController(
                 }
                 action.id in setOf("thread-join", "thread-unarchive") ->
                     navigation.thread?.let { id -> request { loadThread(id, action.id.removePrefix("thread-")) } }
-                action.id in setOf("pin", "unpin") && channel != null -> channelPins.change(channelId, action.id == "pin")
+                action.id in setOf("pin", "unpin") && channel != null -> channelPins.change(channelId, action.id == "pin", platform.env.online)
                 action.id.startsWith("notification:") && channel != null -> {
                     val level = action.id.substringAfter(':')
                     // 設定行が届く前に現在値を確定できないので、書き込みもしない（Web と同じ）。
                     if (level in setOf("all", "mentions", "mute") &&
-                        channelNotificationLevel(app.repo.notificationSettings.rows.value, channelId) != null
+                        channelNotificationLevel(app.repo.notificationSettings.displayRows.value, channelId) != null
                     ) {
                         if (!platform.env.online) {
                             // request() はオフラインだと PATCH を送らず黙って戻るので、
