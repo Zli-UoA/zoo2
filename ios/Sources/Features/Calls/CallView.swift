@@ -915,6 +915,8 @@ private struct CallInviteView: View {
             }
             .navigationTitle("メンバーを招待").navigationBarTitleDisplayMode(.inline)
             .task { await workspace.loadMembers(channelID: channel.id) }
+            // 表示中の候補のうち、名簿から読めない行の期限で表示を消せるようにする。
+            .statusExpiries(workspace.channelMembers[channel.id] ?? [], workspace: workspace)
         }
     }
 }

@@ -182,6 +182,8 @@ struct ChannelDetailsView: View {
             .disabled(!workspace.active || workspace.updatingChannels.contains(channel.id) || archiving || leaving || removingMember != nil)
             .navigationTitle("チャンネル詳細").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() }.disabled(archiving || leaving || removingMember != nil) } }
+            // 表示中のメンバー一覧のうち、名簿から読めない行の期限で表示を消せるようにする。
+            .statusExpiries(workspace.channelMembers[channel.id] ?? [], workspace: workspace)
             .task {
                 await workspace.loadMembers(channelID: channel.id)
                 #if DEBUG

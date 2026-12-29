@@ -279,6 +279,16 @@ enum UserStatusExpiry: Hashable, Sendable {
         }
     }
 
+    /// 選べる選択肢。「現在の期限を維持」は、維持する期限 `keep` がまだ来ていないときだけ出す（Web と同じ）。
+    static func options(keep: Date?, now: Date) -> [UserStatusExpiry] {
+        (keep.map { $0 > now } == true ? [.keep] : []) + [.minutes30, .hour1, .endOfDay, .custom, .never]
+    }
+
+    /// 実際に使う選択肢。編集中に維持する期限が来たら、「現在の期限を維持」は「30分後」にする（Web と同じ）。
+    func effective(keep: Date?, now: Date) -> UserStatusExpiry {
+        self == .keep && keep.map({ $0 > now }) != true ? .minutes30 : self
+    }
+
     /// 選択肢から期限を求める。`current` は保存済みの期限、`custom` は日時指定の値。
     func date(now: Date, current: Date?, custom: Date, calendar: Calendar = .autoupdatingCurrent) -> Date? {
         switch self {

@@ -17,6 +17,9 @@ use crate::ui::app::SidebarItem;
 /// 待つのをやめた要求は捨てるので、遅れて届いた応答が古い値を戻すことはない。
 const SAVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// `PgUp`・`PgDn` で動かす行数。
+const STATUS_SCROLL_ROWS: isize = 4;
+
 /// 文と絵文字の上限（Unicode のスカラー値の数。サーバーと同じ）。
 pub(in crate::ui) const STATUS_MAX_CHARS: usize = 100;
 
@@ -181,8 +184,12 @@ pub(in crate::ui) struct Editor {
     known: Option<OwnStatus>,
     /// 編集を始めた値の版。保存で `base_rev` として送る。
     base_rev: i64,
-    /// 409 で届いた、サーバーに今保存されている値。入力の横に示し、`Ctrl+R` で入力に写す。
+    /// 409 で届いた、サーバーに今保存されている値。入力の下に示し、`Ctrl+R` で入力に写す。
     pub(in crate::ui) conflict: Option<OwnStatus>,
+    /// 狭い端末での表示位置の調整（行数。`PgUp`・`PgDn`）。0 なら既定の位置。
+    pub(in crate::ui) scroll: isize,
+    /// 最後に描いたときの既定の先頭行・先頭行・先頭行の上限（`PgUp`・`PgDn` を範囲内に収める）。
+    pub(in crate::ui) drawn: std::cell::Cell<(usize, usize, usize)>,
     /// 自分のプロフィールの取得の番号と、取得中か（Shape に自分の行がないとき）。
     fetch: u64,
     fetching: bool,
@@ -440,6 +447,18 @@ impl App {
             self.mode = Mode::Normal;
             return;
         }
+        // 狭い端末で枠に入らない行（409 の後の今の値や、下書き）を見る。
+        let step = match key.code {
+            KeyCode::PageUp => Some(-STATUS_SCROLL_ROWS),
+            KeyCode::PageDown => Some(STATUS_SCROLL_ROWS),
+            _ => None,
+        };
+        if let Some(step) = step {
+            let (anchor, first, last) = editor.drawn.get();
+            let next = first.saturating_add_signed(step).min(last);
+            editor.scroll = next as isize - anchor as isize;
+            return;
+        }
         if editor.busy {
             return;
         }
@@ -542,6 +561,8 @@ impl App {
                 // 今の値は入力の横に示す（本文や絵文字を見ずに保存し直して、戻してしまわないように）。
                 self.status_editor.base_rev = current.rev;
                 self.status_editor.conflict = Some(current.clone());
+                // 今の値が見える既定の位置に戻す。
+                self.status_editor.scroll = 0;
                 self.learn_own_status(current);
                 Err(CONFLICT_MESSAGE.to_owned())
             }
