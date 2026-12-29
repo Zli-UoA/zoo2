@@ -1,0 +1,90 @@
+######## 1m heavy second user=00000000-0000-4000-8000-000000000001
+==== [0] auth: active_user (own transaction)
+{"disabled" : false}
+BEGIN
+==== [1] lock + old row
+397
+==== [2] UPDATE users (status set, expiry +1h) with triggers
+116
+UPDATE 1
+==== [3] settings upsert (only when preferences/presence/dnd_until are sent)
+INSERT 0 1
+==== [4] settings update (presence away + dnd)
+UPDATE 1
+==== [5] response: own_profile
+350
+==== rows written in this transaction
+inst-1|user.changed
+inst-1|user.dnd_changed_public
+inst-1|user.presence_changed
+inst-1|user.status_changed
+inst-2|user.changed
+inst-2|user.dnd_changed_public
+inst-2|user.presence_changed
+inst-2|user.status_changed
+inst-3|user.changed
+inst-3|user.dnd_changed_public
+inst-3|user.presence_changed
+inst-3|user.status_changed
+inst-4|user.changed
+inst-4|user.dnd_changed_public
+inst-4|user.presence_changed
+inst-4|user.status_changed
+ROLLBACK
+==== pg_stat_statements (track=all; toplevel=f rows are trigger/function-nested and already included in their top-level parent)
+t|1|1|8507|29|45.624|UPDATE users SET display_name=COALESCE($1::jsonb->>$2,display_name), status_text=COALESCE($3::jsonb->>$4,statu
+t|1|1|3347|13|18.175|INSERT INTO user_event_settings(user_id) VALUES($1) ON CONFLICT(user_id) DO UPDATE SET user_id=EXCLUDED.user_i
+t|1|1|3308|12|17.967|UPDATE user_event_settings SET preferences=CASE WHEN $1::jsonb->$2<>$3::jsonb THEN ($4::jsonb->$5)::text ELSE 
+t|1|1|120|0|0.062|SELECT json_build_object($1,EXISTS(SELECT $2 FROM users WHERE id=$3 AND is_deactivated))::text
+t|1|1|62|0|0.095|SELECT length(row_to_json(u)::text) FROM users u WHERE id=$1 FOR UPDATE
+t|1|16|22|0|0.049|SELECT installation_id, event_type FROM app_deliveries WHERE created_at=now() ORDER BY 1,2
+t|1|1|21|0|0.049|SELECT length(json_build_object($1,u.id,$2,u.profile_rev,$3,u.display_name,$4,CASE WHEN u.status_expires_at<=n
+f|20|20|11862|0|42.789|SELECT COALESCE((SELECT events FROM app_event_limits WHERE installation_id=installation.id AND window_start=da
+f|1|1|4508|15|27.364|SELECT app_emit(CASE WHEN NEW.is_bot THEN $26 ELSE $27 END,data,NEW.id)
+f|1|1|3157|13|15.512|SELECT app_emit($26,data,NEW.id)
+f|1|1|3151|12|12.862|SELECT app_emit($18,jsonb_build_object($19,NEW.user_id,$20,NEW.presence),NEW.user_id)
+f|1|1|3151|12|13.072|SELECT app_emit($22,jsonb_build_object($23,NEW.user_id,$24,COALESCE(NEW.dnd_until>now(),$25)),NEW.user_id)
+f|8|40|975|0|14.167|SELECT i.*,a.bot_user_id FROM app_installations i JOIN apps a ON a.id=i.app_id WHERE (target_installation IS N
+f|16|16|587|52|4.432|INSERT INTO app_deliveries(id,event_id,installation_id,channel_id,event_type,payload,required_scope,subject_us
+f|80|80|573|0|1.339|-- PostgreSQL can stop the materialized CTE after the first eligible Bot. -- If none exists, reuse the candida
+f|20|20|292|0|0.580|EXISTS(SELECT $21 FROM app_deliveries WHERE installation_id=installation.id AND event_id=event_uuid)
+f|2|2|130|0|4.783|SELECT app_emit($20,jsonb_build_object($21,NEW.presence_override),NEW.user_id,$22,NEW.user_id)
+f|84|84|65|0|0.360|SELECT COALESCE(manifest::jsonb->$6 ? event_name,$7) OR EXISTS( SELECT $8 FROM app_event_aliases x WHERE x.eve
+f|1|1|63|0|2.390|SELECT app_emit($17,NEW.preferences::jsonb,NEW.user_id,$18,NEW.user_id)
+f|1|1|59|0|1.956|SELECT app_emit($22,jsonb_build_object($23,NEW.user_id,$24,NEW.dnd_until,$25,COALESCE(NEW.dnd_until>now(),$26)
+f|8|8|35|0|0.097|SELECT * FROM app_event_types WHERE name=event_name
+f|16|16|32|0|0.079|SELECT $2 FROM ONLY "public"."app_installations" x WHERE "id" OPERATOR(pg_catalog.=) $1 FOR KEY SHARE OF x
+f|16|16|16|0|0.184|EXISTS (SELECT $1 FROM new_rows n JOIN app_installations i ON i.id=n.installation_id WHERE i.manifest::jsonb->
+f|0|0|15|0|0.000|md5(CASE WHEN event_name=$7 THEN date_trunc($8,now())::text||COALESCE(target_installation,$9) ELSE pg_current_
+f|2|2|10|0|0.039|SELECT $2 FROM ONLY "public"."users" x WHERE "id" OPERATOR(pg_catalog.=) $1 FOR KEY SHARE OF x
+f|20|20|3|0|0.017|(event_name LIKE $22 OR event_name IN($23,$24)) AND EXISTS(SELECT $25 FROM users WHERE id=actor AND is_bot) AN
+f|0|0|3|0|0.000|terminal:=event_name IN($2,$3,$4,$5)
+f|0|0|3|0|0.000|jsonb_build_object($25,NEW.id,$26,NEW.user_name,$27,NEW.display_name,$28,NEW.is_bot,$29,NEW.app_id,$30,NEW.ava
+f|0|0|0|0|0.000|NOT scopes::jsonb ? $4
+f|0|0|0|0|0.000|effective_subject:=subject
+f|0|0|0|0|0.000|TG_OP=$19 OR NEW.presence<>OLD.presence
+f|0|0|0|0|0.000|payload->>$2=$3 AND payload->$4 ? $5
+f|0|0|0|0|0.000|NOT app_event_matches(installation.manifest,event_name,channel,actor,identity)
+f|0|0|0|0|0.000|NEW.is_bot AND OLD.app_id IS NULL AND NEW.app_id IS NOT NULL
+f|0|0|0|0|0.000|identity IS NULL
+f|0|0|0|0|0.000|NOT app_event_quota_exempt(event_name)
+f|0|0|0|0|0.000|$1
+f|0|0|0|0|0.000|COALESCE(current_setting($1,$2),$3)=$4
+f|0|0|0|0|0.000|envelope:=jsonb_build_object($15,event_uuid,$16,$17,$18,event_name,$19,now(),$20,actor,$21,channel,$22,effecti
+f|0|0|0|0|0.000|ROW(OLD.user_name,OLD.display_name,OLD.avatar_url,OLD.is_bot,OLD.app_id) IS NOT DISTINCT FROM ROW(NEW.user_nam
+f|0|0|0|0|0.000|addressed_mention:=$1
+f|0|0|0|0|0.000|OLD.guest_kind<>NEW.guest_kind
+f|0|0|0|0|0.000|count_now>$16
+f|0|0|0|0|0.000|TG_OP=$21 OR NEW.presence_override<>OLD.presence_override
+f|0|0|0|0|0.000|TG_OP=$23 AND NEW.dnd_until IS NOT NULL OR TG_OP=$24 AND NEW.dnd_until IS DISTINCT FROM OLD.dnd_until
+f|0|0|0|0|0.000|(NEW.status_text,NEW.status_emoji,NEW.status_expires_at) IS DISTINCT FROM (OLD.status_text,OLD.status_emoji,OL
+f|1|1|0|0|0.009|SELECT pg_notify($1, $2)
+f|0|0|0|0|0.000|event_name=$2
+f|0|0|0|0|0.000|envelope:=app_filter_payload(envelope,installation.manifest,installation.scopes)
+f|0|0|0|0|0.000|identity:=app_event_access(installation.id,definition.required_scope,channel,subject,departed,terminal,event_n
+f|0|0|0|0|0.000|TG_OP=$18 AND NOT NEW.is_bot
+f|0|0|0|0|0.000|(to_jsonb(NEW)-$3-$4) IS DISTINCT FROM (to_jsonb(OLD)-$5-$6)
+f|0|0|0|0|0.000|TG_OP=$16 OR NEW.preferences IS DISTINCT FROM OLD.preferences
+f|0|0|0|0|0.000|app_event_matches(installation.manifest,$22,$23,$24)
+f|0|0|0|0|0.000|TG_OP=$7
+f|0|0|0|0|0.000|NOT NEW.is_bot AND (NEW.display_name,NEW.user_name,NEW.avatar_url,NEW.profile_fields) IS DISTINCT FROM (OLD.di

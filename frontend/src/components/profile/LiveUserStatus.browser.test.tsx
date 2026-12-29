@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../i18n/LocaleProvider";
+import { ApiError } from "../../lib/api/client";
 import { LiveUserStatus } from "./LiveUserStatus";
 import { useStatusView } from "./status-context";
 
@@ -30,7 +31,8 @@ vi.mock("../../lib/electric/collections-context", () => ({
   // The real context keeps one config object; a new one per render would refetch.
   useCollections: () => ({ config: state.config }),
 }));
-vi.mock("../../lib/api/client", () => ({
+vi.mock("../../lib/api/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/api/client")>()),
   createConfiguredApiClient: () => ({ request: state.request, get: state.get }),
 }));
 
@@ -138,7 +140,7 @@ describe("LiveUserStatus", () => {
       "/api/users/me/profile",
       expect.objectContaining({
         method: "PATCH",
-        body: { status_text: "会議中", status_emoji: "", status_expires_at: null },
+        body: { status_text: "会議中", status_emoji: "", status_expires_at: null, base_rev: 0 },
       }),
     );
   });
@@ -182,20 +184,27 @@ describe("LiveUserStatus", () => {
     expect(minutes).toBeLessThanOrEqual(30);
   });
 
-  it("keeps the latest of consecutive saves until the roster reaches it", async () => {
-    const own = (text: string) => ({ ...state.rows[0], status_text: text });
-    state.rows[0] = own("A");
+  it("settles saves by revision, even when a save returns to the earlier value", async () => {
+    // Shape row with an int8 revision, as Electric sends it.
+    const own = (text: string, rev: number) => ({
+      ...state.rows[0],
+      status_text: text,
+      profile_rev: String(rev),
+    });
+    state.rows[0] = own("A", 0);
+    let rev = 0;
     state.request.mockImplementation(
       async (_path: string, init: { body: { status_text: string } }) => ({
         id: "me",
         status_text: init.body.status_text,
         status_emoji: "",
         status_expires_at: null,
+        profile_rev: ++rev,
       }),
     );
     const view = renderSlots();
-    const rerender = (text: string) => {
-      state.rows = [own(text), ...state.rows.slice(1)];
+    const rerender = (text: string, rev: number) => {
+      state.rows = [own(text, rev), ...state.rows.slice(1)];
       view.rerender(
         <LocaleProvider>
           <LiveUserStatus>
@@ -215,19 +224,48 @@ describe("LiveUserStatus", () => {
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
       return value;
     };
-    for (const text of ["B", "C"]) {
+    // A → B → A while the Shape still shows A at revision 0.
+    for (const text of ["B", "A"]) {
       const input = await openEditor();
       await userEvent.clear(input);
       await userEvent.type(input, text);
       await userEvent.click(screen.getByRole("button", { name: "保存" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     }
-    // The first save arriving must not replace the second one.
-    rerender("B");
-    expect(await editedText()).toBe("C");
-    rerender("C");
-    rerender("D");
+    // Each save sends the revision it was edited from.
+    expect(state.request.mock.calls.map((call) => call[1].body.base_rev)).toEqual([0, 1]);
+    // B (revision 1) arriving is older than the last save, even though the Shape showed A before.
+    rerender("B", 1);
+    expect(await editedText()).toBe("A");
+    rerender("A", 2);
+    rerender("D", 3);
     expect(await editedText()).toBe("D");
+  });
+
+  it("keeps the input and saves from the current revision after a conflict", async () => {
+    state.rows[0] = { ...state.rows[0], status_text: "A", profile_rev: "0" };
+    state.request
+      .mockRejectedValueOnce(
+        new ApiError(409, "conflict", {
+          error: "profile_conflict",
+          profile: { id: "me", status_text: "他の端末", status_emoji: "", profile_rev: 5 },
+        }),
+      )
+      .mockResolvedValueOnce({ id: "me", status_text: "会議中", profile_rev: 6 });
+    renderSlots();
+    await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+    const input = await screen.findByRole("textbox", { name: "ステータス" });
+    await userEvent.clear(input);
+    await userEvent.type(input, "会議中");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "別の変更が先に保存されていました",
+    );
+    expect(input).toHaveValue("会議中");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(state.request.mock.calls.map((call) => call[1].body.base_rev)).toEqual([0, 5]);
   });
 
   it("opens the editor only once the own status is known and retries a failed read", async () => {
@@ -284,7 +322,13 @@ describe("LiveUserStatus", () => {
     expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
     expect(state.request).toHaveBeenCalledTimes(1);
     await act(async () =>
-      answer({ id: "me", status_text: "A", status_emoji: "", status_expires_at: null }),
+      answer({
+        id: "me",
+        status_text: "A",
+        status_emoji: "",
+        status_expires_at: null,
+        profile_rev: 1,
+      }),
     );
     // The reopened editor starts from the saved answer.
     expect(await screen.findByRole("textbox", { name: "ステータス" })).toHaveValue("A");

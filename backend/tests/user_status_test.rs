@@ -262,3 +262,67 @@ async fn app_tokens_keep_the_patch_contract_and_read_expired_statuses_as_empty()
     assert!(v["status_expires_at"].is_null(), "{v}");
     Ok(())
 }
+
+async fn save(app: &Router, me: &str, text: &str, base: Option<i64>) -> (StatusCode, Value) {
+    let mut body = json!({"status_text":text,"status_emoji":"","status_expires_at":null});
+    if let Some(base) = base {
+        body["base_rev"] = json!(base);
+    }
+    request(app, "PATCH", "/api/users/me/profile", me, body).await
+}
+
+#[tokio::test]
+async fn each_profile_save_bumps_the_revision_but_heartbeats_do_not() -> anyhow::Result<()> {
+    let (_, app, me, _) = setup().await?;
+    let (_, v) = request(&app, "GET", "/api/users/me/profile", &me, Value::Null).await;
+    assert_eq!(v["profile_rev"], 0, "{v}");
+    let (s, v) = save(&app, &me, "A", Some(0)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["profile_rev"], 1, "{v}");
+    let (_, v) = save(&app, &me, "B", None).await;
+    assert_eq!(v["profile_rev"], 2, "{v}");
+    let (s, v) = request(&app, "POST", "/api/presence/heartbeat", &me, json!({})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = request(
+        &app,
+        "PATCH",
+        "/api/users/me/profile",
+        &me,
+        json!({"presence":"away"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, v) = request(&app, "GET", "/api/users/me/profile", &me, Value::Null).await;
+    assert_eq!(v["profile_rev"], 2, "{v}");
+    assert_eq!(v["status_text"], "B");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_save_from_an_older_revision_is_rejected_with_the_current_profile() -> anyhow::Result<()>
+{
+    let (_, app, me, _) = setup().await?;
+    // B lands first from revision 0; the delayed A from the same revision must not overwrite it.
+    let (s, v) = save(&app, &me, "B", Some(0)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = save(&app, &me, "A", Some(0)).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"], "profile_conflict", "{v}");
+    assert_eq!(v["profile"]["status_text"], "B", "{v}");
+    assert_eq!(v["profile"]["profile_rev"], 1, "{v}");
+    let (_, v) = request(&app, "GET", "/api/users/me/profile", &me, Value::Null).await;
+    assert_eq!(v["status_text"], "B");
+    assert_eq!(v["profile_rev"], 1);
+
+    // Concurrent saves from the same revision: the row lock lets exactly one through.
+    let (first, second) =
+        tokio::join!(save(&app, &me, "C", Some(1)), save(&app, &me, "D", Some(1)));
+    let mut codes = [first.0, second.0];
+    codes.sort();
+    assert_eq!(codes, [StatusCode::OK, StatusCode::CONFLICT]);
+    let (_, v) = request(&app, "GET", "/api/users/me/profile", &me, Value::Null).await;
+    assert_eq!(v["profile_rev"], 2, "{v}");
+    let winner = if first.0 == StatusCode::OK { "C" } else { "D" };
+    assert_eq!(v["status_text"], winner, "{v}");
+    Ok(())
+}

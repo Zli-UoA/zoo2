@@ -35,7 +35,8 @@
     "saveFailed": "儲存唔到，請再試一次。",
     "loadFailed": "載入唔到狀態。",
     "retry": "再試",
-    "saving": "等緊上一次儲存…"
+    "saving": "等緊上一次儲存…",
+    "conflict": "有其他更改先儲存咗。請睇清楚而家嘅狀態，再儲存一次。"
   },
   "integrationStatus": {
     "slackQueueDescription": "已到預定執行時間嘅工作。統計唔計租約同提早喚醒訊號。",

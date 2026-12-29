@@ -224,6 +224,17 @@ pub struct MyProfile {
     /// timestamptz の JSON 文字列。期限なしなら None。
     #[serde(default)]
     pub status_expires_at: Option<String>,
+    /// 本人のプロフィールの版（docs/user-status.md）。保存のたびに増える。旧サーバーでは None。
+    #[serde(default)]
+    pub profile_rev: Option<i64>,
+}
+
+/// `PATCH /api/users/me/profile` の 409 `profile_conflict`。`base_rev` より後に別の保存が確定して
+/// いたので、何も書いていない。`profile` は今の自分のプロフィール。
+#[derive(Debug, thiserror::Error)]
+#[error("先に別の保存が確定しました")]
+pub struct ProfileConflict {
+    pub profile: MyProfile,
 }
 
 /// 書き込み API の `{data, txid}`。`txid` が null のときは何も変わっていない。
@@ -685,22 +696,40 @@ impl ApiClient {
     /// `PATCH /api/users/me/profile` で自分のステータスを保存する（docs/user-status.md）。
     /// 旧 App の部分更新と混ざらないよう、文・絵文字・期限の 3 つを必ず一緒に送る。消すときは
     /// `("", "", None)`。`expires_at` は RFC 3339。過去の期限はサーバーが 400 で拒む。
+    /// `base_rev` は編集を始めた値の `profile_rev`。その後に別の保存が確定していれば、サーバーは
+    /// 何も書かずに 409 を返し、[`ProfileConflict`] になる。
     pub async fn update_status(
         &self,
         text: &str,
         emoji: &str,
         expires_at: Option<String>,
+        base_rev: i64,
     ) -> Result<MyProfile> {
         let body = json!({
             "status_text": text,
             "status_emoji": emoji,
             "status_expires_at": expires_at,
+            "base_rev": base_rev,
         });
-        Ok(self
-            .send(Method::PATCH, "/api/users/me/profile", Some(body))
-            .await?
-            .json()
-            .await?)
+        match self
+            .send_coded(Method::PATCH, "/api/users/me/profile", Some(body))
+            .await
+        {
+            Ok(response) => Ok(response.json().await?),
+            Err(err) => {
+                let current = err
+                    .downcast_ref::<crate::http::ApiError>()
+                    .filter(|e| {
+                        e.status == reqwest::StatusCode::CONFLICT
+                            && e.body["error"] == "profile_conflict"
+                    })
+                    .and_then(|e| serde_json::from_value(e.body["profile"].clone()).ok());
+                match current {
+                    Some(profile) => Err(ProfileConflict { profile }.into()),
+                    None => Err(err),
+                }
+            }
+        }
     }
 
     /// `id` はクライアントで採番する (frontend と同じく、送信直後の行と突き合わせるため)。
@@ -1212,7 +1241,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn update_status_sends_all_three_fields_and_reads_the_saved_profile() {
+    async fn update_status_sends_the_base_revision_and_reads_conflicts() {
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
             .and(path("/api/users/me/profile"))
@@ -1220,11 +1249,12 @@ mod tests {
             .and(body_json(json!({
                 "status_text": "会議中",
                 "status_emoji": "📅",
-                "status_expires_at": "2026-12-27T03:15:00Z",
+                "status_expires_at": "2026-12-27T03:15:00Z", "base_rev": 4,
             })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "id": "u1", "status_text": "会議中", "status_emoji": "📅",
                 "status_expires_at": "2026-12-27T03:15:00+00:00", "presence_override": null,
+                "profile_rev": 5,
             })))
             .expect(1)
             .mount(&server)
@@ -1232,26 +1262,31 @@ mod tests {
         Mock::given(method("PATCH"))
             .and(path("/api/users/me/profile"))
             .and(body_json(json!({
-                "status_text": "", "status_emoji": "", "status_expires_at": null,
+                "status_text": "", "status_emoji": "", "status_expires_at": null, "base_rev": 5,
             })))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "id": "u1", "status_text": "", "status_emoji": "", "status_expires_at": null,
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                "error": "profile_conflict", "code": "profile_conflict",
+                "profile": {"id": "u1", "status_text": "他の端末", "status_emoji": "", "profile_rev": 6},
             })))
             .expect(1)
             .mount(&server)
             .await;
         let api = client(&server);
         let saved = api
-            .update_status("会議中", "📅", Some("2026-12-27T03:15:00Z".into()))
+            .update_status("会議中", "📅", Some("2026-12-27T03:15:00Z".into()), 4)
             .await
             .unwrap();
         assert_eq!(saved.status_text.as_deref(), Some("会議中"));
+        assert_eq!(saved.profile_rev, Some(5));
         assert_eq!(
             saved.status_expires_at.as_deref(),
             Some("2026-12-27T03:15:00+00:00")
         );
-        let cleared = api.update_status("", "", None).await.unwrap();
-        assert_eq!(cleared.status_expires_at, None);
+        // 先に別の保存が確定していたら、今のプロフィールを持つ ProfileConflict になる。
+        let err = api.update_status("", "", None, 5).await.unwrap_err();
+        let conflict = err.downcast_ref::<ProfileConflict>().unwrap();
+        assert_eq!(conflict.profile.status_text.as_deref(), Some("他の端末"));
+        assert_eq!(conflict.profile.profile_rev, Some(6));
         server.verify().await;
     }
 
@@ -1267,7 +1302,7 @@ mod tests {
             .mount(&server)
             .await;
         let err = client(&server)
-            .update_status("x", "", Some("2000-01-01T00:00:00Z".into()))
+            .update_status("x", "", Some("2000-01-01T00:00:00Z".into()), 0)
             .await
             .unwrap_err();
         assert!(

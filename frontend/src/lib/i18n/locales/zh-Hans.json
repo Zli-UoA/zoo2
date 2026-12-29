@@ -35,7 +35,8 @@
     "saveFailed": "无法保存，请重试。",
     "loadFailed": "无法加载状态。",
     "retry": "重试",
-    "saving": "正在等待上一次保存…"
+    "saving": "正在等待上一次保存…",
+    "conflict": "其他更改已先保存。请确认当前状态后再次保存。"
   },
   "integrationStatus": {
     "slackQueueDescription": "已到计划执行时间的任务。统计不考虑租约和提前唤醒信号。",

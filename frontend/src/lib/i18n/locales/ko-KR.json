@@ -35,7 +35,8 @@
     "saveFailed": "저장하지 못했습니다. 다시 시도해 주세요.",
     "loadFailed": "상태를 불러오지 못했습니다.",
     "retry": "다시 시도",
-    "saving": "이전 저장을 기다리는 중…"
+    "saving": "이전 저장을 기다리는 중…",
+    "conflict": "다른 변경 사항이 먼저 저장되었습니다. 현재 값을 확인하고 다시 저장해 주세요."
   },
   "integrationStatus": {
     "slackQueueDescription": "예약 시각이 지난 항목입니다. 리스와 깨우기 신호는 집계에 반영하지 않습니다.",

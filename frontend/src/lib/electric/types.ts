@@ -30,6 +30,8 @@ export type UserRow = {
   status_text?: string | null;
   status_emoji?: string | null;
   status_expires_at?: TimestampString | null;
+  /** 本人のプロフィールの版（int8 は文字列で届く）。保存のたびに増え、どの保存の反映かを判定する。 */
+  profile_rev?: string | null;
   created_at: TimestampString;
   updated_at: TimestampString | null;
 };
