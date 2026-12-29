@@ -139,7 +139,9 @@ export function StatusMenu({
   onManualAway,
   manualAway,
   pausedUntil,
+  pauseKnown = true,
   onPause,
+  onMenuOpen,
   profileUrl,
 }: {
   member: StatusMember;
@@ -153,21 +155,31 @@ export function StatusMenu({
   /** Whether away is set by hand. Defaults to the shown presence (Storybook). */
   manualAway?: boolean;
   pausedUntil?: number | null;
+  /** Whether the pause is known (read); unknown shows neither on nor off. Defaults to true. */
+  pauseKnown?: boolean;
   onPause?: (until: number | null) => void;
+  /** The menu opened (reads the own settings again if they are still unknown). */
+  onMenuOpen?: () => void;
 }) {
   const { t } = useTranslation();
   // The toggle follows the manual setting; an unknown lamp still offers going away.
   const live = {
     active: !(manualAway ?? member.presence === "away"),
     paused: pausedUntil != null && pausedUntil > now,
+    known: pauseKnown,
   };
   // While open, the items stay as they were when the menu opened, so a change from another
   // device (or a pause running out) does not swap the item under the pointer or the keyboard
   // highlight for another action. What they send is then at most a repeat of the current value.
   const [opened, setOpened] = useState<typeof live | null>(null);
-  const { active, paused } = opened ?? live;
+  const { active, paused, known } = opened ?? live;
   return (
-    <DropdownMenu onOpenChange={(open) => setOpened(open ? live : null)}>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        setOpened(open ? live : null);
+        if (open) onMenuOpen?.();
+      }}
+    >
       <DropdownMenuTrigger
         render={<Button variant="ghost" size="icon-touch" />}
         aria-label={t("userStatus.menu", { name: member.name })}
@@ -218,12 +230,17 @@ export function StatusMenu({
                 {t("notifications.title")}
                 <span className="flex items-center gap-1.5 text-muted-foreground">
                   {paused && <BellOff />}
-                  {paused ? t("userStatus.off") : t("userStatus.on")}
+                  {!known
+                    ? t("userStatus.unknown")
+                    : paused
+                      ? t("userStatus.off")
+                      : t("userStatus.on")}
                 </span>
               </span>
             </DropdownMenuSubTrigger>
             <DropdownMenuSubContent>
-              {paused && (
+              {/* Unknown (the own settings could not be read yet): resuming is offered too. */}
+              {(paused || !known) && (
                 <>
                   <DropdownMenuItem onClick={() => onPause(null)}>
                     {t("userStatus.resume")}
@@ -754,6 +771,8 @@ export function UserStatusProvider({
   manualAway,
   onPause,
   pausedUntil,
+  pauseKnown,
+  onMenuOpen,
   zone,
   renderBadge,
   selfLoad,
@@ -785,6 +804,10 @@ export function UserStatusProvider({
   manualAway?: boolean;
   onPause?: (until: number | null) => void;
   pausedUntil?: number | null;
+  /** Whether the pause is known; see `StatusMenu`. */
+  pauseKnown?: boolean;
+  /** The own menu opened. */
+  onMenuOpen?: () => void;
   /** Time zone setting shown only in Settings. */
   zone?: { value: string; manual: boolean; onChange: (zone: string | null) => void };
   /** Live lamps that read presence themselves instead of from `members`. */
@@ -829,7 +852,9 @@ export function UserStatusProvider({
             onManualAway={onManualAway}
             manualAway={manualAway}
             pausedUntil={pausedUntil}
+            pauseKnown={pauseKnown}
             onPause={onPause}
+            onMenuOpen={onMenuOpen}
             profileUrl={profileUrl}
           />
         ),

@@ -547,6 +547,8 @@ pub struct App {
     pub(crate) create_seq: u64,
     pub mode: Mode,
     pub sidebar_index: usize,
+    /// 最後に描いたサイドバーで、枠の内側に見えていたチャンネル。
+    pub(in crate::ui) sidebar_visible: HashSet<String>,
     pub active_threads: Vec<ThreadSummary>,
     pub archived_threads: Vec<ThreadSummary>,
     /// 遅れた取得結果で、再開後の一覧を上書きしないための取得開始時刻。
@@ -744,6 +746,7 @@ impl App {
             create_seq: 0,
             mode: Mode::Normal,
             sidebar_index: 0,
+            sidebar_visible: HashSet::new(),
             active_threads: Vec::new(),
             archived_threads: Vec::new(),
             threads_requested_at: [None, None],

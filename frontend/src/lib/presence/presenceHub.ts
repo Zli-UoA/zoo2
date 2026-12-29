@@ -71,7 +71,13 @@ function parseTime(value: unknown): number | null {
  * A shown user. `channels` has one entry per registration made with a channel (a guest's shared
  * channel), latest last; the query sends the latest one still registered.
  */
-type Target = { channels: string[]; refs: number; at: number };
+/** `shown`: how many of the retainers are on screen now (see `PresenceHold.visible`). */
+type Target = { channels: string[]; refs: number; at: number; shown: number };
+/**
+ * Ends a `retain`. `visible` reports whether this retainer is on screen: with more targets than
+ * one query carries, those on screen are asked first.
+ */
+export type PresenceHold = (() => void) & { visible: (shown: boolean) => void };
 type Listener = () => void;
 export type OwnProfile = {
   id?: string;
@@ -176,6 +182,8 @@ export class PresenceHub {
   private own: OwnPresence = { dndUntil: null };
   private others = new Map<string, Presence>();
   private targets = new Map<string, Target>();
+  /** The users the latest query carried. */
+  private asked = new Set<string>();
   private listeners = new Set<Listener>();
   private abort = new AbortController();
   private stopped = false;
@@ -196,6 +204,11 @@ export class PresenceHub {
   private ownGen = 0;
   /** Advances with each accepted heartbeat; an older profile read keeps its presence. */
   private beatsAccepted = 0;
+  /**
+   * Advances each time the own lamp is cleared to unknown (tray, lapse, another tab): a profile
+   * read already in flight is older and must not light it again.
+   */
+  private lampCleared = 0;
   /** When the latest known save of the own profile answered (here or in another tab). */
   private lastSavedAt = 0;
   private lastSent: number | null = null;
@@ -244,12 +257,14 @@ export class PresenceHub {
   /**
    * Adopt `profile` unless its revision is older than one already known (a read or another
    * tab's message that crossed a later save). Values are never compared. `keepPresence`: a
-   * heartbeat answered after this profile was read. Returns whether it was adopted.
+   * heartbeat answered after this profile was read. `unknownLamp`: the own lamp was cleared
+   * after it was read, so its presence is not shown (the manual setting still is). Returns
+   * whether it was adopted.
    */
-  private applyProfile(profile: OwnProfile, keepPresence = false): boolean {
+  private applyProfile(profile: OwnProfile, keepPresence = false, unknownLamp = false): boolean {
     const rev = typeof profile.profile_rev === "number" ? profile.profile_rev : undefined;
     if (rev !== undefined && this.own.rev !== undefined && rev < this.own.rev) return false;
-    const presence = isPresence(profile.presence) ? profile.presence : undefined;
+    const presence = isPresence(profile.presence) && !unknownLamp ? profile.presence : undefined;
     // A heartbeat answered after this read also settled the manual setting (its `presence` is
     // away only while away is set by hand, on any device), so both stay as the heartbeat left them.
     this.setOwn({
@@ -300,7 +315,10 @@ export class PresenceHub {
       // The lease is per account, so every tab judges a lapse from the latest accepted send.
       if (message.sentAt !== undefined)
         this.lastSent = Math.max(this.lastSent ?? 0, message.sentAt);
-      if (message.presence === null) this.setOwn({ presence: undefined });
+      if (message.presence === null) {
+        this.lampCleared += 1;
+        this.setOwn({ presence: undefined });
+      }
       // A heartbeat sent before a save answered may predate it (manual away saved here while
       // another tab's heartbeat was in flight): keep the saved setting.
       else if (
@@ -319,6 +337,7 @@ export class PresenceHub {
    */
   private forgetOwnPresence() {
     if (this.own.override === "away" || this.own.presence === undefined) return;
+    this.lampCleared += 1;
     this.setOwn({ presence: undefined });
     this.post({ kind: "presence", presence: null });
   }
@@ -363,6 +382,7 @@ export class PresenceHub {
         void this.heartbeat("immediate");
     });
     listen("online", () => {
+      this.retryOwn();
       void this.heartbeat();
       this.scheduleQuery(0, true);
     });
@@ -598,7 +618,7 @@ export class PresenceHub {
       // Recorded before the lock is released: the next tab decides from it under the lock,
       // even before this tab's message reaches it.
       this.writeSent(sentAt);
-      return { result };
+      return { result, remaining };
     });
     const settled = request.then(
       () => {},
@@ -614,17 +634,26 @@ export class PresenceHub {
         return false;
       }
       this.lastSent = Math.max(this.lastSent ?? 0, sentAt);
-      this.beatsAccepted += 1;
       // Answered after its lease ran out (a sleep while in flight): the server has already
       // let it lapse, so it does not show the user as active.
       if (Date.now() - sentAt > LEASE_MS) {
+        // Unknown is newer than an own profile read before the lapse that answers after this
+        // (a sleep with both in flight): that read keeps the lamp unknown, not its old active.
+        // An answer ignored only because its short extension passed does not count (below).
+        this.beatsAccepted += 1;
         this.forgetOwnPresence();
         return false;
       }
       // Closed to the tray while it was in flight: the own lamp stays unknown (the send still
-      // counts for the lease).
+      // counts for the lease). Answered after the extension it asked for (the time left before
+      // the idle limit, at most the lease) ran out: an own profile read meanwhile may already
+      // show the automatic away, which this answer must not undo.
       const answer = outcome.result;
-      const current = seq === this.beatSeq && gen === this.ownGen && !this.hiddenToTray;
+      const inTime = Date.now() - sentAt <= Math.min(outcome.remaining * 1000, LEASE_MS);
+      // Only an answer that may be shown is newer than an own profile read meanwhile; a late one
+      // must not make that read drop the away it found.
+      if (inTime) this.beatsAccepted += 1;
+      const current = seq === this.beatSeq && gen === this.ownGen && !this.hiddenToTray && inTime;
       // `presence` keeps its meaning (manual away); an older server answers only that.
       const manual = current && isPresence(answer.presence) ? answer.presence : undefined;
       const shown = isPresence(answer.effective_presence) ? answer.effective_presence : manual;
@@ -657,8 +686,19 @@ export class PresenceHub {
   noteRevision(rev: number) {
     if (this.stopped) return;
     this.seenRev = Math.max(this.seenRev ?? rev, rev);
-    // While the first read is in flight, it decides after its answer (see `loadOwn`).
-    if (this.own.rev === undefined) return;
+    if (this.own.rev === undefined) {
+      // While the first read is in flight, it decides after its answer (see `loadOwn`). After
+      // it failed, a newer Shape revision reads again (once per revision).
+      if (
+        !this.ownRead &&
+        !this.own.dndKnown &&
+        !(this.askedRev !== undefined && rev <= this.askedRev)
+      ) {
+        this.askedRev = rev;
+        void this.loadOwn();
+      }
+      return;
+    }
     if (this.needsRead()) void this.loadOwn();
   }
   /** The highest own revision the Shape showed, and the last one a read was started for. */
@@ -671,6 +711,14 @@ export class PresenceHub {
     if (this.askedRev !== undefined && seen <= this.askedRev) return false;
     this.askedRev = seen;
     return true;
+  }
+  /**
+   * Reads the own settings again if they are still unknown (the first read failed): on coming
+   * back online and on opening the own menu. Nothing when they are known or being read.
+   */
+  retryOwn() {
+    if (this.stopped || this.own.dndKnown || this.ownRead) return;
+    void this.loadOwn();
   }
   /** The read of the own profile in flight; a request meanwhile reads once more after it. */
   private ownRead: Promise<void> | null = null;
@@ -698,6 +746,7 @@ export class PresenceHub {
   private async readOwn() {
     const gen = this.ownGen;
     const beats = this.beatsAccepted;
+    const cleared = this.lampCleared;
     if (this.own.profileFailed) this.setOwn({ profileFailed: false });
     try {
       // Given up after the time limit like other requests, so a read asked for meanwhile (a
@@ -708,7 +757,9 @@ export class PresenceHub {
       // A save that answered meanwhile has a higher revision (or, without revisions, moved the
       // generation). A heartbeat accepted meanwhile is newer than the presence read here.
       const current = profile.profile_rev !== undefined || gen === this.ownGen;
-      if (!this.stopped && current) this.applyProfile(profile, beats !== this.beatsAccepted);
+      // A clear of the own lamp meanwhile is newer too: the read does not light it again.
+      if (!this.stopped && current)
+        this.applyProfile(profile, beats !== this.beatsAccepted, cleared !== this.lampCleared);
     } catch {
       // Keep the last known values; a missing own status can be retried.
       if (!this.stopped && !this.own.status) this.setOwn({ profileFailed: true });
@@ -830,8 +881,8 @@ export class PresenceHub {
   }
 
   /** Keep `userId`'s presence fresh while the caller is mounted. */
-  retain(userId: string, channelId?: string) {
-    if (userId === this.userId) return () => {};
+  retain(userId: string, channelId?: string): PresenceHold {
+    if (userId === this.userId) return Object.assign(() => {}, { visible: () => {} });
     const target = this.targets.get(userId);
     if (target) {
       target.refs += 1;
@@ -843,14 +894,21 @@ export class PresenceHub {
         if (channelId !== before) this.scheduleQuery(300);
       }
     } else {
-      this.targets.set(userId, { channels: channelId ? [channelId] : [], refs: 1, at: Date.now() });
+      this.targets.set(userId, {
+        channels: channelId ? [channelId] : [],
+        refs: 1,
+        at: Date.now(),
+        shown: 0,
+      });
       this.scheduleQuery(300);
     }
     let released = false;
-    return () => {
+    let shown = false;
+    const release = () => {
       const current = this.targets.get(userId);
       if (released || !current) return;
       released = true;
+      if (shown) current.shown -= 1;
       current.refs -= 1;
       if (current.refs <= 0) {
         this.targets.delete(userId);
@@ -868,6 +926,15 @@ export class PresenceHub {
         this.scheduleQuery(300);
       }
     };
+    const visible = (now: boolean) => {
+      const current = this.targets.get(userId);
+      if (released || !current || now === shown) return;
+      shown = now;
+      current.shown += now ? 1 : -1;
+      // Scrolled into view while the last query left it out (beyond the limit): ask soon.
+      if (now && !this.asked.has(userId)) this.scheduleQuery(300);
+    };
+    return Object.assign(release, { visible });
   }
 
   /**
@@ -920,12 +987,17 @@ export class PresenceHub {
     // Only the visible page reads others. Hidden pages keep sending heartbeats.
     if (document.hidden || this.hiddenToTray || this.targets.size === 0) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-    const sorted = [...this.targets.entries()].sort((a, b) => b[1].at - a[1].at);
+    // On-screen rows (and open profiles) first, then the most recently mounted: offscreen rows
+    // of a long list do not take the places of the ones the user is looking at.
+    const sorted = [...this.targets.entries()].sort(
+      (a, b) => Number(b[1].shown > 0) - Number(a[1].shown > 0) || b[1].at - a[1].at,
+    );
     const chosen = sorted
       .slice(0, MAX_TARGETS)
       .map(([id, target]) => [id, target.channels.at(-1)] as const);
     // Targets beyond the limit stay unknown instead of growing the request.
     for (const [id] of sorted.slice(MAX_TARGETS)) this.others.delete(id);
+    this.asked = new Set(chosen.map(([id]) => id));
     const controller = new AbortController();
     this.queryAbort = controller;
     this.querying = true;

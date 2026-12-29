@@ -84,6 +84,10 @@ pub(in crate::ui) struct Heartbeat {
     last_success: Option<SystemTime>,
     /// 送信中の heartbeat を送った時刻。
     in_flight: Option<SystemTime>,
+    /// 送信中の heartbeat がサーバーで延ばす長さ（送った残り秒数と 90 秒の短い方）。
+    extension: Duration,
+    /// 最後に終えた送信の応答が、その延長の切れる前に届いたか。
+    answered_in_time: bool,
     /// 無操作 60 分か、最後の成功から 90 秒を過ぎて止めた。次の操作で再開する。
     halted: bool,
     /// 間隔を待たずに送る（「アクティブに変更」の直後）。送信中なら、その完了後に送る。
@@ -98,6 +102,8 @@ impl Heartbeat {
             last_attempt: None,
             last_success: None,
             in_flight: None,
+            extension: LEASE,
+            answered_in_time: false,
             halted: false,
             forced: false,
         }
@@ -163,6 +169,7 @@ impl Heartbeat {
             .clamp(1, IDLE_LIMIT.as_secs()) as u32;
         self.forced = false;
         self.in_flight = Some(now);
+        self.extension = Duration::from_secs(u64::from(remaining)).min(LEASE);
         self.last_attempt = Some(now);
         Some(remaining)
     }
@@ -173,6 +180,7 @@ impl Heartbeat {
         let Some(sent) = self.in_flight.take() else {
             return false;
         };
+        self.answered_in_time = ok && elapsed(sent, now) <= self.extension;
         if !ok {
             return false;
         }
@@ -184,6 +192,12 @@ impl Heartbeat {
 
     pub(in crate::ui) fn halted(&self) -> bool {
         self.halted
+    }
+
+    /// 最後に終えた送信の応答が、その送信の延長（送った残り秒数と 90 秒の短い方）が切れる前に
+    /// 届いたか。切れた後の応答は、その間に読んだ自動の離席より古いことがあるので表示に使わない。
+    pub(in crate::ui) fn answered_in_time(&self) -> bool {
+        self.answered_in_time
     }
 }
 
@@ -401,8 +415,9 @@ pub(in crate::ui) struct Own {
     pub(in crate::ui) rev: Option<i64>,
     /// 名簿 Shape の自分の行で、読み直しを決めた最後の版（同じ版で何度も読まない）。
     shape_rev: Option<i64>,
-    /// 受理された heartbeat の数と、取得中の本人の設定を読み始めた時点の数。
-    /// 読み始めた後に受理された heartbeat の在席を、古い設定の在席で上書きしない。
+    /// 受理された heartbeat と自分の点を不明にした回数の和と、取得中の本人の設定を読み始めた
+    /// 時点の数。読み始めた後の heartbeat の在席や不明（停止・失効・接続断）を、古い設定の在席で
+    /// 上書きしない。
     beats: u64,
     profile_beats: u64,
     /// 「アクティブに変更」の直後の heartbeat の結果を通知する（その世代の応答だけ）。
@@ -515,8 +530,10 @@ impl App {
     /// この端末の在席の報告が止まった・失効したとき。他の端末が動いているかもしれないので、
     /// 自分の点は不明にする。手動の離席は全端末で維持するので、離席のまま示す。
     fn forget_own_presence(&mut self) {
-        if self.own.manual_away != Some(true) {
+        if self.own.manual_away != Some(true) && self.own.presence.is_some() {
             self.own.presence = None;
+            // 不明は、取得中の本人の設定より新しい。その応答で点をまた付けない。
+            self.own.beats += 1;
         }
     }
 
@@ -573,7 +590,11 @@ impl App {
         let now = SystemTime::now();
         let alive = self.own.heartbeat.finish(now, result.is_ok());
         if result.is_ok() {
-            self.own.beats += 1;
+            // 表示に使える応答だけを、取得中の本人の設定より新しいものとして数える（延長の
+            // 切れた後に届いた応答で、その取得が読んだ自動の離席を捨てさせない）。
+            if alive && self.own.heartbeat.answered_in_time() {
+                self.own.beats += 1;
+            }
             self.own.presences.reconnected();
         } else {
             // Web の offline と同じく、相手の在席も不明にする（戻ったら読み直す）。
@@ -583,8 +604,16 @@ impl App {
             // 失敗したか、送信から 90 秒を過ぎて届いた応答。サーバーではもう切れているので
             // アクティブには戻さない。
             self.forget_own_presence();
+            // 受理された応答が期限の後に届いた（両方を送ったままスリープした）なら、不明は
+            // 期限の前に始めた本人の設定の取得より新しい。その取得の古い active を使わせない。
+            // 短い延長が切れただけで表示に使わない応答は、ここでは数えない。
+            if result.is_ok() {
+                self.own.beats += 1;
+            }
         }
+        // 延長の切れた後に届いた応答は、その間に読んだ本人の設定（自動の離席）を上書きしない。
         if alive
+            && self.own.heartbeat.answered_in_time()
             && generation == self.own.generation
             && let Ok(reply) = &result
             && let Some(manual) = reply.presence.as_deref().and_then(Presence::parse)
@@ -678,7 +707,8 @@ impl App {
         }
     }
 
-    /// 画面に出している相手。`U` の詳細、サイドバーの 1 対 1 DM の順。
+    /// 画面に出している相手。`U` の詳細、サイドバーで見えている 1 対 1 DM、スクロールの外の DM の順。
+    /// 100 人を超えると、画面外の DM が見えている行の席を取らない。
     pub(in crate::ui) fn presence_targets(&self) -> Vec<PresenceTarget> {
         let mut dms: Vec<PresenceTarget> = Vec::new();
         for item in self.sidebar_items() {
@@ -709,6 +739,12 @@ impl App {
                 channel_id,
             });
         }
+        // 安定な並べ替え: 見えている行が先、それぞれの中はサイドバーの順。
+        dms.sort_by_key(|dm| {
+            !dm.channel_id
+                .as_ref()
+                .is_some_and(|id| self.sidebar_visible.contains(id))
+        });
         targets.extend(dms);
         batch(targets, &self.me.id)
     }
@@ -1100,6 +1136,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_heartbeat_answered_after_its_short_extension_does_not_override_a_read_away() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let now = SystemTime::now();
+        let sent = now - Duration::from_secs(8);
+        // 無操作の期限まで残り 5 秒で送った heartbeat（サーバーは 5 秒だけ延ばす）。
+        app.own.heartbeat = Heartbeat::new(sent - (IDLE_LIMIT - Duration::from_secs(5)));
+        assert_eq!(app.own.heartbeat.start(sent), Some(5));
+        // 5 秒の延長が切れた後に読んだ本人の設定は、自動の離席。
+        let away: MyProfile =
+            serde_json::from_value(json!({"presence":"away","presence_override":"auto"})).unwrap();
+        app.finish_own_profile(0, Ok(away));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+        // 送信から 8 秒後に届いた active の応答では、アクティブに戻さない。
+        app.finish_heartbeat(0, Ok(beat("active", Some("active"))));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+        assert_eq!(app.own.manual_away, Some(false));
+        // 送信中に本人の設定の取得が始まり、延長の切れた後に heartbeat、その後に取得の応答が
+        // 届いても、取得が読んだ自動の離席を使う。
+        app.own.presence = Some(Presence::Active);
+        let sent = SystemTime::now() - Duration::from_secs(8);
+        app.own.heartbeat = Heartbeat::new(sent - (IDLE_LIMIT - Duration::from_secs(5)));
+        assert_eq!(app.own.heartbeat.start(sent), Some(5));
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        app.finish_heartbeat(0, Ok(beat("active", Some("active"))));
+        let away: MyProfile =
+            serde_json::from_value(json!({"presence":"away","presence_override":"auto"})).unwrap();
+        app.finish_own_profile(0, Ok(away));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+        // 延長の切れる前に届いた応答は使う。
+        let sent = SystemTime::now();
+        app.own.heartbeat = Heartbeat::new(sent);
+        assert!(app.own.heartbeat.start(sent).is_some());
+        app.finish_heartbeat(0, Ok(beat("active", Some("active"))));
+        assert_eq!(app.own.presence, Some(Presence::Active));
+    }
+
+    #[tokio::test]
     async fn a_heartbeat_answered_after_the_lease_does_not_bring_back_active() {
         let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
         let now = SystemTime::now();
@@ -1108,13 +1182,60 @@ mod tests {
         app.own.presence = Some(Presence::Active);
         app.own.heartbeat = Heartbeat::new(sent);
         assert!(app.own.heartbeat.start(sent).is_some());
+        // 期限の前に本人の設定の取得も始めていた。
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
         // 200 秒前に送った heartbeat の成功が、スリープからの復帰後に処理される。
         app.finish_heartbeat(0, Ok(beat("active", None)));
         assert_eq!(app.own.presence, None);
-        assert_eq!(app.own.beats, 1);
+        // その後に届いた、期限の前に読んだ active でも、アクティブに戻さない。
+        let active: MyProfile =
+            serde_json::from_value(json!({"presence":"active","presence_override":"auto"}))
+                .unwrap();
+        app.finish_own_profile(0, Ok(active));
+        assert_eq!(app.own.presence, None);
         // 送信の再開も、次の本人の操作を待つ。
         assert_eq!(app.own.heartbeat.start(now), None);
         assert!(app.own.heartbeat.halted());
+    }
+
+    #[tokio::test]
+    async fn a_profile_read_from_before_the_own_lamp_was_cleared_does_not_light_it_again() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let active = || -> MyProfile {
+            serde_json::from_value(
+                json!({"presence":"active","presence_override":"auto","dnd_until":null}),
+            )
+            .unwrap()
+        };
+        // 送信の失敗が期限を越えて点を不明にした（接続断）後に、その前に始めた取得が届く。
+        let sent = SystemTime::now() - Duration::from_secs(200);
+        app.own.manual_away = Some(false);
+        app.own.presence = Some(Presence::Active);
+        app.own.heartbeat = Heartbeat::new(sent);
+        assert!(app.own.heartbeat.start(sent).is_some());
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        app.finish_heartbeat(0, Err(()));
+        assert_eq!(app.own.presence, None);
+        app.finish_own_profile(0, Ok(active()));
+        assert_eq!(app.own.presence, None);
+        // ほかの設定は使う。
+        assert_eq!(app.own.manual_away, Some(false));
+        assert!(app.own.profile.is_some());
+
+        // 無操作で送信が止まって点を不明にした後に届いた取得も同じ。
+        app.own.presence = Some(Presence::Active);
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        app.forget_own_presence();
+        app.finish_own_profile(0, Ok(active()));
+        assert_eq!(app.own.presence, None);
+        // 不明にする前に始めていない取得は、そのまま使う。
+        app.own.profile_in_flight = true;
+        app.own.profile_beats = app.own.beats;
+        app.finish_own_profile(0, Ok(active()));
+        assert_eq!(app.own.presence, Some(Presence::Active));
     }
 
     #[tokio::test]

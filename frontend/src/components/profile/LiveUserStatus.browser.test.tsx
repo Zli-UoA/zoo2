@@ -17,6 +17,8 @@ const state = vi.hoisted(() => ({
   ready: true,
   synced: true,
   profileId: "",
+  /** Users in a long scrolled list (only its first rows are on screen). */
+  list: [] as string[],
   outside: { status_emoji: "🌙", status_text: "", status_expires_at: null } as Record<
     string,
     string | null
@@ -76,10 +78,20 @@ function Slots() {
         {status?.emoji("peer")}
         {status?.badge("peer")}
       </span>
+      <span data-testid="me">{status?.badge("me")}</span>
       <span data-testid="stale">{status?.emoji("stale")}</span>
       <span data-testid="outside">{status?.emoji("outside", state.outside)}</span>
       {status?.account}
       {state.profileId && <div data-testid="profile">{status?.profile(state.profileId)}</div>}
+      {state.list.length > 0 && (
+        <div style={{ height: 100, overflowY: "auto" }}>
+          {state.list.map((id) => (
+            <div key={id} data-testid={`row-${id}`} style={{ height: 40, position: "relative" }}>
+              {status?.badge(id)}
+            </div>
+          ))}
+        </div>
+      )}
     </>
   );
 }
@@ -177,6 +189,7 @@ describe("LiveUserStatus", () => {
     });
     state.synced = true;
     state.profileId = "";
+    state.list = [];
     state.collections = { config: {} };
     state.rows = [
       { id: "me", user_name: "alice", display_name: "Alice", status_text: "", status_emoji: "" },
@@ -213,6 +226,28 @@ describe("LiveUserStatus", () => {
     // Opening zoo reports activity with the time left until the idle limit.
     await waitFor(() => expect(calls("/api/presence/heartbeat").length).toBeGreaterThan(0));
     expect(calls("/api/presence/heartbeat")[0]![1]?.body).toEqual({ remaining_seconds: 3600 });
+  });
+
+  it("asks for the lamps on screen first when a long list mounts more than 100 users", async () => {
+    state.list = Array.from({ length: 30 }, (_, i) => `m${i}`);
+    const view = renderSlots();
+    await waitFor(() => expect(calls("/api/presence/query")).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // 100 more rows below the fold mount later (newer), while the top rows stay on screen.
+    state.list = Array.from({ length: 130 }, (_, i) => `m${i}`);
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    await waitFor(() => expect(calls("/api/presence/query")).toHaveLength(2), { timeout: 8_000 });
+    const asked = (
+      calls("/api/presence/query")[1]![1]?.body as { users: { user_id: string }[] }
+    ).users.map((u) => u.user_id);
+    expect(asked).toHaveLength(100);
+    expect(asked).toEqual(expect.arrayContaining(["m0", "m1"]));
   });
 
   it("keeps statuses and the own menu without presence while showing restored offline data", async () => {
@@ -321,13 +356,27 @@ describe("LiveUserStatus", () => {
     expect(patchBodies()[0]).toMatchObject({ presence: "away", base_rev: 2 });
   });
 
+  it("does not claim notifications are on while the own settings are unread, and reads on opening", async () => {
+    state.get.mockRejectedValue(new Error("offline"));
+    renderSlots();
+    await waitFor(() => expect(state.get).toHaveBeenCalledTimes(1));
+    await openMenu();
+    const menu = await screen.findByRole("menu");
+    expect(menu.textContent).toContain("確認中");
+    expect(menu.textContent).not.toContain("オン");
+    // Opening the menu read them again.
+    await waitFor(() => expect(state.get).toHaveBeenCalledTimes(2));
+  });
+
   it("keeps an automatic away from an older tab out of manual away", async () => {
     renderSlots();
-    await waitFor(() => expect(calls("/api/presence/heartbeat")).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("me").textContent).toBe("アクティブ"));
     // A tab of b3612db0 sends the lamp as `presence` and the manual setting as `override`.
     const older = new BroadcastChannel("zoo:presence:own:me");
     older.postMessage({ kind: "presence", presence: "away", override: "auto", sentAt: Date.now() });
     older.close();
+    // The message has arrived (the own lamp went away) before the menu opens.
+    await waitFor(() => expect(screen.getByTestId("me").textContent).toBe("離席中"));
     await openMenu();
     const toggle = await screen.findByRole("menuitem", { name: /ログイン状態を/ });
     expect(toggle.textContent).toContain("離席中に変更");
@@ -698,6 +747,8 @@ describe("LiveUserStatus", () => {
   it("opens the editor only once the own status is known and retries a failed read", async () => {
     state.rows = [];
     state.ready = false;
+    // The first read fails, and so does the one the opened menu starts.
+    state.get.mockRejectedValueOnce(new Error("offline"));
     state.get.mockRejectedValueOnce(new Error("offline"));
     state.get.mockResolvedValueOnce({
       id: "me",
@@ -721,7 +772,7 @@ describe("LiveUserStatus", () => {
     );
     await userEvent.click(await screen.findByRole("button", { name: "再試行" }));
     expect(await screen.findByRole("textbox", { name: "ステータス" })).toHaveValue("休暇中");
-    expect(state.get).toHaveBeenCalledTimes(2);
+    expect(state.get).toHaveBeenCalledTimes(3);
   });
 
   it("does not start a second save after reopening while the first is in flight", async () => {
