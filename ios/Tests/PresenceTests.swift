@@ -350,6 +350,8 @@ private final class PresenceStub: PresenceClient {
     var holdQuery = false
     var queryError: (any Error)?
     var holdPatch = false
+    /// 真の間は、確定した保存（または 409）の応答を返さない。
+    var holdResponse = false
     /// ほかの端末で手動の離席にしたときなど、サーバーの手動の離席。
     var manualAway = false
     private var dndUntil: Date?
@@ -377,6 +379,13 @@ private final class PresenceStub: PresenceClient {
     func updateOwnPresence(_ body: [String: JSONValue]) async throws -> OwnProfile {
         patches.append(body)
         while holdPatch { try await Task.sleep(for: .milliseconds(10)) }
+        let outcome = Result { try commit(body) }
+        // サーバーで確定（または 409 と判定）した後、応答だけが遅れる。
+        while holdResponse { try await Task.sleep(for: .milliseconds(10)) }
+        return try outcome.get()
+    }
+
+    private func commit(_ body: [String: JSONValue]) throws -> OwnProfile {
         if case .number(let base)? = body["base_rev"], Int64(base) != rev { throw ProfileConflict(profile: profile) }
         if case .string(let presence)? = body["presence"] { manualAway = presence == "away" }
         switch body["dnd_until"] {
@@ -695,6 +704,55 @@ struct PresenceStoreTests {
         let resumed = await store.pauseNotifications(nil)
         #expect(resumed == .saved)
         #expect(client.patches.last?["base_rev"] == .number(6))
+    }
+
+    @Test("遅れて届いた保存の応答と 409 は、表示している設定より古い版なら表示と版を戻さない")
+    func lateSaveResponseKeepsNewerSettings() async throws {
+        let client = PresenceStub()
+        client.rev = 4
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        var saved: [Int64?] = []
+        store.onProfileSaved = { saved.append($0.rev) }
+        store.receive(OwnProfile(status: .empty, rev: 4), from: store.beginProfileRead())
+
+        // この端末の一時停止が版 5 で確定したが、応答が遅れる。
+        client.holdResponse = true
+        let pausedUntil = Date.now.addingTimeInterval(3600)
+        let pausing = Task { await store.pauseNotifications(until: pausedUntil) }
+        while client.rev < 5 { try await Task.sleep(for: .milliseconds(5)) }
+        // その間にほかの端末が再開し（版 6）、ステータスの保存の 409 でその版を受け取って表示した。
+        store.adopt(OwnProfile(status: .empty, rev: 6))
+        #expect(store.own.dndUntil == nil)
+        client.holdResponse = false
+        let paused = await pausing.value
+        #expect(paused == .saved)
+        #expect(saved == [5])
+        // 版 5 の応答で、一時停止と版 5 の表示に戻さない。
+        #expect(store.own.dndUntil == nil)
+        #expect(store.settingsRev == 6)
+
+        // 409 の応答も同じ。版 6 から送った保存が版 7 の 409 になる前に、版 8 を表示していたら戻さない。
+        client.rev = 7
+        client.holdResponse = true
+        let resuming = Task { await store.setManualAway(true) }
+        while client.patches.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        store.adopt(OwnProfile(status: .empty, rev: 8, presence: .away, manualAway: true))
+        client.holdResponse = false
+        let away = await resuming.value
+        #expect(away == .conflict)
+        #expect(client.patches.last?["base_rev"] == .number(6))
+        // 版 7 の 409（手動の離席なし・一時停止中）で、版 8 の表示（手動の離席・通知オン）に戻さない。
+        #expect(store.settingsRev == 8)
+        #expect(store.own.manualAway == true)
+        #expect(store.own.dndUntil == nil)
+
+        // 表示している版から保存し直すと、新しい版の応答を表示に使う。
+        client.rev = 8
+        let resumed = await store.pauseNotifications(nil)
+        #expect(resumed == .saved)
+        #expect(store.settingsRev == 9)
+        #expect(store.own.dndUntil == nil)
     }
 
     @Test("システムの割り込みで .inactive から戻っただけでは操作に数えず、バックグラウンドからの復帰は数える")

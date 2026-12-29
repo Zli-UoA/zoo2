@@ -324,7 +324,7 @@ final class PresenceStore {
     }
 
     /// 本人の設定を保存する。表示している設定の版を `base_rev` に添え（名簿で進んだ版ではない）、保存後の版を本人の記録へ渡す。
-    /// 409 なら保存せず、返ったサーバーの今の本人のプロフィールを表示する。
+    /// 409 なら保存せず、返ったサーバーの今の本人のプロフィールを表示する。成功・409 とも、表示している設定より古い版は表示に使わない。
     private func save(_ body: [String: JSONValue]) async -> SaveResult {
         guard !stopped, !saving else { return .failed }
         saving = true
@@ -334,14 +334,13 @@ final class PresenceStore {
         do {
             let profile = try await client.updateOwnPresence(body)
             guard !stopped else { return .failed }
-            ownGeneration += 1
-            apply(profile, keepPresence: false)
+            // 応答を待つ間に新しい版を表示していたら（ほかの経路の応答や 409）、遅れた応答で表示と版を戻さない。
+            adopt(profile)
             onProfileSaved?(profile)
             return .saved
         } catch let conflict as ProfileConflict {
             guard !stopped else { return .failed }
-            ownGeneration += 1
-            apply(conflict.profile, keepPresence: false)
+            adopt(conflict.profile)
             onProfileConflict?(conflict.profile)
             return .conflict
         } catch {
