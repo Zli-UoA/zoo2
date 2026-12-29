@@ -224,8 +224,9 @@ export class PresenceHub {
   /** Advances with each saved own profile; older answers do not overwrite it. */
   private ownGen = 0;
   /**
-   * Moves with each time zone answer from a save (here or in another tab). A read started before
-   * one does not bring back the zone it replaced: saving a zone keeps the same revision.
+   * Moves with each time zone taken from a save (here or in another tab) or a read. A read
+   * started before one does not bring back the zone it replaced, and a save sent before one reads
+   * again instead of applying its answer: saving a zone keeps the same revision.
    */
   private zoneGen = 0;
   /** Advances with each accepted heartbeat; an older profile read keeps its presence. */
@@ -824,6 +825,8 @@ export class PresenceHub {
       const zone = ownZone(profile);
       if (applied && zone && zoneGen === this.zoneGen) {
         this.zoneReadFrom = Math.max(this.zoneReadFrom, readFrom);
+        // A save waiting for its answer meanwhile then reads again (reads run one at a time).
+        this.zoneGen += 1;
         this.setOwn({ zone });
       }
     } catch {
@@ -868,6 +871,9 @@ export class PresenceHub {
     const zoneOnly = Object.keys(body).every(
       (key) => key === "time_zone" || key === "time_zone_automatic",
     );
+    // The zone this save started from. A zone read or adopted while it waited may be newer
+    // than its answer (zone saves keep the revision), so then the server decides.
+    let sentZoneGen = this.zoneGen;
     const adopt = (profile: OwnProfile) => {
       if (this.stopped) return;
       // An answer older than the revision this tab already read (another device saved after
@@ -877,12 +883,19 @@ export class PresenceHub {
       this.lastSavedAt = savedAt;
       if (!zoneOnly) this.presenceSavedAt = savedAt;
       if (!zoneOnly) this.ownGen += 1;
-      this.applyZone(profile);
+      const zoneMoved = this.zoneGen !== sentZoneGen;
+      if (!zoneMoved) this.applyZone(profile);
       // Posted before the lock is released, so the next save (in any tab) answers later.
       this.post({ kind: "profile", profile, savedAt, ...(zoneOnly && { zoneOnly }) });
+      if (zoneMoved) {
+        // Which zone landed last is not known from the order of answers: read it, everywhere.
+        void this.loadOwn();
+        this.post({ kind: "reload" });
+      }
     };
     const save = async () => {
       // A save that does not answer within the limit releases the lock for the other tabs.
+      sentZoneGen = this.zoneGen;
       try {
         saved = await limited(abort, (limit) =>
           this.client.request<OwnProfile>("/api/users/me/profile", {

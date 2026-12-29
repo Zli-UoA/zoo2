@@ -498,6 +498,12 @@ impl App {
         self.outside.zone = None;
         if user_id == self.me.id {
             self.outside.current = None;
+            // タイムゾーンだけの保存は版を進めないので、別の端末での変更はここで読む。
+            if self.own.profile_in_flight {
+                self.own.profile_due = Some(std::time::Instant::now());
+            } else {
+                self.load_own_profile();
+            }
             return;
         }
         if self.store.user(user_id).is_some() {
@@ -1620,6 +1626,43 @@ mod tests {
             app.outside.zone,
             Some(("u8".into(), ZoneRead::Loaded(Some("Asia/Kathmandu".into()))))
         );
+    }
+
+    #[tokio::test]
+    async fn opening_the_own_detail_reads_the_own_profile_for_a_zone_changed_elsewhere() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        feed_me(&mut app, json!({"id":"u1","user_name":"alice"}));
+        Mock::given(method("GET"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                json!({"id":"u1","time_zone":"Asia/Tokyo","time_zone_automatic":false}),
+            ))
+            .mount(&server)
+            .await;
+        app.own.profile_in_flight = false;
+        app.own.profile_due = None;
+        // Another device chose a zone by hand: the revision stays, so nothing else reads it.
+        app.load_outside("u1");
+        assert!(app.own.profile_in_flight);
+        loop {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let done = matches!(event, AppEvent::OwnProfileLoaded { .. });
+            app.on_app_event(event);
+            if done {
+                break;
+            }
+        }
+        let zone = app.own.zone.zone.clone().unwrap();
+        assert_eq!(zone.name.as_deref(), Some("Asia/Tokyo"));
+        assert!(!zone.automatic);
+        // While a read is under way, another one follows it.
+        app.own.profile_in_flight = true;
+        app.load_outside("u1");
+        assert!(app.own.profile_due.is_some());
     }
 
     #[tokio::test]
