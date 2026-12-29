@@ -93,10 +93,12 @@ fun StatusEmoji(emoji: String, size: Dp, color: Color, modifier: Modifier = Modi
     when {
         image != null -> Image(image, emoji, modifier.size(size))
         !failed -> Spacer(modifier.size(size))
-        // 画像にできないコードは、元の文字列を小さく示す。
-        isStatusEmojiCode(emoji) -> Text(emoji, modifier, color = color, fontSize = UserStatusDesign.noteSize,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-        else -> Text(emoji, modifier, color = color, fontSize = glyphSize, lineHeight = glyphSize, maxLines = 1)
+        // 画像にできないコードは、元の文字列を小さく示す。API は最長 100 文字を許すので、幅を絵文字の大きさの
+        // 倍数までに抑え、名前や本文を押し出さない。
+        isStatusEmojiCode(emoji) -> Text(emoji, modifier.widthIn(max = size * UserStatusDesign.textFallbackWidth),
+            color = color, fontSize = UserStatusDesign.noteSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        else -> Text(emoji, modifier.widthIn(max = size * UserStatusDesign.textFallbackWidth), color = color,
+            fontSize = glyphSize, lineHeight = glyphSize, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -230,16 +232,18 @@ fun UserStatusEditorSheet(
                 Box(
                     Modifier.size(AndroidControlSize.target).clip(CircleShape).background(colors.inputSurface)
                         .sheetControlBorder(CircleShape)
-                        .clickable(role = Role.Button, onClick = pickEmoji)
+                        .clickable(enabled = !state.saving, role = Role.Button, onClick = pickEmoji)
                         .semantics { contentDescription = emojiLabel },
                     contentAlignment = Alignment.Center,
                 ) {
                     if (draft.emoji.isNotEmpty()) StatusEmoji(draft.emoji, UserStatusDesign.editorEmoji, colors.foreground)
                     else UiGlyph(UiIcon.Emoji, colors.secondary)
                 }
-                StatusTextField(state.text, colors, Modifier.weight(1f)) { state.text = it; state.failed = false }
+                // 保存の応答を待つ間は入力を変えられないようにする。成功するとシートを閉じるので、その間の変更は
+                // 保存されずに消えてしまう。
+                StatusTextField(state.text, colors, Modifier.weight(1f), readOnly = state.saving) { state.text = it; state.failed = false }
                 if (draft.emoji.isNotEmpty()) UiIconButton(UiIcon.Close, androidLabel("userStatus.removeEmoji", "絵文字を外す"),
-                    colors.secondary, { state.emoji = "" })
+                    colors.secondary, { state.emoji = "" }, enabled = !state.saving)
             }
             if (draft.tooLong) Text("${draft.length} / $USER_STATUS_MAX_LENGTH",
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = UserStatusDesign.noteSize)
@@ -271,7 +275,7 @@ fun UserStatusEditorSheet(
                         Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
                             .clip(RoundedCornerShape(UserStatusDesign.fieldCorner))
                             .then(if (selected) Modifier.background(colors.mentionBackground) else Modifier)
-                            .selectable(selected, enabled = hasStatus, role = Role.RadioButton) {
+                            .selectable(selected, enabled = hasStatus && !state.saving, role = Role.RadioButton) {
                                 state.expiry = option
                                 state.failed = false
                             }
@@ -327,14 +331,14 @@ private val StatusExpiry.fallback: String
     }
 
 @Composable
-private fun StatusTextField(value: String, colors: AndroidColors, modifier: Modifier, change: (String) -> Unit) {
+private fun StatusTextField(value: String, colors: AndroidColors, modifier: Modifier, readOnly: Boolean, change: (String) -> Unit) {
     val label = androidLabel("userStatus.status", "ステータス")
     val hint = androidLabel("userStatus.placeholder", "今何をしていますか？")
     val shape = RoundedCornerShape(UserStatusDesign.fieldCorner)
     BasicTextField(value, change,
         modifier.heightIn(min = AndroidControlSize.target).background(colors.inputSurface, shape).sheetControlBorder(shape)
             .padding(horizontal = PopupDesign.gap).semantics { contentDescription = label },
-        singleLine = true,
+        readOnly = readOnly, singleLine = true,
         textStyle = LocalTextStyle.current.copy(color = colors.inputText, fontSize = 16.sp), cursorBrush = SolidColor(colors.inputText),
         decorationBox = { field ->
             Box(Modifier.heightIn(min = AndroidControlSize.target), contentAlignment = Alignment.CenterStart) {
@@ -374,8 +378,10 @@ fun UserDetailSheet(
     userId: String = "", presenceChannelId: String? = null,
 ) {
     ActionSheet(colors, dismiss, Modifier.testTag("user-detail")) {
+        // 文字の拡大や低い画面でも、全文・期限・末尾の削除まで届くようにスクロールさせる（編集シートと同じ）。
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = PopupDesign.inset).padding(bottom = PopupDesign.inset),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = PopupDesign.inset).padding(bottom = PopupDesign.inset),
             verticalArrangement = Arrangement.spacedBy(PopupDesign.inset),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PopupDesign.gap)) {
