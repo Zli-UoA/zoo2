@@ -114,6 +114,10 @@ struct TimeZoneLifecycle: ViewModifier {
             .onChange(of: scenePhase, initial: true) { (_: ScenePhase, phase: ScenePhase) in
                 store.sceneChanged(active: phase == .active)
             }
+            // アカウント切替で画面を保ったまま別のアカウントの処理に替わったら、そちらにも前面かを渡す。
+            .onChange(of: ObjectIdentifier(store)) { (_: ObjectIdentifier, _: ObjectIdentifier) in
+                store.sceneChanged(active: scenePhase == .active)
+            }
             .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { (_: Notification) in
                 store.deviceZoneChanged()
             }

@@ -60,8 +60,9 @@ final class TimeZoneStore {
     @ObservationIgnored private var sendTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
-    /// 最後の送信の失敗の時刻。そこから `retryDelay` の間は送らない。
+    /// 最後の送信の失敗の時刻と、そのときに送った値。同じ値は、そこから `retryDelay` の間は送らない（別の値になれば送る）。
     @ObservationIgnored private var failedAt: Date?
+    @ObservationIgnored private var failedZone: String?
     /// 失敗の後の、時間をおいた送り直しを使ったか。
     @ObservationIgnored private var retried = false
 
@@ -97,6 +98,8 @@ final class TimeZoneStore {
     private func apply(_ zone: OwnTimeZone?) {
         guard let zone else { return }
         if setting != zone { setting = zone }
+        // 手動の間は送らないので、失敗の後の待ちも捨てる。
+        if !zone.automatic { clearFailure() }
         // 自動になった（自動のまま受け取った）なら、この端末の値と合っているかを確かめる。
         check()
     }
@@ -127,7 +130,11 @@ final class TimeZoneStore {
         case .skip: return
         case .keep: memory.value = zone
         case .send:
-            if !resend, let failedAt, now().timeIntervalSince(failedAt) < retryDelay.seconds { return }
+            // 時計が戻った（経過が負）ときは待たない。
+            if !resend, failedZone == zone, let failedAt {
+                let elapsed = now().timeIntervalSince(failedAt)
+                if elapsed >= 0, elapsed < retryDelay.seconds { return }
+            }
             send(zone, first: setting.name == nil, resend: resend)
         }
     }
@@ -145,8 +152,7 @@ final class TimeZoneStore {
             sendTask = nil
             switch result {
             case .success(let profile):
-                failedAt = nil
-                retried = false
+                clearFailure()
                 memory.value = zone
                 receiveSaved(profile)
                 if first, profile.timeZone?.name == zone { notice = UserTimeZoneText.applied(zone) }
@@ -155,9 +161,17 @@ final class TimeZoneStore {
                 // サーバーが知らない名前は、端末の設定が変わるまで送らない。
                 if case ZooError.rejected(400, _) = error { memory.value = zone; return }
                 failedAt = now()
+                failedZone = zone
                 scheduleRetry()
             }
         }
+    }
+
+    private func clearFailure() {
+        retryTask?.cancel(); retryTask = nil
+        failedAt = nil
+        failedZone = nil
+        retried = false
     }
 
     /// 失敗の後、`retryDelay` の後に 1 回だけ送り直す。バックグラウンドの間は送らず、前面に戻ったときの確認に任せる。
@@ -197,13 +211,16 @@ final class TimeZoneStore {
         saveTask = Task { [weak self] in
             // 自動の送信と重ねず、その応答の後に保存する（遅れた応答で設定画面の変更を戻さない）。
             await pending?.value
+            // 待つ間にサインアウト・アカウント切替があれば送らない。
+            guard let self, !stopped, !Task.isCancelled else { return }
             let result: Result<OwnProfile, any Error>
             do { result = .success(try await client.updateTimeZone(name, automatic: automatic)) } catch { result = .failure(error) }
-            guard let self, !stopped else { return }
+            guard !stopped else { return }
             saveTask = nil
             saving = false
             switch result {
             case .success(let profile):
+                clearFailure()
                 if let detected { memory.value = detected }
                 receiveSaved(profile)
             case .failure(let error):

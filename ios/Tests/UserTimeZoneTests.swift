@@ -220,6 +220,50 @@ struct UserTimeZoneTests {
         #expect(harness.client.sent.count == 4)
     }
 
+    @Test("送信に失敗して送り直しを待つ間でも、端末のタイムゾーンが別の値に変わったら待たずに送る")
+    func sendsNewZoneAfterFailedRetry() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
+        harness.client.failures = [URLError(.timedOut), URLError(.timedOut)]
+        let store = harness.store()
+        store.retryDelay = .seconds(30)
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.sent.count == 1 }
+        try await settle()
+        // 同じ値は待つ間に送らない。
+        store.deviceZoneChanged()
+        try await settle()
+        #expect(harness.client.sent.count == 1)
+        harness.client.failures = []
+        harness.device = TimeZone(identifier: "Asia/Kathmandu")!
+        store.deviceZoneChanged()
+        try await waitUntil { store.setting?.name == "Asia/Kathmandu" }
+        #expect(harness.client.sent.last == ["time_zone": .string("Asia/Kathmandu")])
+    }
+
+    @Test("設定画面の保存の失敗は文言で示し、自動の送信を待つ間にサインアウトしたら保存を送らず失敗も示さない")
+    func settingsSaveFailureAndSignOut() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        harness.client.failures = [URLError(.timedOut)]
+        let store = harness.store()
+        store.receiveRead(harness.profile, from: store.beginRead())
+        store.setAutomatic(false)
+        try await waitUntil { store.error != nil }
+        #expect(store.error == UserTimeZoneText.saveFailed)
+        #expect(!store.saving)
+        // 端末の値が変わって自動の送信が応答を待つ間に、手動へ切り替えてからサインアウトした。
+        harness.client.hold = true
+        harness.device = TimeZone(identifier: "Europe/London")!
+        store.sceneChanged(active: true)
+        try await waitUntil { harness.client.waiting }
+        store.setAutomatic(false)
+        store.shutdown()
+        harness.client.hold = false
+        try await settle()
+        #expect(harness.client.sent.count == 2)
+        #expect(store.error == nil && store.setting == nil)
+    }
+
     @Test("サーバーが拒否した名前は、端末の設定が変わるまで送らない。設定画面の保存の失敗は文言で示す")
     func stopsAfterRejection() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
@@ -272,8 +316,13 @@ struct UserTimeZoneTests {
         workspace.forgetMemberProfile(id: sakura)
         #expect(workspace.memberTimeZone(shown) == nil)
         #expect(workspace.memberNeedsProfile(shown))
-        // 本人は相手のプロフィールを読まず、本人のプロフィールの設定を使う。
+        // 本人は相手のプロフィールを読まず、本人のプロフィールの設定を使う（名簿にいなくても）。
         #expect(!workspace.memberNeedsProfile(client.currentUser))
+        client.listsCurrentUser = false
+        try await sync(workspace)
+        #expect(!workspace.memberNeedsProfile(client.currentUser))
+        await workspace.loadMemberProfile(client.currentUser)
+        #expect(client.requests("memberProfile").count == 1)
         await workspace.loadOwnProfile()
         #expect(workspace.memberTimeZone(client.currentUser) == "Asia/Tokyo")
         // 未設定の人は現地時刻を出さない。
@@ -291,6 +340,12 @@ struct UserTimeZoneTests {
         #expect(condition())
     }
 
+    /// 名簿を取り直し、届いた行を反映するまで待つ。
+    private func sync(_ workspace: WorkspaceStore) async throws {
+        await workspace.refresh()
+        try await Task.sleep(for: .milliseconds(300))
+    }
+
     /// 送るべきでない通信が始まっていないことを確かめる前に、進行中の処理を待つ。
     private func settle() async throws { try await Task.sleep(for: .milliseconds(100)) }
 }
@@ -302,11 +357,24 @@ private final class ZoneHarness {
     var device = TimeZone(identifier: "Asia/Tokyo")!
     let userID: String
     let defaults: UserDefaults?
+    /// 自分で作った設定の保存先（後片付けする）。
+    private let ownSuite: String?
 
     init(zone: OwnTimeZone, userID: String = "u1", defaults: UserDefaults? = nil) {
         client = ZoneClient(zone: zone)
         self.userID = userID
-        self.defaults = defaults ?? UserDefaults(suiteName: "zoo.test.time-zone.\(UUID().uuidString)")
+        if let defaults {
+            self.defaults = defaults
+            ownSuite = nil
+        } else {
+            let suite = "zoo.test.time-zone.\(UUID().uuidString)"
+            self.defaults = UserDefaults(suiteName: suite)
+            ownSuite = suite
+        }
+    }
+
+    deinit {
+        if let ownSuite { UserDefaults().removePersistentDomain(forName: ownSuite) }
     }
 
     /// サーバーの今の本人のプロフィール。

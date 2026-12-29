@@ -466,7 +466,8 @@ final class WorkspaceStore {
     /// 本人は読まない（タイムゾーンは本人のプロフィールの値を使う）。表示中に名簿から外れたときや、同期が後から終わったときも
     /// 読むよう、詳細の取得のキーにする。読んだ後と失敗の後は、再読み込みまで読まない。
     func memberNeedsProfile(_ row: Person) -> Bool {
-        if row.id == user.id { return peopleSynced && memberStatusLoad(row) == .loading }
+        // 本人の行は、名簿にいなくても本人のプロフィールから置く（`sharedPerson`）。
+        if row.id == user.id { return false }
         guard memberProfiles[row.id] == nil, !memberProfileFailed.contains(row.id) else { return false }
         return sharedPerson(row.id) != nil || directory?[row.id] != nil || peopleSynced
     }
