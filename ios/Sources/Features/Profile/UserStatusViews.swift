@@ -39,8 +39,6 @@ struct UserStatusEditor: View {
     @State private var error: String?
     /// 保存が 409 で拒否されたときの、サーバーの今の本人のプロフィール。入力と並べて示し、確認してから保存し直してもらう。
     @State private var conflict: OwnProfile?
-    /// 直前の保存が期限（15 秒）切れだったか。サーバーで確定していれば、次の保存は 409 になる。
-    @State private var lastSaveTimedOut = false
     @Environment(\.dismiss) private var dismiss
 
     init(workspace: WorkspaceStore, current: UserStatus?, baseRev: Int64?) {
@@ -244,8 +242,7 @@ struct UserStatusEditor: View {
                     } else if case ZooError.expiredSession = error {
                         workspace.report(error)
                     }
-                    self.error = UserStatusSaveMessage.text(for: error, afterTimeout: lastSaveTimedOut)
-                    lastSaveTimedOut = (error as? URLError)?.code == .timedOut
+                    self.error = UserStatusSaveMessage.text(for: error)
                 }
                 saving = nil
             }
