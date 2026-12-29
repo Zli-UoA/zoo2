@@ -204,6 +204,8 @@ pub(in crate::ui) struct Outside {
 
 #[derive(Debug, Clone)]
 pub(in crate::ui) enum OutsideState {
+    /// 名簿の初回同期を待っている（行が届いていないだけの相手を読まないため）。読み込み中と示す。
+    WaitingRoster,
     Loading,
     Failed,
     /// 表示名と、読んだステータス（期限は表示の時点で判定する）。
@@ -225,7 +227,7 @@ pub(in crate::ui) struct Editor {
     pub(in crate::ui) busy: bool,
     /// 保存の応答を待つ間に開こうとした。応答が届いたら開く。
     reopen: bool,
-    /// 待っている保存が、ステータスを消す保存（`Ctrl+D`）か。
+    /// 待っている保存が、ステータスを消す保存（`Ctrl+D`、または文も絵文字も空の `Enter`）か。
     clearing: bool,
     /// 保存の失敗。入力は残す。
     pub(in crate::ui) error: Option<String>,
@@ -486,6 +488,11 @@ impl App {
             self.outside.current = None;
             return;
         }
+        // 起動直後は、共同チャンネルの相手の行がまだ届いていないだけかもしれない。同期を待つ。
+        if !self.store.is_synced(&ShapeId::Users) {
+            self.outside.current = Some((user_id.to_owned(), OutsideState::WaitingRoster));
+            return;
+        }
         self.outside.current = Some((user_id.to_owned(), OutsideState::Loading));
         let seq = self.outside.seq;
         let api = self.api.clone();
@@ -495,6 +502,16 @@ impl App {
             let result = api.user_profile(&id).await.map_err(|err| err.to_string());
             let _ = tx.send(AppEvent::OutsideProfileLoaded { seq, result });
         });
+    }
+
+    /// 名簿が届いたとき。同期を待っていた相手が同期後も名簿にいなければ読む（いれば名簿の値を使う）。
+    pub(super) fn resume_outside(&mut self) {
+        if let Some((id, OutsideState::WaitingRoster)) = &self.outside.current
+            && self.store.is_synced(&ShapeId::Users)
+        {
+            let id = id.clone();
+            self.load_outside(&id);
+        }
     }
 
     pub(super) fn finish_outside(&mut self, seq: u64, result: Result<MyProfile, String>) {
@@ -622,7 +639,8 @@ impl App {
             (text, emoji, expires_at)
         };
         editor.busy = true;
-        editor.clearing = clear;
+        // 文も絵文字も空の保存は、Enter でも Ctrl+D と同じくステータスを消す保存として扱う。
+        editor.clearing = text.is_empty() && emoji.is_empty();
         editor.error = None;
         editor.seq += 1;
         let seq = editor.seq;
@@ -754,6 +772,17 @@ mod tests {
     };
 
     /// 起動時の取得（絵文字など）を除いた、ステータスの保存の要求。
+    /// プロフィールを読んだ回数（ほかの要求は数えない）。
+    async fn profile_reads(server: &MockServer) -> usize {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| request.url.path().ends_with("/profile"))
+            .count()
+    }
+
     async fn patches(server: &MockServer) -> Vec<Value> {
         server
             .received_requests()
@@ -1099,7 +1128,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_rejected_clear_empties_the_input_so_saving_again_clears() {
-        for (current, already) in [("別端末", false), ("", true)] {
+        // Ctrl+D と、文と絵文字を手で消してからの Enter のどちらも消す保存。
+        for (current, already, by_enter) in [
+            ("別端末", false, false),
+            ("", true, false),
+            ("別端末", false, true),
+            ("", true, true),
+        ] {
             let server = MockServer::start().await;
             let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
             feed_me(
@@ -1124,10 +1159,16 @@ mod tests {
                 .await;
             press(&mut app, KeyCode::Char('s'));
             assert_eq!(app.status_editor.text, "A");
-            app.on_terminal_event(crossterm::event::Event::Key(KeyEvent::new(
-                KeyCode::Char('d'),
-                KeyModifiers::CONTROL,
-            )));
+            if by_enter {
+                app.status_editor.text.clear();
+                app.status_editor.emoji.clear();
+                press(&mut app, KeyCode::Enter);
+            } else {
+                app.on_terminal_event(crossterm::event::Event::Key(KeyEvent::new(
+                    KeyCode::Char('d'),
+                    KeyModifiers::CONTROL,
+                )));
+            }
             settle(&mut app, &mut events).await;
             assert_eq!(app.mode, Mode::StatusEditor);
             // 消す前の値は入力に残さない。
@@ -1161,9 +1202,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_detail_waits_for_the_roster_sync_before_reading_a_profile() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        Mock::given(method("GET"))
+            .and(path("/api/users/u9/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u9","user_name":"dave","display_name":"Dave","status_text":"出張中"
+            })))
+            .mount(&server)
+            .await;
+        let users = |app: &mut App, rows: Vec<(&str, Value)>, up_to_date: bool| {
+            app.on_shape(ShapeEvent::Batch(
+                ShapeId::Users,
+                Batch {
+                    reset: false,
+                    changes: rows
+                        .into_iter()
+                        .map(|(key, row)| Change::Upsert {
+                            key: key.into(),
+                            row: row.as_object().unwrap().clone(),
+                        })
+                        .collect(),
+                    up_to_date,
+                },
+            ));
+        };
+        assert!(!app.store.is_synced(&ShapeId::Users));
+        for id in ["u8", "u9"] {
+            app.load_outside(id);
+            assert!(matches!(
+                &app.outside.current,
+                Some((_, OutsideState::WaitingRoster))
+            ));
+        }
+        // 同期の途中では読まない。
+        users(&mut app, vec![], false);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(profile_reads(&server).await, 0);
+        // u8 は同期で届いた。名簿の値を使い、読まない。
+        app.load_outside("u8");
+        users(
+            &mut app,
+            vec![(
+                "u8",
+                json!({"id":"u8","user_name":"erin","status_text":"在宅"}),
+            )],
+            true,
+        );
+        assert!(app.outside.current.is_none());
+        assert_eq!(profile_reads(&server).await, 0);
+        // u9 は同期の後もいないので、1 回読む。
+        app.outside.current = None;
+        app.load_outside("u9");
+        assert!(matches!(
+            &app.outside.current,
+            Some((_, OutsideState::Loading))
+        ));
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(event) = events.try_recv() {
+                    app.on_app_event(event);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(
+            &app.outside.current,
+            Some((_, OutsideState::Loaded { .. }))
+        ));
+        assert_eq!(profile_reads(&server).await, 1);
+    }
+
+    #[tokio::test]
     async fn the_detail_of_someone_outside_the_roster_loads_their_status_and_can_retry() {
         let server = MockServer::start().await;
         let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        // 名簿の同期が終わってから開く（同期前は読まずに待つ）。
+        feed_me(&mut app, json!({"id":"u1","user_name":"alice"}));
         Mock::given(method("GET"))
             .and(path("/api/users/u9/profile"))
             .respond_with(ResponseTemplate::new(500))

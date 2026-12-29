@@ -152,6 +152,7 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
       selfLoad={selfLoad}
       profileUrl={ownProfileUrl(config.oidc)}
       loadProfile={loadProfile}
+      rosterSynced={loaded}
       onSave={async (next) => {
         // A stalled answer must not block editing: give up, show the error and keep the input.
         // Aborting also drops a late answer, so it cannot bring back an older value.
