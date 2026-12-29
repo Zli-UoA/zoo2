@@ -134,10 +134,13 @@ describe("LiveUserStatus", () => {
     expect(screen.getByRole("textbox", { name: "ステータス" })).toHaveValue("会議中");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    expect(state.request).toHaveBeenLastCalledWith("/api/users/me/profile", {
-      method: "PATCH",
-      body: { status_text: "会議中", status_emoji: "", status_expires_at: null },
-    });
+    expect(state.request).toHaveBeenLastCalledWith(
+      "/api/users/me/profile",
+      expect.objectContaining({
+        method: "PATCH",
+        body: { status_text: "会議中", status_emoji: "", status_expires_at: null },
+      }),
+    );
   });
 
   it("hides a status outside the roster when it expires beyond the timer limit", async () => {
@@ -285,6 +288,52 @@ describe("LiveUserStatus", () => {
     );
     // The reopened editor starts from the saved answer.
     expect(await screen.findByRole("textbox", { name: "ステータス" })).toHaveValue("A");
+    expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
+  });
+
+  it("applies a wall clock corrected backwards when the page wakes up", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const start = Date.now();
+    state.rows[1] = {
+      ...state.rows[1],
+      status_expires_at: new Date(start + 10 * 60_000).toISOString(),
+    };
+    renderSlots();
+    await waitFor(() => expect(screen.getByTestId("peer").textContent).toContain("🍱"));
+    const wake = async (at: number) => {
+      vi.setSystemTime(at);
+      await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    };
+    // The expiry timer moves the clock past the expiry.
+    await act(async () => vi.advanceTimersByTime(11 * 60_000));
+    expect(screen.getByTestId("peer").textContent).toBe("");
+    // The wall clock was ahead; after the correction the status shows again and still expires.
+    await wake(start + 5 * 60_000);
+    expect(screen.getByTestId("peer").textContent).toContain("🍱");
+    await act(async () => vi.advanceTimersByTime(6 * 60_000));
+    expect(screen.getByTestId("peer").textContent).toBe("");
+  });
+
+  it("gives up a stalled save and lets the user edit and save again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
+    state.request.mockImplementation(
+      (_path: string, init: { signal: AbortSignal }) =>
+        new Promise((_, reject) => {
+          init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    );
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderSlots();
+    await user.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await user.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+    await user.type(await screen.findByRole("textbox", { name: "ステータス" }), "会議中");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(screen.getByRole("button", { name: "保存" })).toBeDisabled();
+    await act(async () => vi.advanceTimersByTime(15_000));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "保存できませんでした。もう一度お試しください。",
+    );
+    expect(screen.getByRole("textbox", { name: "ステータス" })).toHaveValue("会議中");
     expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
   });
 });
