@@ -702,11 +702,14 @@ function LoadedProfileStatus({
   userId,
   member,
   load,
+  now: shared,
   clock,
 }: {
   userId: string;
   member?: StatusMember;
   load: (userId: string, signal: AbortSignal) => Promise<ProfileRow>;
+  /** The shared status clock. It moves on wake-up, so the expiry is judged again then. */
+  now: number;
   clock: () => number;
 }) {
   const [row, setRow] = useState<ProfileRow | "loading" | "failed">("loading");
@@ -727,7 +730,7 @@ function LoadedProfileStatus({
   const loaded = typeof row === "object" ? row : null;
   const now = useExpiryClock(
     [member ? null : parseInstant(loaded?.status_expires_at)],
-    undefined,
+    shared,
     clock,
   );
   if (member) {
@@ -984,6 +987,7 @@ export function UserStatusProvider({
               userId={id}
               member={member}
               load={loadProfile}
+              now={now}
               clock={clock}
             />
           );

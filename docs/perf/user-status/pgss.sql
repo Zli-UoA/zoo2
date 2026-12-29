@@ -1,5 +1,6 @@
 SET pg_stat_statements.track='all';
-SELECT pg_stat_statements_reset() IS NULL AS reset \gset
+-- Only this database's statistics (pg_stat_statements 1.10: userid, dbid, queryid; 0 means all).
+SELECT pg_stat_statements_reset(0, (SELECT oid FROM pg_database WHERE datname = current_database()), 0) IS NULL AS reset \gset
 -- usage: psql -v u=<user id> -v label=<text> < pgss.sql
 -- Runs every SQL of PATCH /api/users/me/profile (status + settings) inside BEGIN..ROLLBACK. base_rev is compared in the handler against the FOR UPDATE row (no extra SQL); a 409 runs [1] and [5] only.
 \set ON_ERROR_STOP 1

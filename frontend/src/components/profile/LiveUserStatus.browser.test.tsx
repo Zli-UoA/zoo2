@@ -1150,4 +1150,24 @@ describe("LiveUserStatus", () => {
     await waitFor(() => expect(screen.getByTestId("profile").textContent).toContain("出張中"));
     expect(others().slice(1)).toEqual([["/api/users/far/profile", expect.anything()]]);
   });
+
+  it("judges an outside profile's expiry again when the page wakes with a clock moved ahead", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const start = Date.now();
+    state.profileId = "far";
+    state.get.mockResolvedValue({
+      id: "far",
+      status_text: "出張中",
+      status_emoji: "🚄",
+      status_expires_at: new Date(start + 10 * 60_000).toISOString(),
+    });
+    renderSlots();
+    const profile = await screen.findByTestId("profile");
+    await waitFor(() => expect(profile.textContent).toContain("出張中"));
+    // The wall clock jumps past the expiry while asleep; the old timer has not fired yet.
+    vi.setSystemTime(start + 11 * 60_000);
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(profile.textContent).not.toContain("出張中");
+    expect(profile.textContent).toContain("未設定");
+  });
 });
