@@ -17,10 +17,33 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import zoo.*
 import zoo.android.ui.*
+import zoo.domain.ChannelPolicy
+import zoo.domain.ConversationTarget
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class PrepareConversationTest {
+    @Test fun archivedThreadKeepsItsRepliesAndOnlyItsOwnPendingSendUntilAccessEnds() {
+        val root = TimelineItem("parent", "me", "親", "")
+        val reply = TimelineItem("reply", "me", "返信", "")
+        val pending = TimelineItem("pending", "me", "送信待ち", "")
+        val saved = AndroidScreen.Thread("チャンネル", root, listOf(reply), InputState())
+        val target = ConversationTarget("visit", "room", root.id)
+        val archived = ChannelPolicy(deleted = false, archived = true, encrypted = false,
+            managersOnly = false, manager = false)
+        val outbox = mapOf("room" to listOf(root), "room:parent" to listOf(pending))
+        fun restore(policy: ChannelPolicy?, member: Boolean = true) =
+            saved.restoreConversation(target, member, policy, resolvingReply = false,
+                input = { InputState(canSend = policy?.canPost(member) == true) },
+                outgoingFor = { outbox[it].orEmpty() })
+        val screen = assertIs<AndroidScreen.Thread>(restore(archived))
+        assertEquals(listOf(reply, pending), screen.replies)
+        assertFalse((screen.input as InputState).canSend)
+        assertNull(restore(archived, member = false))
+        assertNull(restore(archived.copy(deleted = true)))
+        assertNull(restore(null))
+    }
+
     private val first = item("first", 1)
     private val second = item("second", 2)
     private val reply = item("reply", 3, "second")
@@ -48,12 +71,61 @@ class PrepareConversationTest {
     }
 
     private fun prepare(batch: MessageBatch, thread: String? = null, saved: ConversationRestore? = null,
-        pending: List<TimelineItem> = emptyList()): PrepareConversation {
+        pending: List<TimelineItem> = emptyList(), headings: DisplaySources<ConversationHeading>? = null,
+    ): PrepareConversation {
         val window = ConversationWindow(thread, saved ?: ConversationRestore(null), null, null, null, unreadOpen = false, savedBase = saved != null,
             fromDisk = false, focus = null, online = true, liveFocusCovered = false, cachedFocusCovered = false,
             viewport = saved?.saved?.viewport)
         val read = ChannelReadPosition(checkNotNull(timestampMillis(first.text("created_at"))), true)
-        return PrepareConversation(batch, window, appearance, read, pending, null, true, false, false)
+        return PrepareConversation(batch, window, appearance, read, pending, null, true, false, false, headings)
+    }
+
+    @Test fun theTitleAndBodyChangeTogetherInEitherOrderIncludingAConfirmedEmptyPage() = runTest {
+        val old = ConversationHeading("以前", "旧説明", "", "3")
+        val new = ConversationHeading("現在", "新説明", "", "2")
+        val saved = DisplaySources(saved = old)
+        val checked = DisplaySources(saved = old, current = new)
+        val prior = batch(first)
+        val previous = prepare(prior, headings = saved).prepare(null)
+        for (rows in listOf(listOf(second), emptyList())) {
+            val snapshot = MessageBatch(1, 7, rows, rows, mapOf(PageScope.Main to PageState(loaded = true)), null, emptyMap())
+            for (firstHeader in listOf(true, false)) {
+                val partial = if (firstHeader) prepare(prior, headings = checked) else prepare(snapshot, headings = saved)
+                val waiting = partial.prepare(previous)
+                assertEquals("以前", waiting.heading?.title)
+                assertEquals(listOf("first"), waiting.entries.map { it.id })
+                val done = prepare(snapshot, headings = checked).prepare(waiting)
+                assertEquals("現在", done.heading?.title)
+                assertEquals(rows.map { it.text("id") }, done.entries.map { it.id })
+                val retry = prepare(MessageBatch(2, 8, emptyList(), emptyList(), emptyMap(), null, emptyMap(), false),
+                    headings = DisplaySources(saved = new)).prepare(done)
+                assertSame(done, retry)
+            }
+        }
+    }
+
+    @Test fun aLateRestoreCanPairWithThePreviousHeaderButNeverUndoesADeletion() = runTest {
+        val old = ConversationHeading("以前", "", "", null)
+        val new = ConversationHeading("現在", "", "", null)
+        val restored = ConversationRestore(SavedConversation("", null, ConversationSlot.Main, 1), listOf(first))
+        val window = ConversationWindow(null, restored, null, null, null, unreadOpen = false, savedBase = false,
+            fromDisk = false, focus = null, online = true, liveFocusCovered = false, cachedFocusCovered = false, viewport = null)
+        fun input(rows: List<Row>, current: Boolean): PrepareConversation {
+            val batch = MessageBatch(1, 2, rows, rows, mapOf(PageScope.Main to PageState(loaded = true)), null, emptyMap())
+            val headings = DisplaySources(saved = old, current = new.takeIf { current })
+            return PrepareConversation(batch, window, appearance, null, emptyList(), null, false, false, false, headings)
+        }
+        val saved = input(listOf(second), false).prepare(null)
+        assertEquals("以前", saved.heading?.title)
+        assertEquals(listOf("first"), saved.entries.map { it.id })
+        val fresh = input(listOf(second), true).prepare(saved)
+        assertEquals(listOf("second"), fresh.entries.map { it.id })
+        val tombstone = JsonObject(first + obj("deleted_at" to "2026-12-01T01:00:00Z"))
+        val removed = input(listOf(tombstone), false).prepare(saved)
+        assertNull(removed.item("first"))
+        val later = input(emptyList(), true).prepare(removed)
+        assertEquals("現在", later.heading?.title)
+        assertTrue(later.isEmpty)
     }
 
     @Test fun theRestoredAnchorStaysWithItsBodyAndLaterUpdatesReuseTheOtherRow() = runTest {

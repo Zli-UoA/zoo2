@@ -18,8 +18,6 @@ sealed class AdminRead(val path: String) {
     data object Integrations : AdminRead("/api/integrations/status")
 }
 
-data class AdminDisplay(val value: JsonElement) : ReadProjection
-
 object AdminResource : ReadResource<AdminRead, AdminDisplay>(
     "admin-settings",
     object : ReadCodec<AdminDisplay> {

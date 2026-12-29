@@ -9,6 +9,17 @@ import zoo.PageScope
 import zoo.linkedThread
 
 class ThreadRouteTest {
+    @Test fun anotherMessageNotificationInTheSameChannelLeavesThePreviouslyOpenedThread() {
+        val navigation = NavigationHistory("/channels/room?message=old&thread=old")
+        navigation.openNotification("/channels/room?message=next")
+        assertNull(navigation.thread)
+        navigation.thread = "inline"
+        navigation.openNotification("/channels/room?message=next")
+        assertNull(navigation.thread)
+        navigation.openNotification("/channels/room?message=reply&thread=parent")
+        assertEquals("parent", navigation.thread)
+    }
+
     @Test
     fun returningToAnOlderSearchHitDoesNotPreviewTheLiveConversation() {
         assertFalse(canPreviewLiveConversation(PageScope.Main, fromUnreadWindow = false))

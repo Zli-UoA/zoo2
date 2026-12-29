@@ -14,6 +14,8 @@ class MessageTranslation(
     val suggest: suspend () -> Boolean,
     val load: suspend () -> String?,
     val cachedSuggestion: () -> Boolean? = { null },
+    val cachedText: () -> String? = { null },
+    val permission: Any = Unit,
 )
 
 internal enum class TranslationVisibility { Idle, Expanded, Collapsed }
@@ -22,20 +24,20 @@ internal class TranslationDisplay {
     var visibility by mutableStateOf(TranslationVisibility.Idle)
     fun show() { visibility = TranslationVisibility.Expanded }
 
-    private data class Source(val version: String, val target: String, val body: String)
+    private data class Source(val version: String, val target: String, val body: String, val permission: Any)
     private var held by mutableStateOf<Pair<Source, String>?>(null)
 
     fun text(translation: MessageTranslation, body: String): String? =
-        held?.takeIf { it.first == Source(translation.version, translation.target, body) }?.second
+        held?.takeIf { it.first == Source(translation.version, translation.target, body, translation.permission) }?.second ?: translation.cachedText()
 
     @Composable
     fun Load(translation: MessageTranslation, body: String) {
         if (visibility != TranslationVisibility.Expanded) return
-        LaunchedEffect(translation.version, translation.target, body) {
+        LaunchedEffect(translation.version, translation.target, body, translation.permission) {
             if (text(translation, body) == null) {
                 val result = translation.load()
                 if (result == null) visibility = TranslationVisibility.Idle
-                else held = Source(translation.version, translation.target, body) to result
+                else held = Source(translation.version, translation.target, body, translation.permission) to result
             }
         }
     }

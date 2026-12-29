@@ -282,7 +282,7 @@ fun ConversationInput(
     channelComposer: Boolean = false,
     composerHint: String? = null,
     postReply: Boolean = false,
-    reducedMotion: Boolean = false,
+    reducedMotion: Boolean = LocalReducedMotion.current,
 ) {
     val state = input.current()
     val conversationStyle = channelComposer || postReply
@@ -412,7 +412,9 @@ fun ConversationInput(
                     }
                 },
                 {
-                    if (!waiting) Column(Modifier.fillMaxWidth().padding(bottom = AndroidControlSize.inputEdgeInset)) {
+                    if (!waiting) Column(Modifier.fillMaxWidth()
+                        .contentArrival(toolbarVisible, enabled = !reducedMotion)
+                        .padding(bottom = AndroidControlSize.inputEdgeInset)) {
                         CharacterCount(state.text, state.characterLimit, colors)
                         if (state.files.isNotEmpty()) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)

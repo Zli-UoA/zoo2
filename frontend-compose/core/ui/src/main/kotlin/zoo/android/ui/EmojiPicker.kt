@@ -161,8 +161,8 @@ fun EmojiPicker(
             }
         }
     }
-    ActionSheet(colors, dismiss, Modifier.semantics { paneTitle = title }, maxWidth = Dp.Unspecified,
-        handleModifier = Modifier.testTag("emoji-sheet-handle")) {
+    SelectionSheet(colors, dismiss, Modifier.semantics { paneTitle = title }, maxWidth = Dp.Unspecified,
+        skipPartial = false, handleModifier = Modifier.testTag("emoji-sheet-handle")) { finish ->
         Column(Modifier.fillMaxWidth().fillMaxHeight().imePadding().padding(horizontal = 16.dp)) {
             PrimaryTabRow(
                 selectedTabIndex = tab.ordinal, containerColor = colors.sheetSurface, contentColor = colors.foreground,
@@ -181,7 +181,7 @@ fun EmojiPicker(
                 }
             }
             if (tab == EmojiTab.Kitchen) {
-                KitchenPane(colors, kitchen, kitchenFailed, loadImage, { attempt++ }, select,
+                KitchenPane(colors, kitchen, kitchenFailed, loadImage, { attempt++ }, { choice -> finish { select(choice) } },
                     kitchenLeft, kitchenRight, { kitchenLeft = it }, { kitchenRight = it },
                     Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()))
                 return@Column
@@ -221,7 +221,7 @@ fun EmojiPicker(
                                 state = rememberTooltipState(),
                             ) {
                                 Box(Modifier.fillMaxWidth().height(AndroidControlSize.target).clickable(role = Role.Button) {
-                                    select(choice)
+                                    finish { select(choice) }
                                 }.semantics { contentDescription = choice.name }, contentAlignment = Alignment.Center) {
                                     val image by produceState<ImageBitmap?>(null, choice.image) {
                                         value = choice.image?.let { loadImage(it) }

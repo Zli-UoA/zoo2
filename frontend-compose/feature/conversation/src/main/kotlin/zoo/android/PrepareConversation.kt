@@ -14,6 +14,12 @@ import zoo.conversation.ConversationBody
 import zoo.conversation.ConversationInput
 import zoo.domain.UnreadBoundary
 
+internal fun List<TimelineItem>.withPending(pending: List<TimelineItem>): List<TimelineItem> {
+    if (pending.isEmpty()) return this
+    val ids = pending.mapTo(mutableSetOf()) { it.id }
+    return filterNot { it.id in ids } + pending
+}
+
 /** 表示する履歴とその初期位置。同じ購読でも、別の訪問の履歴や未読位置は混ぜない。 */
 class ConversationWindow(
     val thread: String?,
@@ -32,6 +38,13 @@ class ConversationWindow(
 ) {
     val slot = thread?.let(ConversationSlot::Replies) ?: ConversationSlot.Main
     val scope = thread?.let(PageScope::Replies) ?: PageScope.Main
+
+    /** 本文だけ先着した初回にも、控えの見出しと同じ読み出し元を選べるようにする。 */
+    fun restored(): ConversationWindow? {
+        if (savedBase || history != null || unreadOpen || focus != null || restore?.rows.isNullOrEmpty()) return null
+        return ConversationWindow(thread, restore, null, parent, unread, unreadOpen, savedBase = true, fromDisk = false,
+            focus, online, liveFocusCovered, cachedFocusCovered, viewport)
+    }
 
     fun select(rows: List<Row>) = conversationRows(
         rows, restore?.rows.orEmpty(), thread, unreadOpen, history, parent, unread,
@@ -91,6 +104,12 @@ class ConversationAppearance(
     }
 }
 
+/** 表示中の見出しも本文と一緒に更新する。入力・ピン・通話の許可はこの控えから判断しない。 */
+data class ConversationHeading(
+    val title: String, val description: String, val topic: String, val memberCount: String?,
+    val access: Any = Unit,
+)
+
 /** 同時に確定した行・順序・未読・位置。StateFlow は一覧の中身を比較しない。 */
 class ConversationSnapshot(
     val batch: MessageBatch,
@@ -110,7 +129,18 @@ class ConversationSnapshot(
     val forgotten: List<Row>,
     val dividers: ConversationDividers?,
     private val confirmed: Map<String, Long>,
+    val heading: ConversationHeading? = null,
+    internal val complete: Boolean = false,
+    internal val outgoing: List<TimelineItem> = emptyList(),
 ) : ConversationBody {
+    val embeddedNames = buildMap {
+        for (row in rows.displayedOrder) {
+            val id = row.text("user_id")
+            if (id !in this && appearance.plain.users[id]?.dmUserName() == null) {
+                row.nested("display_data").nested("author").dmUserName()?.let { put(id, it) }
+            }
+        }
+    }
     override val isEmpty = entries.isEmpty() && threadRoot == null && !deletedRoot
     override val hasThreadRoot = threadRoot != null && !deletedRoot
     override fun confirmedTime(messageId: String) = confirmed[messageId]
@@ -127,6 +157,7 @@ internal class PrepareConversation(
     override val writable: Boolean,
     override val knownRoot: Boolean,
     override val failed: Boolean,
+    private val headings: DisplaySources<ConversationHeading>? = null,
 ) : ConversationInput<ConversationSnapshot> {
     override val positionReady = window.restore != null
     override val generation = batch.generation
@@ -134,6 +165,37 @@ internal class PrepareConversation(
     override val loaded = batch.pages[window.scope]?.loaded == true || window.history != null || window.savedBase
 
     override suspend fun prepare(previous: ConversationSnapshot?, superseded: ConversationSnapshot?): ConversationSnapshot {
+        val page = batch.pages[window.scope]
+        val rootPresent = window.thread == null || batch.rows.any { it.text("id") == window.thread }
+        val current = batch.connectionConfirmed && !window.fromDisk && !window.savedBase &&
+            (window.history != null || page?.loaded == true && rootPresent)
+        val messages = DisplaySources(
+            saved = when {
+                !current -> window
+                headings?.current == null && headings?.saved != null -> window.restored()
+                else -> null
+            },
+            current = window.takeIf { current },
+        )
+        val aligned = headings?.let { messages.and(it, ::Pair) }
+        val pair = aligned?.select(null)
+        val header = pair?.value?.second ?: headings?.saved ?: headings?.current
+        // 表示中の範囲を取り直す間は見出しだけ・本文だけの更新を渡さない。リンク先への移動、
+        // 明示した履歴移動、削除・暗号化・権限変更はその場で扱う。
+        val retain = previous?.takeIf { old ->
+            aligned != null && !aligned.denied && pair?.origin != DisplayOrigin.Current &&
+                old.heading != null && old.heading.access === header?.access && (old.complete || !old.isEmpty) &&
+                old.appearance.encrypted == appearance.encrypted && old.window.slot == window.slot &&
+                old.window.focus == window.focus && old.window.unreadOpen == window.unreadOpen &&
+                (window.history == null || window.history === old.window.history) &&
+                !(old.window.savedBase && !window.savedBase && !current && batch.rows.isNotEmpty()) &&
+                batch.rows.none { it.present("deleted_at") && it.text("id") in old.rowsById } &&
+                batch.pending.keys.none { it in old.rowsById }
+        }
+        if (retain != null && retain.outgoing == pending && retain.appearance.locale == appearance.locale &&
+            retain.appearance.day == appearance.day && !appearance.encrypted) return retain
+        val batch = retain?.batch ?: batch
+        val window = retain?.window ?: pair?.value?.first ?: window
         val rows = window.select(batch.rows)
         val byId = rows.displayed.associateBy { it.text("id") }
         val thread = window.thread
@@ -196,10 +258,7 @@ internal class PrepareConversation(
         val bounded = withEncryptionBoundary(ordered, byId, appearance.encrypted, appearance.text)
         val dividers = if (thread == null) reusable?.dividers ?: appearance.dividers() else null
         val entries = if (thread == null) bounded else bounded.drop(1)
-        val withPending = if (pending.isEmpty()) entries else {
-            val ids = pending.mapTo(mutableSetOf()) { it.id }
-            entries.filterNot { it.id in ids } + pending
-        }
+        val withPending = entries.withPending(pending)
         val display = dividers?.applyTo(withPending, unreadId, times) ?: withPending
         // リアクションだけなら並びと変更のない行を共有する。比較は Default で終える。
         val stable = display.map { item -> reusable?.item(item.id)?.takeIf { it == item } ?: item }
@@ -212,6 +271,7 @@ internal class PrepareConversation(
             bounded.firstOrNull().takeIf { rootItem != null }, deleted, first, boundary.latestOther,
             prepared.initialLinks(selected, window.slot, window.viewport), changed,
             batch.rows.filter { it.present("deleted_at") || it.present("ciphertext") }, dividers, confirmed,
+            retain?.heading ?: header, retain?.complete ?: (pair?.origin == DisplayOrigin.Current), pending,
         )
     }
 }

@@ -181,6 +181,7 @@ fun TimelineLinkPreview(
     open: (String) -> Unit,
 ) {
     val policy = LocalEmbedPolicy.current
+    val motion = Modifier.contentArrival(card != null, enabled = !LocalReducedMotion.current && LocalPageActive.current)
     val source = remember(url, card?.player, policy) {
         url?.let(::tweetId)?.let { EmbedSource.Tweet(it) } ?: card?.player?.let { player ->
             policy.player(player.url)?.let { EmbedSource.Player(player.copy(url = it.url), it.provider) }
@@ -188,7 +189,7 @@ fun TimelineLinkPreview(
     }
     if (source == null || (source is EmbedSource.Player &&
             source.provider == PreviewPlayerProvider.Generic && LocalEmbedScripts.current == null)) {
-        if (card != null) EntryCards(listOf(card), colors, open)
+        if (card != null) EntryCards(listOf(card), colors, open, modifier = motion)
         return
     }
 
@@ -198,7 +199,7 @@ fun TimelineLinkPreview(
     var height by remember(policy, url, source, dark) { mutableStateOf<Int?>(null) }
     val ready = requested && height != null
     Column(Modifier.fillMaxWidth()) {
-        Box(Modifier.fillMaxWidth()) {
+        Box(Modifier.fillMaxWidth().contentArrival(ready, enabled = !LocalReducedMotion.current && LocalPageActive.current)) {
             if (requested) {
                 val embedModifier = if (ready) {
                     Modifier.fillMaxWidth().padding(vertical = AndroidControlSize.entryCardVerticalInset)

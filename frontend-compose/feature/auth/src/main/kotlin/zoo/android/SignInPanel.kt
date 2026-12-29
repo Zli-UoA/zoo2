@@ -28,6 +28,26 @@ import zoo.android.ui.*
 import zoo.mvi.Store
 
 @Composable
+private fun SignInControls(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally, content = content)
+}
+
+@Composable
+private fun LoginRetry(colors: AndroidColors, error: String, retry: (() -> Unit)?) {
+    if (error.isNotEmpty()) Text(error, color = colors.foreground)
+    if (retry != null) {
+        TextAction(androidLabel("android.signIn.retryAutoLogin", "自動ログインを再試行"),
+            colors, icon = UiIcon.Refresh, click = retry)
+    }
+}
+
+@Composable
+fun AutoLoginRetry(colors: AndroidColors, error: String, retry: () -> Unit) {
+    SignInControls { LoginRetry(colors, error, retry) }
+}
+
+@Composable
 fun ColumnScope.SignInPanel(
     colors: AndroidColors, login: Store<SignInState, SignInIntent>, form: SignInState,
     error: String, restoreDiagnostics: String, restoring: Boolean, retry: (() -> Unit)?,
@@ -43,19 +63,12 @@ fun ColumnScope.SignInPanel(
     val loginRequired = !restoring && retry == null
     val sessionActions: (@Composable () -> Unit)? = if (restoring) null else {
         {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+            SignInControls {
                 if (busy) {
                     TextAction(androidLabel("common.cancel", "キャンセル"), colors, icon = UiIcon.Close, style = TextActionStyle.Plain) { login.dispatch(SignInIntent.Cancel) }
                 } else {
-                    (signInError.ifBlank { error }).takeIf(String::isNotEmpty)?.let {
-                        Text(it, color = colors.foreground)
-                    }
-                    if (retry != null) {
-                        TextAction(androidLabel("android.signIn.retryAutoLogin", "自動ログインを再試行"), colors, icon = UiIcon.Refresh) {
-                            login.dispatch(SignInIntent.Retry)
-                        }
-                    }
+                    LoginRetry(colors, signInError.ifBlank { error },
+                        if (retry != null) ({ login.dispatch(SignInIntent.Retry) }) else null)
                     TextAction(
                         if (client.isBlank()) androidLabel("android.signIn.setUpConnection", "接続先を設定")
                         else if (signInPortal) androidLabel("android.signIn.tryAnyway", "それでも試す")

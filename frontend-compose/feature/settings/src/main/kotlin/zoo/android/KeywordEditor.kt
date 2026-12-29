@@ -8,15 +8,15 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import zoo.KeywordChange
-import zoo.NotificationKeyword
 import zoo.Session
 import zoo.android.ui.KeywordAction
 import zoo.android.ui.KeywordSettings
 
 /** Only SettingsBinding dispatches edits. The draft belongs to one visit, writes to the Session. */
 internal class KeywordEditor(private val app: Session) {
-    var state by mutableStateOf(KeywordSettings())
-        private set
+    private var editor by mutableStateOf(KeywordSettings())
+    val state get() = editor.copy(entries = app.notificationKeywords.entries)
+    fun enter() = app.notificationKeywords.enter()
     var attempt by mutableIntStateOf(0)
         private set
     private var saving: Job? = null
@@ -26,17 +26,17 @@ internal class KeywordEditor(private val app: Session) {
         // snapshot. ScreenStore cancels this wait on hide and keeps one reader.
         saving?.join()
         currentCoroutineContext().ensureActive()
-        state = state.copy(busy = true, failed = false)
+        editor = editor.copy(busy = true, failed = false)
         val result = request { app.notificationKeywords.read() }
         currentCoroutineContext().ensureActive()
-        state = state.copy(entries = result ?: state.entries, busy = false, failed = result == null)
+        editor = editor.copy(busy = false, failed = !result)
     }
 
     fun dispatch(action: KeywordAction) {
         if (state.busy || !app.scope.isActive) return
         when (action) {
             KeywordAction.Reload -> attempt++
-            is KeywordAction.Draft -> if (state.enabled) state = state.copy(draft = action.value)
+            is KeywordAction.Draft -> if (state.enabled) editor = editor.copy(draft = action.value)
             is KeywordAction.Save -> if (state.enabled) save(action.change)
         }
     }
@@ -49,23 +49,23 @@ internal class KeywordEditor(private val app: Session) {
             is KeywordChange.Remove -> entries.any { it.word == change.word }
         }
         if (!valid) return
-        state = state.copy(busy = true)
+        editor = editor.copy(busy = true)
         saving = app.scope.launch {
             val result = request { app.notificationKeywords.update(change) }
             ensureActive()
-            val clear = result != null && change is KeywordChange.Add
-            state = state.copy(
+            val clear = result && change is KeywordChange.Add
+            editor = editor.copy(
                 draft = if (clear) state.draft.copy(word = "") else state.draft,
-                entries = result ?: state.entries, busy = false, failed = result == null,
+                busy = false, failed = !result,
             )
         }
     }
 
-    private suspend fun request(block: suspend () -> List<NotificationKeyword>) = try {
+    private suspend fun request(block: suspend () -> Boolean) = try {
         block()
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
-        null
+        false
     }
 }

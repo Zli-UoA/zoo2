@@ -22,6 +22,9 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import zoo.ChannelPinState
+import zoo.channelPinCacheKey
+import zoo.decodeChannelPinCache
 import zoo.Platform
 import zoo.Repository
 import zoo.Session
@@ -40,6 +43,7 @@ class ChannelPinStateTest {
 
     private class Harness(
         val state: ChannelController,
+        val otherWindow: ChannelController,
         val session: Session,
         val platform: AndroidPlatform,
         val requests: MutableList<String>,
@@ -57,6 +61,7 @@ class ChannelPinStateTest {
                 requests += key
                 val body = respond(key)
                 if (body == null) respond("", HttpStatusCode.InternalServerError)
+                else if (body == "denied") respond("", HttpStatusCode.Forbidden)
                 else respond(body, headers = headersOf(HttpHeaders.ContentType, "application/json"))
             }
         }))
@@ -68,7 +73,7 @@ class ChannelPinStateTest {
             override suspend fun headers() = emptyMap<String, String>()
         }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
-        val state = ChannelController(session, platform, object : ChannelHost {
+        fun window() = ChannelController(session, platform, object : ChannelHost {
             override val navigation = NavigationHistory()
             override val feedScreenRevision = 0
             override var overlay: String? = null
@@ -81,7 +86,7 @@ class ChannelPinStateTest {
                 error("Unexpected navigation")
             override fun request(block: suspend () -> Unit) = error("Pins manage their own requests")
         })
-        return Harness(state, session, platform, requests) {
+        return Harness(window(), window(), session, platform, requests) {
             session.close()
             platform.close()
             http.close()
@@ -115,6 +120,41 @@ class ChannelPinStateTest {
         val rows = ids.mapIndexed { index, id -> """{"channel_id":"$id","position":$index}""" }.joinToString(",")
         val body = """{"version":$version,"pins":[$rows]}"""
         return if (write) """{"data":$body}""" else body
+    }
+
+    @Test
+    fun windowsShareTheConfirmedListAndPendingChangesAndDiscardDeniedPinsOnDisk() = runTest {
+        val post = CompletableDeferred<Unit>()
+        var get = pins(1, "a")
+        val h = harness { key ->
+            if (key.startsWith("GET")) get else { post.await(); pins(2, "a", "b", write = true) }
+        }
+        val key = channelPinCacheKey("https://zoo.test", "me")
+        try {
+            h.state.refreshPins()
+            assertEquals(listOf("a"), h.otherWindow.pins)
+            h.toggle("b", pin = true)
+            assertEquals(listOf("a", "b"), h.otherWindow.pins)
+            post.complete(Unit)
+            settle { h.platform.readCache(key)?.let(::decodeChannelPinCache)?.version == 2L }
+
+            get = """{"pins":[{}],"version":3}"""
+            kotlin.test.assertFailsWith<IllegalArgumentException> { h.otherWindow.refreshPins() }
+            assertEquals(listOf("a", "b"), h.pinned())
+            get = pins(4)
+            h.otherWindow.refreshPins()
+            assertEquals(emptyList(), h.state.pins)
+            assertEquals(ChannelPinState(emptyList(), 4), h.platform.readCache(key)?.let(::decodeChannelPinCache))
+
+            get = pins(5, "c")
+            h.state.refreshPins()
+            get = "denied"
+            h.otherWindow.refreshPins()
+            assertEquals(emptyList(), h.state.pins)
+            kotlin.test.assertNull(h.platform.readCache(key))
+        } finally {
+            h.close()
+        }
     }
 
     @Test

@@ -24,6 +24,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -133,8 +134,11 @@ class RichTextResumeTest {
         val share = ShareDestinationListState()
         try {
             ui.runOnIdle { platform.online(true); session.update(platform.env) }
-            // 名簿の作成はテスト用の時計とは別のワーカーで動く。初期表示の前に取得の完了を待つ。
+            // 復帰前の書式を比較元にする。名簿の取得だけではチャンネルと参加状況の初回同期は終わらない。
             session.loadAccountProfiles()
+            for (table in listOf(repository.channels, repository.members, repository.users)) {
+                table.synchronizedRows.first { it != null }
+            }
             runCurrent()
             activity.setContent {
                 ConnectedScreens(session, platform, phone.controller, registry, {}, {}, savedHomeDisplay = saved,

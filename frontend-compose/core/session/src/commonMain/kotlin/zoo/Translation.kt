@@ -55,27 +55,34 @@ internal fun translationError(error: Exception, draft: Boolean): String {
 /** Session ごとにメインスレッドで共有する。下書きはキャッシュにも進行中の一覧にも残さない。 */
 class TranslationClient(
     private val api: RequestApi,
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
     private val allowed: (String) -> Boolean,
     private val onEncrypted: (String) -> Unit,
     private val report: (String) -> Unit,
+    private val connection: () -> Int = { 0 },
+    private val access: () -> Any = { Unit },
 ) {
-    private data class Key(val channel: String, val id: String, val version: String, val content: String, val target: String)
-    private class Pending(val task: Deferred<String?>, var readers: Int = 0)
-    private val pending = mutableMapOf<Key, Pending>()
+    private data class Key(
+        val channel: String, val id: String, val version: String, val content: String, val target: String, val permission: Any,
+    )
+    private data class Attempt(val key: Key, val connection: Int)
+    private val pending = SharedReadRequests<Attempt, String?>(scope)
+    private var lastPermission = access()
     private val cache = linkedMapOf<Key, String>()
     private var closed = false
 
     fun available(channel: String) = !closed && channel.isNotBlank() && allowed(channel)
 
-    private suspend fun request(channel: String, body: Row, draft: Boolean): String? {
+    private suspend fun request(
+        channel: String, body: Row, draft: Boolean, current: () -> Boolean = { true },
+    ): String? {
         try {
             val response = api.request("/api/translate", "POST", body, beforeSend = {
                 currentCoroutineContext().ensureActive()
-                if (!available(channel)) throw TranslationDisabled()
+                if (!current() || !available(channel)) throw TranslationDisabled()
             })
             currentCoroutineContext().ensureActive()
-            if (!available(channel)) return null
+            if (!current() || !available(channel)) return null
             val result = response.jsonObject.getValue("data").jsonObject.getValue("translated_text").jsonPrimitive
             if (!result.isString || result.content.isBlank()) {
                 report("translation.errors.failed")
@@ -87,7 +94,10 @@ class TranslationClient(
         } catch (_: TranslationDisabled) {
             return null
         } catch (failure: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (!current()) return null
             val notify = available(channel)
+            if (failure.deniesDisplayAccess) cache.keys.removeAll { it.channel == channel }
             if (failure is ApiException && failure.body?.text("code") == "E2EE_TRANSLATION_UNAVAILABLE") {
                 onEncrypted(channel)
             }
@@ -104,44 +114,49 @@ class TranslationClient(
             report("translation.errors.tooLong")
             return null
         }
+        val revision = connection()
+        val permission = access()
         return request(channel, buildJsonObject {
             put("channel_id", channel)
             put("text", text)
             put("target_lang", target.lang)
             target.form?.let { put("form", it) }
-        }, draft = true)
+        }, draft = true) { revision == connection() && permission === access() }
     }
 
-    suspend fun message(row: Row, target: String): String? {
+    private fun key(row: Row, target: String): Key? {
         val channel = row.text("channel_id")
-        val key = Key(channel, row.text("id"), row.text("updated_at"), row.text("content"), target)
+        val key = Key(channel, row.text("id"), row.text("updated_at"), row.text("content"), target, access())
         if (!available(channel) || key.id.isBlank() || key.content.isBlank() ||
             row.present("ciphertext") || row.present("epoch") || row.present("deleted_at")) return null
+        return key
+    }
+
+    fun cached(row: Row, target: String): String? = key(row, target)?.let(cache::get)
+
+    /** 原文と訳先が同じときだけ再利用する。翻訳の再送は自動では行わない（docs/translation.md）。 */
+    suspend fun message(row: Row, target: String): String? {
+        val key = key(row, target) ?: return null
+        if (lastPermission !== key.permission) {
+            cache.clear()
+            lastPermission = key.permission
+        }
         cache[key]?.let { return it }
-        val work = pending.getOrPut(key) {
-            Pending(scope.async(start = CoroutineStart.LAZY) {
-                request(channel, obj("message_id" to key.id, "target_lang" to target), draft = false)
-            })
-        }
-        work.readers++
-        try {
-            val result = work.task.await() ?: return null
-            if (!available(channel)) return null
-            cache[key] = result
-            if (cache.size > 200) cache.remove(cache.keys.first())
-            return result
-        } finally {
-            if (--work.readers == 0) {
-                pending.remove(key)
-                work.task.cancel()
-            }
-        }
+        val attempt = Attempt(key, connection())
+        fun current() = attempt.connection == connection() && key.permission === access()
+        val result = pending.read(attempt) {
+            request(key.channel, obj("message_id" to key.id, "target_lang" to target), draft = false, ::current)
+        } ?: return null
+        currentCoroutineContext().ensureActive()
+        if (!current() || !available(key.channel)) return null
+        cache[key] = result
+        if (cache.size > 200) cache.remove(cache.keys.first())
+        return result
     }
 
     internal fun close() {
         closed = true
         cache.clear()
-        pending.values.toList().forEach { it.task.cancel() }
-        pending.clear()
+        pending.close()
     }
 }
