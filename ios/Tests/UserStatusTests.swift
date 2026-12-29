@@ -665,6 +665,38 @@ struct UserStatusTests {
         #expect(workspace.statusRow(fetched).status_text == "在宅勤務")
     }
 
+    @Test("名簿の取得に失敗した更新がグループ DM のメンバーを待つ間に再読み込みを押したら、その更新の後に名簿を 1 回だけ取り直す")
+    func retryDuringRefreshRunsAfterIt() async throws {
+        let client = PreviewChatClient()
+        let sakura = "44444444-4444-4444-8444-444444444444"
+        let aoi = "99999999-9999-4999-8999-999999999999"
+        _ = try await client.directMessage(userIDs: [sakura, aoi], encrypted: false)
+        client.hiddenFromShared = [aoi]
+        client.failingKinds = ["people"]
+        client.heldKinds = ["dmMemberships"]
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        let fetched = Person(id: aoi, user_name: "aoi", display_name: "あおい")
+        let first = Task { await workspace.refresh() }
+        try await waitUntil { workspace.memberStatusLoad(fetched) == .failed && !client.requests("dmMemberships").isEmpty }
+        #expect(workspace.memberStatusLoad(fetched) == .failed)
+        #expect(workspace.loading)
+        // 更新はまだグループ DM のメンバーを待っている。ここで押しても名簿は取得せず、失敗の表示も残す。
+        client.failingKinds = []
+        client.heldKinds = []
+        let fetches = client.requests("people").count
+        await workspace.retryMemberStatus(fetched)
+        #expect(client.requests("people").count == fetches)
+        #expect(workspace.memberStatusLoad(fetched) == .failed)
+        // 応答が届いて更新が終わったら、名簿を 1 回だけ取り直す。
+        client.heldRequests.removeAll()
+        await first.value
+        try await waitUntil { workspace.peopleSynced }
+        #expect(workspace.peopleSynced)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(client.requests("people").count == fetches + 1)
+        #expect(workspace.memberNeedsProfile(fetched))
+    }
+
     @Test("投稿の作者として補った行（ステータスなし）しかない人は、共有ユーザーの行として扱わず、プロフィールを読んでそのステータスを示す")
     func authorRowStillReadsProfile() async throws {
         let client = PreviewChatClient()

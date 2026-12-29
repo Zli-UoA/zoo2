@@ -203,6 +203,8 @@ final class WorkspaceStore {
     @ObservationIgnored private var emojiAccountsLoaded = false
     private(set) var loading = false
     private var refreshAfterLeavePending = false
+    /// 更新中に押された名簿の再読み込み。進行中の更新が終わったら、もう 1 回更新する（`retryPeopleSync`）。
+    @ObservationIgnored private var peopleRetryPending = false
     private(set) var hasLoaded = false
     var pinsReady: Bool { hasLoadedPins || pinsError != nil }
     var directoryReady: Bool { hasLoaded && pinsReady }
@@ -442,8 +444,7 @@ final class WorkspaceStore {
     func retryMemberStatus(_ row: Person) async {
         guard active else { return }
         if peopleSynced { await loadMemberProfile(row, retry: true); return }
-        peopleSyncFailed = false
-        await refresh()
+        await retryPeopleSync()
     }
 
     /// 名簿にいない人のプロフィールを 1 回読む。同じ人の取得が進行中なら共有する。`retry` は失敗の後の再読み込み。
@@ -641,8 +642,17 @@ final class WorkspaceStore {
     /// 本人の値を読めなかったときの再試行。共有ユーザーに本人がいなければ本人のプロフィールを、そうでなければ共有ユーザーを読み直す。
     func retryOwnStatus() async {
         guard active else { return }
-        ownStatusFailed = false
-        if ownRowMissing { await loadOwnStatusIfMissing() } else { await refresh() }
+        if ownRowMissing {
+            ownStatusFailed = false
+            await loadOwnStatusIfMissing()
+        } else { await retryPeopleSync() }
+    }
+
+    /// 名簿の再読み込み。更新中なら `refresh()` は何もせずに戻るので、その更新が終わった後に 1 回だけ更新し直す。
+    /// 失敗の表示は、名簿の取得を実際に始めたときに消す（`refresh`）。
+    private func retryPeopleSync() async {
+        guard active else { return }
+        if loading { peopleRetryPending = true } else { await refresh() }
     }
 
     private func startOwnStatus() {
@@ -749,8 +759,9 @@ final class WorkspaceStore {
         var readRevision = readStateRevision
         defer {
             loading = false
-            if refreshAfterLeavePending {
+            if refreshAfterLeavePending || peopleRetryPending {
                 refreshAfterLeavePending = false
+                peopleRetryPending = false
                 Task { await refresh() }
             }
         }
@@ -758,7 +769,13 @@ final class WorkspaceStore {
         // 取得中の更新が重なっても 1 件にまとめ、遅れた応答が新しい結果を上書きしないようにする。
         let sharedPeople = peopleInFlight
         let peopleTask = sharedPeople ?? Task { try await client.peopleSnapshot() }
-        if sharedPeople == nil { fetchClock += 1; peopleInFlightStamp = fetchClock }
+        if sharedPeople == nil {
+            fetchClock += 1
+            peopleInFlightStamp = fetchClock
+            // 名簿の取得を実際に始めたときに、前の失敗の表示を消す（結果が出るまでは読み込み中）。
+            peopleSyncFailed = false
+            if !ownStatusConfirmed, !ownRowMissing { ownStatusFailed = false }
+        }
         let peopleStamp = peopleInFlightStamp
         peopleInFlight = peopleTask
         var peopleHandedOff = false
@@ -1972,6 +1989,7 @@ final class WorkspaceStore {
         peopleDirectoryLoading = false
         directoryStamp = 0; peopleAppliedStamp = 0
         directoryLastFresh = false; lastSharedPeople = []
+        peopleRetryPending = false
         peopleSynced = false; peopleSyncFailed = false; sharedPeopleIDs = []; memberProfiles = [:]; memberProfileFailed = []
         for task in memberProfileTasks.values { task.cancel() }
         memberProfileTasks = [:]
