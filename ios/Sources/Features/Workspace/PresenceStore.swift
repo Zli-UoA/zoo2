@@ -21,7 +21,8 @@ final class PresenceStore {
     /// 表示している在席・通知の一時停止の設定を読んだ本人のプロフィールの版（取得・保存の応答・409・ステータスの保存の応答）。
     /// 保存の `base_rev` に送る。名簿（Shape）で進んだ版は使わない（古い表示からの保存を 409 にするため）。
     @ObservationIgnored private(set) var settingsRev: Int64?
-    /// 保存の応答（版を進めるだけで、ステータスは書き戻さない）と、409 で返ったサーバーの今の本人のプロフィールを、本人の版の記録へ渡す。
+    /// 保存の応答と、409 で返ったサーバーの今の本人のプロフィールを、本人の行の記録へ渡す
+    /// （受け入れた本人の行より版が新しいときだけ、ステータスもその値にそろえる。`WorkspaceStore.receiveOwnProfileAnswer`）。
     @ObservationIgnored var onProfileSaved: ((OwnProfile) -> Void)?
     @ObservationIgnored var onProfileConflict: ((OwnProfile) -> Void)?
 
@@ -104,6 +105,8 @@ final class PresenceStore {
     @ObservationIgnored private var resumedAt: Date?
     /// 本人のプロフィール（取得・保存の応答・409）を表示に反映した回数。待つ間に新しい設定を取り込んだかの判定に使う。
     @ObservationIgnored private var profilesApplied = 0
+    /// 直前の保存の成功の応答を表示に採用したか（待つ間に新しい版を取り込んでいたら採用しない）。
+    @ObservationIgnored private var lastSaveAdopted = false
 
     init(client: any PresenceClient, userID: String, now: @escaping () -> Date = { Date() }) {
         self.client = client
@@ -162,6 +165,8 @@ final class PresenceStore {
             resumeForcedWaiters(false)
             // 送れない間は、ほかの端末が動いているかもしれないので、自分の点は不明にする。
             forgetOwnPresence()
+            // 相手の在席も確かめられないので不明にする（回線が戻ったら直ちに読み直す）。
+            if !others.isEmpty { others = [:] }
         }
     }
 
@@ -328,10 +333,12 @@ final class PresenceStore {
     }
 
     /// ほかの経路で届いた本人のプロフィール（ステータスの保存の応答や 409）。表示している設定より古い版なら使わない。
-    func adopt(_ profile: OwnProfile) {
-        guard !stopped, !isOlder(profile) else { return }
+    @discardableResult
+    func adopt(_ profile: OwnProfile) -> Bool {
+        guard !stopped, !isOlder(profile) else { return false }
         ownGeneration += 1
         apply(profile, keepPresence: false)
+        return true
     }
 
     private func isOlder(_ profile: OwnProfile) -> Bool {
@@ -369,7 +376,7 @@ final class PresenceStore {
             let profile = try await client.updateOwnPresence(body)
             guard !stopped else { return .failed }
             // 応答を待つ間に新しい版を表示していたら（ほかの経路の応答や 409）、遅れた応答で表示と版を戻さない。
-            adopt(profile)
+            lastSaveAdopted = adopt(profile)
             onProfileSaved?(profile)
             return .saved
         } catch let conflict as ProfileConflict {
@@ -392,22 +399,26 @@ final class PresenceStore {
         resumedAt = nil
         // 押したときに 1 回だけ操作として記録する（保存の応答の時刻は操作に数えない）。ここでは送らない。
         noteActivity()
+        // 操作を始めた時点の本人の設定。保存の応答だけを採用し、ほかの設定を取り込んでいなければ、その後の表示の基準にする。
+        let before = profilesApplied
         let result = await save(["presence": .string("auto")])
         guard result == .saved else { return result }
-        let reported = if let resumed { await reportAfterResume(since: resumed) } else { await reportNow() }
+        let baseline: Int? = lastSaveAdopted && profilesApplied == before + 1 ? profilesApplied : nil
+        let reported = if let resumed { await reportAfterResume(since: resumed, baseline: baseline) } else { await reportNow() }
         return reported ? .saved : .savedWithoutReport
     }
 
     /// 「アクティブに変更」の保存の後に、タップ 1 回で heartbeat を 1 回だけ送る。止まっていた送信を、ボタンに触れた
     /// 時点の操作（`began`）が再開していたので、その送信の結果を待って使い、重ねて送らない。使えなければ `reportNow` で送る。
-    private func reportAfterResume(since began: Date) async -> Bool {
+    /// `baseline` は保存の応答を採用した時点の本人の設定（採用できなかった、またはほかの設定を取り込んでいたら `nil`）。
+    private func reportAfterResume(since began: Date, baseline: Int?) async -> Bool {
         guard let attempt = heartbeat.lastAttempt, attempt >= began else { return await reportNow() }
-        let applied = profilesApplied
         if heartbeat.inFlight, let task = heartbeatTask { await task.value }
         guard started, !stopped, online else { return false }
         if let success = heartbeat.lastSuccess, success >= began, !heartbeat.lapsed(at: now()) {
-            // 待つ間に新しい本人の設定（ほかの端末の手動の離席など）を取り込んでいたら、この操作から表示を書き戻さない。
-            guard profilesApplied == applied else { return true }
+            // 保存の応答を採用できなかった（より新しい設定を先に取り込んでいた）か、待つ間に新しい本人の設定
+            // （ほかの端末の手動の離席など）を取り込んでいたら、この操作から表示を書き戻さない。
+            guard let baseline, profilesApplied == baseline else { return true }
             // 自動判定に戻した後で、タップの後に送った heartbeat が受理されているので、アクティブと表示する
             // （その応答は保存の前に届いたかもしれないので、応答の在席はそのまま使わない）。
             applyHeartbeat(.active)
@@ -466,8 +477,9 @@ final class PresenceStore {
         target.registrations.remove(at: index)
         guard !target.registrations.isEmpty else {
             targets[userID] = nil
-            // 次に表示したときに古い値を見せない。
+            // 次に表示したときに古い値を見せない。照会済みの対象からも外し、再び表示したら（前回の照会から 5 秒空けて）読み直す。
             if others[userID] != nil { others[userID] = nil }
+            query.forget(userID)
             return
         }
         targets[userID] = target

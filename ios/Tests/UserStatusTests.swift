@@ -451,6 +451,29 @@ struct UserStatusTests {
         #expect(workspace.presence.own.manualAway == true)
     }
 
+    @Test("名簿の新しい版による本人のプロフィールの読み直しに失敗しても、本人メニューから読み直せる")
+    func failedRereadCanRetry() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        #expect(!workspace.ownProfileFailed)
+        // 別の端末が通知を止め、名簿に新しい版が届くが、読み直しに失敗する。
+        let farFuture = Date(timeIntervalSince1970: 4_070_928_600)
+        client.previewDndUntil = farFuture
+        client.previewRev += 1
+        client.failingKinds.insert("ownStatus")
+        try await sync(workspace)
+        try await waitUntil { workspace.ownProfileFailed }
+        #expect(workspace.ownProfileFailed)
+        #expect(workspace.presence.own.dndUntil == nil)
+        // 本人メニュー（開いたとき・再読み込み）から読み直せる。
+        client.failingKinds.remove("ownStatus")
+        await workspace.loadOwnProfile()
+        #expect(!workspace.ownProfileFailed)
+        #expect(workspace.presence.own.dndUntil == farFuture)
+        #expect(workspace.presence.settingsRev == client.previewRev)
+    }
+
     @Test("本人のプロフィールを読めなければ、在席・通知の一時停止を保存しない")
     func presenceSaveNeedsOwnProfile() async throws {
         let client = PreviewChatClient()

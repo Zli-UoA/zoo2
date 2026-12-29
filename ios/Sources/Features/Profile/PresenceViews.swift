@@ -77,7 +77,8 @@ struct OwnPresenceSection: View {
             if let message {
                 Text(message).font(.footnote).foregroundStyle(.red).accessibilityIdentifier("presence-error")
             }
-            if !own.profileKnown, workspace.ownProfileFailed {
+            // 最初の取得だけでなく、名簿の新しい版による読み直しに失敗したときも（表示が古いかもしれない）読み直せるようにする。
+            if workspace.ownProfileFailed {
                 Button("再読み込み") { reload() }
                     .accessibilityIdentifier("presence-reload")
             }
@@ -103,7 +104,7 @@ struct OwnPresenceSection: View {
         }
         .disabled(!own.profileKnown || store.saving)
         .accessibilityIdentifier("presence-toggle")
-        // 開いたときに本人の設定を読めていなければ、読み直す（取得中なら、その取得を待つ）。
+        // 開いたときに本人の設定を読めていない、または最後の読み直しに失敗していたら、読み直す（取得中なら、その取得を待つ）。
         .task { await loadIfUnknown() }
     }
 
@@ -150,7 +151,7 @@ struct OwnPresenceSection: View {
     }
 
     private func loadIfUnknown() async {
-        if !store.own.profileKnown { await workspace.loadOwnProfile() }
+        if !store.own.profileKnown || workspace.ownProfileFailed { await workspace.loadOwnProfile() }
     }
 
     private func reload() {

@@ -214,6 +214,19 @@ struct PresenceQueryScheduleTests {
     private let one = [PresenceTarget(userID: "a", channelID: nil)]
     private let two = [PresenceTarget(userID: "a", channelID: nil), PresenceTarget(userID: "b", channelID: "c")]
 
+    @Test("表示が外れた相手を照会済みから外し、再び表示したら前回の開始から 5 秒後に照会できる")
+    func forgetAllowsRequery() {
+        var schedule = PresenceQuerySchedule()
+        let a = PresenceTarget(userID: "a", channelID: nil)
+        let started = schedule.start(at: at(0), targets: [a])
+        #expect(started != nil)
+        _ = schedule.finish(at: at(1), sequence: started ?? 0, ok: true)
+        // 照会済みのままなら、次の定期照会（30 秒後）まで待つ。
+        #expect(schedule.due(for: [a]) == at(31))
+        schedule.forget("a")
+        #expect(schedule.due(for: [a]) == at(5))
+    }
+
     @Test("同じ相手は 30 秒ごと、相手が増えたときの追加の照会は前回から 5 秒に 1 回まで")
     func intervalAndChangeGap() throws {
         var schedule = PresenceQuerySchedule()
@@ -579,6 +592,36 @@ struct PresenceStoreTests {
         #expect(store.settingsRev == 9)
     }
 
+    @Test("「アクティブに変更」の保存の応答より先に新しい手動の離席を取り込んでいたら、保存の後に書き戻さない")
+    func newerProfileBeforeSaveResponse() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+        #expect(await store.setManualAway(true) == .saved)
+        clock = at(200)
+        // 触れた時点の操作が止まっていた送信を再開し、その heartbeat は成功する。
+        store.recordActivity()
+        try await until { client.heartbeats.count == 2 && !client.heartbeats.isEmpty }
+        try await Task.sleep(for: .milliseconds(50))
+        // 「アクティブに変更」はサーバーで確定したが、応答が遅れる。
+        client.holdResponse = true
+        let change = Task { await store.setManualAway(false) }
+        try await until { client.patches.count == 2 }
+        // その応答より先に、ほかの端末の手動の離席（より新しい版）を取り込む。
+        store.receive(OwnProfile(status: .empty, rev: 9, presence: .away, manualAway: true), from: store.beginProfileRead())
+        client.holdResponse = false
+        let result = await change.value
+        #expect(result == .saved)
+        #expect(client.heartbeats.count == 2)
+        #expect(store.settingsRev == 9)
+        #expect(store.own.manualAway == true)
+        #expect(store.presence(of: "me") == .away)
+    }
+
     @Test("本人の設定の保存は 1 件ずつ送り、応答を待つ間の次の操作は送らない（メニューを閉じて開き直しても同じ共有の処理）")
     func savesOneAtATime() async throws {
         let client = PresenceStub()
@@ -659,6 +702,37 @@ struct PresenceStoreTests {
         store.retain("c", channelID: nil)
         try await Task.sleep(for: .milliseconds(600))
         #expect(client.queries.count == 1)
+    }
+
+    @Test("同じ相手の表示を閉じて開き直したら、次の定期照会を待たずに（前回から 5 秒空けて）読み直す")
+    func reopenRequeries() async throws {
+        let client = PresenceStub()
+        client.presences = ["a": .active]
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        store.retain("a", channelID: "c1")
+        try await until { store.presence(of: "a") == .active }
+        store.release("a", channelID: "c1")
+        #expect(store.presence(of: "a") == nil)
+        store.retain("a", channelID: "c1")
+        try await until(seconds: 8) { store.presence(of: "a") == .active }
+        #expect(client.queries.count == 2)
+    }
+
+    @Test("回線が切れたら相手の在席も不明にし、戻ったら読み直す")
+    func offlineForgetsOthers() async throws {
+        let client = PresenceStub()
+        client.presences = ["a": .active]
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        store.retain("a", channelID: nil)
+        try await until { store.presence(of: "a") == .active }
+        store.connectionChanged(online: false)
+        #expect(store.presence(of: "a") == nil)
+        store.connectionChanged(online: true)
+        try await until(seconds: 8) { store.presence(of: "a") == .active }
     }
 
     @Test("同じ相手を別のチャンネルで表示し、片方を閉じたら、残った表示のチャンネルで読み直す")

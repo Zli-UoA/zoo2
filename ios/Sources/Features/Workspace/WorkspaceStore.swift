@@ -387,7 +387,8 @@ final class WorkspaceStore {
         appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         presence.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         // 在席・通知の一時停止の保存も `profile_rev` で競合を判定する（`base_rev` は表示している設定の版）。
-        // 在席・通知の一時停止の保存の応答は、ステータスを書き戻さず、版（あれば）だけを進める。
+        // 在席・通知の一時停止の保存の応答は、受け入れた本人の行より版が新しいときだけステータスもそろえる（同じ版なら名簿を優先し、
+        // 版のない旧 API の応答では書き戻さない）。
         presence.onProfileSaved = { [weak self] in self?.receiveOwnProfileAnswer($0) }
         presence.onProfileConflict = { [weak self] in self?.adoptOwnProfile($0) }
     }
@@ -659,6 +660,8 @@ final class WorkspaceStore {
                 ownStatusTask = nil
                 if !ownStatusConfirmed { ownStatusFailed = true }
                 ownProfileFailed = true
+                // 名簿の版による読み直しに失敗したら、同じ版でも次の名簿の行や本人メニューから読み直せるようにする。
+                ownProfileRequestedRev = nil
                 return
             }
             guard active, sessionToken == token else { return }

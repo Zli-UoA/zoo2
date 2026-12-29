@@ -235,6 +235,11 @@ struct PresenceQuerySchedule: Equatable, Sendable {
         asked = []
     }
 
+    /// 表示が外れた相手を照会済みの対象から外す。再び表示したら、追加の照会（前回の開始から 5 秒後）で読み直す。
+    mutating func forget(_ userID: String) {
+        asked = asked.filter { $0.userID != userID }
+    }
+
     /// 回線が戻った。失敗で延ばした待ちも打ち切り、前回の照会から 5 秒の間隔を守って直ちに読み直す。
     mutating func reconnected() {
         delay = Self.interval
