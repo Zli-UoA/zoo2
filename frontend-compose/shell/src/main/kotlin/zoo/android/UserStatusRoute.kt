@@ -103,7 +103,8 @@ internal class MemberStatusView(val status: UserStatus?, val load: MemberStatusL
 
 /**
  * メンバーの詳細のステータス。名簿（users Shape）に行があればその値を使う。名簿が今の接続で追いつくまでは待ち、
- * 追いついた名簿にいないと初めて分かったときに GET /api/users/{id}/profile を 1 回読む。結果（成功・失敗）は
+ * 追いついた名簿にいないと初めて分かったときに GET /api/users/{id}/profile を 1 回読む。追いついたかと、いるかは
+ * 同じ `connectionRows` で決める（[usersById] は別に非同期で作るので、追いついた直後は古いことがある）。結果（成功・失敗）は
  * 詳細の対象ごとに保ち、名簿が再接続して追いつき直しても読み直さない。読み直すのは「再読み込み」を押したときだけ。
  */
 @Composable
@@ -114,7 +115,9 @@ internal fun rememberMemberStatus(
     val users = session.repo.users
     val synced by users.connectionRows.collectAsState()
     val failure by users.error.collectAsState()
-    val listed = detail != null && usersById[detail.userId] != null
+    val id = detail?.userId
+    val inSynced = remember(synced, id) { id != null && synced?.any { it.text("id") == id } == true }
+    val listed = id != null && (inSynced || usersById[id] != null)
     val source = memberStatusSource(listed, synced != null, failure != null)
     var result by remember(detail) { mutableStateOf<ProfileRead?>(null) }
     var requested by remember(detail) { mutableIntStateOf(0) }
