@@ -52,8 +52,10 @@ data class OwnPresence(
      */
     val dndResumedAt: Long? = null,
     /**
-     * この端末の時計で期限に達して「オン」にした停止の期限。サーバーの設定（読み込み・保存の応答）を受け取るまで残す。
-     * ほかの端末で期限より前に再開していたかは、サーバーの `dnd_resumed_at` を読むまで分からない。
+     * 期限に達して「オン」にしたが、終わりをサーバーで確かめていない停止の期限。サーバーは自分の時計で期限前の
+     * `dnd_until` だけを返すので、`dnd_until` を含む応答はその期限より前に読んだもので、ほかの端末で期限より前に
+     * 再開したか（`dnd_resumed_at`）は分からない。`dnd_until` を含まない応答（読み込み・保存の応答・409 の現在値）を
+     * 受け取ったら確かめ済みとして消す。端末のタイマーで達したときも、期限前に読んだ応答が期限後に届いたときも残す。
      */
     val expiredUnconfirmed: Long? = null,
 ) {
@@ -485,18 +487,17 @@ class PresenceHub(
                 loaded = true,
             )
         }
-        expireDnd(local = false)
+        expireDnd()
     }
 
     /** 通知の一時停止の期限で「オン」に戻す。スリープで待機が遅れることがあるので、前面に戻したときにも確かめる。 */
-    private fun expireDnd(local: Boolean = true) {
+    private fun expireDnd() {
         dndTimer?.cancel()
         dndTimer = null
         val until = ownState.value.dndUntil ?: return
         val left = until - now()
         if (left <= 0) {
-            // サーバーの設定で期限を過ぎていた（早めの再開はなかった）場合は確かめ済み。端末の時計で達した場合だけ残す。
-            ownState.update { if (it.dndUntil == until) it.copy(dndUntil = null, expiredUnconfirmed = until.takeIf { local }) else it }
+            ownState.update { if (it.dndUntil == until) it.copy(dndUntil = null, expiredUnconfirmed = until) else it }
             return
         }
         dndTimer = scope.launch {

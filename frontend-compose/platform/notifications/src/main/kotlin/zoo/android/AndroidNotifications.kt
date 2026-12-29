@@ -140,7 +140,7 @@ class AndroidNotifications(
         if (closed || !arrivals.holding) return
         // この端末の時計で期限に達した停止は、早めの再開がなかったかを期限ごとに 1 回確かめる。失敗したら保留したまま、
         // 次に読めたとき（前面への復帰・オンラインへの復帰・名簿の版の進み）に判断する。
-        val expired = app.presence.own.value.expiredUnconfirmed
+        val expired = app.presence.own.value.unconfirmedEnd(System.currentTimeMillis())
         if (expired != null && expiryReadFor != expired) {
             expiryReadFor = expired
             app.scope.launch { app.presence.loadOwn(fresh = true) }
@@ -152,6 +152,12 @@ class AndroidNotifications(
         pauseReadFor = shape
         app.scope.launch { app.presence.loadOwn(fresh = true) }
     }
+
+    /**
+     * 終わりをサーバーで確かめていない停止の期限。端末のタイマーを待たず、期限を過ぎた `dndUntil` も含める
+     * （期限からタイマーが動くまでの間に同期した行も、早めの再開の後のものかもしれない）。
+     */
+    private fun OwnPresence.unconfirmedEnd(now: Long): Long? = expiredUnconfirmed ?: dndUntil?.takeIf { it <= now }
 
     private fun Row.alreadyRead(): Boolean = rootAt()?.let {
         store.alreadyRead(app.config.apiBaseUrl, app.config.userId, text("channel_id"), it)
@@ -291,7 +297,7 @@ class AndroidNotifications(
         // OS 通知の対象の新着だけを保留・判断する（対象外の行で保留の枠を使わない）。
         val targets = inbox.update(rows).filter { unread[it.text("id")]?.notifiesDevice() == true }
         val admitted = arrivals.admit(targets, own.loaded, own.notificationsPaused(now), pauseEnd, now,
-            unconfirmedUntil = own.expiredUnconfirmed)
+            unconfirmedUntil = own.unconfirmedEnd(now))
         readPauseIfBehind()
         for (arrival in admitted) {
             val row = unread[arrival.text("id")] ?: continue

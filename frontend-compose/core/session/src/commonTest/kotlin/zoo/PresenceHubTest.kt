@@ -802,6 +802,24 @@ class PresenceHubTest {
     }
 
     @Test
+    fun onlyAProfileWithoutTheDeadlineConfirmsTheEndOfAPause() = runTest {
+        val server = Server(this)
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        hub.adoptProfile(obj("presence_override" to "auto", "dnd_until" to "1970-01-01T00:30:00Z"))
+        advanceTimeBy(30 * minute + 1)
+        assertEquals(30 * minute, hub.own.value.expiredUnconfirmed, "端末のタイマーで達した期限は確かめていない")
+        // 期限より前に読んだ（dnd_until を含む）応答が遅れて届いても、確かめたことにしない。
+        hub.adoptProfile(obj("presence_override" to "auto", "dnd_until" to "1970-01-01T00:30:00Z"))
+        assertNull(hub.own.value.dndUntil)
+        assertEquals(30 * minute, hub.own.value.expiredUnconfirmed)
+        // dnd_until を含まない応答で確かめる。
+        hub.adoptProfile(obj("presence_override" to "auto"))
+        assertNull(hub.own.value.expiredUnconfirmed)
+    }
+
+    @Test
     fun stoppingTheSessionStopsSendingAndReading() = runTest {
         val server = Server(this)
         val hub = hub(server)

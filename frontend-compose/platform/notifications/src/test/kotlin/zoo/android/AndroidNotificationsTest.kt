@@ -327,6 +327,103 @@ class AndroidNotificationsTest {
         }
     }
 
+    /** 本人の設定の GET に [answer] を返す Fixture。読んだ回数を [reads] で数える。 */
+    private class ProfileServer(val answer: (Int) -> String?) {
+        var reads = 0
+        val engine = MockEngine { request ->
+            check(request.method.value == "GET" && request.url.encodedPath == "/api/users/me/profile")
+            val body = answer(++reads) ?: return@MockEngine respond("{}", io.ktor.http.HttpStatusCode.ServiceUnavailable)
+            respond(body)
+        }
+    }
+
+    private suspend fun TestScope.awaitReal(check: () -> Boolean) {
+        val end = System.currentTimeMillis() + 5_000
+        while (!check() && System.currentTimeMillis() < end) {
+            Thread.sleep(10)
+            runCurrent()
+        }
+    }
+
+    private fun instant(at: Long) = kotlinx.datetime.Instant.fromEpochMilliseconds(at).toString()
+
+    @Test @Config(sdk = [35])
+    fun rowsSyncedAfterTheDeadlineButBeforeTheTimerWaitForTheServer() = runTest {
+        val now = System.currentTimeMillis()
+        val resumedAt = now - 10_000
+        val server = ProfileServer { obj("presence_override" to "auto", "profile_rev" to 6,
+            "dnd_resumed_at" to instant(resumedAt)).toString() }
+        val f = Fixture(backgroundScope, engine = server.engine)
+        try {
+            val deadline = now + 300
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5, "dnd_until" to instant(deadline)))
+            // 期限を過ぎたが、端末のタイマーはまだ動いていない（仮想時間を進めない）。
+            Thread.sleep(400)
+            assertEquals(deadline, f.app.presence.own.value.dndUntil)
+            assertNull(f.app.presence.own.value.expiredUnconfirmed)
+            val rows = listOf(rowAt("during", resumedAt - 1_000), rowAt("after", resumedAt + 1_000), rowAt("later", deadline + 1))
+            f.notifications.update(rows)
+            assertEquals(listOf(notificationTag("me", "later")), shownTags(f), "期限以後の行はすぐに出し、期限前の行は保留する")
+            awaitReal { f.app.presence.own.value.dndResumedAt != null }
+            assertEquals(1, server.reads)
+            f.notifications.update(rows)
+            assertEquals(listOf(notificationTag("me", "after"), notificationTag("me", "later")), shownTags(f))
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun aProfileReadBeforeTheDeadlineThatArrivesAfterItDoesNotConfirmTheEnd() = runTest {
+        val now = System.currentTimeMillis()
+        val resumedAt = now - 10_000
+        val deadline = now - 1_000
+        val server = ProfileServer { obj("presence_override" to "auto", "profile_rev" to 6,
+            "dnd_resumed_at" to instant(resumedAt)).toString() }
+        val f = Fixture(backgroundScope, engine = server.engine)
+        try {
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 4,
+                "dnd_until" to instant(deadline + 3_600_000)))
+            val rows = listOf(rowAt("during", resumedAt - 1_000), rowAt("after", resumedAt + 1_000))
+            f.notifications.update(rows)
+            // 期限前に読んだ（dnd_until を含む）応答が、期限の後に届いた。終わりは確かめていない。
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5, "dnd_until" to instant(deadline)))
+            assertEquals(deadline, f.app.presence.own.value.expiredUnconfirmed)
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty())
+            awaitReal { f.app.presence.own.value.dndResumedAt != null }
+            assertEquals(1, server.reads)
+            f.notifications.update(rows)
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f))
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun aPauseConfirmedToHaveRunToItsDeadlineDropsTheRowsBeforeIt() = runTest {
+        val now = System.currentTimeMillis()
+        val server = ProfileServer { obj("presence_override" to "auto", "profile_rev" to 5).toString() }
+        val f = Fixture(backgroundScope, engine = server.engine)
+        try {
+            val deadline = now + 300
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5, "dnd_until" to instant(deadline)))
+            Thread.sleep(400)
+            advanceTimeBy(1_000)
+            runCurrent()
+            val rows = listOf(rowAt("during", deadline - 1_000))
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty())
+            // 期限の後に読んだ応答に dnd_until も dnd_resumed_at もない（期限まで停止していた）。
+            awaitReal { f.app.presence.own.value.expiredUnconfirmed == null }
+            assertEquals(1, server.reads)
+            f.notifications.update(rows + rowAt("next", deadline + 1_000))
+            assertEquals(listOf(notificationTag("me", "next")), shownTags(f), "停止中の行は捨て、後の行だけを出す")
+        } finally {
+            f.close()
+        }
+    }
+
     @Test @Config(sdk = [35])
     fun rowsThatAreNotDeviceNotificationsDoNotPushHeldRowsOut() = runTest {
         val f = Fixture(backgroundScope)
