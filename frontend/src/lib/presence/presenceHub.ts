@@ -92,6 +92,8 @@ export class PresenceHub {
   private beatSeq = 0;
   /** Advances with each saved own profile; older answers do not overwrite it. */
   private ownGen = 0;
+  /** Advances with each accepted heartbeat; an older profile read keeps its presence. */
+  private beatsAccepted = 0;
   private lastSent: number | null = null;
   private lastActivityWrite = 0;
   private memoryActivity: number | null = null;
@@ -133,9 +135,11 @@ export class PresenceHub {
     if (this.own.override === "away") this.own.presence = "away";
     this.emit();
   }
-  private applyProfile(profile: OwnProfile) {
+  /** `keepPresence`: a heartbeat answered after this profile was read. */
+  private applyProfile(profile: OwnProfile, keepPresence = false) {
+    const presence = isPresence(profile.presence) ? profile.presence : undefined;
     this.setOwn({
-      presence: isPresence(profile.presence) ? profile.presence : undefined,
+      ...(keepPresence ? {} : { presence }),
       override: profile.presence_override === "away" ? "away" : "auto",
       dndUntil: parseTime(profile.dnd_until),
       status: {
@@ -144,6 +148,10 @@ export class PresenceHub {
         status_expires_at: profile.status_expires_at,
       },
     });
+  }
+  /** The heartbeat answers away only while away is set by hand (on any device). */
+  private applyHeartbeat(presence: Presence) {
+    this.setOwn({ presence, override: presence === "away" ? "away" : "auto" });
   }
   private post(message: OwnMessage) {
     try {
@@ -161,7 +169,8 @@ export class PresenceHub {
       // The lease is per account, so every tab judges a lapse from the latest accepted send.
       if (message.sentAt !== undefined)
         this.lastSent = Math.max(this.lastSent ?? 0, message.sentAt);
-      if (message.presence !== undefined) this.setOwn({ presence: message.presence ?? undefined });
+      if (message.presence === null) this.setOwn({ presence: undefined });
+      else if (message.presence) this.applyHeartbeat(message.presence);
     }
   }
   /**
@@ -204,7 +213,8 @@ export class PresenceHub {
       if (event.key !== this.activityKey) return;
       const old = Number(event.oldValue);
       const previous = Math.max(Number.isFinite(old) ? old : 0, this.memoryActivity ?? 0);
-      if (!shouldSend(Date.now(), previous || null, this.lastSent)) void this.heartbeat();
+      if (!shouldSend(Date.now(), previous || null, this.lastSent))
+        void this.heartbeat("immediate");
     });
     listen("online", () => {
       void this.heartbeat();
@@ -235,8 +245,15 @@ export class PresenceHub {
   setHiddenToTray(hidden: boolean) {
     const wasHidden = this.hiddenToTray;
     this.hiddenToTray = hidden;
-    if (hidden) this.forgetOwnPresence();
-    else if (wasHidden) this.recordActivity(true);
+    if (hidden) {
+      this.forgetOwnPresence();
+      // Nothing is on screen: stop reading others until the window is shown again.
+      window.clearTimeout(this.queryTimer);
+      this.queryTimer = undefined;
+    } else if (wasHidden) {
+      this.recordActivity(true);
+      this.scheduleQuery(0, true);
+    }
   }
 
   private readActivity(): number | null {
@@ -270,7 +287,7 @@ export class PresenceHub {
     if (!immediate && now - this.lastActivityWrite < ACTIVITY_WRITE_MS) return;
     const resumed = !shouldSend(now, this.lastActivity(), this.lastSent);
     this.writeActivity(now);
-    if (immediate || resumed) void this.heartbeat();
+    if (immediate || resumed) void this.heartbeat("immediate");
   }
 
   private armHeartbeat() {
@@ -326,7 +343,8 @@ export class PresenceHub {
    * Sends one heartbeat when due. `force` sends from this tab now, whoever holds the sender
    * role, after any heartbeat in flight ("set active"). Resolves whether it was accepted.
    */
-  private async heartbeat(force = false): Promise<boolean> {
+  private async heartbeat(mode: "periodic" | "immediate" | "force" = "periodic"): Promise<boolean> {
+    const force = mode === "force";
     if (force) {
       // Its answer predates this operation; send a new one after it.
       while (this.inflight) await this.inflight;
@@ -340,8 +358,10 @@ export class PresenceHub {
         return false;
       }
       if (this.suspended || !this.leader || this.inflight) return false;
-      // At most one heartbeat per interval, whatever triggered it.
-      if (this.lastSent !== null && now - this.lastSent < HEARTBEAT_MS) return false;
+      // At most one periodic heartbeat per interval; resuming from idle, a lapse or the tray
+      // reports at once.
+      if (mode === "periodic" && this.lastSent !== null && now - this.lastSent < HEARTBEAT_MS)
+        return false;
     }
     if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
     const seq = ++this.beatSeq;
@@ -366,7 +386,8 @@ export class PresenceHub {
         seq === this.beatSeq && gen === this.ownGen && isPresence(result.presence)
           ? result.presence
           : undefined;
-      if (presence) this.setOwn({ presence });
+      this.beatsAccepted += 1;
+      if (presence) this.applyHeartbeat(presence);
       this.post({ kind: "presence", presence, sentAt: now });
       return true;
     } catch {
@@ -379,11 +400,14 @@ export class PresenceHub {
 
   async loadOwn() {
     const gen = this.ownGen;
+    const beats = this.beatsAccepted;
     try {
       const profile = await this.client.get<OwnProfile>("/api/users/me/profile", {
         signal: this.abort.signal,
       });
-      if (!this.stopped && gen === this.ownGen) this.applyProfile(profile);
+      // A heartbeat accepted meanwhile is newer than the presence read here.
+      if (!this.stopped && gen === this.ownGen)
+        this.applyProfile(profile, beats !== this.beatsAccepted);
     } catch {
       // Keep the last known values.
     }
@@ -411,7 +435,7 @@ export class PresenceHub {
     await this.patchOwn({ presence: away ? "away" : "auto" });
     if (away) return true;
     this.writeActivity(Date.now());
-    return this.heartbeat(true);
+    return this.heartbeat("force");
   }
 
   /** Pause notifications until `until`, or resume them with null. */
@@ -472,7 +496,7 @@ export class PresenceHub {
   private async query() {
     if (this.stopped) return;
     // Only the visible page reads others. Hidden pages keep sending heartbeats.
-    if (document.hidden || this.targets.size === 0) return;
+    if (document.hidden || this.hiddenToTray || this.targets.size === 0) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     const sorted = [...this.targets.entries()].sort((a, b) => b[1].at - a[1].at);
     const chosen = sorted.slice(0, MAX_TARGETS);

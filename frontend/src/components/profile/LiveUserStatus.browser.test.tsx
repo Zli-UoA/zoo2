@@ -192,6 +192,23 @@ describe("LiveUserStatus", () => {
     await waitFor(() => expect(calls("/api/presence/heartbeat").length).toBeGreaterThan(before));
   });
 
+  it("offers manual away while automatic, even when the lease has run out", async () => {
+    // Away only because no heartbeat got through; not set by hand.
+    state.profile = { ...state.profile, presence: "away" };
+    const respond = state.request.getMockImplementation()!;
+    state.request.mockImplementation(async (path: string, options: Call[1]) => {
+      if (path === "/api/presence/heartbeat") throw new Error("offline");
+      return respond(path, options);
+    });
+    renderSlots();
+    await waitFor(() => expect(state.get).toHaveBeenCalled());
+    await openMenu();
+    await userEvent.click(await screen.findByRole("menuitem", { name: /ログイン状態を/ }));
+    await waitFor(() =>
+      expect(calls("/api/users/me/profile").at(-1)![1]?.body).toEqual({ presence: "away" }),
+    );
+  });
+
   it("pauses notifications for the chosen period and resumes them", async () => {
     renderSlots();
     await openMenu();

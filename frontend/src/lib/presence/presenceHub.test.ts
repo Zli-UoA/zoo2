@@ -92,10 +92,15 @@ function setup({ locks, storage = true }: { locks?: FakeLocks; storage?: boolean
     failQuery: false,
     failBeat: false,
     profile: { presence: "active", presence_override: "auto" } as Record<string, unknown>,
+    profileDelay: Promise.resolve() as Promise<unknown>,
   };
   const calls: [string, Options | undefined][] = [];
   const client = {
-    get: vi.fn(async () => server.profile),
+    get: vi.fn(async () => {
+      const profile = server.profile;
+      await server.profileDelay;
+      return profile;
+    }),
     request: vi.fn(async (path: string, options?: Options) => {
       calls.push([path, options]);
       if (path === "/api/presence/heartbeat") {
@@ -288,6 +293,63 @@ describe("PresenceHub", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(env.count("/api/presence/heartbeat")).toBe(2);
     expect(hub.getOwn().presence).toBe("active");
+  });
+
+  it("reports at once when shown from the tray within 30 seconds of the last send", async () => {
+    env = setup();
+    env.server.others.peer = "active";
+    const hub = env.open();
+    hub.retain("peer");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    hub.setHiddenToTray(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    hub.setHiddenToTray(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    expect(hub.getOwn().presence).toBe("active");
+    // Closed to the tray: no reading of others either.
+    const queries = env.count("/api/presence/query");
+    hub.setHiddenToTray(true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(env.count("/api/presence/query")).toBe(queries);
+    hub.setHiddenToTray(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/query")).toBe(queries + 1);
+  });
+
+  it("reports the first operation after an hour idle even right after a send", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(20_000);
+    env.fire(env.win, "keydown");
+    // The tick at 60:00 sends with 20 s left; the user returns 25 s later.
+    await vi.advanceTimersByTimeAsync(3_580_000);
+    const before = env.count("/api/presence/heartbeat");
+    expect(env.calls.at(-1)?.[1]?.body).toEqual({ remaining_seconds: 20 });
+    await vi.advanceTimersByTimeAsync(25_000);
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(before + 1);
+    expect(env.calls.at(-1)?.[1]?.body).toEqual({ remaining_seconds: 3600 });
+    expect(hub.getOwn().presence).toBe("active");
+  });
+
+  it("follows manual away set on another device and keeps a newer heartbeat over an older read", async () => {
+    let finishRead!: () => void;
+    env = setup();
+    env.server.profile = { presence: "away", presence_override: "auto" };
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBe("active");
+    // The profile read before the heartbeat arrives later.
+    finishRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto" });
+    env.server.profile = { presence: "away", presence_override: "away" };
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
   });
 
   it("shows the own presence as unknown after an hour without operation, unless manually away", async () => {

@@ -94,6 +94,7 @@ export function StatusMenu({
   clock,
   onEdit,
   onManualAway,
+  manualAway,
   pausedUntil,
   onPause,
 }: {
@@ -103,11 +104,14 @@ export function StatusMenu({
   clock: () => number;
   onEdit: () => void;
   onManualAway?: (away: boolean) => void;
+  /** Whether away is set by hand. Defaults to the shown presence (Storybook). */
+  manualAway?: boolean;
   pausedUntil?: number | null;
   onPause?: (until: number | null) => void;
 }) {
   const { t } = useTranslation();
-  const active = member.presence === "active";
+  // The toggle follows the manual setting; an unknown lamp still offers going away.
+  const active = !(manualAway ?? member.presence === "away");
   const paused = pausedUntil != null && pausedUntil > now;
   return (
     <DropdownMenu>
@@ -487,6 +491,7 @@ export function UserStatusProvider({
   children,
   onSave,
   onManualAway,
+  manualAway,
   onPause,
   pausedUntil,
   zone,
@@ -501,6 +506,8 @@ export function UserStatusProvider({
   /** Rejects when saving fails; the editor stays open with the input. */
   onSave: (member: StatusMember) => Promise<void>;
   onManualAway?: (away: boolean) => void;
+  /** Whether away is set by hand; without it the own presence decides the toggle. */
+  manualAway?: boolean;
   onPause?: (until: number | null) => void;
   pausedUntil?: number | null;
   /** Time zone setting shown only in Settings. */
@@ -532,6 +539,7 @@ export function UserStatusProvider({
             clock={clock}
             onEdit={() => setEditing(true)}
             onManualAway={onManualAway}
+            manualAway={manualAway}
             pausedUntil={pausedUntil}
             onPause={onPause}
           />

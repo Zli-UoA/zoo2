@@ -165,6 +165,7 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
         // Auto is saved; only the immediate report of activity failed.
         if (!reported) toast.warning(t("userStatus.presenceFailed"));
       }, failed),
+    manualAway: own.override === "away",
     pausedUntil: own.dndUntil,
     onPause: (until: number | null) => void hub.pauseNotifications(until).catch(failed),
   };
