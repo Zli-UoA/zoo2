@@ -98,7 +98,6 @@ final class TimeZoneStore {
     }
 
     /// タイムゾーンの保存の応答。使ったかを返す。
-    @discardableResult
     private func receiveSaved(_ profile: OwnProfile) -> Bool {
         guard !stopped, let zone = profile.timeZone, takesRev(profile) else { return false }
         generation += 1
@@ -192,7 +191,12 @@ final class TimeZoneStore {
             case .success(let profile):
                 clearFailure()
                 memory.value = zone
-                if receiveSaved(profile), first, profile.timeZone?.name == zone { notice = UserTimeZoneText.applied(zone) }
+                if receiveSaved(profile) {
+                    if first, profile.timeZone?.name == zone { notice = UserTimeZoneText.applied(zone) }
+                } else {
+                    // 古い版の応答で使わなかったときも、送る間に変わった端末の値を確かめる。
+                    check()
+                }
             case .failure(let error):
                 if case ZooError.expiredSession = error { onExpiredSession?(); return }
                 // サーバーが知らない名前は、端末の設定が変わるまで送らない。
@@ -269,7 +273,8 @@ final class TimeZoneStore {
             case .success(let profile):
                 clearFailure()
                 if let detected { memory.value = detected }
-                receiveSaved(profile)
+                // 古い版の応答で使わなかったときも、保存の間に変わった端末の値を確かめる。
+                if !receiveSaved(profile) { check() }
             case .failure(let error):
                 if case ZooError.expiredSession = error { onExpiredSession?(); return }
                 if case ZooError.rejected(400, _) = error { self.error = UserTimeZoneText.invalid } else { self.error = UserTimeZoneText.saveFailed }
