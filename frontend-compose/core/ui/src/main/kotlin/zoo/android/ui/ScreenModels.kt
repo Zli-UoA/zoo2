@@ -247,7 +247,7 @@ sealed interface AndroidScreen {
         val scopeNote: String? = null,
         val keywords: KeywordSettings? = null,
         /** 項目の前に置く見出し（アカウントの本人のアイコン・名前・在席）。 */
-        val header: (@Composable (AndroidColors) -> Unit)? = null) : AndroidScreen
+        val header: OwnAccountSummary? = null) : AndroidScreen
     data class EditChannel(
         val title: String,
         val name: String,

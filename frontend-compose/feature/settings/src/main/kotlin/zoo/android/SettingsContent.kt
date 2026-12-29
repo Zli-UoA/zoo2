@@ -1,8 +1,6 @@
 package zoo.android
 
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import zoo.*
@@ -26,13 +24,12 @@ interface SettingsContent : SettingsWindow {
     fun openNotificationPause()
 
     /** 本人のメニューの見出し（アイコン・名前・ランプ）。名簿に本人の行が届くまでは名前を出さない。 */
-    private fun ownHeader(): (@androidx.compose.runtime.Composable (AndroidColors) -> Unit)? {
+    private fun ownHeader(): OwnAccountSummary? {
         val me = app.config.userId
         val row = app.repo.users.displayRows.value.firstOrNull { it.text("id") == me } ?: return null
         val name = row.dmUserName() ?: row.text("user_name")
         val handle = row.text("user_name").removePrefix("@").takeIf { it.isNotEmpty() }?.let { "@$it" }
-        val avatar = timelineAvatarUrl(app.config.apiBaseUrl, row)
-        return { colors -> OwnAccountHeader(name, handle, avatar, me, colors, Modifier.padding(horizontal = SettingsDesign.inset)) }
+        return OwnAccountSummary(name, handle, timelineAvatarUrl(app.config.apiBaseUrl, row), me)
     }
 
     /** 本人のメニューの在席と通知の行（Web の左下のメニューと同じ順）。設定を読めるまでは出さない。 */

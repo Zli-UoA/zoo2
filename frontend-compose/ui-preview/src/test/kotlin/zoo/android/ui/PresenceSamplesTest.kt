@@ -113,10 +113,7 @@ class PresenceSamplesTest {
                 SettingsEntry.Destination("notification-pause", "通知", "オフ · 14:30 まで"),
                 SettingsEntry.Destination("public-profile", "公開プロフィールを編集"),
             )),
-        ), settingsId = "account", header = { colors ->
-            OwnAccountHeader("かしゅう", "@kashu", "fixture-avatar", "me", colors,
-                Modifier.padding(horizontal = SettingsDesign.inset))
-        })
+        ), settingsId = "account", header = OwnAccountSummary("かしゅう", "@kashu", "fixture-avatar", "me"))
         ui.setContent {
             CompositionLocalProvider(
                 LocalPresenceDisplay provides display,

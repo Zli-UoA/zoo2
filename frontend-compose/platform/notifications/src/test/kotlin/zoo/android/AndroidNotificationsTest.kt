@@ -236,6 +236,11 @@ class AndroidNotificationsTest {
             assertEquals(listOf(notificationTag("me", "held")), f.rows().filter {
                 it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag })
         } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
     fun pushConfigurationIsSharedUntilTheConnectionChangesAndLateRegistrationIsIgnored() = runTest {
         val first = CompletableDeferred<Unit>()
         var checks = 0

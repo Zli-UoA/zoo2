@@ -83,6 +83,13 @@ fun strongMarkup(text: String): AnnotatedString = buildAnnotatedString {
     }
 }
 
+/**
+ * 本人のメニューの見出しの値。画面の値の比較で同じ見出しを同じとみなせるよう、描画の関数でなく値で持つ
+ * （描くたびに関数を作ると、設定の画面の値が毎回変わり、再構成が止まらない）。
+ */
+@Immutable
+data class OwnAccountSummary(val name: String, val handle: String?, val avatar: String?, val userId: String)
+
 /** 本人のメニューの先頭（アイコン・表示名・@名・ランプ）。 */
 @Composable
 fun OwnAccountHeader(name: String, handle: String?, avatar: String?, userId: String, colors: AndroidColors, modifier: Modifier = Modifier) {

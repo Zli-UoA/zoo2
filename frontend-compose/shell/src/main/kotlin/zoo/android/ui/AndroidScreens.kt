@@ -624,7 +624,10 @@ private fun RenderAndroidScreen(
             }
             is AndroidScreen.SettingsDetail -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.title, back,
                 scopeNote = screen.scopeNote, position = settingsPosition,
-                header = screen.header?.let { header -> { header(colors) } }) { scroll, viewport ->
+                header = screen.header?.let { own ->
+                    { OwnAccountHeader(own.name, own.handle, own.avatar, own.userId, colors,
+                        Modifier.padding(horizontal = SettingsDesign.inset)) }
+                }) { scroll, viewport ->
                 if (screen.editTabs) NavigationTabSettings(colors, scroll, viewport) { dispatch(AndroidUiAction.SaveTabs(it)) }
                 screen.microphoneTest?.invoke(colors)
                 screen.keywords?.let { NotificationKeywordSettings(it, colors) { action ->
