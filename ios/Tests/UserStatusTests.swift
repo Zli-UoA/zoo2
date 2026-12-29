@@ -903,6 +903,23 @@ struct UserStatusTests {
         #expect(client.requests("emojiAccounts").count == 1)
     }
 
+    @Test("ステータスの絵文字選択でも、共有のアカウント一覧からアカウントのスタンプを検索でき、検索で取得を増やさない")
+    func searchesAccountStamps() async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        // 編集画面を開くと、共有の一覧を 1 回だけ読む。
+        await workspace.loadStatusEmojis()
+        #expect(client.requests("emojiAccounts").count == 1)
+        let accounts = workspace.emojiAccounts
+        #expect(ReactionPicker.accounts(accounts, matching: "saku").map(\.username) == ["sakura"])
+        #expect(ReactionPicker.accounts(accounts, matching: ":@zoo").map(\.username) == ["zoo"])
+        #expect(ReactionPicker.accounts(accounts, matching: "動物").map(\.username) == ["zoo"])
+        #expect(ReactionPicker.accounts(accounts, matching: "").count == accounts.count)
+        // もう一度開いても取り直さない。
+        await workspace.loadStatusEmojis()
+        #expect(client.requests("emojiAccounts").count == 1)
+    }
+
     @Test("Web が保存する Emoji Kitchen のステータス（コードポイントの組）を読み、絵文字の組として示す")
     func kitchenStatus() throws {
         let row = try person(#"{"id":"u1","user_name":"sakura","display_name":"さくら","is_bot":"f","status_text":"","status_emoji":"kitchen:1f431_1f600","status_expires_at":null}"#)
