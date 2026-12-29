@@ -163,10 +163,9 @@ struct PresenceQueryScheduleTests {
         let second = try #require(schedule.start(at: at(5), targets: two))
         #expect(schedule.finish(at: at(6), sequence: second, ok: true))
         #expect(schedule.due(for: two) == at(36))
-        // 前面へ戻ったら待たずに読む。
+        // 前面へ戻ったら 30 秒を待たずに読み直す（前回の照会から 5 秒は空ける）。
         schedule.wake()
-        let due = try #require(schedule.due(for: two))
-        #expect(due <= at(6))
+        #expect(schedule.due(for: two) == at(10))
     }
 
     @Test("回線が戻ったら、失敗で延ばした待ちも打ち切り、前回から 5 秒の間隔を守って読み直す")
@@ -183,6 +182,25 @@ struct PresenceQueryScheduleTests {
         #expect(schedule.delay == PresenceQuerySchedule.interval)
     }
 
+    @Test("回線の復帰に続けて前面へ戻っても、前回の照会から 5 秒の間隔を守る")
+    func reconnectThenWakeKeepsGap() throws {
+        var schedule = PresenceQuerySchedule()
+        let first = try #require(schedule.start(at: at(0), targets: one))
+        schedule.abort()
+        // 照会の直後に非表示になり、その間に回線が戻り、5 秒たつ前に前面へ戻る。
+        schedule.reconnected()
+        schedule.wake()
+        #expect(schedule.due(for: one) == at(5))
+        #expect(schedule.start(at: at(3), targets: one) == nil)
+        let second = try #require(schedule.start(at: at(5), targets: one))
+        #expect(second > first)
+        // 前面への復帰に続けて回線が戻っても同じ。
+        #expect(schedule.finish(at: at(6), sequence: second, ok: true))
+        schedule.wake()
+        schedule.reconnected()
+        #expect(schedule.due(for: one) == at(10))
+    }
+
     @Test("取り消した照会の応答は捨て、失敗に数えず、復帰後は待たずに読み直す")
     func abortDiscardsAnswer() throws {
         var schedule = PresenceQuerySchedule()
@@ -191,8 +209,7 @@ struct PresenceQueryScheduleTests {
         #expect(!schedule.finish(at: at(1), sequence: first, ok: true))
         #expect(schedule.delay == PresenceQuerySchedule.interval)
         schedule.wake()
-        let due = try #require(schedule.due(for: one))
-        #expect(due <= at(1))
+        #expect(schedule.due(for: one) == at(5))
     }
 
     @Test("失敗したら間隔を倍にして 5 分まで延ばし、その間は相手が増えても前面に戻っても待つ。成功で 30 秒に戻る")
@@ -380,7 +397,8 @@ struct PresenceStoreTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(store.presence(of: "a") == nil)
         store.sceneChanged(active: true)
-        try await until { store.presence(of: "a") == .active }
+        // 前回の照会から 5 秒の間隔を守って読み直す。
+        try await until(seconds: 8) { store.presence(of: "a") == .active }
         #expect(client.queries.count == 2)
     }
 
@@ -648,6 +666,29 @@ struct PresenceStoreTests {
         client.releasedHeartbeats = 3
         store.recordActivity()
         try await until { client.heartbeats.count == 3 && store.presence(of: "me") == .active }
+    }
+
+    @Test("「アクティブに変更」の保存の応答が回線の切断後に届いても、即時送信を予約せず、回線が戻ったら通常の間隔を待つ")
+    func savedAfterOfflineDoesNotForce() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { store.presence(of: "me") == .active }
+        #expect(await store.setManualAway(true) == .saved)
+        clock = at(10)
+        client.holdPatch = true
+        let change = Task { await store.setManualAway(false) }
+        try await until { client.patches.count == 2 }
+        store.connectionChanged(online: false)
+        client.holdPatch = false
+        #expect(await change.value == .savedWithoutReport)
+        // 前回の送信（0 秒）から 30 秒たつ前に回線が戻っても、予約で送らない。
+        clock = at(15)
+        store.connectionChanged(online: true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.heartbeats.count == 1)
     }
 
     @Test("101 人以上を表示しても、最近表示した 100 人だけを照会する")

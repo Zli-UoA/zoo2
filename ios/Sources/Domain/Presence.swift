@@ -236,8 +236,11 @@ struct PresenceQuerySchedule: Equatable, Sendable {
         next = lastStart.map { $0.addingTimeInterval(Self.changeGap) }
     }
 
-    /// 前面に戻ったら、待たずに読み直す（失敗で延ばした間隔は保つ）。
+    /// 前面に戻ったら、待たずに読み直す。失敗で延ばした間隔は保ち、前回の照会から 5 秒の間隔も守る
+    /// （回線の復帰の直後に前面へ戻っても、続けて照会しない）。
     mutating func wake() {
-        if delay == Self.interval { next = nil }
+        guard delay == Self.interval else { return }
+        let earliest = lastStart.map { $0.addingTimeInterval(Self.changeGap) }
+        next = earliest.map { at in next.map { min($0, at) } ?? at }
     }
 }

@@ -263,6 +263,12 @@ final class PresenceStore {
     /// 「アクティブに変更」の後、送信中の heartbeat の完了を待ってから、この端末から直ちに送る。
     private func reportNow() async -> Bool {
         guard started, !stopped else { return false }
+        guard online else {
+            // 保存の応答が回線の切断後に届いた。操作の時刻だけを記録し、即時送信は予約しない
+            // （回線が戻ったら、通常の間隔と期限で送る）。
+            _ = heartbeat.input(at: now())
+            return false
+        }
         return await withCheckedContinuation { continuation in
             forcedWaiters.append(continuation)
             heartbeat.wake(at: now())
