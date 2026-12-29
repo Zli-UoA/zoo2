@@ -33,6 +33,9 @@
     "auto": "Set automatically",
     "visibility": "Your status is visible to zoo members and to Apps you allowed to read it.",
     "saveFailed": "Couldn't save. Please try again.",
+    "loadFailed": "Couldn't load your status.",
+    "retry": "Retry",
+    "saving": "Waiting for the previous save…",
     "keepExpired": "The current expiry has passed. Choose when to clear the status again."
   },
   "integrationStatus": {

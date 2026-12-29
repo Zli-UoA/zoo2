@@ -393,7 +393,7 @@ APIの失敗はHTTPステータスと `error` を返します。Appルートは 
 | ファイルの公開リンク | `POST /api/apps/v1/files/{id}/public-link` | `public: boolean`。作成時だけ無作為な URL を返し、DB はハッシュだけ保存 |
 | App の削除 | `POST /api/apps/{id}/actions/delete` | 開発者・管理者のみ（コラボレーターは不可）。失効・チャンネル退出と論理削除。過去の投稿は保持 |
 
-どちらの GET も、`status_expires_at` を過ぎたステータスは清掃処理を待たずに空文字と `null` で返します。users Shape の行は清掃まで古い値が残るため、クライアントも `status_expires_at` で表示を判定します（[ステータスの設計](user-status.md)）。
+自分と他のユーザーのプロフィールの GET は、人の操作でも App トークン（`/api/apps/v1/users/...` を含むすべての経路）でも、`status_expires_at` を過ぎたステータスを清掃処理を待たずに空文字と `null` で返します。以前は App にも清掃前の古い値が返っていました。一方、App トークンの PATCH は従来どおりで、過去の期限も受け付け、`id`・`status_text`・`status_emoji`・`fields` だけを返します。users Shape の行は清掃まで古い値が残るため、クライアントも `status_expires_at` で表示を判定します（[ステータスの設計](user-status.md)）。
 
 招待申請の承認は Zoo の管理記録です。外部 IdP でのアカウント発行は IdP 側で行います。カスタム絵文字の配信元は既存の App 画像と同様に CSP 設定が必要です。DND はプッシュ送信を抑止し、通知一覧には記録を残します。期限切れ状態とリマインダーはバックエンドのワーカーで処理します。ゲストは未参加の公開チャンネルも閲覧できず、single ゲストは通常チャンネル1件に制限されます。利用停止はキャッシュ済みの認証情報でも拒否します。
 

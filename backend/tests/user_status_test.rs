@@ -171,3 +171,94 @@ async fn settings_only_changes_leave_the_roster_row_untouched() -> anyhow::Resul
     assert_eq!(updated_at(&state, &me).await?, before);
     Ok(())
 }
+
+async fn with_token(
+    app: &Router,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: Value,
+) -> (StatusCode, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// App tokens keep the old PATCH contract (past expiries accepted, the short response), while
+/// every GET, App v1 included, already reads an expired status as empty.
+#[tokio::test]
+async fn app_tokens_keep_the_patch_contract_and_read_expired_statuses_as_empty()
+-> anyhow::Result<()> {
+    let (_, app, owner, _) = setup().await?;
+    let admin = backend::auth::DEFAULT_DEV_USER_ID.to_string();
+    let status = request(
+        &app,
+        "POST",
+        "/api/users",
+        &admin,
+        json!({"id":admin,"user_name":format!("st_{}",Uuid::new_v4().simple()),"display_name":"Admin"}),
+    )
+    .await
+    .0;
+    assert!(status == StatusCode::OK || status == StatusCode::CONFLICT);
+    let manifest =
+        json!({"scopes":["users:read","users:write"],"events":[],"transport":"websocket"});
+    let (s, created) = request(
+        &app,
+        "POST",
+        "/api/apps",
+        &owner,
+        json!({"name":"Status app","description":"Status","manifest":manifest}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{created}");
+    let action = |a: &str| format!("/api/apps/{}/actions/{a}", created["id"].as_str().unwrap());
+    for (path, actor, body) in [
+        (action("submit"), &owner, Value::Null),
+        (action("install"), &admin, json!({"revision":1})),
+    ] {
+        let (s, v) = request(&app, "POST", &path, actor, body).await;
+        assert_eq!(s, StatusCode::OK, "{path}: {v}");
+    }
+    let (s, token) = request(&app, "POST", &action("token"), &owner, Value::Null).await;
+    assert_eq!(s, StatusCode::OK, "{token}");
+    let token = token["access_token"].as_str().unwrap();
+
+    let path = "/api/apps/v1/users/me/profile";
+    let (s, v) = with_token(
+        &app,
+        "PATCH",
+        path,
+        token,
+        json!({"status_text":"Old","status_emoji":"🍱","status_expires_at":"2000-01-01T00:00:00Z"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(keys, ["fields", "id", "status_emoji", "status_text"], "{v}");
+    assert_eq!(v["status_text"], "Old");
+
+    let (s, v) = with_token(&app, "GET", path, token, Value::Null).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["status_text"], "", "{v}");
+    assert_eq!(v["status_emoji"], "", "{v}");
+    assert!(v["status_expires_at"].is_null(), "{v}");
+    Ok(())
+}

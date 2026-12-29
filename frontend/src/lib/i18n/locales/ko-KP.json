@@ -33,6 +33,9 @@
     "auto": "자동으로 설정",
     "visibility": "상태는 zoo 성원들과 읽기를 허용한 응용프로그람에 표시됩니다.",
     "saveFailed": "보관하지 못했습니다. 다시 해보십시오.",
+    "loadFailed": "상태를 불러오지 못했습니다.",
+    "retry": "다시 해보기",
+    "saving": "이전 보관을 기다리는 중…",
     "keepExpired": "현재 기한이 지났습니다. 해제 기한을 다시 선택하십시오."
   },
   "integrationStatus": {
