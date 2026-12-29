@@ -12,6 +12,10 @@ use crate::api::MyProfile;
 use crate::electric::ShapeId;
 use crate::ui::app::SidebarItem;
 
+/// 保存の応答を待つ上限。過ぎたら失敗として入力を残し、もう一度保存できるようにする（Web と同じ）。
+/// 待つのをやめた要求は捨てるので、遅れて届いた応答が古い値を戻すことはない。
+const SAVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// 文と絵文字の上限（Unicode のスカラー値の数。サーバーと同じ）。
 pub(in crate::ui) const STATUS_MAX_CHARS: usize = 100;
 
@@ -161,6 +165,8 @@ pub(in crate::ui) struct Editor {
     /// 自分のプロフィールの取得の番号と、取得中か（Shape に自分の行がないとき）。
     fetch: u64,
     fetching: bool,
+    /// テストで短くする保存の上限。None なら [`SAVE_TIMEOUT`]。
+    save_timeout: Option<std::time::Duration>,
 }
 
 /// 入力から端末の制御文字を除く（改行・タブは空白にする）。
@@ -187,8 +193,10 @@ impl Editor {
             text: clean(&text),
             seq: self.seq,
             saved: self.saved.take(),
-            fetch: self.fetch,
+            // 開いたら、それより前に始めた取得の応答は使わない。
+            fetch: self.fetch + 1,
             fetching: false,
+            save_timeout: self.save_timeout,
             ..Editor::default()
         };
         if let Some(at) = expires_at {
@@ -337,10 +345,15 @@ impl App {
 
     pub(super) fn finish_own_status(&mut self, seq: u64, result: Result<MyProfile, String>) {
         let editor = &mut self.status_editor;
-        if seq != editor.fetch {
+        // 取得中に Shape から開いていたら、この応答は古いかもしれないので捨てる（編集中の値と、
+        // 進行中の保存を残す）。
+        if seq != editor.fetch || !editor.fetching {
             return;
         }
         editor.fetching = false;
+        if editor.busy {
+            return;
+        }
         // 待つ間に別の画面へ移っていたら開かない。
         let waiting = match &self.mode {
             Mode::Normal => true,
@@ -485,12 +498,17 @@ impl App {
             .unwrap_or_default();
         let api = self.api.clone();
         let tx = self.app_tx.clone();
+        let limit = editor.save_timeout.unwrap_or(SAVE_TIMEOUT);
         tokio::spawn(async move {
-            let result = api
-                .update_status(&text, &emoji, expires_at)
-                .await
-                .map(|profile| (clear, OwnStatus::from_profile(&profile)))
-                .map_err(|err| err.to_string());
+            let result =
+                match tokio::time::timeout(limit, api.update_status(&text, &emoji, expires_at))
+                    .await
+                {
+                    Ok(saved) => saved
+                        .map(|profile| (clear, OwnStatus::from_profile(&profile)))
+                        .map_err(|err| err.to_string()),
+                    Err(_) => Err("応答がありません。もう一度保存してください".into()),
+                };
             let _ = tx.send(AppEvent::StatusSaved {
                 seq,
                 before,
@@ -896,6 +914,100 @@ mod tests {
         assert_eq!(app.mode, Mode::StatusEditor);
         assert_eq!(app.status_editor.text, "B");
         assert_eq!(patches(&server).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_profile_read_started_before_opening_from_the_shape_is_ignored() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        Mock::given(method("GET"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id":"u1","status_text":"A","status_emoji":""}))
+                    .set_delay(Duration::from_millis(200)),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id":"u1","status_text":"B","status_emoji":""}))
+                    .set_delay(Duration::from_millis(600)),
+            )
+            .mount(&server)
+            .await;
+        // 同期済みで自分の行がないので、プロフィールを読み始める。
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![],
+                up_to_date: true,
+            },
+        ));
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.mode, Mode::Normal);
+        // 読み終わる前に自分の行が届き、そこから開いて B を保存し、保存中に閉じる。
+        feed_me(
+            &mut app,
+            json!({"id":"u1","user_name":"alice","status_text":"A"}),
+        );
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.mode, Mode::StatusEditor);
+        app.status_editor.text = "B".into();
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Esc);
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let event = events.recv().await.unwrap();
+                let read = matches!(event, AppEvent::OwnStatusLoaded { .. });
+                app.on_app_event(event);
+                if read {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        // 古い読み取りで開き直したり、保存中の状態を消したりしない。
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.status_editor.busy);
+        settle(&mut app, &mut events).await;
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.status_editor.text, "B");
+    }
+
+    #[tokio::test]
+    async fn a_stalled_save_gives_up_and_keeps_the_input() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        feed_me(&mut app, json!({"id":"u1","user_name":"alice"}));
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id":"u1","status_text":"会議中"}))
+                    .set_delay(Duration::from_secs(5)),
+            )
+            .mount(&server)
+            .await;
+        app.status_editor.save_timeout = Some(Duration::from_millis(100));
+        press(&mut app, KeyCode::Char('s'));
+        app.status_editor.text = "会議中".into();
+        press(&mut app, KeyCode::Enter);
+        assert!(app.status_editor.busy);
+        settle(&mut app, &mut events).await;
+        assert_eq!(app.mode, Mode::StatusEditor);
+        assert_eq!(app.status_editor.text, "会議中");
+        assert!(
+            app.status_editor
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("応答がありません")
+        );
     }
 
     #[tokio::test]
