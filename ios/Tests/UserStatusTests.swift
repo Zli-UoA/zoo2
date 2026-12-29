@@ -721,6 +721,90 @@ struct UserStatusTests {
         #expect(client.requests("ownStatus").isEmpty)
     }
 
+    @Test("共有ユーザーの取得を引き渡す前に同期が失敗し、本人の値が分からなければ失敗として示し、再読み込みで読み直す")
+    func syncFailureBeforeRosterOffersRetry() async throws {
+        let client = PreviewChatClient()
+        client.previewStatus = text("A")
+        client.failingKinds = ["channels"]
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        #expect(workspace.ownStatusLoad == .failed)
+        client.failingKinds = []
+        await workspace.retryOwnStatus()
+        try await waitUntil { workspace.ownStatusLoad == .known }
+        #expect(workspace.ownStatusLoad == .known)
+        #expect(workspace.selfPerson.status(at: .now) == text("A"))
+    }
+
+    @Test("全件名簿が新しい版を返し、後から始めた共有ユーザーの取得が古い版を先に返しても、全件名簿の版を失わない")
+    func directoryKeepsNewerOwnRevision() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        let id = client.currentUser.id
+        let before = client.previewOwnProfile
+        // 別の端末で D を保存した。全件名簿の取得は D を読むが、応答が遅れる。
+        client.previewStatus = text("D")
+        client.heldKinds = ["directory"]
+        let directory = Task { await workspace.loadDirectory() }
+        try await waitUntil { !client.requests("directory").isEmpty }
+        let held = try #require(client.requests("directory").last)
+        client.heldKinds = []
+        // その後に始めた共有ユーザーの取得は、Shape の反映が遅れて A を先に返す。
+        client.shapeOwnRow = before
+        try await sync(workspace)
+        #expect(workspace.selfPerson.status(at: .now) == text("A"))
+        // 全件名簿の D が後から届いたら、共有ユーザーの A を重ねても D を使う。
+        client.heldRequests.remove(held)
+        await directory.value
+        #expect(workspace.selfPerson.status(at: .now) == text("D"))
+        #expect(workspace.directory?[id]?.status(at: .now) == text("D"))
+        #expect(workspace.ownStatusRev == client.previewRev)
+    }
+
+    @Test("名簿にいない人のステータスは、全件名簿で補うまで「未設定」と区別し、読めなければ再読み込みを示す")
+    func memberOutsideRosterLoadsDirectory() async throws {
+        let client = PreviewChatClient()
+        let aoi = "99999999-9999-4999-8999-999999999999"
+        client.hiddenFromShared = [aoi]
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.ownStatusLoad == .known }
+        // 未参加の公開チャンネルの詳細で個別に取得した行（ステータスの項目はない）。
+        let fetched = Person(id: aoi, user_name: "aoi", display_name: "あおい")
+        #expect(workspace.memberStatusLoad(fetched) == .loading)
+        client.failingKinds = ["directory"]
+        await workspace.loadDirectory()
+        #expect(workspace.memberStatusLoad(fetched) == .failed)
+        client.failingKinds = []
+        await workspace.loadDirectory()
+        #expect(workspace.memberStatusLoad(fetched) == .known)
+        #expect(workspace.statusRow(fetched).status_text == "在宅勤務")
+        #expect(workspace.memberStatusLoad(Person(id: "44444444-4444-4444-8444-444444444444", user_name: "sakura", display_name: "さくら")) == .known)
+    }
+
+    @Test("解除がサーバーで確定した後に解除を再試行して 409 になったら、解除済みと示す。別の値が保存されていたら共通の文言にする")
+    func clearRetryConflict() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        let baseRev = workspace.ownStatusRev
+        // 1 回目の解除はサーバーで確定したが、応答が期限に間に合わなかった。
+        _ = try await client.updateStatus(.empty, baseRev: baseRev)
+        do {
+            _ = try await client.updateStatus(.empty, baseRev: baseRev)
+            Issue.record("同じ版の解除が成功しました")
+        } catch let conflict as ProfileConflict {
+            let server = conflict.profile.status(at: .now)
+            #expect(server == nil)
+            #expect(UserStatusSaveMessage.conflictText(request: .empty, server: server) == UserStatusSaveMessage.alreadyCleared)
+        }
+        // 別の端末で D が保存されていたら、解除済みとは示さない。通常の編集の 409 も共通の文言にする。
+        #expect(UserStatusSaveMessage.conflictText(request: .empty, server: text("D")) == ProfileConflict.message)
+        #expect(UserStatusSaveMessage.conflictText(request: text("B"), server: nil) == ProfileConflict.message)
+        // 解除を送って 409 になった後の入力は空にする（解除前の A を新しい版で保存し直さない）。
+        #expect(UserStatusInput.afterConflict(request: .empty) == UserStatusInput(nil))
+        #expect(UserStatusInput.afterConflict(request: text("B")) == nil)
+    }
+
     /// 取り消しに応じない処理を、テストが解放するまで止めておく。解放した後に待ち始めた処理は止めない。
     @MainActor private final class Gate {
         private var continuation: CheckedContinuation<Void, Never>?

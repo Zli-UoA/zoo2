@@ -124,7 +124,7 @@ final class PreviewChatClient: ChatClient {
     /// テスト用：この種類の取得は、受けた順番が `heldRequests` から外されるまで応答しない。
     var heldKinds: Set<String> = []
     var heldRequests: Set<Int> = []
-    /// テスト用：この種類の取得は、受けた後に失敗する。
+    /// テスト用：この種類の取得は、受けた後に失敗する（`people`・`directory`・`channels`・`ownStatus`）。
     var failingKinds: Set<String> = []
     /// テスト用：共有ユーザーに含めない人（全件名簿にだけいる人を試す）。
     var hiddenFromShared: Set<String> = []
@@ -150,7 +150,9 @@ final class PreviewChatClient: ChatClient {
     }
 
     func directorySnapshot() async throws -> (people: [Person], fresh: Bool) {
-        (await respond("directory", previewPeople), true)
+        let people = await respond("directory", previewPeople)
+        if failingKinds.contains("directory") { throw ZooError.rejected(503, "") }
+        return (people, true)
     }
     private static let discoverableID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     private var unjoinedPublicIDs: Set<String> = [PreviewChatClient.discoverableID]
@@ -704,6 +706,7 @@ final class PreviewChatClient: ChatClient {
     }
 
     func channels() async throws -> [Channel] {
+        if failingKinds.contains("channels") { throw ZooError.rejected(503, "") }
         directoryRequests += 1
         let retry = ProcessInfo.processInfo.arguments.contains("--uitesting-directory-retry")
         if ProcessInfo.processInfo.arguments.contains("--uitesting-directory-error") || (retry && directoryRequests == 1) {
