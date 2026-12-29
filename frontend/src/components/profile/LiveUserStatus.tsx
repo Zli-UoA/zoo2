@@ -89,7 +89,10 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
   // Restored offline data shows statuses and the own menu without presence.
   const { client, hub } = usePresenceHub(!isRestored, currentUserId);
   const own = useSyncExternalStore(hub?.subscribe ?? noop, () => hub?.getOwn() ?? unknownOwn);
-  const rows = useUsers().data;
+  const usersQuery = useUsers();
+  const rows = usersQuery.data;
+  // useLiveQuery returns [] before the first sync; only a synced roster proves absence.
+  const loaded = usersQuery.isReady;
   // Saved profiles bridge the gap until the Shape delivers them.
   const [saved, setSaved] = useState<Saved | null>(null);
   const selfRow = rows?.find((row) => row.id === currentUserId);
@@ -139,6 +142,15 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     ...liveStatus(row, now),
   }));
 
+  // Editing from an unknown value would save empty fields over the real ones. Without an own
+  // row the value comes from the hub's one read of the own profile.
+  const selfLoad: { state: "loading" | "failed"; retry: () => void } | undefined = ownSource
+    ? undefined
+    : {
+        state: loaded && (!hub || own.profileFailed) ? "failed" : "loading",
+        retry: () => void hub?.loadOwn(),
+      };
+
   if (!currentUserId) return children;
   const failed = () => toast.error(t("userStatus.saveFailed"));
   // Presence needs the hub of this account; statuses do not.
@@ -162,6 +174,7 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
         selfId={currentUserId}
         now={now}
         {...presence}
+        selfLoad={selfLoad}
         onSave={async (next) => {
           const profile = {
             status_text: next.text,

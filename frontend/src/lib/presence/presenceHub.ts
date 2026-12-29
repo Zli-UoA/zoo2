@@ -10,6 +10,8 @@ export type OwnPresence = {
   dndUntil: number | null;
   /** Status columns from the own profile, for accounts absent from the users Shape. */
   status?: { status_text?: string; status_emoji?: string; status_expires_at?: string | null };
+  /** The last read of the own profile failed and nothing has supplied it since. */
+  profileFailed?: boolean;
 };
 
 /** No operation in zoo for this long makes the user away. */
@@ -411,6 +413,7 @@ export class PresenceHub {
   async loadOwn() {
     const gen = this.ownGen;
     const beats = this.beatsAccepted;
+    if (this.own.profileFailed) this.setOwn({ profileFailed: false });
     try {
       const profile = await this.client.get<OwnProfile>("/api/users/me/profile", {
         signal: this.abort.signal,
@@ -419,7 +422,8 @@ export class PresenceHub {
       if (!this.stopped && gen === this.ownGen)
         this.applyProfile(profile, beats !== this.beatsAccepted);
     } catch {
-      // Keep the last known values.
+      // Keep the last known values; a missing own status can be retried.
+      if (!this.stopped && !this.own.status) this.setOwn({ profileFailed: true });
     }
   }
 

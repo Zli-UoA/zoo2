@@ -33,7 +33,10 @@
     "auto": "自動設定",
     "visibility": "狀態會顯示給 zoo 成員和你允許讀取的應用程式。",
     "saveFailed": "無法儲存，請再試一次。",
-    "presenceFailed": "已恢復自動判斷，但無法更新上線狀態。"
+    "presenceFailed": "已恢復自動判斷，但無法更新上線狀態。",
+    "loadFailed": "無法載入狀態。",
+    "retry": "重試",
+    "saving": "正在等待上一次儲存…"
   },
   "integrationStatus": {
     "slackQueueDescription": "已到預定執行時間的工作。統計不考慮租約與提前喚醒訊號。",

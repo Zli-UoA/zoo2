@@ -147,7 +147,11 @@ pub(in crate::ui) struct Editor {
     pub(in crate::ui) field: Field,
     pub(in crate::ui) choices: Vec<Expiry>,
     pub(in crate::ui) choice: usize,
+    /// 保存の応答を待っている。編集を閉じても残し、応答までは次の保存を始めない（あとから
+    /// 送った保存が先に確定して、前の保存に上書きされないように）。
     pub(in crate::ui) busy: bool,
+    /// 保存の応答を待つ間に開こうとした。応答が届いたら開く。
+    reopen: bool,
     /// 保存の失敗。入力は残す。
     pub(in crate::ui) error: Option<String>,
     /// 保存の番号。閉じたあとや、やり直したあとの古い応答を捨てる。
@@ -282,6 +286,11 @@ impl App {
     /// それ以外は Shape の自分の行から始める。Shape の同期前は開かない（空の値から始めると、
     /// 本文だけを直して保存したときに、サーバーの絵文字と期限まで消してしまう）。
     pub(super) fn open_status_editor(&mut self) {
+        if self.status_editor.busy {
+            self.status_editor.reopen = true;
+            self.notify("前の保存を待っています。終わったら開きます");
+            return;
+        }
         // 自分の行が先に届いていても、同期が終わるまでは古い値かもしれない。
         if !self.store.is_synced(&ShapeId::Users) {
             self.notify("ユーザー一覧を読み込み中です。読み込み後に開いてください");
@@ -407,9 +416,7 @@ impl App {
     pub(super) fn on_status_key(&mut self, key: KeyEvent) {
         let editor = &mut self.status_editor;
         if key.code == KeyCode::Esc {
-            // 保存中に閉じたら、応答は捨てる（失敗だけは通知に出す）。
-            editor.seq += 1;
-            editor.busy = false;
+            // 保存中に閉じても、保存は待ち続ける（結果は通知に出す）。
             self.mode = Mode::Normal;
             return;
         }
@@ -516,14 +523,25 @@ impl App {
             self.settle_saved_status();
         }
         let editor = &mut self.status_editor;
-        let current = seq == editor.seq && self.mode == Mode::StatusEditor;
-        if !current {
-            if let Err(err) = result {
-                self.notify(format!("ステータスを保存できませんでした: {err}"));
-            }
+        if seq != editor.seq {
             return;
         }
         editor.busy = false;
+        if self.mode != Mode::StatusEditor {
+            match result {
+                Ok(_) => self.notify("ステータスを保存しました"),
+                Err(err) => self.notify(format!("ステータスを保存できませんでした: {err}")),
+            }
+            let waiting = match &self.mode {
+                Mode::Normal => true,
+                Mode::UserDetail { user_id } => *user_id == self.me.id,
+                _ => false,
+            };
+            if std::mem::take(&mut self.status_editor.reopen) && waiting {
+                self.open_status_editor();
+            }
+            return;
+        }
         match result {
             Ok((cleared, _)) => {
                 self.mode = Mode::Normal;
@@ -969,6 +987,42 @@ mod tests {
         // C の反映後は Shape に従う（別の端末での D）。
         feed_me(&mut app, row("D"));
         assert_eq!(reopen(&mut app), "D");
+    }
+
+    #[tokio::test]
+    async fn closing_while_saving_waits_for_the_answer_before_the_next_save() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        feed_me(
+            &mut app,
+            json!({"id":"u1","user_name":"alice","status_text":"A","status_emoji":"📅"}),
+        );
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({
+                        "id":"u1","status_text":"B","status_emoji":"📅","status_expires_at":null
+                    }))
+                    .set_delay(Duration::from_millis(300)),
+            )
+            .mount(&server)
+            .await;
+        press(&mut app, KeyCode::Char('s'));
+        app.status_editor.text = "B".into();
+        press(&mut app, KeyCode::Enter);
+        assert!(app.status_editor.busy);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Normal);
+        // 応答までは開き直さない（次の保存を送れない）。
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app.notice.as_ref().unwrap().0.contains("待って"));
+        settle(&mut app, &mut events).await;
+        // 応答が届いたら、保存した値から開く。
+        assert_eq!(app.mode, Mode::StatusEditor);
+        assert_eq!(app.status_editor.text, "B");
+        assert_eq!(patches(&server).await.len(), 1);
     }
 
     #[tokio::test]
