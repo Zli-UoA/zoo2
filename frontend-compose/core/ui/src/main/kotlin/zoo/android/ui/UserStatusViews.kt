@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -137,8 +138,8 @@ fun statusUntilTime(expiresAt: Long, now: Long, locale: Locale, zone: ZoneId = Z
 }
 
 /**
- * 編集中の値。保存に失敗しても入力を残す。[current] と [baseRev] は編集を開いたときの本人の値と版（`profile_rev`）で、
- * 保存の `base_rev` に送る。
+ * 編集中の値。保存に失敗しても入力を残す。[current] は編集を始めたときの本人の値で、「現在の期限を維持」はその期限を指す。
+ * [baseRev] はその版（`profile_rev`）で、保存の `base_rev` に送る。
  */
 @Stable
 class UserStatusEditorState(current: UserStatus, baseRev: Long? = null) {
@@ -154,16 +155,32 @@ class UserStatusEditorState(current: UserStatus, baseRev: Long? = null) {
     var failed by mutableStateOf(false)
     /** 別の変更が先に保存されていたため、保存しなかった（409）。 */
     var conflict by mutableStateOf(false)
+    /** 409 で返った、保存されている今のステータス（期限は表示する時点で判定する）。入力に写すまで示す。 */
+    var savedNow by mutableStateOf<UserStatus?>(null)
+        private set
     val draft: StatusDraft get() = StatusDraft(emoji, text, expiry)
 
-    /** 先に保存されていた値と版を受け取る。入力はそのまま残し、次の保存はこの版を基準にする。 */
+    /**
+     * 先に保存されていた値と版を受け取る。入力はそのまま残し、次の保存はこの版を基準にする。
+     * 「現在の期限を維持」は編集を始めたときの期限のまま変えない。
+     */
     fun adopt(status: UserStatus, rev: Long?) {
-        current = status
+        savedNow = status
         baseRev = rev
-        // 「現在の期限を維持」は新しい現在値の期限を使う。期限がなければ選べないので、自動で解除しないにする。
-        if (expiry == StatusExpiry.Keep && status.expiresAt == null) expiry = StatusExpiry.Never
         failed = false
         conflict = true
+    }
+
+    /** 保存されている今のステータスを入力に写す。期限は押した時点で判定し、過ぎていれば未設定とする。期限は維持する。 */
+    fun useSaved(now: Long) {
+        val live = savedNow?.activeAt(now) ?: return
+        current = live
+        emoji = live.emoji
+        text = live.text
+        expiry = if (live.expiresAt != null) StatusExpiry.Keep else StatusExpiry.Never
+        savedNow = null
+        conflict = false
+        failed = false
     }
 }
 
@@ -180,22 +197,26 @@ fun UserStatusEditorSheet(
     save: (UserStatus) -> Unit,
 ) {
     // 期限の判定は描くたびに今の時刻で行う（端末の時計が戻されたら、期限切れの表示も戻す）。[checks] は描き直しの合図で、
-    // 維持する期限の到来、前面への復帰、保存を押した時点で増やす。待機は端末のスリープや時計の変更で前後するので、
-    // 起きるたびに今の時刻で残りを測り直す。
+    // 維持する期限と競合欄の期限の到来、前面への復帰、保存を押した時点で増やす。どちらの期限も名簿の共有タイマーとは
+    // 別に見る（別の端末が期限なしで保存すると、名簿の本人の値からは消えるため）。待機は端末のスリープや時計の変更で
+    // 前後するので、起きるたびに今の時刻で残りを測り直す。
     var checks by remember(state) { mutableIntStateOf(0) }
     val keepUntil = state.current.expiresAt
-    LaunchedEffect(state, keepUntil, visible) {
+    val savedUntil = state.savedNow?.expiresAt
+    LaunchedEffect(state, keepUntil, savedUntil, visible) {
         checks++
-        if (keepUntil == null || !visible) return@LaunchedEffect
-        while (keepUntil > now()) {
-            delay((keepUntil - now()).coerceAtLeast(1))
+        if (!visible) return@LaunchedEffect
+        while (true) {
+            val at = now()
+            val next = listOfNotNull(keepUntil, savedUntil).filter { it > at }.minOrNull() ?: break
+            delay((next - at).coerceAtLeast(1))
             checks++
         }
     }
     ActionSheet(colors, dismiss, Modifier.testTag("user-status-editor"), skipPartial = true) {
         val draft = state.draft
         val at = checks.let { now() }
-        val keepExpired = keepUntil != null && keepUntil <= at
+        val chosen = draft.effectiveExpiry(at, state.current)
         val hasStatus = draft.hasStatus
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
@@ -222,18 +243,35 @@ fun UserStatusEditorSheet(
             }
             if (draft.tooLong) Text("${draft.length} / $USER_STATUS_MAX_LENGTH",
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = UserStatusDesign.noteSize)
+            state.savedNow?.let { saved ->
+                // 409 の後は、入力を残したまま、保存されている今のステータスを横に示す（Web・TUI と同じ）。
+                val title = androidLabel("userStatus.savedNow", "保存されている今のステータス")
+                Column(
+                    Modifier.fillMaxWidth().testTag("user-status-saved-now").clip(RoundedCornerShape(UserStatusDesign.cardCorner))
+                        .background(colors.inputSurface).padding(UserStatusDesign.cardInset)
+                        .semantics { paneTitle = title },
+                    verticalArrangement = Arrangement.spacedBy(PopupDesign.actionGap),
+                ) {
+                    Text(title, Modifier.semantics { heading() }, color = colors.secondary, fontSize = UserStatusDesign.noteSize)
+                    StatusSummary(saved.activeAt(at), at, colors)
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                        TextAction(androidLabel("userStatus.useSaved", "この内容を編集する"), colors, !state.saving,
+                            TextActionStyle.Outlined, icon = UiIcon.Create) { state.useSaved(now()) }
+                    }
+                }
+            }
             Text(androidLabel("userStatus.expiry", "ステータスの解除"), color = colors.secondary, fontSize = UserStatusDesign.noteSize)
             Column(Modifier.selectableGroup()) {
-                for (option in StatusExpiry.options(state.current)) {
-                    val selected = state.expiry == option
-                    val enabled = option != StatusExpiry.Keep || !keepExpired
+                // 維持する期限が過ぎたら選択肢から消し、選んでいた場合は最初の選択肢（30分後）を選んだ状態で示す。
+                for (option in StatusExpiry.options(state.current, at)) {
+                    val selected = chosen == option
                     val label = androidLabel(option.key, option.fallback)
                     val detail = if (option == StatusExpiry.Keep) state.current.expiresAt?.let { statusUntilLabel(it, at, ZoneId.of(zone.id)) } else null
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
                             .clip(RoundedCornerShape(UserStatusDesign.fieldCorner))
                             .then(if (selected) Modifier.background(colors.mentionBackground) else Modifier)
-                            .selectable(selected, enabled = hasStatus && enabled, role = Role.RadioButton) {
+                            .selectable(selected, enabled = hasStatus, role = Role.RadioButton) {
                                 state.expiry = option
                                 state.failed = false
                             }
@@ -241,7 +279,7 @@ fun UserStatusEditorSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap),
                     ) {
-                        Text(label, Modifier.weight(1f), color = if (hasStatus && enabled) colors.foreground else colors.inputHint,
+                        Text(label, Modifier.weight(1f), color = if (hasStatus) colors.foreground else colors.inputHint,
                             fontWeight = if (selected) AndroidWeights.emphasis else AndroidWeights.label)
                         detail?.let { Text(it, color = colors.secondary, fontSize = UserStatusDesign.noteSize) }
                         Box(Modifier.size(AndroidControlSize.inlineIcon)) {
@@ -252,11 +290,7 @@ fun UserStatusEditorSheet(
             }
             Text(androidLabel("userStatus.visibility", "ステータスは zoo のメンバーと、読み取りを許可した App に表示されます。"),
                 color = colors.secondary, fontSize = UserStatusDesign.noteSize)
-            // 維持した期限が過ぎたら送らず、解除の期限を選び直してもらう（Web と同じく保存前に判定する）。
-            if (hasStatus && state.expiry == StatusExpiry.Keep && keepExpired) Text(
-                androidLabel("userStatus.keepExpired", "現在の期限を過ぎました。解除の期限を選び直してください。"),
-                Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = 14.sp)
-            else if (state.conflict) Text(
+            if (state.conflict) Text(
                 androidLabel("userStatus.conflict", "別の変更が先に保存されていました。現在の値を確かめて、もう一度保存してください。"),
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.destructive, fontSize = 14.sp)
             else if (state.failed) Text(androidLabel("userStatus.saveFailed", "保存できませんでした。もう一度お試しください。"),
@@ -272,8 +306,10 @@ fun UserStatusEditorSheet(
                 TextAction(androidLabel("common.save", "保存"), colors,
                     online && !state.saving && draft.canSave(at, state.current, zone), icon = UiIcon.Save) {
                     // 描画後に期限が過ぎていることがあるので、押した時刻で保存できるかと送る期限を決める。
+                    // 「現在の期限を維持」の期限が過ぎて表示と違う期限になる場合は送らず、選択肢を更新して選び直してもらう。
                     val pressed = now()
-                    if (draft.canSave(pressed, state.current, zone)) save(draft.status(pressed, state.current, zone))
+                    val shownExpiry = draft.effectiveExpiry(pressed, state.current) == chosen
+                    if (shownExpiry && draft.canSave(pressed, state.current, zone)) save(draft.status(pressed, state.current, zone))
                     else checks++
                 }
             }
@@ -308,6 +344,27 @@ private fun StatusTextField(value: String, colors: AndroidColors, modifier: Modi
         })
 }
 
+/** ステータスの絵文字・本文（なければ「未設定」）と期限。メンバーの詳細と、競合後の今のステータスで使う。 */
+@Composable
+private fun StatusSummary(status: UserStatus?, now: Long, colors: AndroidColors) {
+    val shown = status?.takeUnless { it.isEmpty }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
+        if (shown != null && shown.emoji.isNotEmpty()) StatusEmoji(shown.emoji, UserStatusDesign.detailEmoji, colors.foreground)
+        val text = shown?.text.orEmpty()
+        if (text.isNotEmpty() || shown == null || shown.emoji.isEmpty()) {
+            Text(text.ifEmpty { androidLabel("userStatus.unset", "未設定") }, Modifier.weight(1f, fill = false),
+                color = if (text.isEmpty()) colors.secondary else colors.foreground, fontSize = 16.sp,
+                fontWeight = if (text.isEmpty()) AndroidWeights.body else AndroidWeights.label)
+        }
+    }
+    shown?.expiresAt?.let { expiresAt ->
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
+            UiGlyph(UiIcon.Calendar, colors.secondary, AndroidControlSize.inlineIcon)
+            Text(statusUntilLabel(expiresAt, now), color = colors.secondary, fontSize = UserStatusDesign.noteSize)
+        }
+    }
+}
+
 /** メンバーの詳細。名簿の値だけを表示し、プロフィールを個別に取得しない。 */
 @Composable
 fun UserDetailSheet(
@@ -337,21 +394,7 @@ fun UserDetailSheet(
                 verticalArrangement = Arrangement.spacedBy(PopupDesign.actionGap),
             ) {
                 Text(androidLabel("userStatus.status", "ステータス"), color = colors.secondary, fontSize = UserStatusDesign.noteSize)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
-                    if (status != null && status.emoji.isNotEmpty()) StatusEmoji(status.emoji, UserStatusDesign.detailEmoji, colors.foreground)
-                    val text = status?.text.orEmpty()
-                    if (text.isNotEmpty() || status == null || status.emoji.isEmpty()) {
-                        Text(text.ifEmpty { androidLabel("userStatus.unset", "未設定") }, Modifier.weight(1f, fill = false),
-                            color = if (text.isEmpty()) colors.secondary else colors.foreground, fontSize = 16.sp,
-                            fontWeight = if (text.isEmpty()) AndroidWeights.body else AndroidWeights.label)
-                    }
-                }
-                status?.expiresAt?.let { expiresAt ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap)) {
-                        UiGlyph(UiIcon.Calendar, colors.secondary, AndroidControlSize.inlineIcon)
-                        Text(statusUntilLabel(expiresAt, now), color = colors.secondary, fontSize = UserStatusDesign.noteSize)
-                    }
-                }
+                StatusSummary(status, now, colors)
             }
             if (remove != null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 TextAction(androidLabel("android.members.removeTitle", "チャンネルから削除"), colors,

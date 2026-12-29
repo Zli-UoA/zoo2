@@ -94,7 +94,7 @@ class UserStatusSaveTest {
         // 書き込まれなかった。サーバーの現在値と版を本人の値として受け取り、次の保存はこの版を基準にする。
         assertEquals(OwnUserStatus(UserStatus("🚃", "外出中"), 5), conflict.current)
         runCurrent()
-        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("🚃", "外出中"), 5), false), session.ownUserStatus.value)
+        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("🚃", "外出中"), 5), false, synced = true), session.ownUserStatus.value)
     }
 
     @Test

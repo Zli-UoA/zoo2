@@ -12,10 +12,10 @@ import zoo.android.ui.*
  * アカウント絵文字は名簿のアバターから引き、ステータスのために別の取得はしない。
  */
 @Composable
-internal fun rememberUserStatusDisplay(session: Session, users: List<Row>, emojiIndex: Map<String, String>): UserStatusDisplay {
+internal fun rememberUserStatusDisplay(session: Session, usersById: Map<String, Row>, emojiIndex: Map<String, String>): UserStatusDisplay {
     val statuses by session.userStatuses.collectAsState()
     val base = session.config.apiBaseUrl
-    val byName = remember(users) { users.associateBy { it.text("user_name").removePrefix("@") } }
+    val byName = remember(usersById) { usersById.values.associateBy { it.text("user_name").removePrefix("@") } }
     val image = remember(byName, emojiIndex, base) {
         { code: String ->
             emojiIndex[code] ?: accountEmojiName(code)?.let { name -> byName[name]?.let { timelineAvatarUrl(base, it) } }
@@ -30,11 +30,12 @@ internal fun rememberUserStatusDisplay(session: Session, users: List<Row>, emoji
  * 出さない画面ではカスタム絵文字の一覧を取得しない。
  */
 internal fun needsStatusEmojiCatalog(
-    screens: List<AndroidScreen?>, detailUserId: String?, draftEmoji: String?,
+    screens: List<AndroidScreen?>, detailUserId: String?, editorEmoji: List<String>,
     statuses: UserStatuses, emojiIndex: Map<String, String>,
 ): Boolean {
     fun missing(emoji: String?) = emoji != null && isWorkspaceEmojiCandidate(emoji) && emoji !in emojiIndex
-    if (missing(draftEmoji)) return true
+    // 編集シートの下書きと、競合時のカード（サーバーの今の値）の絵文字。
+    if (editorEmoji.any(::missing)) return true
     fun shown(userId: String?) = userId != null && missing(statuses[userId]?.emoji)
     if (shown(detailUserId)) return true
     return screens.any { screen ->

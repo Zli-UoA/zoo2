@@ -454,13 +454,13 @@ fun ConnectedScreens(
     val pickerOpen = insertingEmoji || reaction != null || pickingStatusEmoji
     val allowAccountEmoji = reaction == null || pickingStatusEmoji || screen !is AndroidScreen.Home &&
         screen !is AndroidScreen.Post && screen !is AndroidScreen.Profile
-    val statusDisplay = rememberUserStatusDisplay(session, users, state.workspaceEmojiIndex)
+    val statusDisplay = rememberUserStatusDisplay(session, usersById, state.workspaceEmojiIndex)
     val presenceDisplay = rememberPresenceDisplay(session, usersById)
     val emojiIndex = state.workspaceEmojiIndex
-    val draftEmoji = state.statusEditor?.emoji
+    val editorEmoji = state.statusEditor?.let { listOfNotNull(it.emoji, it.savedNow?.emoji) }.orEmpty()
     val detailUserId = state.channelWindow.userDetail?.userId
-    val statusEmoji = remember(screen, sidebar, detailUserId, draftEmoji, statusDisplay.statuses, emojiIndex) {
-        needsStatusEmojiCatalog(listOf(screen, sidebar), detailUserId, draftEmoji, statusDisplay.statuses, emojiIndex)
+    val statusEmoji = remember(screen, sidebar, detailUserId, editorEmoji, statusDisplay.statuses, emojiIndex) {
+        needsStatusEmojiCatalog(listOf(screen, sidebar), detailUserId, editorEmoji, statusDisplay.statuses, emojiIndex)
     }
     val retryEmoji = rememberScreenResources(session, state, screen,
         env.visible && !documentCovering && !zapCovering && state.previews.mediaPreview == null && !showFullCall, env.online,

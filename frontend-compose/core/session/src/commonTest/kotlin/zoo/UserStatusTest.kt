@@ -101,6 +101,14 @@ class UserStatusTest {
     }
 
     @Test
+    fun theEditorStartsFromTheValueActiveWhenItOpens() {
+        val expired = OwnUserStatus(UserStatus("🍱", "昼休み", base), 3)
+        // サーバーの清掃前に期限を過ぎた行は、版を保ったまま未設定として編集を始める。
+        assertEquals(OwnUserStatus(UserStatus.Empty, 3), expired.activeAt(base))
+        assertEquals(expired, expired.activeAt(base - 1))
+    }
+
+    @Test
     fun theEditorStateWaitsForTheOwnRowAndForSaves() = runTest {
         val rows = MutableStateFlow(listOf(user("a", "🍱", "昼休み", null)))
         val synced = MutableStateFlow<List<Row>?>(null)
@@ -108,10 +116,15 @@ class UserStatusTest {
         runCurrent()
         // 端末のキャッシュにも、今の接続で受け取った行にも本人がいない間は開かない。
         assertEquals(OwnUserStatusState(null, false), clock.own.value)
+        // 版のない（移行前の）キャッシュの行は表示にだけ使い、そこから編集を開かない。base_rev なしの保存で上書きしない。
+        rows.value = listOf(user("me", "🍱", "昼休み", null))
+        runCurrent()
+        assertEquals(OwnUserStatus(UserStatus("🍱", "昼休み"), null), clock.own.value.current)
+        assertFalse(clock.own.value.editable)
         // 受け取った行が先に届いた場合も、そこから本人の値と編集の可否を一緒に決める（表示用の行を待たない）。
         synced.value = listOf(userAt(7, "会議中"))
         runCurrent()
-        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "会議中"), 7), false), clock.own.value)
+        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "会議中"), 7), false, synced = true), clock.own.value)
         // 受け取った行に本人がいなければ、未設定として開ける。
         synced.value = emptyList()
         runCurrent()
@@ -125,7 +138,7 @@ class UserStatusTest {
         assertFalse(clock.own.value.editable)
         response.complete(OwnUserStatus(UserStatus("", "在宅"), 8))
         runCurrent()
-        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "在宅"), 8), false), clock.own.value)
+        assertEquals(OwnUserStatusState(OwnUserStatus(UserStatus("", "在宅"), 8), false, synced = true), clock.own.value)
     }
 
     private class SavedStatus(scope: kotlinx.coroutines.CoroutineScope, before: Row) {
@@ -236,7 +249,16 @@ class UserStatusTest {
         assertEquals<Map<String, kotlinx.serialization.json.JsonElement>>(mapOf("status_text" to JsonPrimitive(""), "status_emoji" to JsonPrimitive(""), "status_expires_at" to JsonNull), cleared)
 
         val current = UserStatus("🍱", "昼休み", base - 1)
-        assertFalse(StatusDraft.from(current).canSave(base, current, zone))
-        assertEquals(StatusExpiry.entries - StatusExpiry.Keep, StatusExpiry.options(UserStatus("", "x")))
+        assertEquals(StatusExpiry.entries - StatusExpiry.Keep, StatusExpiry.options(UserStatus("", "x"), base))
+        // 維持する期限が過ぎたら「現在の期限を維持」は消え、選んでいた場合は30分後として保存する。
+        assertEquals(StatusExpiry.entries - StatusExpiry.Keep, StatusExpiry.options(current, base))
+        val keep = StatusDraft.from(current)
+        assertEquals(StatusExpiry.Keep, keep.expiry)
+        assertEquals(StatusExpiry.HalfHour, keep.effectiveExpiry(base, current))
+        assertTrue(keep.canSave(base, current, zone))
+        assertEquals(base + 30 * 60_000, keep.status(base, current, zone).expiresAt)
+        val later = UserStatus("🍱", "昼休み", base + 1)
+        assertEquals(StatusExpiry.entries, StatusExpiry.options(later, base))
+        assertEquals(base + 1, StatusDraft.from(later).status(base, later, zone).expiresAt)
     }
 }

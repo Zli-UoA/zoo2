@@ -37,7 +37,6 @@
     "loadFailed": "无法加载状态。",
     "retry": "重试",
     "saving": "正在等待上一次保存…",
-    "keepExpired": "当前期限已过。请重新选择清除时间。",
     "conflict": "其他更改已先保存。请确认当前状态后再次保存。",
     "savedNow": "当前已保存的状态",
     "useSaved": "以此内容编辑",

@@ -117,15 +117,22 @@ fun liveUserStatuses(rows: List<Row>, now: Long, selfId: String = "", saved: Use
 }
 
 /** サーバーが返した本人のステータスと、その版（`profile_rev`。返さない旧サーバーでは null）。 */
-data class OwnUserStatus(val status: UserStatus, val rev: Long?)
+data class OwnUserStatus(val status: UserStatus, val rev: Long?) {
+    /** [now] の時点で期限を過ぎていれば空にする（版は保つ）。編集の初期値に使い、失効した内容を下書きに戻さない。 */
+    fun activeAt(now: Long): OwnUserStatus = copy(status = status.activeAt(now))
+}
 
 /**
  * 本人のステータスの編集に使う状態。編集の可否と初期値を同じ値から決め、空の値で開かないようにする。
  * [current] は名簿の本人の行と保存の応答から決めた値（分かるまで null）、[saving] は応答を待っている保存があるか。
  */
-data class OwnUserStatusState(val current: OwnUserStatus? = null, val saving: Boolean = false) {
-    /** 本人の値が分かり、先の保存の応答を待っていないときだけ編集を開く。 */
-    val editable: Boolean get() = current != null && !saving
+data class OwnUserStatusState(val current: OwnUserStatus? = null, val saving: Boolean = false, val synced: Boolean = false) {
+    /**
+     * 本人の値を今の接続で受け取り（[synced]）、先の保存の応答を待っていないときだけ編集を開く。
+     * 端末のキャッシュの行は版（`profile_rev`）がないことがあり、そこから開くと `base_rev` なしで保存して
+     * 別の端末で先に保存した値を 409 なしで上書きしてしまう。キャッシュの値は表示にだけ使う。
+     */
+    val editable: Boolean get() = current != null && synced && !saving
 }
 
 /** users の行、または本人のプロフィール応答の `profile_rev`。Shape は文字列、API は数値で届く。 */
@@ -218,7 +225,8 @@ class UserStatusClock(
         if (own != null && settled !== own) pending.compareAndSet(own, settled)
         // 今の接続で受け取った行に本人がいなければ、未設定として扱う。
         val current = settled?.latest ?: row ?: if (network != null) OwnUserStatus(UserStatus.Empty, null) else null
-        Resolved(list, OwnUserStatusState(current, saving > 0))
+        // 保存の応答（版付き）か、今の接続で受け取った行から決めた値だけを、編集の初期値にできる。
+        Resolved(list, OwnUserStatusState(current, saving > 0, synced = settled?.latest != null || network != null))
     }.stateIn(scope, SharingStarted.Eagerly, Resolved(emptyList(), OwnUserStatusState()))
 
     /** 本人のステータスの編集の可否と初期値。 */
@@ -275,8 +283,9 @@ enum class StatusExpiry(val key: String) {
     }
 
     companion object {
-        fun options(current: UserStatus): List<StatusExpiry> =
-            if (current.expiresAt != null) entries else entries - Keep
+        /** [Keep] は、編集を始めたときの期限が [now] でまだ来ていないときだけ出す。 */
+        fun options(current: UserStatus, now: Long): List<StatusExpiry> =
+            if (current.expiresAt != null && current.expiresAt > now) entries else entries - Keep
     }
 }
 
@@ -286,12 +295,19 @@ data class StatusDraft(val emoji: String, val text: String, val expiry: StatusEx
     val tooLong: Boolean get() = length > USER_STATUS_MAX_LENGTH || emoji.codePointCount() > USER_STATUS_MAX_LENGTH
     val hasStatus: Boolean get() = emoji.isNotEmpty() || text.isNotBlank()
 
+    /**
+     * [now] の時点で使う期限の選択。維持する期限が過ぎると「現在の期限を維持」は選択肢から消えるので、
+     * 一覧の最初の選択肢（30分後）として扱う（Web と同じ）。期限なしとはみなさない。
+     */
+    fun effectiveExpiry(now: Long, current: UserStatus): StatusExpiry =
+        if (expiry == StatusExpiry.Keep && StatusExpiry.Keep !in StatusExpiry.options(current, now)) StatusExpiry.HalfHour else expiry
+
     /** 保存する値。空なら解除（期限も null）。 */
     fun status(now: Long, current: UserStatus, zone: TimeZone): UserStatus =
         if (!hasStatus) UserStatus.Empty
-        else UserStatus(emoji, cleanStatusText(text).trim(), expiry.expiresAt(now, current.expiresAt, zone))
+        else UserStatus(emoji, cleanStatusText(text).trim(), effectiveExpiry(now, current).expiresAt(now, current.expiresAt, zone))
 
-    /** 長すぎる入力と、過去の期限（維持した期限が過ぎた場合など）は保存しない。 */
+    /** 長すぎる入力と、過去の期限は保存しない。 */
     fun canSave(now: Long, current: UserStatus, zone: TimeZone): Boolean {
         if (tooLong) return false
         val at = status(now, current, zone).expiresAt
