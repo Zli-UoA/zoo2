@@ -108,6 +108,8 @@ final class PreviewChatClient: ChatClient {
     var heldRequests: Set<Int> = []
     /// テスト用：この種類の取得は、受けた後に失敗する。
     var failingKinds: Set<String> = []
+    /// テスト用：共有ユーザーの取得を、保存済みの名簿の復元（`fresh == false`）として返す。
+    var peopleFromCache = false
 
     /// 取得を記録し、止められていれば外されるまで待ってから返す。応答の内容は、取得を受けた時点の値にする。
     func respond<T: Sendable>(_ kind: String, _ value: T) async -> T {
@@ -124,7 +126,7 @@ final class PreviewChatClient: ChatClient {
         let people = listsCurrentUser ? previewPeople : previewPeople.filter { $0.id != currentUser.id }
         let value = await respond("people", people)
         if failingKinds.contains("people") { throw ZooError.rejected(503, "") }
-        return (value, true)
+        return (value, !peopleFromCache)
     }
 
     func directorySnapshot() async throws -> (people: [Person], fresh: Bool) {

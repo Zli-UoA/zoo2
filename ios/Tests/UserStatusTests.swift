@@ -380,6 +380,8 @@ struct UserStatusTests {
             // サーバーは上書きしない。
             #expect(client.previewStatus == text("D"))
             #expect(conflict.profile == client.previewOwnProfile)
+            // 編集画面は、この値を入力と並べて示す。
+            #expect(conflict.profile.status(at: .now) == text("D"))
             workspace.adoptOwnProfile(conflict.profile)
         }
         #expect(workspace.selfPerson.status(at: .now) == text("D"))
@@ -392,6 +394,39 @@ struct UserStatusTests {
         #expect(client.previewStatus == text("B"))
         #expect(workspace.selfPerson.status(at: .now) == text("B"))
         #expect(ProfileConflict.message.contains("もう一度保存"))
+    }
+
+    @Test("版のない保存済みの名簿の本人の行は表示にだけ使い、サーバーから本人の行が届くまで編集を開かない")
+    func cachedRowIsDisplayOnly() async throws {
+        let client = PreviewChatClient()
+        client.previewStatus = text("D")
+        // アプリ更新前に保存した名簿（版の列がない）には、別の端末で変える前の A が残っている。
+        client.peopleFromCache = true
+        client.shapeOwnRow = OwnProfile(status: text("A"), rev: nil)
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.selfPerson.status_text == "A" }
+        #expect(workspace.selfPerson.status(at: .now) == text("A"))
+        #expect(workspace.ownStatusLoad != .known)
+        #expect(workspace.ownStatusRev == nil)
+        // サーバーから本人の行が届いたら、その値と版で編集を開ける。
+        client.peopleFromCache = false
+        client.shapeOwnRow = nil
+        await workspace.retryOwnStatus()
+        try await waitUntil { workspace.ownStatusLoad == .known }
+        #expect(workspace.ownStatusLoad == .known)
+        #expect(workspace.ownStatusRev == client.previewRev)
+        #expect(workspace.selfPerson.status(at: .now) == text("D"))
+    }
+
+    @Test("409 で受け取った今のプロフィールは、未設定・期限切れを除いて編集画面に示す")
+    func conflictProfileStatus() {
+        let now = Self.expiry
+        #expect(OwnProfile(status: text("会議中"), rev: 5).status(at: now) == text("会議中"))
+        let later = UserStatus(emoji: "📅", text: "", expiresAt: now.addingTimeInterval(60))
+        #expect(OwnProfile(status: later, rev: 5).status(at: now) == later)
+        #expect(OwnProfile(status: UserStatus(emoji: "📅", text: "会議中", expiresAt: now), rev: 5).status(at: now) == nil)
+        #expect(OwnProfile(status: .empty, rev: 5).status(at: now) == nil)
     }
 
     @Test("共有ユーザーに本人がいないときだけ本人のプロフィールを読み、同時に開いても 1 回だけ送る")

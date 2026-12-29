@@ -37,6 +37,8 @@ struct UserStatusEditor: View {
     @State private var pickingEmoji = false
     @State private var saving: UserStatus?
     @State private var error: String?
+    /// 保存が 409 で拒否されたときの、サーバーの今の本人のプロフィール。入力と並べて示し、確認してから保存し直してもらう。
+    @State private var conflict: OwnProfile?
     @Environment(\.dismiss) private var dismiss
 
     init(workspace: WorkspaceStore, current: UserStatus?, baseRev: Int64?) {
@@ -65,9 +67,19 @@ struct UserStatusEditor: View {
             custom = date
             expiry = .custom
         }
-        let status = profile.status
-        current = status.isEmpty || status.expiresAt.map({ $0 <= Date.now }) == true ? nil : status
+        current = profile.status(at: Date.now)
         baseRev = profile.rev
+        conflict = profile
+    }
+
+    /// 409 の後に示したサーバーの今の値を、入力に写す（期限は「現在の期限を維持」）。
+    private func useConflict() {
+        let status = current
+        emoji = status?.emoji ?? ""
+        text = status?.text ?? ""
+        expiry = status?.expiresAt == nil ? .never : .keep
+        error = nil
+        conflict = nil
     }
 
     private func expiresAt(now: Date) -> Date? {
@@ -135,6 +147,29 @@ struct UserStatusEditor: View {
                 }
                 if let error {
                     Section { Text(error).foregroundStyle(.red).accessibilityIdentifier("status-error") }
+                }
+                if let conflict {
+                    Section {
+                        if let status = conflict.status(at: now) {
+                            HStack(alignment: .top, spacing: AppDesign.spacing) {
+                                if !status.emoji.isEmpty { StatusEmojiView(emoji: status.emoji, workspace: workspace) }
+                                if !status.text.isEmpty {
+                                    Text(status.text).accessibilityIdentifier("status-conflict-text")
+                                }
+                            }
+                            if let date = status.expiresAt {
+                                Label(UserStatusFormat.until(date, now: now), systemImage: "clock").foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Text("未設定").foregroundStyle(.secondary).accessibilityIdentifier("status-conflict-text")
+                        }
+                        Button("この内容を編集する") { useConflict() }
+                            .accessibilityIdentifier("status-conflict-use")
+                    } header: {
+                        Text("保存されている今のステータス")
+                    } footer: {
+                        Text("上の入力はそのまま残しています。確認してから保存してください。")
+                    }
                 }
                 if current != nil {
                     Section {
