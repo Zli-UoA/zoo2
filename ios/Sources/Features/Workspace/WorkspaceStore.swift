@@ -402,26 +402,70 @@ final class WorkspaceStore {
         scheduleStatusClock()
     }
 
+    /// このセッションで、共有ユーザーをサーバーから受け取ったか（名簿の初回の同期）。それまでは名簿にいない人を個別に読まない。
+    private(set) var peopleSynced = false
+    /// 表示中のメンバー詳細が、名簿にいない人について `GET /api/users/{id}/profile` で読んだ行。閉じたら捨てる。
+    private(set) var memberProfiles: [String: Person] = [:]
+    /// 名簿にいない人の行を読めなかった人。メンバー詳細が再読み込みを示す。
+    private(set) var memberProfileFailed: Set<String> = []
+    @ObservationIgnored private var memberProfileTasks: [String: Task<Void, Never>] = [:]
+
     /// 画面が名簿の外から持つ行のステータスが分かるか。個別に取得したメンバーの行（`GET /api/users/:id`）はステータスを持たないので、
-    /// 共有ユーザーか全件名簿にいるまでは「未設定」と区別する。
+    /// 名簿（共有ユーザー・全件名簿）か、名簿にいない人のプロフィールで分かるまでは「未設定」と区別する。
     enum MemberStatusLoad: Equatable { case known, loading, failed }
     func memberStatusLoad(_ row: Person) -> MemberStatusLoad {
-        if people[row.id] != nil || directory?[row.id] != nil { return .known }
-        if peopleDirectoryLoading { return .loading }
-        return directoryFailed || directoryLastFresh ? .failed : .loading
+        if people[row.id] != nil || directory?[row.id] != nil || memberProfiles[row.id] != nil { return .known }
+        return memberProfileFailed.contains(row.id) ? .failed : .loading
     }
 
-    /// メンバー詳細が全件名簿を読む必要があるか（共有ユーザーにも全件名簿にもいない）。表示中に変わったら読み直すキーにする。
-    func memberNeedsDirectory(_ row: Person) -> Bool { memberStatusLoad(row) != .known }
+    /// メンバー詳細が、相手のプロフィールを読む必要があるか。名簿の初回の同期の後も名簿にいない人だけ（名簿にいる人には読まない）。
+    /// 表示中に名簿から外れたときも読むよう、詳細の取得のキーにする。読んだ後と失敗の後は、再読み込みまで読まない。
+    func memberNeedsProfile(_ row: Person) -> Bool {
+        peopleSynced && memberStatusLoad(row) == .loading
+    }
+
+    /// 名簿にいない人のプロフィールを 1 回読む。同じ人の取得が進行中なら共有する。`retry` は失敗の後の再読み込み。
+    func loadMemberProfile(_ row: Person, retry: Bool = false) async {
+        guard active else { return }
+        if retry { memberProfileFailed.remove(row.id) }
+        guard memberNeedsProfile(row) else { return }
+        let id = row.id
+        if memberProfileTasks[id] == nil {
+            let token = sessionToken
+            memberProfileTasks[id] = Task { [weak self] in
+                guard let self else { return }
+                let result: Result<Person, any Error>
+                do { result = .success(try await client.memberProfile(id: id)) } catch { result = .failure(error) }
+                // 閉じて捨てた取得（`forgetMemberProfile`）の結果は使わない。
+                guard !Task.isCancelled, active, sessionToken == token else { return }
+                memberProfileTasks[id] = nil
+                switch result {
+                case .success(let person): memberProfiles[id] = person
+                case .failure(let error):
+                    if case ZooError.expiredSession = error { report(error) }
+                    memberProfileFailed.insert(id)
+                }
+                scheduleStatusClock()
+            }
+        }
+        await memberProfileTasks[id]?.value
+    }
+
+    /// メンバー詳細を閉じたら、読んだ行を捨てる（次に開いたときは名簿か、もう一度読んだ値を使う）。
+    func forgetMemberProfile(id: String) {
+        memberProfileTasks.removeValue(forKey: id)?.cancel()
+        memberProfiles[id] = nil
+        memberProfileFailed.remove(id)
+    }
 
     /// 画面が名簿の外から持つ行（メンバー一覧・メンバー詳細）を表示するときの行。画面と期限の監視は、どちらもこれで決める。
     /// - 共有名簿（Shape で更新され続ける）にいれば、その行。
     /// - 全件名簿にだけいれば、表示名などは持っている行（直前に個別に取得したメンバーの行）を使い、
     ///   ステータスと版だけを全件名簿から補う（開いた後に取り直していない全件名簿の古い表示名で上書きしない）。
-    /// - どちらにもいなければ、持っている行。
+    /// - どちらにもいなければ、表示中のメンバー詳細が読んだ相手のプロフィールから同じく補う。それもなければ、持っている行。
     func statusRow(_ row: Person) -> Person {
         if let shared = people[row.id] { return shared }
-        guard let listed = directory?[row.id] else { return row }
+        guard let listed = directory?[row.id] ?? memberProfiles[row.id] else { return row }
         var person = row
         person.status_text = listed.status_text
         person.status_emoji = listed.status_emoji
@@ -885,6 +929,7 @@ final class WorkspaceStore {
         self.people = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         self.people.merge(resolvedAuthors) { current, _ in current }
         if fresh, ownRowMissing != (ownIndex == nil) { ownRowMissing = ownIndex == nil }
+        if fresh { peopleSynced = true }
         // サーバーから本人の値を受け取れず、保存済みの名簿しか読めなかったときは、プロフィール画面で再試行できるようにする。
         if !fresh, !ownStatusConfirmed { ownStatusFailed = true }
         // 全件名簿は、取得できた時点の内容を優先し、その後に届いた共有ユーザーの更新だけを重ねる。
@@ -1895,6 +1940,9 @@ final class WorkspaceStore {
         peopleDirectoryLoading = false
         directoryStamp = 0; peopleAppliedStamp = 0
         directoryLastFresh = false; lastSharedPeople = []
+        peopleSynced = false; memberProfiles = [:]; memberProfileFailed = []
+        for task in memberProfileTasks.values { task.cancel() }
+        memberProfileTasks = [:]
         sessionToken = UUID()
         directoryTask?.cancel(); directoryTask = nil
         peopleInFlight?.cancel(); peopleInFlight = nil
