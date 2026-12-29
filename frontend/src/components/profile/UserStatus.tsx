@@ -22,7 +22,7 @@ import {
   DropdownMenuSubContent,
 } from "../ui/dropdown-menu";
 import { BellOff, Clock3, Globe2, Smile, X } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { useKitchenCatalog } from "../../hooks/useKitchenCatalog";
 import { kitchenParts } from "../../lib/emoji/kitchen";
@@ -222,30 +222,29 @@ function localTime(timestamp: number, locale: string, timeZone?: string) {
 function StatusEditor({
   member,
   clock,
+  saving,
   onSave,
   onCancel,
 }: {
   member: StatusMember;
   /** Read at each render so relative expiries start from the moment of editing. */
   clock: () => number;
+  /** This editor's save is in flight. */
+  saving: boolean;
   onSave: (next: StatusMember) => Promise<void>;
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
   const now = clock();
   const [picker, setPicker] = useState(false);
-  const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
   // Keep the input when saving fails so the user can retry.
   const save = async (next: StatusMember) => {
-    setSaving(true);
     setFailed(false);
     try {
       await onSave(next);
     } catch {
       setFailed(true);
-    } finally {
-      setSaving(false);
     }
   };
   const [emoji, setEmoji] = useState(member.emoji);
@@ -510,9 +509,12 @@ export function UserStatusProvider({
   onPause,
   pausedUntil,
   zone,
+  selfLoad,
 }: {
   members: StatusMember[];
   selfId: string;
+  /** The own status is not known yet; the editor opens once it is. */
+  selfLoad?: { state: "loading" | "failed"; retry: () => void };
   now: number;
   children: ReactNode;
   /** Wall clock for new deadlines. Stories pass a fixed time. */
@@ -527,6 +529,12 @@ export function UserStatusProvider({
 }) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
+  // Saving lives here so closing and reopening the editor cannot start a second save before
+  // the first answer: a later PATCH must not land before an earlier one.
+  const [session, setSession] = useState(0);
+  const sessionRef = useRef(0);
+  const [savingIn, setSavingIn] = useState<number | null>(null);
+  const savingRef = useRef(false);
   const byId = new Map(
     members.map((member) => {
       return [
@@ -547,7 +555,11 @@ export function UserStatusProvider({
             member={me}
             now={now}
             clock={clock}
-            onEdit={() => setEditing(true)}
+            onEdit={() => {
+              sessionRef.current += 1;
+              setSession(sessionRef.current);
+              setEditing(true);
+            }}
             onManualAway={onManualAway}
             pausedUntil={pausedUntil}
             onPause={onPause}
@@ -575,15 +587,48 @@ export function UserStatusProvider({
       <Dialog open={editing} onOpenChange={setEditing}>
         <DialogContent>
           <DialogTitle>{t("userStatus.edit")}</DialogTitle>
-          <StatusEditor
-            member={me}
-            clock={clock}
-            onCancel={() => setEditing(false)}
-            onSave={async (next) => {
-              await onSave(next);
-              setEditing(false);
-            }}
-          />
+          {savingIn !== null && savingIn !== session ? (
+            // Reopened while saving: start from the answer, not from the value before it.
+            <p role="status" className="text-sm text-muted-foreground">
+              {t("userStatus.saving")}
+            </p>
+          ) : selfLoad?.state === "loading" ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              {t("common.loading")}
+            </p>
+          ) : selfLoad ? (
+            <div className="flex flex-col gap-4">
+              <p role="alert" className="text-sm text-destructive">
+                {t("userStatus.loadFailed")}
+              </p>
+              <div className="flex justify-end">
+                <Button type="button" onClick={selfLoad.retry}>
+                  {t("userStatus.retry")}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <StatusEditor
+              member={me}
+              clock={clock}
+              saving={savingIn !== null}
+              onCancel={() => setEditing(false)}
+              onSave={async (next) => {
+                if (savingRef.current) return;
+                const opened = sessionRef.current;
+                savingRef.current = true;
+                setSavingIn(opened);
+                try {
+                  await onSave(next);
+                  // Close only the editor that saved, not one reopened in the meantime.
+                  if (sessionRef.current === opened) setEditing(false);
+                } finally {
+                  savingRef.current = false;
+                  setSavingIn(null);
+                }
+              }}
+            />
+          )}
         </DialogContent>
       </Dialog>
     </StatusContext.Provider>

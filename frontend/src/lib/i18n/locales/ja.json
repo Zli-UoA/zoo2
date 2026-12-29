@@ -32,7 +32,10 @@
     "hours2": "2時間",
     "auto": "自動で設定する",
     "visibility": "ステータスは zoo のメンバーと、読み取りを許可した App に表示されます。",
-    "saveFailed": "保存できませんでした。もう一度お試しください。"
+    "saveFailed": "保存できませんでした。もう一度お試しください。",
+    "loadFailed": "ステータスを読み込めませんでした。",
+    "retry": "再試行",
+    "saving": "前の保存を待っています…"
   },
   "integrationStatus": {
     "slackQueueDescription": "予定時刻に達した項目です。リースや前倒しの通知は反映しません。",

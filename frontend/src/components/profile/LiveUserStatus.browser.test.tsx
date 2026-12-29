@@ -9,6 +9,7 @@ import { useStatusView } from "./status-context";
 const state = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   ready: true,
+  config: {},
   outside: { status_emoji: "🌙", status_text: "", status_expires_at: null } as Record<
     string,
     string | null
@@ -26,7 +27,8 @@ vi.mock("../../hooks/useRealtime", () => ({
   useUsers: () => ({ data: state.rows, isReady: state.ready }),
 }));
 vi.mock("../../lib/electric/collections-context", () => ({
-  useCollections: () => ({ config: {} }),
+  // The real context keeps one config object; a new one per render would refetch.
+  useCollections: () => ({ config: state.config }),
 }));
 vi.mock("../../lib/api/client", () => ({
   createConfiguredApiClient: () => ({ request: state.request, get: state.get }),
@@ -223,5 +225,66 @@ describe("LiveUserStatus", () => {
     rerender("C");
     rerender("D");
     expect(await editedText()).toBe("D");
+  });
+
+  it("opens the editor only once the own status is known and retries a failed read", async () => {
+    state.rows = [];
+    state.ready = false;
+    state.get.mockRejectedValueOnce(new Error("offline"));
+    state.get.mockResolvedValueOnce({
+      id: "me",
+      status_text: "休暇中",
+      status_emoji: "🌴",
+      status_expires_at: null,
+    });
+    const view = renderSlots();
+    await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+    const dialog = await screen.findByRole("dialog", { name: "ステータスを編集" });
+    expect(dialog.textContent).toContain("読み込み中…");
+    expect(screen.queryByRole("textbox", { name: "ステータス" })).toBeNull();
+    state.ready = true;
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "再試行" }));
+    expect(await screen.findByRole("textbox", { name: "ステータス" })).toHaveValue("休暇中");
+    expect(state.get).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not start a second save after reopening while the first is in flight", async () => {
+    let answer: (value: unknown) => void = () => {};
+    state.request.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    renderSlots();
+    const openEditor = async () => {
+      await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+      return screen.findByRole("textbox", { name: "ステータス" });
+    };
+    await userEvent.type(await openEditor(), "A");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+    // Reopening waits for the first answer instead of offering a second save.
+    expect((await screen.findByRole("status")).textContent).toBe("前の保存を待っています…");
+    expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+    expect(state.request).toHaveBeenCalledTimes(1);
+    await act(async () =>
+      answer({ id: "me", status_text: "A", status_emoji: "", status_expires_at: null }),
+    );
+    // The reopened editor starts from the saved answer.
+    expect(await screen.findByRole("textbox", { name: "ステータス" })).toHaveValue("A");
+    expect(screen.getByRole("button", { name: "保存" })).toBeEnabled();
   });
 });
