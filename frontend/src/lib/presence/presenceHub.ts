@@ -24,7 +24,15 @@ export type OwnPresence = {
   rev?: number;
   /** The last read of the own profile failed and nothing has supplied it since. */
   profileFailed?: boolean;
+  /**
+   * The own time zone setting; `name` null is unset. Unknown until the own profile is read, and
+   * with an older server that does not have time zones. Not ordered by `rev`: saving it does not
+   * move the revision (docs/user-status.md).
+   */
+  zone?: OwnZone;
 };
+
+export type OwnZone = { name: string | null; automatic: boolean };
 
 /** No operation in zoo for this long makes the user away. */
 export const IDLE_MS = 60 * 60_000;
@@ -82,7 +90,15 @@ export type OwnProfile = {
   status_text?: string;
   status_emoji?: string;
   status_expires_at?: string | null;
+  /** The own IANA time zone; null is unset. Absent from older servers. */
+  time_zone?: string | null;
+  time_zone_automatic?: boolean;
 };
+
+function ownZone(profile: OwnProfile): OwnZone | undefined {
+  if (typeof profile.time_zone_automatic !== "boolean") return undefined;
+  return { name: profile.time_zone ?? null, automatic: profile.time_zone_automatic };
+}
 /** Shared between the tabs of one account so every tab shows the same own state. */
 type OwnMessage =
   /** `savedAt`: when the save answered; an older save does not overwrite a newer one. */
@@ -179,6 +195,10 @@ export class PresenceHub {
   private listeners = new Set<Listener>();
   private abort = new AbortController();
   private stopped = false;
+  /** Stopped (signed out or switched account): its saves were aborted, not refused. */
+  get isStopped() {
+    return this.stopped;
+  }
   /** Between pagehide/freeze and pageshow/resume, and before start. */
   private suspended = true;
   private leader = false;
@@ -194,6 +214,11 @@ export class PresenceHub {
   private beatSeq = 0;
   /** Advances with each saved own profile; older answers do not overwrite it. */
   private ownGen = 0;
+  /**
+   * Moves with each time zone answer from a save (here or in another tab). A read started before
+   * one does not bring back the zone it replaced: saving a zone keeps the same revision.
+   */
+  private zoneGen = 0;
   /** Advances with each accepted heartbeat; an older profile read keeps its presence. */
   private beatsAccepted = 0;
   /** When the latest known save of the own profile answered (here or in another tab). */
@@ -273,6 +298,13 @@ export class PresenceHub {
    * on any device), the lamp from `effective_presence` (also away when the lease ran out while
    * the heartbeat waited, which is not manual away).
    */
+  /** The time zone of a saved profile, which is newer than any read in flight. */
+  private applyZone(profile: OwnProfile) {
+    const zone = ownZone(profile);
+    if (!zone) return;
+    this.zoneGen += 1;
+    this.setOwn({ zone });
+  }
   private applyHeartbeat(presence: Presence, override: "auto" | "away") {
     this.setOwn({ presence, override });
   }
@@ -291,9 +323,14 @@ export class PresenceHub {
       if (message.profile.profile_rev === undefined && message.savedAt !== undefined) {
         if (message.savedAt < this.lastSavedAt) return;
       }
+      // Zone saves keep the revision, so the answer time orders them: a save that answered
+      // before one this tab already has does not bring its zone back.
+      const older = message.savedAt !== undefined && message.savedAt < this.lastSavedAt;
       if (message.savedAt !== undefined)
         this.lastSavedAt = Math.max(this.lastSavedAt, message.savedAt);
-      if (this.applyProfile(message.profile)) this.ownGen += 1;
+      const applied = this.applyProfile(message.profile);
+      if (applied) this.ownGen += 1;
+      if (message.savedAt !== undefined ? !older : applied) this.applyZone(message.profile);
     } else if (message.kind === "reload") {
       void this.loadOwn();
     } else {
@@ -706,6 +743,7 @@ export class PresenceHub {
 
   private async readOwn() {
     const gen = this.ownGen;
+    const zoneGen = this.zoneGen;
     const beats = this.beatsAccepted;
     if (this.own.profileFailed) this.setOwn({ profileFailed: false });
     try {
@@ -718,6 +756,8 @@ export class PresenceHub {
       // generation). A heartbeat accepted meanwhile is newer than the presence read here.
       const current = profile.profile_rev !== undefined || gen === this.ownGen;
       if (!this.stopped && current) this.applyProfile(profile, beats !== this.beatsAccepted);
+      const zone = ownZone(profile);
+      if (!this.stopped && zone && zoneGen === this.zoneGen) this.setOwn({ zone });
     } catch {
       // Keep the last known values; a missing own status can be retried.
       if (!this.stopped && !this.own.status) this.setOwn({ profileFailed: true });
@@ -758,6 +798,7 @@ export class PresenceHub {
       const savedAt = this.nextSavedAt();
       this.lastSavedAt = savedAt;
       if (this.applyProfile(profile)) this.ownGen += 1;
+      this.applyZone(profile);
       // Posted before the lock is released, so the next save (in any tab) answers later.
       this.post({ kind: "profile", profile, savedAt });
     };
@@ -827,6 +868,20 @@ export class PresenceHub {
     if (away) return true;
     this.writeActivity(Date.now());
     return this.heartbeat("force");
+  }
+
+  /**
+   * Save the own time zone. `automatic` switches the mode together with `name` (manual keeps
+   * `name` until switched back); without it, `name` is a detection the server applies only in
+   * automatic mode. Not ordered by revision, so no `base_rev`.
+   */
+  saveZone(name: string, automatic?: boolean, signal?: AbortSignal) {
+    return this.patchOwn(
+      automatic === undefined
+        ? { time_zone: name }
+        : { time_zone: name, time_zone_automatic: automatic },
+      signal,
+    );
   }
 
   /** Pause notifications until `until`, or resume them with null. */

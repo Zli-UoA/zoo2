@@ -1077,6 +1077,28 @@ describe("PresenceHub", () => {
     expect(env.calls.at(-1)?.[1]?.body).toEqual({ dnd_until: null, base_rev: 7 });
   });
 
+  it("keeps the zone of the later save when an earlier save's message arrives after it", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const other = new channels.FakeChannel("zoo:presence:own:me");
+    const profile = { presence_override: "auto", dnd_until: null, profile_rev: 3 } as const;
+    // Zone saves keep the revision, so only the answer time orders them.
+    other.postMessage({
+      kind: "profile",
+      profile: { ...profile, time_zone: "Europe/Paris", time_zone_automatic: false },
+      savedAt: Date.now() + 2,
+    });
+    other.postMessage({
+      kind: "profile",
+      profile: { ...profile, time_zone: "Asia/Tokyo", time_zone_automatic: true },
+      savedAt: Date.now() + 1,
+    });
+    channels.flush();
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
+  });
+
   it("gives up a save without an answer so other tabs can save, and reads back the saved value", async () => {
     const locks = new FakeLocks();
     const channels = fakeChannels();

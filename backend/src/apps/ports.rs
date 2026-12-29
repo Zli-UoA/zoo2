@@ -790,6 +790,19 @@ impl Host for AppState {
                 .map_err(crate::error::AppError::from)?,
         )
     }
+    async fn update_time_zone(
+        &self,
+        tx: &mut Transaction<'_>,
+        user_id: &str,
+        time_zone: &str,
+        automatic: Option<bool>,
+    ) -> Result<bool, AppError> {
+        Ok(
+            citadel_core::user_profiles::update_time_zone(tx, user_id, time_zone, automatic)
+                .await
+                .map_err(crate::error::AppError::from)?,
+        )
+    }
     async fn create_group(
         &self,
         tx: &mut Transaction<'_>,

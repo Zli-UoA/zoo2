@@ -14,22 +14,10 @@ use crate::revalidate_read;
 
 pub fn router(state: &AppState) -> Router<AppState> {
     Router::new()
-        .route(
-            "/api/users/me/profile",
-            get(my_profile)
-                .layer(middleware::map_response_with_state(
-                    state.clone(),
-                    revalidate_read,
-                ))
-                .patch(profile),
-        )
-        .route(
-            "/api/users/{id}/profile",
-            get(user_profile).layer(middleware::map_response_with_state(
-                state.clone(),
-                revalidate_read,
-            )),
-        )
+        // Profiles carry the time zone, which is not kept in any cache (`private, no-store` from
+        // the API default): docs/user-status.md.
+        .route("/api/users/me/profile", get(my_profile).patch(profile))
+        .route("/api/users/{id}/profile", get(user_profile))
         .route("/api/users/{id}/guest", patch(guest_status))
         .route("/api/presence/heartbeat", post(heartbeat))
         .route("/api/presence/query", post(presence_query))
@@ -265,7 +253,7 @@ pub(crate) const LIVE_PRESENCE: &str = "CASE WHEN NOT u.is_deactivated AND e.pre
 /// Status columns as readers should see them: an expired status is empty even before maintenance clears it.
 const LIVE_STATUS: &str = "'status_text',CASE WHEN u.status_expires_at<=now() THEN '' ELSE u.status_text END,'status_emoji',CASE WHEN u.status_expires_at<=now() THEN '' ELSE u.status_emoji END,'status_expires_at',CASE WHEN u.status_expires_at<=now() THEN NULL ELSE u.status_expires_at END";
 async fn own_profile(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<Value, AppError> {
-    one(tx,&format!("SELECT json_build_object('id',u.id,'profile_rev',u.profile_rev,'display_name',u.display_name,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{{}}')::jsonb,'presence',{LIVE_PRESENCE},'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',CASE WHEN e.dnd_until>now() THEN e.dnd_until END,'dnd_resumed_at',e.dnd_resumed_at)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[user]).await
+    one(tx,&format!("SELECT json_build_object('id',u.id,'profile_rev',u.profile_rev,'display_name',u.display_name,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{{}}')::jsonb,'presence',{LIVE_PRESENCE},'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',CASE WHEN e.dnd_until>now() THEN e.dnd_until END,'dnd_resumed_at',e.dnd_resumed_at,'time_zone',z.time_zone,'time_zone_automatic',COALESCE(z.automatic,true))::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id LEFT JOIN user_time_zones z ON z.user_id=u.id WHERE u.id=$1"),&[user]).await
 }
 async fn my_profile(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
     a.require("users:read")?;
@@ -274,9 +262,11 @@ async fn my_profile(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, 
     let v = own_profile(&mut tx, &a.user.id).await?;
     Ok(Json(readable_own_profile(&a, v)))
 }
-/// The own profile as `a` may read it: Apps without `preferences:read` do not get the private settings.
+/// The own profile as `a` may read it: Apps without `preferences:read` do not get the private settings,
+/// and no App gets the time zone (people only; docs/user-status.md).
 /// GET and the 409 of a save from an older `base_rev` both answer through this.
 fn readable_own_profile(a: &Actor, mut v: Value) -> Value {
+    without_time_zone(a, &mut v);
     if a.principal
         .as_ref()
         .is_some_and(|p| !p.scopes.iter().any(|s| s == "preferences:read"))
@@ -301,8 +291,58 @@ async fn user_profile(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     a.visible_user(&mut tx, &id).await?;
-    let v=one(&mut tx,&format!("SELECT json_build_object('id',u.id,'user_name',u.user_name,'display_name',u.display_name,'avatar_url',u.avatar_url,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'presence',{LIVE_PRESENCE})::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[&id]).await?;
+    // The time zone is public to every signed-in person (the same value for all of them).
+    let mut v=one(&mut tx,&format!("SELECT json_build_object('id',u.id,'user_name',u.user_name,'display_name',u.display_name,'avatar_url',u.avatar_url,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'presence',{LIVE_PRESENCE},'time_zone',z.time_zone)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id LEFT JOIN user_time_zones z ON z.user_id=u.id WHERE u.id=$1"),&[&id]).await?;
+    without_time_zone(&a, &mut v);
     Ok(Json(v))
+}
+/// Time zones are for people signed in to zoo: Apps (and bots acting through them) never read them.
+fn without_time_zone(a: &Actor, v: &mut Value) {
+    if a.principal.is_some()
+        && let Some(v) = v.as_object_mut()
+    {
+        v.remove("time_zone");
+        v.remove("time_zone_automatic");
+    }
+}
+/// Longest IANA name the table accepts (`user_time_zones_time_zone_check`).
+const TIME_ZONE_MAX: usize = 64;
+/// An IANA time zone name known to the server's tzdb, as the tzdb spells it. Offsets written as
+/// names (`+09:00`, `UTC+9`, `Etc/GMT-9`) and the zoneinfo directory's own files are rejected.
+fn iana_time_zone(name: &str) -> Result<String, AppError> {
+    let invalid = || AppError::BadRequest("time_zone must be an IANA time zone name".into());
+    let lower = name.to_ascii_lowercase();
+    let offset = lower
+        .trim_start_matches("etc/")
+        .trim_start_matches("gmt")
+        .trim_start_matches("utc")
+        .trim_start_matches("ut")
+        .starts_with(['+', '-']);
+    if name.is_empty()
+        || name.len() > TIME_ZONE_MAX
+        || offset
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'-' | b'+'))
+        || name.starts_with('/')
+        || name.contains("//")
+        || name
+            .split('/')
+            .any(|part| part.is_empty() || part.starts_with('.'))
+        || ["posix/", "right/"]
+            .iter()
+            .any(|dir| lower.starts_with(dir))
+        || ["posixrules", "localtime", "factory"].contains(&lower.as_str())
+    {
+        return Err(invalid());
+    }
+    let db = jiff::tz::db();
+    if db.is_definitively_empty() {
+        // A missing tzdb is the server's fault, not the name's: clients try again later.
+        return Err(AppError::Internal(anyhow::anyhow!("No time zone database")));
+    }
+    let zone = db.get(name).map_err(|_| invalid())?;
+    Ok(zone.iana_name().unwrap_or(name).to_owned())
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -317,6 +357,10 @@ struct Profile {
     presence: Option<String>,
     #[serde(default, deserialize_with = "present_value")]
     dnd_until: Option<Value>,
+    /// The own IANA time zone. Alone it is an automatic detection, applied only in automatic mode.
+    time_zone: Option<String>,
+    /// Switches between automatic and manual; needs `time_zone` (the value to switch with).
+    time_zone_automatic: Option<bool>,
     /// The `profile_rev` the client edited from. A different current revision means another save
     /// landed first: nothing is written and the answer is 409 `profile_conflict`.
     base_rev: Option<i64>,
@@ -374,6 +418,18 @@ async fn profile(
     {
         return Err(AppError::BadRequest("Presence must be auto or away".into()));
     }
+    // Time zones belong to people signed in to zoo; Apps can neither read nor set them.
+    if (b.time_zone.is_some() || b.time_zone_automatic.is_some()) && a.principal.is_some() {
+        return Err(AppError::Forbidden(
+            "Apps cannot change the time zone".into(),
+        ));
+    }
+    if b.time_zone_automatic.is_some() && b.time_zone.is_none() {
+        return Err(AppError::BadRequest(
+            "time_zone_automatic needs the time_zone to switch with".into(),
+        ));
+    }
+    let time_zone = b.time_zone.as_deref().map(iana_time_zone).transpose()?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let old = one(
@@ -462,6 +518,12 @@ async fn profile(
         let settings = json!({"preferences":b.preferences,"presence":b.presence,"dnd_until":dnd,"rev_taken":writes_user});
         s.host
             .update_event_preferences(&mut tx, &a.user.id, &settings.to_string())
+            .await?;
+    }
+    // A setting, saved with the other fields: it does not touch `users` or move `profile_rev`.
+    if let Some(zone) = &time_zone {
+        s.host
+            .update_time_zone(&mut tx, &a.user.id, zone, b.time_zone_automatic)
             .await?;
     }
     // Interactive clients get the saved state, including expiry and presence settings.

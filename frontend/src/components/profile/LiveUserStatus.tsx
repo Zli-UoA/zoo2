@@ -30,12 +30,16 @@ import {
   type OwnPresence,
   type OwnProfile,
 } from "../../lib/presence/presenceHub";
+import { readDeviceZone, syncDeviceZone, writeDetected } from "../../lib/presence/deviceZone";
+import { ApiError } from "../../lib/api/client";
 import { liveStatus, parseInstant, useExpiryClock, type StatusRow } from "./status-context";
 import {
   PresenceBadge,
   StatusConflictError,
   UserStatusProvider,
+  type ProfileRow,
   type StatusMember,
+  type ZoneSetting,
 } from "./UserStatus";
 
 /** The revision of a Shape row (int8 arrives as a string) or an API answer. */
@@ -222,7 +226,11 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     avatarUrl: row.avatar_url,
     presence: row.id === currentUserId ? own.presence : undefined,
     ...liveStatus(row, now),
-    ...(row.id === currentUserId && { rev: revision(ownSource) }),
+    ...(row.id === currentUserId && {
+      rev: revision(ownSource),
+      // Only from the own profile; unknown (older server, not read yet) shows no local time.
+      ...(own.zone && { timeZone: own.zone.name }),
+    }),
   }));
 
   // Editing from an unknown or cached value would save over newer fields (or end in a
@@ -237,15 +245,57 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
 
   const loadProfile = useCallback(
     (userId: string, signal: AbortSignal) =>
-      client.get<StatusRow>(apiPath`/api/users/${userId}/profile`, { signal }),
+      client.get<ProfileRow>(apiPath`/api/users/${userId}/profile`, { signal }),
     [client],
   );
+
+  // While automatic, this device's time zone follows the device. The first zone applied to the
+  // account says that everyone sees it.
+  useEffect(() => {
+    if (!hub) return;
+    return syncDeviceZone(hub, {
+      onFirst: (zone) => toast.info(t("userStatus.zoneApplied", { zone }), { duration: 15_000 }),
+    });
+  }, [hub, t]);
+  const [zoneSaving, setZoneSaving] = useState(false);
 
   if (!currentUserId) return children;
   const failed = (error: unknown) =>
     error instanceof ProfileConflictError
       ? toast.warning(t("userStatus.settingConflict"))
       : toast.error(t("userStatus.saveFailed"));
+  const zone: ZoneSetting | undefined =
+    hub && own.zone
+      ? {
+          value: own.zone.name,
+          manual: !own.zone.automatic,
+          saving: zoneSaving,
+          onChange: (name) => {
+            // Back to automatic takes the device's zone now; without one, the current value.
+            const detected = name === null ? readDeviceZone() : null;
+            const value = name ?? detected ?? own.zone?.name;
+            if (!value) return;
+            setZoneSaving(true);
+            hub
+              .saveZone(value, name === null)
+              .then(
+                () => {
+                  if (detected) writeDetected(hub.userId, detected);
+                },
+                (error: unknown) => {
+                  // Stopping the hub (sign-out, another account) aborts the save; not a failure.
+                  if (hub.isStopped) return;
+                  toast.error(
+                    error instanceof ApiError && error.status === 400
+                      ? t("userStatus.zoneInvalid")
+                      : t("userStatus.zoneSaveFailed"),
+                  );
+                },
+              )
+              .finally(() => setZoneSaving(false));
+          },
+        }
+      : undefined;
   // Presence needs the hub of this account; statuses do not.
   const presence = hub && {
     renderBadge: (userId: string, channelId?: string) => (
@@ -271,6 +321,7 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
         profileUrl={ownProfileUrl(config.oidc)}
         loadProfile={loadProfile}
         rosterSynced={loaded}
+        zone={zone}
         onSave={async (next) => {
           // `base_rev` is the revision the editor opened with. If a save we gave up on (or
           // another tab or device) landed meanwhile, the server answers 409 instead of
