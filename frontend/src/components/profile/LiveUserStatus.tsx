@@ -90,25 +90,23 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
   const { client, hub } = usePresenceHub(!isRestored, currentUserId);
   const own = useSyncExternalStore(hub?.subscribe ?? noop, () => hub?.getOwn() ?? unknownOwn);
   const rows = useUsers().data;
-  // The saved status bridges the gap until the Shape delivers a newer row.
-  const [saved, setSaved] = useState<{
-    owner: string;
-    profile: StatusRow;
-    before?: StatusRow;
-  } | null>(null);
+  // Saved profiles bridge the gap until the Shape delivers them.
+  const [saved, setSaved] = useState<Saved | null>(null);
   const selfRow = rows?.find((row) => row.id === currentUserId);
 
   // Switching accounts must not show the previous account's saved status.
   useEffect(() => setSaved(null), [currentUserId]);
-  // Any change of the own row after saving (ours, another tab's or cleanup) supersedes it.
+  // Our earlier saves arriving keep the later ones; any other change of the own row supersedes them.
   useEffect(() => {
-    if (saved && selfRow && !sameStatus(saved.before ?? {}, selfRow)) setSaved(null);
+    if (!saved || !selfRow) return;
+    const next = settleSaved(saved, selfRow);
+    if (next !== saved) setSaved(next);
   }, [saved, selfRow]);
 
   // Guests and users without channels are absent from the shared Shape; the hub's own
   // profile covers them without another request.
   const ownSource =
-    (saved?.owner === currentUserId ? saved.profile : undefined) ?? selfRow ?? own.status;
+    (saved?.owner === currentUserId ? saved.profiles.at(-1) : undefined) ?? selfRow ?? own.status;
   const sources = useMemo(() => {
     const list: (StatusRow & {
       id: string;
@@ -172,13 +170,42 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
           };
           if (hub) await hub.patchOwn(profile);
           else await client.request("/api/users/me/profile", { method: "PATCH", body: profile });
-          setSaved({ owner: currentUserId, profile, before: selfRow && pickStatus(selfRow) });
+          setSaved((prev) =>
+            prev?.owner === currentUserId
+              ? { ...prev, profiles: [...prev.profiles, profile] }
+              : {
+                  owner: currentUserId,
+                  before: selfRow ? pickStatus(selfRow) : {},
+                  profiles: [profile],
+                },
+          );
         }}
       >
         {children}
       </UserStatusProvider>
     </HubContext.Provider>
   );
+}
+
+/**
+ * Saved profiles not yet in the Shape, in save order, the own row before the first, and the
+ * account they belong to.
+ */
+type Saved = { owner: string; before: StatusRow; profiles: StatusRow[] };
+
+/**
+ * When the own row reaches one of our saves, drop it and the earlier ones and keep the later
+ * ones (saving A→B→C while B arrives keeps C). A row that is neither the row before saving nor
+ * one of our saves comes from another tab or device or the cleanup, and drops everything.
+ */
+function settleSaved(saved: Saved, row: StatusRow): Saved | null {
+  let reached = -1;
+  saved.profiles.forEach((profile, index) => {
+    if (sameStatus(profile, row)) reached = index;
+  });
+  if (reached < 0) return sameStatus(saved.before, row) ? saved : null;
+  const profiles = saved.profiles.slice(reached + 1);
+  return profiles.length > 0 ? { ...saved, before: pickStatus(row), profiles } : null;
 }
 
 function pickStatus(row: StatusRow): StatusRow {
