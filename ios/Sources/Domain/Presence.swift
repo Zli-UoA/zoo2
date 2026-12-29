@@ -126,7 +126,8 @@ struct HeartbeatSchedule: Equatable, Sendable {
             lastSuccess = nil
             firstAttempt = nil
         }
-        lastInput = now
+        // 遅れて記録した操作（保存を始める前に押した時刻など）で、より新しい操作の時刻を戻さない。
+        lastInput = max(lastInput ?? now, now)
         return lapsed
     }
 
@@ -194,13 +195,15 @@ struct PresenceQuerySchedule: Equatable, Sendable {
     private(set) var sequence = 0
 
     /// 次に照会する時刻。照会中か対象がなければ `nil`。失敗で間隔を延ばしている間は、対象が増えても待つ。
+    /// どの場合も（取り消した照会の後・復帰の直後を含む）、前回の照会の開始から 5 秒は空ける。
     func due(for targets: [PresenceTarget]) -> Date? {
         guard !inFlight, !targets.isEmpty else { return nil }
+        let earliest = lastStart.map { $0.addingTimeInterval(Self.changeGap) } ?? .distantPast
         var at = next ?? .distantPast
         if delay == Self.interval, targets.contains(where: { !asked.contains($0) }) {
-            at = min(at, lastStart.map { $0.addingTimeInterval(Self.changeGap) } ?? .distantPast)
+            at = min(at, earliest)
         }
-        return at
+        return max(at, earliest)
     }
 
     /// 照会するなら番号を返し、照会中にする。
@@ -233,14 +236,12 @@ struct PresenceQuerySchedule: Equatable, Sendable {
     /// 回線が戻った。失敗で延ばした待ちも打ち切り、前回の照会から 5 秒の間隔を守って直ちに読み直す。
     mutating func reconnected() {
         delay = Self.interval
-        next = lastStart.map { $0.addingTimeInterval(Self.changeGap) }
+        next = nil
     }
 
-    /// 前面に戻ったら、待たずに読み直す。失敗で延ばした間隔は保ち、前回の照会から 5 秒の間隔も守る
-    /// （回線の復帰の直後に前面へ戻っても、続けて照会しない）。
+    /// 前面に戻ったら、待たずに読み直す。失敗で延ばした間隔は保つ。前回の照会から 5 秒の間隔は `due` が守る
+    /// （回線の復帰の直後や、取り消した照会の直後に前面へ戻っても、続けて照会しない）。
     mutating func wake() {
-        guard delay == Self.interval else { return }
-        let earliest = lastStart.map { $0.addingTimeInterval(Self.changeGap) }
-        next = earliest.map { at in next.map { min($0, at) } ?? at }
+        if delay == Self.interval { next = nil }
     }
 }

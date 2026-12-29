@@ -101,9 +101,12 @@ final class PreviewChatClient: ChatClient {
                                                 "99999999-9999-4999-8999-999999999999": .away]
     /// 本人の手動の離席と、通知の一時停止の期限。
     var previewManualAway = false
-    /// テスト用：本人のプロフィールの API を、版を扱わない #1295 の時点の API として扱う。
+    /// テスト用：本人のプロフィールの API を、版を扱わないサーバー（#1150 より前）として扱う。
     /// 応答に `profile_rev` を含めず、PATCH の `base_rev` は未知の項目として 400 で拒否する。
     var presenceWithoutRev = false
+    /// テスト用：在席・通知の一時停止だけの保存でも版を進める（#1295 の版を進める対応の後の API）。
+    /// `false`（今の API）では、それらの保存は `base_rev` を確かめるが版を進めない。
+    var presenceBumpsRev = false
     var previewDndUntil: Date?
     /// テスト用：送った heartbeat の残り秒数と、照会した相手（送った順）。
     var previewHeartbeats: [Int] = []

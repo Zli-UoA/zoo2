@@ -111,6 +111,20 @@ struct HeartbeatScheduleTests {
         #expect(!schedule.forced)
     }
 
+    @Test("取り消した照会の直後に前面へ戻っても、前回の照会の開始から 5 秒は空ける")
+    func cancelledQueryKeepsGap() throws {
+        var schedule = PresenceQuerySchedule()
+        let first = try #require(schedule.start(at: at(0), targets: one))
+        #expect(schedule.finish(at: at(0), sequence: first, ok: true))
+        // 30 秒の定期の照会を 31 秒に画面を離れて取り消し、32 秒に戻る。
+        _ = try #require(schedule.start(at: at(30), targets: one))
+        schedule.abort()
+        schedule.wake()
+        #expect(schedule.due(for: one) == at(35))
+        #expect(schedule.start(at: at(32), targets: one) == nil)
+        #expect(schedule.start(at: at(35), targets: one) != nil)
+    }
+
     @Test("回線の切断で送信中と即時送信の予約を取り消し、戻ったら保った時刻で期限を判定する")
     func abortKeepsTimes() {
         var schedule = HeartbeatSchedule()
@@ -252,6 +266,8 @@ private final class PresenceStub: PresenceClient {
     private var dndUntil: Date?
     /// サーバーの本人のプロフィールの版。保存のたびに進め、`base_rev` が違えば 409 にする。
     var rev: Int64 = 1
+    /// 在席・通知の一時停止だけの保存でも版を進めるか（#1295 の版を進める対応の後の API）。今の API は進めない。
+    var bumpsRev = false
 
     func sendHeartbeat(remainingSeconds: Int) async throws -> Presence? {
         heartbeats.append(remainingSeconds)
@@ -279,7 +295,7 @@ private final class PresenceStub: PresenceClient {
         case .null?: dndUntil = nil
         default: break
         }
-        rev += 1
+        if bumpsRev { rev += 1 }
         return profile
     }
 
@@ -529,9 +545,10 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "me") == .away)
     }
 
-    @Test("本人の設定の保存は最新の版を base_rev に送り、409 ならサーバーの今の値を表示して版を渡す")
+    @Test("本人の設定の保存は最新の版を base_rev に送り、409 ならサーバーの今の値を表示して版を渡す（#1295 の版を進める API）")
     func savesWithBaseRev() async throws {
         let client = PresenceStub()
+        client.bumpsRev = true
         client.rev = 5
         client.manualAway = true
         let store = PresenceStore(client: client, userID: "me")
@@ -689,6 +706,68 @@ struct PresenceStoreTests {
         store.connectionChanged(online: true)
         try await Task.sleep(for: .milliseconds(200))
         #expect(client.heartbeats.count == 1)
+    }
+
+    @Test("「アクティブに変更」は押した時刻を操作とし、保存を待つ間に期限が切れて切断後に応答が届いたら、回線が戻っても送らない")
+    func pressTimeCountsAsOperation() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { store.presence(of: "me") == .active }
+        // 最後の成功（0 秒）から 80 秒で押し、保存を待つ間に回線が切れ、92 秒に応答が届く。
+        clock = at(80)
+        client.holdPatch = true
+        let change = Task { await store.setManualAway(false) }
+        try await until { !client.patches.isEmpty }
+        clock = at(85)
+        store.connectionChanged(online: false)
+        clock = at(92)
+        client.holdPatch = false
+        #expect(await change.value == .savedWithoutReport)
+        // 押した 80 秒の操作は期限内のもの。応答の 92 秒を操作に数えないので、回線が戻っても送らない。
+        clock = at(93)
+        store.connectionChanged(online: true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.heartbeats.count == 1)
+        // 次の操作で送り直す。
+        store.recordActivity()
+        try await until { client.heartbeats.count == 2 }
+    }
+
+    @Test("「アクティブに変更」の保存を待つ間に期限が切れたら、回線があっても応答の後に送らない")
+    func pressBeforeLapseDoesNotForce() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { store.presence(of: "me") == .active }
+        clock = at(80)
+        client.holdPatch = true
+        let change = Task { await store.setManualAway(false) }
+        try await until { !client.patches.isEmpty }
+        clock = at(92)
+        client.holdPatch = false
+        #expect(await change.value == .savedWithoutReport)
+        #expect(client.heartbeats.count == 1)
+    }
+
+    @Test("今の API（在席・通知だけの保存で版を進めない）では、同じ版からの在席・通知の保存同士は競合にならず、ステータスの保存で進んだ版とは 409 になる")
+    func currentAPIConflictScope() async throws {
+        let client = PresenceStub()
+        client.rev = 4
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.profileRev = { 4 }
+        // 別の端末も版 4 から保存した（版は進まない）。この端末の版 4 からの保存も通り、後の保存が先を上書きする。
+        #expect(await store.pauseNotifications(.hour1) == .saved)
+        #expect(await store.pauseNotifications(nil) == .saved)
+        #expect(client.rev == 4)
+        // ステータスの保存で版が 5 に進んでいれば、版 4 からの保存は 409 になる。
+        client.rev = 5
+        #expect(await store.pauseNotifications(.hour1) == .conflict)
     }
 
     @Test("101 人以上を表示しても、最近表示した 100 人だけを照会する")
