@@ -402,6 +402,15 @@ final class WorkspaceStore {
         scheduleStatusClock()
     }
 
+    /// 画面が名簿の外から持つ行のステータスが分かるか。個別に取得したメンバーの行（`GET /api/users/:id`）はステータスを持たないので、
+    /// 共有ユーザーか全件名簿にいるまでは「未設定」と区別する。
+    enum MemberStatusLoad: Equatable { case known, loading, failed }
+    func memberStatusLoad(_ row: Person) -> MemberStatusLoad {
+        if people[row.id] != nil || directory?[row.id] != nil { return .known }
+        if peopleDirectoryLoading { return .loading }
+        return directoryFailed || directoryLastFresh ? .failed : .loading
+    }
+
     /// 画面が名簿の外から持つ行（メンバー一覧・メンバー詳細）を表示するときの行。画面と期限の監視は、どちらもこれで決める。
     /// - 共有名簿（Shape で更新され続ける）にいれば、その行。
     /// - 全件名簿にだけいれば、表示名などは持っている行（直前に個別に取得したメンバーの行）を使い、
@@ -734,7 +743,11 @@ final class WorkspaceStore {
                 groupMembers = Dictionary(grouping: members.filter { groups.contains($0.channel_id) }, by: \.channel_id)
                     .mapValues { $0.map(\.user_id) }
             } else { groupMembers = [:] }
-        } catch { report(error) }
+        } catch {
+            // 共有ユーザーの取得を引き渡す前に同期が失敗し、本人の値もまだ分からないときは、プロフィール画面で再試行できるようにする。
+            if !peopleHandedOff, !ownStatusConfirmed, !(error is CancellationError) { ownStatusFailed = true }
+            report(error)
+        }
     }
 
     /// 全員が必要な画面用。取得前は共有ユーザーだけを返す。
@@ -767,6 +780,10 @@ final class WorkspaceStore {
             directoryFailed = !fresh
             var next = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
             directoryLastFresh = fresh
+            // 全件名簿の本人の行は、共有ユーザーの行を重ねる前に版で受け取る（後から始めた共有ユーザーの取得が
+            // 古い版を先に返していても、全件名簿の新しい版を失わない）。
+            let previousPeople = people
+            if fresh, let own = next[user.id] { _ = receiveOwnRow(own, fresh: true) }
             if !fresh {
                 // オフラインで保存済みの名簿を復元したときは、保持中の名簿を維持する（共有ユーザーの更新は applyPeople が重ねている）。
                 // 名簿がまだないときだけ、このセッションで受け取った共有ユーザーの行を重ねる。
@@ -777,8 +794,7 @@ final class WorkspaceStore {
                 for person in lastSharedPeople { next[person.id] = person }
             }
             if fresh { directoryStamp = stamp }
-            // 本人の行は版で受け取り、古い行なら受け入れた値か、まだ届いていない保存した値に置き換える。
-            let previousPeople = people
+            // 重ねた後の本人の行も版で受け取り、古い行なら受け入れた値か、まだ届いていない保存した値に置き換える。
             if let own = next[user.id] { next[user.id] = receiveOwnRow(own, fresh: fresh) }
             showOwnStatus()
             guard next != directory || people != previousPeople else { return }

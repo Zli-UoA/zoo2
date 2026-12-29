@@ -243,6 +243,15 @@ enum UserStatusSaveMessage {
         if (error as? URLError)?.code == .timedOut { return timedOut }
         return failed
     }
+
+    /// 解除を送って 409 になり、保存されている今の値も未設定だった（先の解除が届いていたなど）。
+    static let alreadyCleared = "ステータスはすでに解除されています。"
+
+    /// 409 で示す文言。`request` は送った値、`server` は 409 で返った今の値（表示する時点で期限を判定した値）。
+    /// 解除を送り、今の値も未設定なら解除は済んでいるので、その旨を示す。それ以外は原因を断定しない共通の文言にする。
+    static func conflictText(request: UserStatus, server: UserStatus?) -> String {
+        request.isEmpty && server == nil ? alreadyCleared : ProfileConflict.message
+    }
 }
 
 /// 編集画面の入力の初期値。`status` は表示する時点で期限を判定した値（未設定・期限切れは `nil`）。
@@ -255,6 +264,12 @@ struct UserStatusInput: Equatable, Sendable {
         emoji = status?.emoji ?? ""
         text = status?.text ?? ""
         expiry = status?.expiresAt == nil ? .never : .keep
+    }
+
+    /// 保存が 409 になった後の入力。解除（空の値）を送っていたときは空にし、解除前の入力を残さない
+    /// （残すと、そのまま「保存」したときに解除する前の値を新しい版で保存し直してしまう）。通常の編集なら `nil`（入力を残す）。
+    static func afterConflict(request: UserStatus) -> UserStatusInput? {
+        request.isEmpty ? UserStatusInput(nil) : nil
     }
 }
 

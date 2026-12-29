@@ -66,16 +66,24 @@ struct UserStatusEditor: View {
     /// 名簿の更新（別の端末が無期限で保存したなど）で共有タイマーの対象から外れても、開いている間はここで登録する。
     private var deadlines: [Date] { [current?.expiresAt, conflict?.status.expiresAt].compactMap { $0 } }
 
-    /// 409 で受け取ったサーバーの今の値を、次の保存の基準にする。入力（絵文字・本文・期限の選択）は残す。
-    private func adopt(_ profile: OwnProfile) {
-        // 「現在の期限を維持」は開いた時点の期限を指していたので、その日時の指定に置き換えて、選んだ期限を変えない。
-        if expiry == .keep, let date = current?.expiresAt {
+    /// 409 で受け取ったサーバーの今の値を、次の保存の基準にし、示す文言を返す。`request` は拒否された保存の値。
+    /// 通常の編集なら入力（絵文字・本文・期限の選択）は残す。解除を送っていたときは、解除前の入力を残さず空にする
+    /// （そのまま「保存」すると、解除する前の値を新しい版で保存し直してしまうため）。今の値も未設定なら、解除済みと示す。
+    private func adopt(_ profile: OwnProfile, after request: UserStatus) -> String {
+        if let input = UserStatusInput.afterConflict(request: request) {
+            emoji = input.emoji
+            text = input.text
+            expiry = input.expiry
+        } else if expiry == .keep, let date = current?.expiresAt {
+            // 「現在の期限を維持」は開いた時点の期限を指していたので、その日時の指定に置き換えて、選んだ期限を変えない。
             custom = date
             expiry = .custom
         }
         current = profile.status(at: Date.now)
         baseRev = profile.rev
-        conflict = profile
+        let message = UserStatusSaveMessage.conflictText(request: request, server: current)
+        conflict = message == UserStatusSaveMessage.alreadyCleared ? nil : profile
+        return message
     }
 
     /// 409 の後に示したサーバーの今の値を、入力に写す（期限は「現在の期限を維持」）。
@@ -179,7 +187,7 @@ struct UserStatusEditor: View {
                     } header: {
                         Text("保存されている今のステータス")
                     } footer: {
-                        Text("上の入力はそのまま残しています。確認してから保存してください。")
+                        Text(hasStatus ? "上の入力はそのまま残しています。確認してから保存してください。" : "確認してから保存してください。")
                     }
                 }
                 if current != nil, current?.expiresAt.map({ $0 > now }) != false {
@@ -235,14 +243,13 @@ struct UserStatusEditor: View {
                     guard !Task.isCancelled else { return }
                     // 入力は残し、そのまま再試行できるようにする。
                     if let conflict = error as? ProfileConflict {
-                        // 開いた後に別の端末などで変わっていた（か、期限切れにした先の保存が届いていた）。
-                        // サーバーの今の値を使い、入力は残して確認してもらう。
+                        // 保存されている版が、編集で読み込んだ版より新しかった。サーバーの今の値を使い、確認してもらう。
                         workspace.adoptOwnProfile(conflict.profile)
-                        adopt(conflict.profile)
-                    } else if case ZooError.expiredSession = error {
-                        workspace.report(error)
+                        self.error = adopt(conflict.profile, after: request)
+                    } else {
+                        if case ZooError.expiredSession = error { workspace.report(error) }
+                        self.error = UserStatusSaveMessage.text(for: error)
                     }
-                    self.error = UserStatusSaveMessage.text(for: error)
                 }
                 saving = nil
             }
@@ -276,30 +283,57 @@ struct MemberStatusView: View {
                     .accessibilityElement(children: .combine)
                 }
                 Section("ステータス") {
-                    if let status = member.status(at: now) {
-                        HStack(alignment: .top, spacing: AppDesign.spacing) {
-                            if !status.emoji.isEmpty { StatusEmojiView(emoji: status.emoji, workspace: workspace) }
-                            if !status.text.isEmpty {
-                                Text(status.text).textSelection(.enabled).accessibilityIdentifier("member-status-text")
-                            }
-                        }
-                        if let date = status.expiresAt {
-                            Label(UserStatusFormat.until(date, now: now), systemImage: "clock")
-                                .foregroundStyle(.secondary)
-                        }
-                    } else {
-                        Text("未設定").foregroundStyle(.secondary)
-                    }
+                    MemberStatusSection(member: member, load: workspace.memberStatusLoad(person), now: now, workspace: workspace)
                 }
             }
             .navigationTitle("メンバー")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } } }
             .task { await workspace.loadStatusEmojis() }
+            // 名簿にいない人（未参加の公開チャンネルのメンバーなど）は、個別に取得した行にステータスがないので、全件名簿で補う。
+            .task { if workspace.memberStatusLoad(person) != .known { await workspace.loadDirectory() } }
         }
         .presentationDetents([.medium, .large])
         // 対象が名簿から外れても、渡された行の期限で表示を消せるようにする。
         .statusExpiries([person], workspace: workspace)
+    }
+}
+
+/// メンバーの詳細のステータス欄。名簿から分かるまでは「未設定」と区別して、読み込み中か再読み込みを示す。
+private struct MemberStatusSection: View {
+    let member: Person
+    let load: WorkspaceStore.MemberStatusLoad
+    let now: Date
+    let workspace: WorkspaceStore
+
+    var body: some View {
+        switch load {
+        case .loading:
+            ProgressView("読み込み中…")
+        case .failed:
+            Text("ステータスを読み込めませんでした。").foregroundStyle(.secondary)
+            Button("再読み込み") { Task { await workspace.loadDirectory() } }
+                .accessibilityIdentifier("member-status-retry")
+        case .known:
+            known
+        }
+    }
+
+    @ViewBuilder private var known: some View {
+        if let status = member.status(at: now) {
+            HStack(alignment: .top, spacing: AppDesign.spacing) {
+                if !status.emoji.isEmpty { StatusEmojiView(emoji: status.emoji, workspace: workspace) }
+                if !status.text.isEmpty {
+                    Text(status.text).textSelection(.enabled).accessibilityIdentifier("member-status-text")
+                }
+            }
+            if let date = status.expiresAt {
+                Label(UserStatusFormat.until(date, now: now), systemImage: "clock")
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            Text("未設定").foregroundStyle(.secondary)
+        }
     }
 }
 
