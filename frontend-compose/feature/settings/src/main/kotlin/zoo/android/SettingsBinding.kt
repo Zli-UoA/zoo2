@@ -206,7 +206,7 @@ private fun applySettingsAction(
                 id.startsWith("open-tab:") -> platform.tabs.shortcut(id)?.let(state::navigateTab)
                 id == "account-profile" -> platform.issuer?.let(::accountProfileUrl)?.let { platform.action("open:$it") }
                 id == "user-status" -> state.openStatusEditor()
-                id == "presence" -> if (online) state.toggleManualAway()
+                id == PRESENCE_SET_AWAY || id == PRESENCE_SET_ACTIVE -> if (online) state.setManualAway(id == PRESENCE_SET_AWAY)
                 id == "notification-pause" -> state.openNotificationPause()
                 id == "public-page" -> platform.action("open:" +
                     endpoint(app.config.apiBaseUrl, "/public/users/${app.config.userId.encodeURLParameter()}"))

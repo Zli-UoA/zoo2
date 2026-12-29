@@ -18,8 +18,11 @@ interface SettingsContent : SettingsWindow {
     /** 先の保存の応答を待っている、編集シートを開く待機を取り消す（アカウント設定から離れたとき）。 */
     fun cancelStatusEditorOpening()
 
-    /** 「ログイン状態を離席中に変更」「アクティブに変更」（手動設定の切り替え）。 */
-    fun toggleManualAway()
+    /**
+     * 「ログイン状態を離席中に変更」（[away]）「アクティブに変更」。押した行が示していた操作をする（ほかの端末の変更で
+     * 行が描き変わっても、押した行と違う操作に置き換えない）。
+     */
+    fun setManualAway(away: Boolean)
     /** 通知の一時停止のシートを開く。 */
     fun openNotificationPause()
 
@@ -44,7 +47,7 @@ interface SettingsContent : SettingsWindow {
         val notifications = if (until == null) app.t("userStatus.on") else app.t("userStatus.off") + " · " +
             app.t("userStatus.until", "time" to statusUntilTime(until, now, java.util.Locale.forLanguageTag(app.env.locale)))
         return listOf(
-            SettingsEntry.Command("presence", toggle.replace("<strong>", "").replace("</strong>", ""), strongMarkup(toggle)),
+            SettingsEntry.Command(if (own.manualAway) PRESENCE_SET_ACTIVE else PRESENCE_SET_AWAY, toggle.replace("<strong>", "").replace("</strong>", ""), strongMarkup(toggle)),
             SettingsEntry.Destination("notification-pause", app.t("notifications.title"), notifications),
         )
     }
@@ -177,3 +180,7 @@ internal fun accountProfileUrl(issuer: String): String? = runCatching {
     val authority = uri.rawAuthority?.takeIf { it.isNotBlank() } ?: return null
     "$scheme://$authority/settings/profile"
 }.getOrNull()?.let(::publicUrl)?.toString()
+
+/** 本人のメニューの在席の行。押した行の操作を id に持たせる。 */
+const val PRESENCE_SET_AWAY = "presence:away"
+const val PRESENCE_SET_ACTIVE = "presence:active"

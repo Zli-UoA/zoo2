@@ -109,13 +109,22 @@ class ConnectedScreenState(
     /** 手動の離席・通知の一時停止を保存中。続けて押しても 1 件ずつにする。 */
     var savingPresence by mutableStateOf(false)
         private set
+    /**
+     * 通知の一時停止のシートを開いたときの停止の期限（停止していなければ null）。シートの項目はこの値で決め、開いている間に
+     * ほかの端末の変更があっても、指の下の項目を入れ替えない。
+     */
+    var pauseMenuUntil: Long? by mutableStateOf(null)
+        private set
     override fun openNotificationPause() {
-        if (app.presence.own.value.loaded) pausingNotifications = true
-    }
-    override fun toggleManualAway() {
         val own = app.presence.own.value
         if (!own.loaded) return
-        savePresence { if (!app.presence.setManualAway(!own.manualAway)) app.toast = app.t("userStatus.presenceFailed") }
+        val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
+        pauseMenuUntil = own.dndUntil?.takeIf { own.notificationsPaused(now) }
+        pausingNotifications = true
+    }
+    override fun setManualAway(away: Boolean) {
+        if (!app.presence.own.value.loaded) return
+        savePresence { if (!app.presence.setManualAway(away)) app.toast = app.t("userStatus.presenceFailed") }
     }
     /** [minutes] 分、押した時刻から通知を一時停止する。null で再開する。 */
     fun pauseNotifications(minutes: Int?) {

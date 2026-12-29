@@ -91,6 +91,9 @@ private const val PRESENCE_BATCH_MS = 300L
  */
 class OwnProfileConflict : Exception("profile_conflict")
 
+/** 本人の設定を読めず、版（`base_rev`）なしで保存してしまわないよう、手動の離席・通知の一時停止を保存しなかった。 */
+class OwnProfileUnavailable : Exception("own profile unavailable")
+
 /** 409 `profile_conflict` の応答なら、本文の現在のプロフィール。 */
 fun ApiException.conflictProfile(): JsonObject? {
     if (status != 409 || (body?.get("error") as? JsonPrimitive)?.contentOrNull != "profile_conflict") return null
@@ -188,8 +191,10 @@ class PresenceHub(
      */
     fun noticeRev(rev: Long?) {
         if (stopped || rev == null) return
-        val known = ownRev ?: return
-        if (rev <= known || rev == noticedRev) return
+        val known = ownRev
+        // 最初の読み込みの前・最中（版がまだ分からない）も、その応答の後にもう 1 回読む。
+        if (known == null && ownState.value.loaded) return
+        if (known != null && rev <= known || rev == noticedRev) return
         noticedRev = rev
         refreshOwn(fresh = true)
     }
@@ -531,6 +536,11 @@ class PresenceHub(
      * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
      */
     private suspend fun patchOwn(body: JsonObject): Boolean {
+        // 最初の保存の前に本人の設定を読み、その版を base_rev に送る。読めなければ保存しない。
+        if (!ownState.value.loaded) {
+            loadOwn()
+            if (!ownState.value.loaded) throw OwnProfileUnavailable()
+        }
         val profile = profileWrite.withLock {
             // 先の保存（ステータスを含む）の応答を待ってから、その版を送る。
             // 表示している在席・通知の設定を読んだ（保存した）ときの版を送る。名簿 Shape で先に知った新しい版は使わない

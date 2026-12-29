@@ -897,6 +897,48 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aNewerRosterRevisionDuringTheFirstReadIsReadAgainAfterIt() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        server.profileGate = CompletableDeferred()
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(1, server.reads().size)
+        // 最初の読み込み（版 5 を返す）の最中に、名簿が版 6 を示した。
+        hub.noticeRev(6)
+        server.rev = 6
+        server.override = "away"
+        runCurrent()
+        assertEquals(1, server.reads().size)
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        assertEquals(2, server.reads().size, "最初の応答の後にもう 1 回読む")
+        assertEquals(6L, hub.settingsRev)
+        assertTrue(hub.own.value.manualAway)
+    }
+
+    @Test
+    fun theFirstSaveReadsTheOwnProfileFirstAndDoesNotSaveWithoutIt() = runTest {
+        val server = Server(this)
+        server.rev = 3
+        server.failProfile = true
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertFalse(hub.own.value.loaded)
+        // 読めないうちは、base_rev なしで保存しない。
+        assertFailsWith<OwnProfileUnavailable> { hub.setManualAway(true) }
+        assertTrue(server.calls.none { it.method == "PATCH" })
+        // 読めたら、その版を base_rev に送る。
+        server.failProfile = false
+        hub.pauseNotifications(30 * minute)
+        val patch = server.calls.single { it.method == "PATCH" }
+        assertEquals(3, patch.body!!.text("base_rev").toInt())
+    }
+
+    @Test
     fun stoppingTheSessionStopsSendingAndReading() = runTest {
         val server = Server(this)
         val hub = hub(server)

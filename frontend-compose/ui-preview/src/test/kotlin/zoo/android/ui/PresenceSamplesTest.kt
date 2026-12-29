@@ -109,7 +109,7 @@ class PresenceSamplesTest {
         val screen = AndroidScreen.SettingsDetail("アカウント", listOf(
             SettingsGroup("このアカウント", listOf(
                 SettingsEntry.Destination("user-status", "ステータスを更新する", "🍱 昼休み", wrapValue = true),
-                SettingsEntry.Command("presence", "ログイン状態を離席中に変更", strongMarkup("ログイン状態を<strong>離席中</strong>に変更")),
+                SettingsEntry.Command("presence:away", "ログイン状態を離席中に変更", strongMarkup("ログイン状態を<strong>離席中</strong>に変更")),
                 SettingsEntry.Destination("notification-pause", "通知", "オフ · 14:30 まで"),
                 SettingsEntry.Destination("public-profile", "公開プロフィールを編集"),
             )),
@@ -131,7 +131,7 @@ class PresenceSamplesTest {
         capture("presence-own-menu-dark")
         ui.onNodeWithText("ログイン状態を離席中に変更").performClick()
         ui.onNodeWithText("通知").performClick()
-        ui.runOnIdle { assertEquals(listOf("presence", "notification-pause"), opened) }
+        ui.runOnIdle { assertEquals(listOf("presence:away", "notification-pause"), opened) }
     }
 
     @Test
