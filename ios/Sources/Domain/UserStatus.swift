@@ -146,6 +146,42 @@ extension Person {
         person.profile_rev = row.rev
         return person
     }
+
+    /// 名簿にいない相手の行のステータスを、読んだ相手のプロフィールにそろえる。表示名などは持っている行のまま。
+    func applying(_ profile: MemberProfile) -> Person {
+        var person = self
+        person.status_text = profile.status_text
+        person.status_emoji = profile.status_emoji
+        person.status_expires_at = profile.status_expires_at
+        return person
+    }
+}
+
+/// 名簿にいない相手のプロフィール（`GET /api/users/{id}/profile`）のうち、メンバー詳細が使うステータスの項目。
+/// 応答は id・user_name・display_name・avatar_url・ステータス・fields・guest_kind・presence で、`is_bot` や `profile_rev` を持たない
+/// （`Person` では読めない）。ステータスの項目がなければ未設定として読む。
+struct MemberProfile: Decodable, Equatable, Sendable {
+    let id: String
+    var status_text = ""
+    var status_emoji = ""
+    var status_expires_at: String?
+
+    private enum CodingKeys: String, CodingKey { case id, status_text, status_emoji, status_expires_at }
+
+    init(id: String, status_text: String = "", status_emoji: String = "", status_expires_at: String? = nil) {
+        self.id = id
+        self.status_text = status_text
+        self.status_emoji = status_emoji
+        self.status_expires_at = status_expires_at
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        status_text = try values.decodeIfPresent(String.self, forKey: .status_text) ?? ""
+        status_emoji = try values.decodeIfPresent(String.self, forKey: .status_emoji) ?? ""
+        status_expires_at = try values.decodeIfPresent(String.self, forKey: .status_expires_at)
+    }
 }
 
 /// 本人の行のステータスの保存値（期限は受け取った表記のまま）と版。

@@ -726,14 +726,20 @@ final class PreviewChatClient: ChatClient {
     }
     func people() async throws -> [Person] { previewPeople }
     func person(id: String) async throws -> Person {
-        guard let person = previewPeople.first(where: { $0.id == id }) else { throw ZooError.rejected(404, "ユーザーがいません。") }
+        guard var person = previewPeople.first(where: { $0.id == id }) else { throw ZooError.rejected(404, "ユーザーがいません。") }
+        // サーバーと同じく、個別の取得（`GET /api/users/{id}`）はステータスを返さない。
+        person.status_text = ""
+        person.status_emoji = ""
+        person.status_expires_at = nil
+        person.profile_rev = nil
         return person
     }
-    func memberProfile(id: String) async throws -> Person {
+    func memberProfile(id: String) async throws -> MemberProfile {
         let person = await respond("memberProfile", previewPeople.first { $0.id == id })
         if failingKinds.contains("memberProfile") { throw ZooError.rejected(503, "") }
         guard let person else { throw ZooError.rejected(404, "ユーザーがいません。") }
-        return person
+        return MemberProfile(id: person.id, status_text: person.status_text, status_emoji: person.status_emoji,
+                             status_expires_at: person.status_expires_at)
     }
     func readStates(allowCached: Bool) async throws -> [ChannelReadState] {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-directory-read-error") {
