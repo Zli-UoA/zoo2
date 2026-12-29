@@ -284,7 +284,13 @@ final class PresenceStore {
                 // （送る前の設定に基づく応答かもしれないため）。取り込んだ設定と応答のどちらも自動判定なら、
                 // 応答の実効の在席はその取得より後の書き込みなので、ランプにだけ使う。
                 if sequence == beatSequence, generation == ownGeneration, let answer {
-                    if applied == profilesApplied { applyHeartbeat(answer) } else { applyLampOnly(answer) }
+                    if applied == profilesApplied {
+                        applyHeartbeat(answer)
+                    } else if self.now().timeIntervalSince(sentAt) < min(Double(remaining), HeartbeatSchedule.lease) {
+                        // 取得済みの自動判定を上書きするのは、送った延長（`remaining_seconds` と 90 秒の短い方）がまだ切れていないときだけ。
+                        // 切れた後に読んだ自動の離席を、それより前に書き込んだ応答で戻さない。
+                        applyLampOnly(answer)
+                    }
                 }
             }
             waiters.forEach { $0.resume(returning: accepted) }

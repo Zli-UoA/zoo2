@@ -709,6 +709,41 @@ struct PresenceStoreTests {
         #expect(store.settingsRev == 3)
     }
 
+    @Test("残りの短い heartbeat の延長が切れた後に読んだ自動の離席を、遅れて届いたその heartbeat のアクティブで上書きしない")
+    func expiredHeartbeatKeepsLaterAway() async throws {
+        let client = PresenceStub()
+        client.effectivePresence = .active
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+        // 最後の操作を、次の送信（30 秒）の時点で無操作 59 分 55 秒になる時刻にする（時計が戻った後の操作として記録する）。
+        clock = at(-3565)
+        store.recordActivity()
+        // 次の heartbeat は残り 5 秒で送り、その応答は保留する（サーバーでは成功している）。
+        client.holdHeartbeat = true
+        client.releasedHeartbeats = 1
+        clock = at(30)
+        store.connectionChanged(online: false)
+        store.connectionChanged(online: true)
+        try await until { client.heartbeats.count == 2 }
+        #expect(client.heartbeats.last == 5)
+        // 送った直後に本人が操作する。延びるのは端末の無操作の期限だけで、サーバーの延長は 5 秒のまま。
+        clock = at(31)
+        store.recordActivity()
+        // 5 秒の延長が切れた後（送信から 8 秒後）に読んだ取得が、自動の離席を先に返す。
+        clock = at(38)
+        store.receive(OwnProfile(status: .empty, rev: 3, presence: .away, manualAway: false), from: store.beginProfileRead())
+        #expect(store.own.presence == .away)
+        // その後に、先の heartbeat のアクティブが届く（90 秒以内だが、送った延長は切れている）。
+        client.releasedHeartbeats = 2
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(store.own.presence == .away)
+        #expect(store.own.manualAway == false)
+        #expect(store.presence(of: "me") == .away)
+    }
+
     @Test("本人の設定の保存は 1 件ずつ送り、応答を待つ間の次の操作は送らない（メニューを閉じて開き直しても同じ共有の処理）")
     func savesOneAtATime() async throws {
         let client = PresenceStub()
