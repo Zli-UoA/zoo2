@@ -10,6 +10,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
@@ -31,6 +34,7 @@ import zoo.android.ui.LocalNavigationTabs
 import zoo.android.ui.LocalNavigationRailPreference
 import zoo.android.ui.LocalReducedMotion
 import zoo.android.ui.windowReducedMotion
+import zoo.android.ui.contentArrival
 import zoo.android.ui.LocalUnreadNotificationCount
 import zoo.android.ui.ComposerFormatToolbarState
 import zoo.android.ui.LocalComposerFormatToolbar
@@ -382,6 +386,10 @@ class MainActivity : ConversationHostActivity() {
             LocalNavigationRailPreference provides railPreference,
             LocalEmbedPolicy provides rememberEmbedPolicy(current?.session?.previews?.embedPolicy, startupAccount?.server),
         ) {
+        // OS の起動画面・認証タブの復帰は OS に任せ、受け取った画面の描画だけをつなぐ。
+        val startupDestination = startupPage.takeIf { current == null && opening == null }
+        val arrival = Triple(entry.revision, sessionState.phase, (opening != null) to startupDestination)
+        Box(Modifier.fillMaxSize().contentArrival(arrival, enabled = !reducedMotion)) {
         if (opening != null) {
             val preview = entry.preview?.takeIf { it.account == startupAccount && it.destination.visit == navigation.visitId }
             val selectedPost = entry.post?.takeIf { it.first == startupAccount && entry.request?.opening == null }
@@ -510,11 +518,12 @@ class MainActivity : ConversationHostActivity() {
                 callVideoView = { current.phone.videoView },
                 openPictureInPicture = if (packageManager.hasSystemFeature(
                     android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE,
-                )) { id -> PhonePictureInPictureActivity.open(this, current.phone, id) } else null,
+                )) { id -> PhonePictureInPictureActivity.open(this@MainActivity, current.phone, id) } else null,
             )
             unbackedKeysPrompt?.let { prompt ->
                 UnbackedKeysDialog(current.session, current.platform.env.dark, prompt.count) { prompt.answer.complete(it) }
             }
+        }
         }
         }
     }

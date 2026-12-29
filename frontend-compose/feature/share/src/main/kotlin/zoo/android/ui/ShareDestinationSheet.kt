@@ -37,9 +37,10 @@ class ShareDestinationListState internal constructor(private val sheet: ShareShe
     @Composable
     internal fun present(
         colors: AndroidColors, dismiss: () -> Unit, keepOpenOnDismiss: Boolean,
+        confirmation: Boolean = false,
         content: @Composable ColumnScope.() -> Unit,
     ) {
-        sheet.present(colors, dismiss, keepOpenOnDismiss) {
+        sheet.present(colors, dismiss, keepOpenOnDismiss to confirmation) {
             // アカウントが替わったら、入力中の文字や選択、フォーカスを次の候補へ持ち越さない。
             key(this@ShareDestinationListState) { content() }
         }
@@ -49,11 +50,12 @@ class ShareDestinationListState internal constructor(private val sheet: ShareShe
 // 一つの共有要求が表示する Dialog は一つ。接続時や転送の確認時にも開き直さない。
 internal class ShareSheet {
     val present = movableContentOf {
-        colors: AndroidColors, dismiss: () -> Unit, keepOpenOnDismiss: Boolean, content: @Composable ColumnScope.() -> Unit ->
+        colors: AndroidColors, dismiss: () -> Unit, presentation: Pair<Boolean, Boolean>, content: @Composable ColumnScope.() -> Unit ->
+        val (keepOpenOnDismiss, confirmation) = presentation
         ActionSheet(colors, dismiss, skipPartial = true, keepOpenOnDismiss = keepOpenOnDismiss) {
             // 一覧に戻るときは同じシートを使うため、Material の戻る操作による縮小を適用しない。
             BackHandler(enabled = keepOpenOnDismiss, onBack = dismiss)
-            Column(Modifier.fillMaxWidth().selectionSize(), content = content)
+            Column(Modifier.fillMaxWidth().selectionSize().selectionSlide(if (confirmation) 1 else 0), content = content)
         }
     }
 }

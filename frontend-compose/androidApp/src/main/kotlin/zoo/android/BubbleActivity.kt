@@ -3,6 +3,10 @@ package zoo.android
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import zoo.android.ui.contentArrival
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.*
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -128,6 +132,7 @@ class BubbleActivity : ConversationHostActivity() {
             // 再接続で参加者の応答を待つ間も、同じログインの入力欄と添付は破棄しない。
             val current = store.sessionForDisplay(state)?.running
             val reducedMotion = windowReducedMotion()
+            Box(Modifier.fillMaxSize().contentArrival(current != null, enabled = !reducedMotion)) {
             if (current == null) {
                 CompositionLocalProvider(
                     LocalConversationWindow provides true,
@@ -137,9 +142,9 @@ class BubbleActivity : ConversationHostActivity() {
                     AndroidScreens(AndroidScreen.OpeningConversation(target.id, "Zoo", true),
                         androidDark(androidTheme(prefs), systemDark), navigation.visible,
                         dispatch = { if (it == AndroidUiAction.Back) back() },
-                        language = androidLanguage(prefs, deviceLanguageTags(this))) { _, _ -> }
+                        language = androidLanguage(prefs, deviceLanguageTags(this@BubbleActivity))) { _, _ -> }
                 }
-                return@setContent
+                return@Box
             }
             val session = current.session
             LaunchedEffect(current, systemDark) {
@@ -160,6 +165,7 @@ class BubbleActivity : ConversationHostActivity() {
                     // 通知のバブルは元の会話に固定し、リンク先の閲覧可否は新しい画面で確認する。
                     openBubbleChannel = { id -> store.dispatch(BubbleIntent.Open(visit, id)) },
                     homeScroll = remember { HomeScrollState() }, shareList = remember { ShareDestinationListState() })
+            }
             }
         }
     }

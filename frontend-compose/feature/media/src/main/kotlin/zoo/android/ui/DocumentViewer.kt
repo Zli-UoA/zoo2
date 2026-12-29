@@ -110,7 +110,8 @@ fun DocumentViewer(
     selectedPage: MutableIntState = remember { mutableIntStateOf(-1) },
 ) {
     DocumentDialog(name, dark, dismiss, share, canShare, save, canSave) { colors ->
-        Box(Modifier.fillMaxSize().background(colors.quietSurface), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(colors.quietSurface).contentArrival(state::class, animateFirst = true),
+            contentAlignment = Alignment.Center) {
             when (state) {
                 DocumentViewerState.Failed -> DocumentLoadFailure(colors, retry)
                 DocumentViewerState.Loading -> CircularProgressIndicator(color = colors.accent)

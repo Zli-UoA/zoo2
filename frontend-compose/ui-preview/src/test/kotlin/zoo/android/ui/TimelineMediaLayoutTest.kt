@@ -1,6 +1,10 @@
 package zoo.android.ui
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
@@ -15,11 +19,13 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -109,6 +115,51 @@ class TimelineMediaLayoutTest {
         ui.runOnIdle {
             assertEquals(2, loads)
             assertEquals(image, opened)
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun reducingMotionMidZoomFinishesAtTheSameScaleAsAnInstantZoom() {
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.BLACK)
+            Canvas(this).drawRect(40f, 0f, 60f, 100f, Paint().apply { color = Color.RED })
+        }.asImageBitmap()
+        var reduced by mutableStateOf(false)
+        ui.setContent {
+            CompositionLocalProvider(LocalTimelineImage provides { bitmap }, LocalReducedMotion provides reduced) {
+                TimelineImagePages(TimelineMediaSelection(images.take(1), 0)) {}
+            }
+        }
+        val first = ui.onNodeWithTag("viewer-image-0")
+        fun stripePixel() = ui.runOnIdle {
+            val view = ui.activity.findViewById<View>(android.R.id.content)
+            val frame = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            try {
+                view.draw(Canvas(frame))
+                frame.getPixel((view.width * .68f).toInt(), view.height / 2)
+            } finally {
+                frame.recycle()
+            }
+        }
+        val original = stripePixel()
+        ui.mainClock.autoAdvance = false
+        try {
+            first.performTouchInput { doubleClick() }
+            ui.mainClock.advanceTimeBy(48)
+            assertEquals(original, stripePixel())
+            ui.runOnIdle { reduced = true }
+            ui.mainClock.advanceTimeBy(32)
+            val completed = stripePixel()
+            assertNotEquals(original, completed)
+            first.performTouchInput { doubleClick() }
+            ui.mainClock.advanceTimeBy(32)
+            assertEquals(original, stripePixel())
+            first.performTouchInput { doubleClick() }
+            ui.mainClock.advanceTimeBy(32)
+            assertEquals(completed, stripePixel())
+        } finally {
+            ui.mainClock.autoAdvance = true
         }
     }
 

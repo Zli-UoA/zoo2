@@ -514,7 +514,7 @@ fun ConnectedScreens(
                 MinimizedCallBar(compactCall, AndroidColors(env.dark)) { calls.restore() }
             }
         }
-        Box(Modifier.weight(1f)) {
+        Box(Modifier.weight(1f).contentArrival(compactCall != null, enabled = !reducedMotion)) {
             val admin = AdminPage.find(state.overlay)?.takeIf {
                 route == "/settings" && session.canAdminister
             }

@@ -69,7 +69,9 @@ fun TimelineImageViewer(
                 }
             }
         }
-        Box(Modifier.fillMaxSize().safeDrawingPadding()) { TimelineImagePages(selection, openOriginal, export, dismiss) }
+        Box(Modifier.fillMaxSize().safeDrawingPadding().contentArrival(selection, animateFirst = true)) {
+            TimelineImagePages(selection, openOriginal, export, dismiss)
+        }
     }
 }
 
@@ -84,6 +86,10 @@ fun TimelineImagePages(
     val zoom = remember(selection, pager.currentPage) { ImageZoom() }
     val originalSize by remember(zoom) { derivedStateOf { zoom.scale == 1f } }
     val reduced = LocalReducedMotion.current
+    val reducedMotion = rememberUpdatedState(reduced)
+    LaunchedEffect(zoom, reduced) {
+        if (reduced) zoom.completeAnimation()
+    }
     val close by rememberUpdatedState(dismiss)
     val closeLabel = androidLabel("common.close", "閉じる")
     BoxWithConstraints(Modifier.fillMaxSize().testTag("timeline-image-viewer")) {
@@ -164,12 +170,20 @@ fun TimelineImagePages(
             }
             val bitmap = (result.original ?: result.preview).takeUnless { denied }
             val blur = rememberMediaBlurHash(image.blurhash.takeIf { bitmap == null && !denied })
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val imageStage = when {
+                hidden -> "hidden"
+                denied || result.failed -> "failed"
+                result.original != null -> "original"
+                result.preview != null -> "preview"
+                else -> "loading"
+            }
+            Box(Modifier.fillMaxSize().contentArrival(imageStage, enabled = !reduced && !hidden && !denied),
+                contentAlignment = Alignment.Center) {
                 if (bitmap != null) {
                     val current = index == pager.currentPage
                     DisposableEffect(current, zoom) { onDispose { if (current) zoom.reset() } }
                     Image(bitmap, image.description ?: image.name, Modifier.fillMaxSize().testTag("viewer-image-$index")
-                        .then(if (current) Modifier.zoomableImage(zoom, bitmap, reduced) else Modifier),
+                        .then(if (current) Modifier.zoomableImage(zoom, bitmap, reducedMotion) else Modifier),
                         contentScale = ContentScale.Fit)
                 } else {
                     blur?.let {
@@ -233,6 +247,7 @@ private data class ViewerImage(
 
 private class ImageZoom {
     var animation: Job? = null
+    var target: (() -> Unit)? = null
     var scale by mutableFloatStateOf(1f)
         private set
     var translation by mutableStateOf(Offset.Zero)
@@ -240,8 +255,15 @@ private class ImageZoom {
 
     fun reset() {
         animation?.cancel()
+        target = null
         scale = 1f
         translation = Offset.Zero
+    }
+
+    fun completeAnimation() {
+        target?.invoke()
+        animation?.cancel()
+        target = null
     }
 
     fun transform(view: IntSize, image: ImageBitmap, focus: Offset, factor: Float, pan: Offset) {
@@ -256,16 +278,24 @@ private class ImageZoom {
     }
 }
 
-private fun Modifier.zoomableImage(zoom: ImageZoom, bitmap: ImageBitmap, reduced: Boolean) = clipToBounds()
-    .pointerInput(zoom, bitmap, reduced) {
+private fun Modifier.zoomableImage(zoom: ImageZoom, bitmap: ImageBitmap, reduced: State<Boolean>) = clipToBounds()
+    .pointerInput(zoom, bitmap) {
         coroutineScope {
             detectTapGestures(onDoubleTap = { point ->
                 zoom.animation?.cancel()
                 val target = if (zoom.scale > 1f) 1f else ImageViewerDesign.doubleTapScale
                 fun scaleTo(next: Float) = zoom.transform(size, bitmap, point, next / zoom.scale, Offset.Zero)
-                if (reduced) scaleTo(target)
-                else zoom.animation = launch {
-                    animate(zoom.scale, target, animationSpec = tween(ImageViewerDesign.zoomMillis)) { next, _ -> scaleTo(next) }
+                if (reduced.value) scaleTo(target)
+                else {
+                    val finish = { scaleTo(target) }
+                    zoom.target = finish
+                    zoom.animation = launch {
+                        try {
+                            animate(zoom.scale, target, animationSpec = tween(ImageViewerDesign.zoomMillis)) { next, _ -> scaleTo(next) }
+                        } finally {
+                            if (zoom.target === finish) zoom.target = null
+                        }
+                    }
                 }
             })
         }
@@ -283,7 +313,10 @@ private fun Modifier.zoomableImage(zoom: ImageZoom, bitmap: ImageBitmap, reduced
                         it.id == down.id && (it.position - down.position).getDistance() > viewConfiguration.touchSlop
                     }
                     transforming = pinch || pan
-                    if (transforming) zoom.animation?.cancel()
+                    if (transforming) {
+                        zoom.animation?.cancel()
+                        zoom.target = null
+                    }
                 }
                 if (transforming) {
                     val focus = event.calculateCentroid(useCurrent = false)

@@ -20,7 +20,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import works.zli.zoo.R
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
@@ -85,21 +84,26 @@ class PhonePictureInPictureActivity : ComponentActivity() {
             val visit = state.visit
             val avatar = rememberCallImage(host.app, state.avatar, state.visible)
             val colors = AndroidColors(dark = true)
-            BoxWithConstraints(Modifier.fillMaxSize().background(colors.background), contentAlignment = Alignment.Center) {
-                if (state.small) {
-                    CallPortrait(AndroidScreen.Call(state.label, incoming = false, active = true, avatar = avatar,
-                        hasUser = state.hasUser, channelRoom = state.channelRoom), colors, minOf(maxWidth, maxHeight) * .64f)
-                } else Column(
-                    Modifier.safeDrawingPadding().padding(12.dp),
+            val motion = state.visible && !windowReducedMotion()
+            BoxWithConstraints(Modifier.fillMaxSize().background(colors.background)
+                .contentArrival(state.small, enabled = motion), contentAlignment = Alignment.Center) {
+                val portraitSize = if (state.small) minOf(maxWidth, maxHeight) * .64f
+                    else minOf(CallDesign.avatarSize, maxHeight / 4)
+                Column(
+                    if (state.small) Modifier else Modifier.safeDrawingPadding().padding(CallDesign.sectionGap),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(CallDesign.identityGap),
                 ) {
-                    Text(host.app.t("sip.status.active"), color = colors.foreground)
-                    TextAction(host.app.t("androidPhone.expandCall"), colors, icon = UiIcon.Phone) {
-                        surface.dispatch(DeviceIntent.Action(visit, DeviceControl.Expand))
-                    }
-                    TextAction(hangup, colors, style = TextActionStyle.Neutral, icon = UiIcon.PhoneOff) {
-                        surface.dispatch(DeviceIntent.Action(visit, DeviceControl.End))
+                    CallPortrait(AndroidScreen.Call(state.label, incoming = false, active = true, avatar = avatar,
+                        hasUser = state.hasUser, channelRoom = state.channelRoom), colors, portraitSize)
+                    if (!state.small) {
+                        Text(host.app.t("sip.status.active"), color = colors.foreground)
+                        TextAction(host.app.t("androidPhone.expandCall"), colors, icon = UiIcon.Phone) {
+                            surface.dispatch(DeviceIntent.Action(visit, DeviceControl.Expand))
+                        }
+                        TextAction(hangup, colors, style = TextActionStyle.Neutral, icon = UiIcon.PhoneOff) {
+                            surface.dispatch(DeviceIntent.Action(visit, DeviceControl.End))
+                        }
                     }
                 }
             }
