@@ -84,6 +84,10 @@ pub(in crate::ui) struct Heartbeat {
     last_success: Option<SystemTime>,
     /// 送信中の heartbeat を送った時刻。
     in_flight: Option<SystemTime>,
+    /// 送信中の heartbeat がサーバーで延ばす長さ（送った残り秒数と 90 秒の短い方）。
+    extension: Duration,
+    /// 最後に終えた送信の応答が、その延長の切れる前に届いたか。
+    answered_in_time: bool,
     /// 無操作 60 分か、最後の成功から 90 秒を過ぎて止めた。次の操作で再開する。
     halted: bool,
     /// 間隔を待たずに送る（「アクティブに変更」の直後）。送信中なら、その完了後に送る。
@@ -98,6 +102,8 @@ impl Heartbeat {
             last_attempt: None,
             last_success: None,
             in_flight: None,
+            extension: LEASE,
+            answered_in_time: false,
             halted: false,
             forced: false,
         }
@@ -163,6 +169,7 @@ impl Heartbeat {
             .clamp(1, IDLE_LIMIT.as_secs()) as u32;
         self.forced = false;
         self.in_flight = Some(now);
+        self.extension = Duration::from_secs(u64::from(remaining)).min(LEASE);
         self.last_attempt = Some(now);
         Some(remaining)
     }
@@ -173,6 +180,7 @@ impl Heartbeat {
         let Some(sent) = self.in_flight.take() else {
             return false;
         };
+        self.answered_in_time = ok && elapsed(sent, now) <= self.extension;
         if !ok {
             return false;
         }
@@ -184,6 +192,12 @@ impl Heartbeat {
 
     pub(in crate::ui) fn halted(&self) -> bool {
         self.halted
+    }
+
+    /// 最後に終えた送信の応答が、その送信の延長（送った残り秒数と 90 秒の短い方）が切れる前に
+    /// 届いたか。切れた後の応答は、その間に読んだ自動の離席より古いことがあるので表示に使わない。
+    pub(in crate::ui) fn answered_in_time(&self) -> bool {
+        self.answered_in_time
     }
 }
 
@@ -584,7 +598,9 @@ impl App {
             // アクティブには戻さない。
             self.forget_own_presence();
         }
+        // 延長の切れた後に届いた応答は、その間に読んだ本人の設定（自動の離席）を上書きしない。
         if alive
+            && self.own.heartbeat.answered_in_time()
             && generation == self.own.generation
             && let Ok(reply) = &result
             && let Some(manual) = reply.presence.as_deref().and_then(Presence::parse)
@@ -1097,6 +1113,31 @@ mod tests {
         assert!(beat.halted());
         let _ = beat.input(at(t0, 210));
         assert_eq!(beat.start(at(t0, 210)), Some(3600));
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_answered_after_its_short_extension_does_not_override_a_read_away() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let now = SystemTime::now();
+        let sent = now - Duration::from_secs(8);
+        // 無操作の期限まで残り 5 秒で送った heartbeat（サーバーは 5 秒だけ延ばす）。
+        app.own.heartbeat = Heartbeat::new(sent - (IDLE_LIMIT - Duration::from_secs(5)));
+        assert_eq!(app.own.heartbeat.start(sent), Some(5));
+        // 5 秒の延長が切れた後に読んだ本人の設定は、自動の離席。
+        let away: MyProfile =
+            serde_json::from_value(json!({"presence":"away","presence_override":"auto"})).unwrap();
+        app.finish_own_profile(0, Ok(away));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+        // 送信から 8 秒後に届いた active の応答では、アクティブに戻さない。
+        app.finish_heartbeat(0, Ok(beat("active", Some("active"))));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+        assert_eq!(app.own.manual_away, Some(false));
+        // 延長の切れる前に届いた応答は使う。
+        let sent = SystemTime::now();
+        app.own.heartbeat = Heartbeat::new(sent);
+        assert!(app.own.heartbeat.start(sent).is_some());
+        app.finish_heartbeat(0, Ok(beat("active", Some("active"))));
+        assert_eq!(app.own.presence, Some(Presence::Active));
     }
 
     #[tokio::test]

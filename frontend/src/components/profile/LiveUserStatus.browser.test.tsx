@@ -76,6 +76,7 @@ function Slots() {
         {status?.emoji("peer")}
         {status?.badge("peer")}
       </span>
+      <span data-testid="me">{status?.badge("me")}</span>
       <span data-testid="stale">{status?.emoji("stale")}</span>
       <span data-testid="outside">{status?.emoji("outside", state.outside)}</span>
       {status?.account}
@@ -323,11 +324,13 @@ describe("LiveUserStatus", () => {
 
   it("keeps an automatic away from an older tab out of manual away", async () => {
     renderSlots();
-    await waitFor(() => expect(calls("/api/presence/heartbeat")).toHaveLength(1));
+    await waitFor(() => expect(screen.getByTestId("me").textContent).toBe("アクティブ"));
     // A tab of b3612db0 sends the lamp as `presence` and the manual setting as `override`.
     const older = new BroadcastChannel("zoo:presence:own:me");
     older.postMessage({ kind: "presence", presence: "away", override: "auto", sentAt: Date.now() });
     older.close();
+    // The message has arrived (the own lamp went away) before the menu opens.
+    await waitFor(() => expect(screen.getByTestId("me").textContent).toBe("離席中"));
     await openMenu();
     const toggle = await screen.findByRole("menuitem", { name: /ログイン状態を/ });
     expect(toggle.textContent).toContain("離席中に変更");

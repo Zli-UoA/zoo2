@@ -598,7 +598,7 @@ export class PresenceHub {
       // Recorded before the lock is released: the next tab decides from it under the lock,
       // even before this tab's message reaches it.
       this.writeSent(sentAt);
-      return { result };
+      return { result, remaining };
     });
     const settled = request.then(
       () => {},
@@ -622,9 +622,12 @@ export class PresenceHub {
         return false;
       }
       // Closed to the tray while it was in flight: the own lamp stays unknown (the send still
-      // counts for the lease).
+      // counts for the lease). Answered after the extension it asked for (the time left before
+      // the idle limit, at most the lease) ran out: an own profile read meanwhile may already
+      // show the automatic away, which this answer must not undo.
       const answer = outcome.result;
-      const current = seq === this.beatSeq && gen === this.ownGen && !this.hiddenToTray;
+      const inTime = Date.now() - sentAt <= Math.min(outcome.remaining * 1000, LEASE_MS);
+      const current = seq === this.beatSeq && gen === this.ownGen && !this.hiddenToTray && inTime;
       // `presence` keeps its meaning (manual away); an older server answers only that.
       const manual = current && isPresence(answer.presence) ? answer.presence : undefined;
       const shown = isPresence(answer.effective_presence) ? answer.effective_presence : manual;

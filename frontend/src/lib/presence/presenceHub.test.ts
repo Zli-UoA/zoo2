@@ -669,6 +669,35 @@ describe("PresenceHub", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(hub.getOwn().presence).toBe("away");
   });
+  it("does not let an answer after its short extension undo an automatic away read meanwhile", async () => {
+    env = setup();
+    const hub = env.open();
+    const beats = () => env.calls.filter(([path]) => path === "/api/presence/heartbeat");
+    // The last operation is 35 seconds in (operations are written at most every 15 seconds), so
+    // the heartbeat 30 seconds after the hour asks for the 5 seconds left.
+    await vi.advanceTimersByTimeAsync(35_000);
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(IDLE_MS - 6_000);
+    // That heartbeat answers 8 seconds after it was sent.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    const before = beats().length;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(beats()).toHaveLength(before + 1);
+    expect(beats().at(-1)?.[1]?.body).toEqual({ remaining_seconds: 5 });
+    // The user acts right after; the 5 seconds run out on the server, and a read of the own
+    // profile shows the automatic away.
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(6_000);
+    env.server.profile = { presence: "away", presence_override: "auto" };
+    await hub.loadOwn();
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "auto" });
+  });
+
   it("does not count scrolling by new messages as an operation", async () => {
     env = setup();
     const hub = env.open();
