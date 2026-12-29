@@ -974,13 +974,17 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         && app.focus == Focus::Messages
         && !app.devices.has_open_verification()
         && last_shown.is_some_and(|index| is_far_from_latest(index, built.ranges.len()));
-    // 全文検索の画面、端末と検証の画面、検証のダイアログ、リンクを選ぶ画面が覆っている間は、背後の
-    // タイムラインを読んだことにしない（既読を進めない）。
+    // 全文検索の画面、端末と検証の画面、検証のダイアログ、リンクを選ぶ画面、ステータスの編集、
+    // ユーザーの詳細が覆っている間は、背後のタイムラインを読んだことにしない（既読を進めない）。
     if app.mode != Mode::GlobalSearch
         && app.mode != Mode::Devices
         && !matches!(
             app.mode,
-            Mode::Links { .. } | Mode::Forward(_) | Mode::ConfirmEncryptDm(_)
+            Mode::Links { .. }
+                | Mode::Forward(_)
+                | Mode::ConfirmEncryptDm(_)
+                | Mode::StatusEditor
+                | Mode::UserDetail { .. }
         )
         && !app.devices.has_open_verification()
     {
@@ -2167,6 +2171,11 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
             DIM,
         ),
     ];
+    let focused = match editor.field {
+        Field::Emoji => 0,
+        Field::Text => 1,
+        Field::Expiry => 2,
+    };
     if editor.busy {
         lines.push(Line::from("保存中…"));
     } else if let Some(error) = &editor.error {
@@ -2177,6 +2186,7 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
     } else if let Some(issue) = editor.issue(now) {
         lines.push(Line::styled(issue, Style::new().fg(Color::Yellow)));
     }
+    let message = lines.len() - 1;
     lines.push(Line::from(""));
     lines.push(Line::styled(
         "Tab: 項目を移動 / ←→: 期限を選ぶ / Enter: 保存",
@@ -2187,7 +2197,26 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
         "ステータスは zoo のメンバーと、読み取りを許可した App に表示されます。",
         DIM,
     ));
-    draw_popup(frame, "ステータス", lines);
+    // 小さい端末では、長い本文の折り返しで期限や保存できない理由が枠の外に出ないよう、選択中の
+    // 項目の末尾と理由の行までを見せる位置から表示する（選択中の項目の末尾を優先する）。
+    let inner = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2)).max(1);
+    let room = usize::from(frame.area().height.saturating_sub(2)).max(1);
+    let mut rows = Vec::new();
+    let (mut focused_end, mut message_end) = (0, 0);
+    for (i, line) in lines.into_iter().enumerate() {
+        rows.extend(timeline::wrap(line, inner));
+        if i == focused {
+            focused_end = rows.len();
+        }
+        if i == message {
+            message_end = rows.len();
+        }
+    }
+    let first = message_end
+        .saturating_sub(room)
+        .min(focused_end.saturating_sub(1));
+    rows.drain(..first);
+    draw_popup(frame, "ステータス", rows);
 }
 
 fn draw_user_detail(frame: &mut Frame, app: &App, user_id: &str) {
@@ -6755,6 +6784,37 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         render(&mut app);
         assert!(app.newest_shown.is_some());
+    }
+
+    #[tokio::test]
+    async fn status_popups_do_not_mark_the_timeline_read() {
+        let mut app = app();
+        press(&mut app, KeyCode::Enter);
+        for open in ['s', 'U'] {
+            press(&mut app, KeyCode::Char(open));
+            assert_ne!(app.mode, Mode::Normal);
+            app.newest_shown = None;
+            render(&mut app);
+            assert_eq!(app.newest_shown, None, "the popup covers the timeline");
+            press(&mut app, KeyCode::Esc);
+        }
+        render(&mut app);
+        assert!(app.newest_shown.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_status_editor_keeps_the_expiry_and_error_on_a_small_terminal() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.mode, Mode::StatusEditor);
+        app.on_terminal_event(Event::Paste("あ".repeat(100)));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Right);
+        app.status_editor.error = Some("保存失敗".into());
+        let screen = render_sized(&mut app, 30, 10);
+        assert!(screen.contains("30分後"), "{screen}");
+        assert!(screen.contains("保存失敗"), "{screen}");
     }
 
     #[tokio::test]

@@ -16,7 +16,7 @@ import { createConfiguredApiClient } from "../../lib/api/client";
 import { desktopListen } from "../../lib/desktop";
 import { useCollections } from "../../lib/electric/collections-context";
 import { PresenceHub, type OwnPresence } from "../../lib/presence/presenceHub";
-import { liveStatus, parseInstant, type StatusRow } from "./status-context";
+import { liveStatus, parseInstant, useExpiryClock, type StatusRow } from "./status-context";
 import { PresenceBadge, UserStatusProvider, type StatusMember } from "./UserStatus";
 
 const HubContext = createContext<PresenceHub | null>(null);
@@ -25,23 +25,10 @@ const noop = () => () => {};
 
 /** Re-render when the nearest deadline passes and when the page becomes visible again. */
 function useStatusClock(deadlines: (number | null)[]) {
-  const [now, setNow] = useState(() => Date.now());
-  const next = deadlines.reduce<number | null>(
-    (soonest, at) => (at !== null && at > now && (soonest === null || at < soonest) ? at : soonest),
-    null,
-  );
-  useEffect(() => {
-    if (next === null) return;
-    // setTimeout overflows above 2^31-1 ms. A later wake-up simply re-arms.
-    const timer = window.setTimeout(
-      () => setNow(Date.now()),
-      Math.min(next - Date.now() + 50, 2_000_000_000),
-    );
-    return () => window.clearTimeout(timer);
-  }, [next]);
+  const [shown, setShown] = useState(() => Date.now());
   useEffect(() => {
     const wake = () => {
-      if (!document.hidden) setNow(Date.now());
+      if (!document.hidden) setShown(Date.now());
     };
     document.addEventListener("visibilitychange", wake);
     window.addEventListener("pageshow", wake);
@@ -50,7 +37,7 @@ function useStatusClock(deadlines: (number | null)[]) {
       window.removeEventListener("pageshow", wake);
     };
   }, []);
-  return now;
+  return useExpiryClock(deadlines, shown);
 }
 
 /**
@@ -135,7 +122,7 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
         id: currentUserId,
         user_name: selfRow?.user_name ?? me?.user_name ?? "",
         display_name: selfRow?.display_name ?? me?.display_name ?? "",
-        avatar_url: selfRow?.avatar_url,
+        avatar_url: selfRow?.avatar_url ?? me?.avatar_url,
       });
     }
     return list;

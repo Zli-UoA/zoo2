@@ -1,7 +1,7 @@
 import "../../styles.css";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { LiveUserStatus } from "./LiveUserStatus";
 import { useStatusView } from "./status-context";
@@ -13,6 +13,10 @@ const state = vi.hoisted(() => ({
   failPatch: false,
   restored: false,
   others: { peer: "active" } as Record<string, string>,
+  outside: { status_emoji: "🌙", status_text: "", status_expires_at: null } as Record<
+    string,
+    string | null
+  >,
   request: vi.fn(),
   get: vi.fn(),
   // The real collections context keeps one config object for the session.
@@ -44,9 +48,7 @@ function Slots() {
         {status?.badge("peer")}
       </span>
       <span data-testid="stale">{status?.emoji("stale")}</span>
-      <span data-testid="outside">
-        {status?.emoji("outside", { status_emoji: "🌙", status_text: "", status_expires_at: null })}
-      </span>
+      <span data-testid="outside">{status?.emoji("outside", state.outside)}</span>
       {status?.account}
     </>
   );
@@ -70,8 +72,15 @@ async function openMenu() {
   await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
 }
 
+const DAY = 86_400_000;
+
 describe("LiveUserStatus", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   beforeEach(() => {
+    state.outside = { status_emoji: "🌙", status_text: "", status_expires_at: null };
     localStorage.setItem("zoo:locale", "ja");
     localStorage.removeItem("zoo:presence:activity:me");
     state.failPatch = false;
@@ -227,5 +236,43 @@ describe("LiveUserStatus", () => {
     await waitFor(() =>
       expect(calls("/api/users/me/profile").at(-1)![1]?.body).toEqual({ dnd_until: null }),
     );
+  });
+
+  it("hides a status outside the roster when it expires beyond the timer limit", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
+    state.outside = {
+      status_emoji: "🌙",
+      status_text: "",
+      status_expires_at: new Date(Date.now() + 30 * DAY).toISOString(),
+    };
+    renderSlots();
+    await waitFor(() => expect(screen.getByTestId("outside").textContent).toContain("🌙"));
+    // setTimeout caps at about 23 days; the first wake-up must schedule the rest.
+    await act(async () => vi.advanceTimersByTime(25 * DAY));
+    expect(screen.getByTestId("outside").textContent).toContain("🌙");
+    await act(async () => vi.advanceTimersByTime(5 * DAY + 1000));
+    expect(screen.getByTestId("outside").textContent).toBe("");
+  });
+
+  it("does not save without a deadline when the kept deadline passes while editing", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout", "Date"] });
+    state.rows[0] = {
+      ...state.rows[0],
+      status_text: "会議中",
+      status_expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+    };
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderSlots();
+    await user.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await user.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+    await screen.findByRole("dialog", { name: "ステータスを編集" });
+    await act(async () => vi.advanceTimersByTime(11 * 60_000));
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(calls("/api/users/me/profile")).toHaveLength(1));
+    const body = calls("/api/users/me/profile")[0]![1]!.body as Record<string, string>;
+    expect(body.status_text).toBe("会議中");
+    const minutes = (Date.parse(body.status_expires_at) - Date.now()) / 60_000;
+    expect(minutes).toBeGreaterThan(29);
+    expect(minutes).toBeLessThanOrEqual(30);
   });
 });

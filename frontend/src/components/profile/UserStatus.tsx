@@ -2,7 +2,13 @@ import { useSyncExternalStore, type ReactNode } from "react";
 import { Dialog, DialogContent, DialogTitle } from "../ui/dialog";
 import { SettingRow } from "../ui/control-panel";
 import { Switch } from "../ui/switch";
-import { StatusContext, liveStatus } from "./status-context";
+import {
+  StatusContext,
+  liveStatus,
+  parseInstant,
+  useExpiryClock,
+  type StatusRow,
+} from "./status-context";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -49,6 +55,21 @@ function Glyph({ emoji }: { emoji: string }) {
       <ReactionEmoji emoji={emoji} catalog={catalog} />
     </span>
   );
+}
+
+function InlineGlyph({ emoji }: { emoji: string }) {
+  return (
+    <span className="inline-flex max-w-10 align-middle">
+      <Glyph emoji={emoji} />
+    </span>
+  );
+}
+
+/** A row outside the shared roster has no place in the provider's clock, so it watches its own expiry. */
+function RowEmoji({ row, now, clock }: { row: StatusRow; now: number; clock: () => number }) {
+  const current = useExpiryClock([parseInstant(row.status_expires_at)], now, clock);
+  const { emoji } = liveStatus(row, current);
+  return emoji ? <InlineGlyph emoji={emoji} /> : null;
 }
 
 /** Presence lamp on an avatar. Unknown presence shows nothing. */
@@ -238,7 +259,10 @@ function StatusEditor({
   const [emoji, setEmoji] = useState(member.emoji);
   const [text, setText] = useState(member.text);
 
-  const [expiry, setExpiry] = useState(member.expiresAt ? "keep" : "never");
+  const [picked, setExpiry] = useState(member.expiresAt ? "keep" : "never");
+  // If the current status expires while editing, "keep" disappears from the list. Save what the
+  // list then shows (its first choice) instead of treating the missing deadline as "never".
+  const expiry = picked === "keep" && member.expiresAt === null ? "30" : picked;
   const [custom, setCustom] = useState("");
   const tooLong = Array.from(text).length > 100;
   // Relative choices count from the given moment: rendering for the preview, submit for saving.
@@ -553,12 +577,9 @@ export function UserStatusProvider({
           return member && <Lamp member={member} />;
         },
         emoji: (id, row) => {
-          const emoji = byId.get(id)?.emoji ?? (row ? liveStatus(row, now).emoji : "");
-          return emoji ? (
-            <span className="inline-flex max-w-10 align-middle">
-              <Glyph emoji={emoji} />
-            </span>
-          ) : null;
+          const member = byId.get(id);
+          if (!member) return row ? <RowEmoji row={row} now={now} clock={clock} /> : null;
+          return member.emoji ? <InlineGlyph emoji={member.emoji} /> : null;
         },
         profile: (id) => {
           const member = byId.get(id);

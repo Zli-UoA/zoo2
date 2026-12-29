@@ -83,10 +83,16 @@ enum SyncWait {
 #[derive(Debug)]
 pub enum AppEvent {
     KeywordResult(Option<Vec<crate::api::NotificationKeyword>>),
-    /// ステータスの保存の結果（保存の番号, 消したか / 失敗の文）。
+    /// ステータスの保存の結果（保存の番号, 保存前の自分の行, 消したかと保存した値 / 失敗の文）。
     StatusSaved {
         seq: u64,
-        result: Result<bool, String>,
+        before: status::OwnStatus,
+        result: Result<(bool, status::OwnStatus), String>,
+    },
+    /// Shape にない自分のステータスの取得の結果（取得の番号, プロフィール / 失敗の文）。
+    OwnStatusLoaded {
+        seq: u64,
+        result: Result<crate::api::MyProfile, String>,
     },
     /// heartbeat の結果（本人の設定の世代, 自分の実効の在席）。
     HeartbeatDone {
@@ -1104,6 +1110,9 @@ impl App {
                     }
                     self.store.apply(&id, batch);
                 }
+                if id == ShapeId::Users {
+                    self.settle_saved_status();
+                }
                 if id == ShapeId::UserPinnedChannels && !self.pin_pending.is_empty() {
                     // 書き込みが成功した操作は、Shape に反映されたら Store の並びに任せる。
                     let store = &self.store;
@@ -1254,7 +1263,12 @@ impl App {
     fn apply_app_event(&mut self, event: AppEvent) {
         match event {
             AppEvent::KeywordResult(result) => self.finish_keywords(result),
-            AppEvent::StatusSaved { seq, result } => self.finish_status(seq, result),
+            AppEvent::StatusSaved {
+                seq,
+                before,
+                result,
+            } => self.finish_status(seq, before, result),
+            AppEvent::OwnStatusLoaded { seq, result } => self.finish_own_status(seq, result),
             AppEvent::HeartbeatDone { generation, result } => {
                 self.finish_heartbeat(generation, result)
             }
