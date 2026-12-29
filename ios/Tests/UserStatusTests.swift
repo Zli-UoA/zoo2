@@ -892,8 +892,9 @@ struct UserStatusTests {
             let message = UserStatusSaveMessage.text(for: error)
             #expect(error is ProfileConflict)
             #expect(message == ProfileConflict.message)
-            #expect(message == "編集中に保存済みのプロフィールが更新されました。現在の値を確かめて、もう一度保存してください。")
+            #expect(message == "保存されているプロフィールが、この編集で読み込んだものより新しくなっていました。現在の値を確かめて、もう一度保存してください。")
             #expect(message?.contains("別の") == false)
+            #expect(message?.contains("編集中に") == false)
         }
         #expect(UserStatusSaveMessage.text(for: ZooError.rejected(400, "Status expiry must be in the future")) == UserStatusSaveMessage.pastExpiry)
         #expect(UserStatusSaveMessage.text(for: ZooError.expiredSession) == nil)

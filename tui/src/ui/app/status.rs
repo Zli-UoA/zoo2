@@ -153,14 +153,15 @@ impl OwnStatus {
 /// 保存の失敗。
 #[derive(Debug)]
 pub enum SaveError {
-    /// 409 `profile_conflict`。先に別の保存が確定していた。今の自分のプロフィール。
+    /// 409 `profile_conflict`。保存されている版が編集を開いた値の版と違った（いつ・なぜ更新されたかは分からない）。今の自分のプロフィール。
     Conflict(OwnStatus),
     Failed(String),
 }
 
-/// 先に別の保存が確定していたときの知らせ（Web の `userStatus.conflict` と同じ）。
-const CONFLICT_MESSAGE: &str =
-    "別の変更が先に保存されていました。現在の値を確かめて、もう一度保存してください。";
+/// 保存されている版が、編集を開いた値の版より新しかったときの知らせ（Web の `userStatus.conflict` と同じ）。
+/// サーバーは保存の時点で版の違いを判定するだけなので、いつ・なぜ更新されたか（編集を開く前に届いていなかった
+/// 別の端末の保存、編集中の保存、待つのをやめた自分の先の保存）は断定しない。
+const CONFLICT_MESSAGE: &str = "保存されているプロフィールが、この編集で読み込んだものより新しくなっていました。現在の値を確かめて、もう一度保存してください。";
 
 #[derive(Debug, Default)]
 pub(in crate::ui) struct Editor {
