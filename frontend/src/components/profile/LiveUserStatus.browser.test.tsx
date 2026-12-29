@@ -271,6 +271,57 @@ describe("LiveUserStatus", () => {
     expect(state.request.mock.calls.map((call) => call[1].body.base_rev)).toEqual([0, 5]);
   });
 
+  it("updates the kept deadline and the conflict panel when they pass, even off the Shape", async () => {
+    const soon = (ms: number) => new Date(Date.now() + ms).toISOString();
+    state.rows[0] = {
+      ...state.rows[0],
+      status_text: "A",
+      status_expires_at: soon(1500),
+      profile_rev: "0",
+    };
+    state.request.mockRejectedValueOnce(
+      new ApiError(409, "conflict", {
+        error: "profile_conflict",
+        profile: {
+          id: "me",
+          status_text: "他の端末",
+          status_emoji: "",
+          status_expires_at: soon(1500),
+          profile_rev: 5,
+        },
+      }),
+    );
+    const view = renderSlots();
+    await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+    const expiry = await screen.findByRole("combobox", { name: "ステータスの解除" });
+    expect(expiry).toHaveValue("keep");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    const saved = await screen.findByRole("region", { name: "保存されている今のステータス" });
+    expect(saved.textContent).toContain("他の端末");
+    // Another device then saves without a deadline: the shared clock no longer follows either.
+    state.rows = [
+      { ...state.rows[0], status_text: "最新", status_expires_at: null, profile_rev: "6" },
+      ...state.rows.slice(1),
+    ];
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    await waitFor(
+      () => {
+        expect(saved.textContent).not.toContain("他の端末");
+        expect(saved.textContent).toContain("未設定");
+        expect(expiry).not.toHaveValue("keep");
+      },
+      { timeout: 4000 },
+    );
+    expect(expiry.querySelector('option[value="keep"]')).toBeNull();
+  });
+
   it("copies the status saved elsewhere into the input after a conflict", async () => {
     state.rows[0] = { ...state.rows[0], status_text: "A", profile_rev: "0" };
     const until = "2099-01-01T00:00:00.000Z";

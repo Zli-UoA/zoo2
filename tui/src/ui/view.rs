@@ -2186,26 +2186,32 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
     } else if let Some(issue) = editor.issue(now) {
         lines.push(Line::styled(issue, Style::new().fg(Color::Yellow)));
     }
-    // 409 の後は、サーバーに今保存されている値を入力の横に示す（期限は今の時点で判定する）。
+    let message = lines.len() - 1;
+    // 409 の後は、サーバーに今保存されている値を入力の下に示す（期限は今の時点で判定する）。
+    let mut conflict_lines = None;
     if let Some(current) = &editor.conflict {
+        let start = lines.len();
         let utc = now.to_zoned(jiff::tz::TimeZone::UTC).datetime();
         let live = current.clone().live(utc);
         let (emoji, text, expires_at) = live.parts();
-        let value = if emoji.is_empty() && text.is_empty() {
-            "未設定".to_owned()
+        let warn = Style::new().fg(Color::Yellow);
+        lines.push(Line::styled("保存されている今のステータス:", warn));
+        if emoji.is_empty() && text.is_empty() {
+            lines.push(Line::styled("  未設定", warn));
         } else {
-            let until = expires_at.map_or_else(|| "期限なし".into(), expiry_label);
-            sanitize_display(&format!("{} {text} ({until})", short_emoji(emoji)))
+            let value = sanitize_display(&format!("{} {text}", short_emoji(emoji)))
                 .trim()
-                .to_owned()
-        };
+                .to_owned();
+            lines.push(Line::styled(format!("  {value}"), warn));
+            let until = expires_at.map_or_else(|| "自動で解除しない".into(), expiry_label);
+            lines.push(Line::styled(format!("  期限: {until}"), warn));
+        }
         lines.push(Line::styled(
-            format!("保存されている今のステータス: {value}"),
-            Style::new().fg(Color::Yellow),
+            "  Ctrl+R: この内容を編集する / PgUp・PgDn: スクロール",
+            DIM,
         ));
-        lines.push(Line::styled("  Ctrl+R: この内容を編集する", DIM));
+        conflict_lines = Some((start, lines.len() - 1));
     }
-    let message = lines.len() - 1;
     lines.push(Line::from(""));
     lines.push(Line::styled(
         "Tab: 項目を移動 / ←→: 期限を選ぶ / Enter: 保存",
@@ -2222,8 +2228,15 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
     let room = usize::from(frame.area().height.saturating_sub(2)).max(1);
     let mut rows = Vec::new();
     let (mut focused_end, mut message_end) = (0, 0);
+    let (mut conflict_start, mut conflict_end) = (0, 0);
     for (i, line) in lines.into_iter().enumerate() {
+        if conflict_lines.is_some_and(|(start, _)| start == i) {
+            conflict_start = rows.len();
+        }
         rows.extend(timeline::wrap(line, inner));
+        if conflict_lines.is_some_and(|(_, end)| end == i) {
+            conflict_end = rows.len();
+        }
         if i == focused {
             focused_end = rows.len();
         }
@@ -2231,9 +2244,18 @@ fn draw_status_editor(frame: &mut Frame, app: &App) {
             message_end = rows.len();
         }
     }
-    let first = message_end
-        .saturating_sub(room)
-        .min(focused_end.saturating_sub(1));
+    let anchor = if conflict_lines.is_some() {
+        // 409 の後は、今の値を全文と期限、写す操作の案内まで見せる（入らなければ先頭から。
+        // 残りと下書きは PgUp・PgDn で見る）。
+        conflict_end.saturating_sub(room).min(conflict_start)
+    } else {
+        message_end
+            .saturating_sub(room)
+            .min(focused_end.saturating_sub(1))
+    };
+    let last = rows.len().saturating_sub(room).max(anchor);
+    let first = anchor.saturating_add_signed(editor.scroll).min(last);
+    editor.drawn.set((anchor, first, last));
     rows.drain(..first);
     draw_popup(frame, "ステータス", rows);
 }
@@ -6782,6 +6804,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_long_conflict_is_readable_and_scrollable_on_a_narrow_terminal() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('s'));
+        app.status_editor.text = format!("{}◇", "あ".repeat(60));
+        press(&mut app, KeyCode::Tab);
+        let saved = format!("{}◆", "い".repeat(90));
+        app.status_editor.conflict = Some(crate::ui::app::status::OwnStatus::for_test(
+            "🚃",
+            &saved,
+            Some(jiff::civil::date(2099, 1, 1).at(0, 0, 0, 0)),
+        ));
+        let screen = render_sized(&mut app, 40, 12);
+        // 今の値は全文と期限、写す操作の案内まで見える。
+        assert!(screen.contains("◆"), "{screen}");
+        assert!(screen.contains("期限:"), "{screen}");
+        assert!(screen.contains("Ctrl+R"), "{screen}");
+        // 下書きは残っていて、PgUp で戻って読める。
+        assert!(!screen.contains("◇"), "{screen}");
+        for _ in 0..3 {
+            press(&mut app, KeyCode::PageUp);
+            render_sized(&mut app, 40, 12);
+        }
+        let screen = render_sized(&mut app, 40, 12);
+        assert!(screen.contains("◇"), "{screen}");
+        assert!(app.status_editor.text.ends_with("◇"));
+        // PgDn で今の値に戻れる（行き過ぎない）。
+        for _ in 0..10 {
+            press(&mut app, KeyCode::PageDown);
+            render_sized(&mut app, 40, 12);
+        }
+        let screen = render_sized(&mut app, 40, 12);
+        assert!(screen.contains("Ctrl+R"), "{screen}");
+    }
+
+    #[tokio::test]
     async fn the_status_editor_shows_the_status_saved_elsewhere_after_a_conflict() {
         let mut app = app();
         press(&mut app, KeyCode::Char('s'));
@@ -6793,10 +6850,9 @@ mod tests {
         ));
         let screen = render_sized(&mut app, 80, 24);
         assert!(screen.contains("会議中"), "{screen}");
-        assert!(
-            screen.contains("保存されている今のステータス: 🚃 移動中 (期限なし)"),
-            "{screen}"
-        );
+        assert!(screen.contains("保存されている今のステータス:"), "{screen}");
+        assert!(screen.contains("🚃 移動中"), "{screen}");
+        assert!(screen.contains("期限: 自動で解除しない"), "{screen}");
         assert!(screen.contains("Ctrl+R"), "{screen}");
     }
 
