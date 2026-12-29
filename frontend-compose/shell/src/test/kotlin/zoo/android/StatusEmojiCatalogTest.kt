@@ -58,6 +58,23 @@ class StatusEmojiCatalogTest {
     }
 
     @Test
+    fun aHiddenSideListDoesNotCount() {
+        val dms = AndroidScreen.Channels(listOf(
+            ChannelSection("DM", listOf(ChannelItem("dm", "なぎ", direct = true, peerId = "nagi")), ChannelSectionKind.DirectMessages),
+        ))
+        val conversation = AndroidScreen.Conversation("dev", "開発", "", emptyList(), InputState())
+        val pane = ChannelListPane()
+        fun needs() = needsStatusEmojiCatalog(shownStatusEmoji(statusEmojiScreens(conversation, dms, pane), null, emptyList(), statuses), emptyMap())
+        // レールの展開や横幅の不足で会話の横の一覧が隠れている間は、最後の行が残っていても数えない。
+        assertFalse(needs())
+        // AndroidScreens が一覧を描いている間だけ数える。
+        val release = pane.retain()
+        assertTrue(needs())
+        release()
+        assertFalse(needs())
+    }
+
+    @Test
     fun accountEmojiInAShownStatusUsesTheSharedAccountList() {
         val shown = shownStatusEmoji(listOf(AndroidScreen.Settings(emptyList())), null, listOf(":@nagi:"), statuses)
         assertTrue(needsStatusAccountProfiles(shown))

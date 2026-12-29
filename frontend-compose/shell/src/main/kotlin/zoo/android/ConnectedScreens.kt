@@ -461,7 +461,7 @@ fun ConnectedScreens(
     val pickerOpen = insertingEmoji || reaction != null || pickingStatusEmoji
     val allowAccountEmoji = reaction == null || pickingStatusEmoji || screen !is AndroidScreen.Home &&
         screen !is AndroidScreen.Post && screen !is AndroidScreen.Profile
-    val statusDisplay = rememberUserStatusDisplay(session, usersById, state.workspaceEmojiIndex)
+    val statusDisplay = rememberUserStatusDisplay(session, state.workspaceEmojiIndex)
     val emojiIndex = state.workspaceEmojiIndex
     // 競合時のカードは、カードと同じ期限の判定で表示している間だけ数える。
     val shownEditor = state.statusEditor?.takeIf { statusEditorShown }
@@ -472,8 +472,10 @@ fun ConnectedScreens(
     val listFilter by lists.filter
     val collapsedSections by collapsedChannelSections
     val collapsedThreads by collapsedThreadChannelSections
-    val shownStatusEmoji = remember(screen, sidebar, detailUserId, editorEmoji, statusDisplay.statuses, listFilter, collapsedSections, collapsedThreads) {
-        shownStatusEmoji(listOf(screen, sidebar), detailUserId, editorEmoji, statusDisplay.statuses) {
+    // 会話の横の一覧は、実際に描いている間だけ数える。
+    val statusScreens = statusEmojiScreens(screen, sidebar, lists.pane)
+    val shownStatusEmoji = remember(statusScreens, detailUserId, editorEmoji, statusDisplay.statuses, listFilter, collapsedSections, collapsedThreads) {
+        shownStatusEmoji(statusScreens, detailUserId, editorEmoji, statusDisplay.statuses) {
             shownChannelSections(it, listFilter, collapsedSections, collapsedThreads)
         }
     }
