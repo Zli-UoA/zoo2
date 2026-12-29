@@ -85,6 +85,41 @@ final class ChannelNotificationUITests: XCTestCase {
         }
     }
 
+    func testKeywordNoticeOpensConversation() {
+        checkNotice(argument: "--uitesting-keyword-notice", title: "キーワード通知")
+    }
+
+    func testKeywordDeliveryAndRemovalFromSettings() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting-workspace"]
+        app.launch()
+        let profile = app.buttons["workspace-profile"]
+        XCTAssertTrue(profile.waitForExistence(timeout: 10))
+        profile.tap()
+        app.buttons["workspace-settings"].tap()
+        let keywords = app.buttons["notification-keywords"]
+        for _ in 0..<4 where !keywords.isHittable { app.swipeUp() }
+        keywords.tap()
+        let input = app.textFields["keyword-input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        let draft = app.switches["keyword-draft-device"]
+        expectValue("1", in: draft)
+        draft.tap()
+        expectValue("0", in: draft)
+        input.tap()
+        input.typeText(" Zoo \n")
+        app.buttons["keyword-add"].tap()
+        let saved = app.switches["Zooの端末通知"]
+        for _ in 0..<4 where !saved.isHittable { app.swipeUp() }
+        expectValue("0", in: saved)
+        saved.tap()
+        expectValue("1", in: saved)
+        app.buttons["Zooを削除"].tap()
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["勉強会を削除"].exists)
+    }
+
     func testChannelMessageNoticeOpensConversation() {
         checkNotice(argument: "--uitesting-channel-message-notice", title: "チャンネルのメッセージ")
     }

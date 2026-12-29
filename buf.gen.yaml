@@ -11,10 +11,10 @@ plugins:
     opt: target=ts
   - protoc_builtin: java
     protoc_path: protoc
-    out: frontend-compose/androidApp/src/main/proto-generated
+    out: frontend-compose/data/auth/src/main/proto-generated
     opt: lite
   - local: protoc-gen-connect-kotlin
-    out: frontend-compose/androidApp/src/main/proto-generated
+    out: frontend-compose/data/auth/src/main/proto-generated
     opt: generateServer=false
   - local: protoc-gen-swift
     out: ios/Sources/RPC/Generated

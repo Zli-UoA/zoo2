@@ -22,6 +22,7 @@ on:
       - ".cargo/**"
       - ".github/actions/setup-mold/**"
       - ".github/workflows/select-tests.yaml"
+      - ".github/scripts/ci-changes.mjs"
       - ".github/scripts/*test-selection*.mjs"
       - ".github/workflows/ci-tui.yaml"
       - ".github/workflows/select-runner.yaml"

@@ -40,6 +40,7 @@ on:
       - ".github/scripts/*test-selection*.mjs"
       - ".github/scripts/backend-e2e-selection.mjs"
       - ".github/workflows/select-tests.yaml"
+      - ".github/scripts/ci-changes.mjs"
       - ".github/scripts/crypto-wasm-cache.test.mjs"
       - ".github/actions/crypto-wasm/**"
       - ".github/workflows/ci-frontend.yaml"

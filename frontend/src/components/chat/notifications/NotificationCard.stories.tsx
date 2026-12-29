@@ -67,6 +67,12 @@ type Story = StoryObj<typeof meta>;
 
 export const Mention: Story = {};
 
+const keywordGroup = group("notification-mention");
+const keyword = { ...keywordGroup.latest, notification_type: "keyword", in_app_only: true };
+export const Keyword: Story = {
+  args: { group: { ...keywordGroup, latest: keyword, notifications: [keyword] } },
+};
+
 export const Reply: Story = {
   args: {
     group: group("notification-reply"),

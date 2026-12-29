@@ -2,6 +2,7 @@ package zoo.android.ui
 
 import android.icu.text.CompactDecimalFormat
 import androidx.compose.foundation.Canvas
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
@@ -36,14 +37,13 @@ object AndroidControlSize {
     val target = 48.dp
     val timelineAvatar = 36.dp
     val inputEdgeInset = 4.dp
-    val inputHandleHeight = 24.dp
-    val inputExpandThreshold = 72.dp
     val postActionInset = 8.dp
     val postToolbarHeight = 36.dp
     val postToolbarIcon = 20.dp
     val postToolbarCountGap = 4.dp
     val postToolbarCountText = 12.sp
     val icon = 24.dp
+    val compactIcon = 20.dp
     val inlineIcon = 16.dp
     val metadataIcon = 12.dp
     val textInset = 24.dp
@@ -65,7 +65,6 @@ enum class UiIcon(val pathData: String, val outlined: Boolean = false) {
     Smartphone("M17 1H7c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-2-2-2zm0 20H7V3h10v18zm-6-3h2v2h-2z"),
     Science("M19.8 18.4 15 12V5h1V3H8v2h1v7l-4.8 6.4C3.2 19.7 4.1 21 5.8 21h12.4c1.7 0 2.6-1.3 1.6-2.6zM11 12.7V5h2v7.7l3.2 4.3H7.8l3.2-4.3zM6.3 19l.4-.5h10.6l.4.5H6.3z"),
     Translate("M12.87 15.07l-2.54-2.51.03-.03c1.74-1.94 2.98-4.17 3.71-6.53H17V4h-7V2H8v2H1v1.99h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"),
-    Undo("M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"),
     Folder("M20 18H4V8H20M20 6H12L10 4H4C2.89 4 2 4.89 2 6V18C2 19.1 2.9 20 4 20H20C21.1 20 22 19.1 22 18V8C22 6.89 21.1 6 20 6Z"),
     // Original Zoo post actions share a rounded stroke on a 24-unit grid.
     Share("M8 11l8-5 M8 13l8 5 M7.5 12a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M20.5 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M20.5 19a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0", true),
@@ -151,7 +150,10 @@ enum class UiIcon(val pathData: String, val outlined: Boolean = false) {
     FilterAlt("M7 6h10l-5.01 6.3L7 6zm-2.75-.39C6.27 8.2 10 13 10 13v6c0 .55.45 1 1 1h2c.55 0 1-.45 1-1v-6s3.72-4.8 5.74-7.39c.51-.66.04-1.61-.79-1.61H5.04c-.83 0-1.3.95-.79 1.61z"),
     // Filled filter_alt: shows that the channel list is filtered.
     FilterAltFilled("M4.25 5.61C6.27 8.2 10 13 10 13v6c0 .55.45 1 1 1h2c.55 0 1-.45 1-1v-6s3.72-4.8 5.74-7.39c.51-.66.04-1.61-.79-1.61H5.04c-.83 0-1.3.95-.79 1.61z"),
-    Calendar("M20 3h-1V1h-2v2H7V1H5v2H4c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 18H4V10h16v11zm0-13H4V5h16v3z"),
+    Calendar("M20 3h-1V1h-2v2H7V1H5v2H4c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 18H4V10h16v11zm0-13H4V5h16v3z");
+
+    // メニューを開き直したときや同じアイコンを複数行に置くときも、固定のパスを一度だけ解析する。
+    internal val path by lazy { PathParser().parsePathString(pathData).toPath() }
 }
 
 @Composable
@@ -196,9 +198,29 @@ fun UiIconButton(
     }
 }
 
+/** Standard Material action with a Zoo glyph and an explicit accessible label. */
+@Composable
+fun MaterialIconAction(
+    icon: UiIcon,
+    label: String,
+    color: Color,
+    action: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    iconSize: Dp = AndroidControlSize.icon,
+) {
+    IconButton(
+        onClick = action,
+        enabled = enabled,
+        modifier = modifier.size(AndroidControlSize.target).semantics { contentDescription = label },
+    ) {
+        UiGlyph(icon, color, iconSize)
+    }
+}
+
 @Composable
 fun UiGlyph(icon: UiIcon, color: Color, iconSize: Dp = AndroidControlSize.icon) {
-    val path = remember(icon) { PathParser().parsePathString(icon.pathData).toPath() }
+    val path = icon.path
     Canvas(Modifier.size(iconSize)) {
         scale(size.width / 24f, size.height / 24f, pivot = Offset.Zero) {
             if (icon.outlined) {

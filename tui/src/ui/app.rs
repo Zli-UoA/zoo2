@@ -36,6 +36,8 @@ use crate::{
 };
 
 pub(super) mod commands;
+mod inbox;
+mod keywords;
 
 const NOTICE_TTL: Duration = Duration::from_secs(6);
 /// 暗号化したメッセージを、本文の代わりに出すところ（スレッドの一覧など）。
@@ -78,6 +80,7 @@ enum SyncWait {
 /// 非同期の API 呼び出しから画面に返す結果。
 #[derive(Debug)]
 pub enum AppEvent {
+    KeywordResult(Option<Vec<crate::api::NotificationKeyword>>),
     NoticesWritten(Vec<String>, bool),
     Forwards(u64, Vec<(String, forwards::Source)>),
     ForwardSent(String, bool),
@@ -369,7 +372,14 @@ pub enum Mode {
     Search(String),
     /// 全文検索（状態は `App::global_search`）。
     GlobalSearch,
-    Help,
+    Help {
+        scroll: usize,
+    },
+    Keywords,
+    /// 通知の未読 Shape に含まれる、メッセージを開ける通知。
+    Inbox {
+        index: usize,
+    },
     /// 暗号化の画面（初回設定と解錠。#360）。
     Encryption,
     /// 端末と検証の画面（端末一覧と失効、他のユーザーの検証、鍵スロット。#362）。
@@ -521,6 +531,8 @@ pub struct App {
     /// 直近の描画でタイムラインに出ていた最も新しいメッセージ (チャンネル, メッセージ)。
     /// 既読はここまでしか進めない。
     pub visible_bodies: HashSet<String>,
+    pub(super) unread_messages: Vec<String>,
+    pub(super) keywords: keywords::Editor,
     notice_since: HashMap<String, Instant>,
     notice_sent: HashSet<String>,
     notice_failed: HashSet<String>,
@@ -704,6 +716,8 @@ impl App {
             visible_bodies: HashSet::new(),
             notice_since: HashMap::new(),
             notice_sent: HashSet::new(),
+            unread_messages: Vec::new(),
+            keywords: keywords::Editor::default(),
             notice_failed: HashSet::new(),
             notice_busy: false,
             newest_shown: None,
@@ -880,6 +894,21 @@ impl App {
     }
 
     pub fn on_shape(&mut self, event: ShapeEvent) {
+        let refresh_inbox = match &event {
+            ShapeEvent::Batch(
+                id @ (ShapeId::Notifications
+                | ShapeId::Channels
+                | ShapeId::Users
+                | ShapeId::ChannelUsers),
+                batch,
+            ) => {
+                batch.reset
+                    || !batch.changes.is_empty()
+                    || (batch.up_to_date && !self.store.is_synced(id))
+            }
+            ShapeEvent::Failed(ShapeId::Notifications, _) => true,
+            _ => false,
+        };
         let selected = self.sidebar_items().get(self.sidebar_index).cloned();
         let mut destinations_changed = matches!(&event,
             ShapeEvent::Batch(ShapeId::Channels | ShapeId::Users | ShapeId::ChannelUsers, batch)
@@ -1090,6 +1119,9 @@ impl App {
                 self.notify(notice);
             }
         }
+        if refresh_inbox {
+            self.refresh_inbox();
+        }
         // 本同期の行がそろったら、リンク先として覚えた結果は古くなるので捨てる。
         if let Some(channel_id) = syncing
             && self.synced_channel(&channel_id)
@@ -1182,6 +1214,7 @@ impl App {
 
     fn apply_app_event(&mut self, event: AppEvent) {
         match event {
+            AppEvent::KeywordResult(result) => self.finish_keywords(result),
             AppEvent::NoticesWritten(ids, ok) => {
                 self.notice_busy = false;
                 if !ok {
@@ -2176,10 +2209,10 @@ impl App {
                     .command_menu
                     .as_ref()
                     .is_some_and(|menu| !menu.dismissed))
-            && self.store.is_synced(&ShapeId::Notifications)
+            && self.inbox_ready()
             && self.current.as_ref().is_some_and(|c| {
                 self.store.is_synced(&ShapeId::Messages(c.clone()))
-                    && self.store.is_member(c, &self.me.id)
+                    && self.can_read_channel_notice(c)
             });
         if !active {
             self.notice_failed.clear();
@@ -2439,6 +2472,9 @@ impl App {
             self.notice_since.clear();
             self.terminal_active = matches!(event, Event::FocusGained);
             if self.terminal_active {
+                if self.mode == Mode::Keywords {
+                    self.request_keywords(None);
+                }
                 self.refresh_threads();
                 self.read_poll.wake();
                 self.emoji_poll.wake();
@@ -2470,6 +2506,8 @@ impl App {
         }
         match self.mode.clone() {
             Mode::Normal => self.on_normal_key(key),
+            Mode::Inbox { index } => self.on_inbox_key(key, index),
+            Mode::Keywords => self.on_keyword_key(key),
             Mode::Forward(form) => self.on_forward_key(key, form),
             Mode::Links { targets, index } => self.on_links_key(key, targets, index),
             Mode::Shortcuts(picker) => self.on_shortcuts_key(key, picker),
@@ -2500,7 +2538,19 @@ impl App {
             Mode::Search(query) => self.on_search_key(key, query),
             Mode::GlobalSearch => self.on_global_search_key(key),
             Mode::React { message_id, input } => self.on_react_key(key, message_id, input),
-            Mode::Help => self.mode = Mode::Normal,
+            Mode::Help { scroll } => {
+                self.mode = match key.code {
+                    KeyCode::Char('j') | KeyCode::Down => Mode::Help {
+                        scroll: scroll.saturating_add(1),
+                    },
+                    KeyCode::Char('k') | KeyCode::Up => Mode::Help {
+                        scroll: scroll.saturating_sub(1),
+                    },
+                    KeyCode::Char('g') | KeyCode::Home => Mode::Help { scroll: 0 },
+                    KeyCode::Char('G') | KeyCode::End => Mode::Help { scroll: usize::MAX },
+                    _ => Mode::Normal,
+                };
+            }
             Mode::Encryption => {
                 let user_id = self.me.id.clone();
                 if !self.encryption.on_key(key, &user_id) {
@@ -2585,7 +2635,12 @@ impl App {
     fn on_normal_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Char('q') => self.should_quit = true,
-            KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Char('?') => self.mode = Mode::Help { scroll: 0 },
+            KeyCode::Char('n') => self.mode = Mode::Inbox { index: 0 },
+            KeyCode::Char('K') => {
+                self.mode = Mode::Keywords;
+                self.request_keywords(None);
+            }
             KeyCode::Char('E') => {
                 self.mode = Mode::Encryption;
                 self.encryption.open();
@@ -3420,6 +3475,10 @@ impl App {
     /// 貼り付けは改行を含めて入力欄に入れ、送信はしない。入力中でなければ、キー操作と
     /// 取り違えないよう無視する。
     fn on_paste(&mut self, text: &str) {
+        if self.mode == Mode::Keywords {
+            self.keywords.append(text);
+            return;
+        }
         if let Mode::Forward(form) = &mut self.mode {
             if !form.sending {
                 form.edit(Some(text));

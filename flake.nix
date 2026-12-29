@@ -171,7 +171,7 @@
           systemImageTypes = [ "default" ];
           abiVersions = [ "x86_64" ];
         });
-        # crates/zoo-crypto-ffi の ANDROID_TARGETS（frontend-compose/build.gradle.kts）と同じ。
+        # frontend-compose/core/crypto/build.gradle.kts の cryptoAbis に対応する Rust ターゲット。
         # rust-toolchain.toml には足さない（Android を触らない人の rustup に std を入れないため）。
         # 版は rust-toolchain.toml と同じで、sha256 も同じ版のマニフェストのもの。
         androidRustTargets = [ "aarch64-linux-android" "armv7-linux-androideabi" "x86_64-linux-android" ];

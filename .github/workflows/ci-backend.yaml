@@ -35,6 +35,7 @@ on:
       - ".github/scripts/rust-test-selection/**"
       - ".github/actions/setup-mold/**"
       - ".github/workflows/select-tests.yaml"
+      - ".github/scripts/ci-changes.mjs"
       - ".github/workflows/ci-backend.yaml"
       - ".github/workflows/select-runner.yaml"
   workflow_dispatch:

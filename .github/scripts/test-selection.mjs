@@ -1,5 +1,5 @@
+import { selectAndroid } from './android-test-selection.mjs';
 import { isAndroidReleaseInput } from './android-release-paths.mjs';
-import { selectIos } from './ios-test-selection.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { classifyTranslationChanges, hasVerifiedPushBase, isFrontendLocale, isFrontendTestInput, isLightweightChange, isPlainTranslationDiff, readChanges, testBaseSha, translationKeyOwner, usesSelectiveTests, validateChangedTranslations, withoutAdditiveTranslations, workflowChanges } from './test-selection-diff.mjs';
@@ -245,9 +245,7 @@ export function selectWorkflowPlan(eventName, workflow, changes, base, { keyOwne
   const plainTranslationDiff = canNarrowTranslations && isPlainTranslationDiff(changes);
   const inputs = eventName === 'pull_request' && workflow === 'ci-frontend' ? withoutAdditiveTranslations(relevant) : relevant;
   let selection = { ...selectSuites(eventName, inputs, workflow === 'ci-frontend' && plainTranslationDiff), ...otherJobs };
-  selection.ios = selectIos(eventName, workflow === 'ci-ios' ? changes : relevant, { base });
-  // iOS simulator jobs share YAML steps. A job-local edit can affect both jobs.
-  if (base && changes && workflow !== 'ci-ios') {
+  if (base && changes) {
     const jobs = workflowJobs(workflow, changes, { base });
     if (jobs) console.log(`Changed workflow job closure (${workflow}): ${[...jobs].join(', ') || 'no application jobs'}`);
     selection = restrictWorkflow(selection, workflow, jobs);
@@ -265,21 +263,13 @@ export function selectWorkflowPlan(eventName, workflow, changes, base, { keyOwne
       relevant.every(c => ['A', 'M'].includes(c.status) && c.path.startsWith('frontend/'));
     selection.androidRelease = eventName === 'workflow_dispatch' ||
       (eventName === 'push' && Boolean(changes?.some(({ path }) => isAndroidReleaseInput(path))));
+    selection.android = selectAndroid(eventName, changes);
     selection.androidBuild = selection.androidRelease || !standaloneViewerChange;
     selection.androidFfi = selection.androidBuild && !webOnly;
     // The APK still builds and smoke-checks its bundled phone engine in Gradle.
     selection.androidPhone = selection.androidBuild && !plainTranslationDiff &&
       (!webOnly || relevant.some(({ path }) => !viewerOnly(path)));
   }
-  // The two release script tests run on Linux. Windows also invokes the
-  // updater verifier. Native sources and shared crates keep all three OSes.
-  if (workflow === 'ci-desktop-tauri' && usesSelectiveTests(eventName) && relevant?.length &&
-      relevant.every(({ path, status }) => ['A', 'M'].includes(status) &&
-        /^desktop-tauri\/scripts\/(build-macos\.sh|build-macos\.test\.mjs|verify-tauri-updater(?:\.test)?\.mjs)$/.test(path))) {
-    selection.desktopTauri = { check: true, macos: false,
-      windows: relevant.some(c => c.path === 'desktop-tauri/scripts/verify-tauri-updater.mjs') };
-  }
-  selection.desktopTauri ??= { check: true, macos: true, windows: true };
   if (workflow === 'ci-tui' && usesSelectiveTests(eventName) && relevant?.length &&
       relevant.every(({ status, path }) => ['A', 'M'].includes(status) &&
         /^(tui|client-core|client-types|crates\/zoo-components|crates\/zoo-crypto|crates\/zoo-rpc)\//.test(path))) {
@@ -365,6 +355,7 @@ export function shouldVerifySelector(eventName, changes) {
   return eventName !== 'pull_request' || !changes?.length || changes.some(({ path }) =>
     path.startsWith('.github/') || [
       'desktop/scripts/collect-lucide-icons.mjs',
+      'frontend-compose/gradle/modules.json',
       'frontend/src/lib/i18n/translation-policy.ts',
     ].includes(path));
 }
@@ -406,7 +397,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   appendFileSync(output, `plan=${JSON.stringify(Object.fromEntries(Object.entries(selection).filter(([key]) => key !== 'affected')))}\nverify=${verify}\n`);
   console.log(JSON.stringify(selection, null, 2));
   if (!sharedPlan) {
-    for (const key of ['frontend', 'frontendBuild', 'backend', 'clients', 'bots', 'desktopTauri', 'androidMedia', 'ios']) {
+    for (const key of ['frontend', 'frontendBuild', 'backend', 'clients', 'bots', 'androidMedia']) {
       appendFileSync(output, `${key}=${JSON.stringify(selection[key])}\n`);
     }
   }

@@ -23,7 +23,8 @@ jobs:
         run: |
           docker build -t zoo2-postgres-bigm:16 infra/db/postgres
           docker run -d --name postgres -p 5432:5432 -e POSTGRES_USER=root \
-            -e POSTGRES_PASSWORD=password -e POSTGRES_DB=zoo zoo2-postgres-bigm:16
+            -e POSTGRES_PASSWORD=password -e POSTGRES_DB=zoo zoo2-postgres-bigm:16 \
+            -c shared_preload_libraries=pg_stat_statements
           for _ in $(seq 60); do
             docker exec postgres pg_isready -U root -d zoo -h 127.0.0.1 && exit 0
             sleep 2
@@ -66,6 +67,23 @@ jobs:
             SCALE_PLAN_DIR="$PWD/performance-results/${count}-plans" SCALE_POSTS="$count" cargo test --manifest-path backend/Cargo.toml --test read_state_worker_scale_test read_states_and_worker_claims_do_not_scan_history -- --ignored --nocapture 2>&1 | tee "performance-results/${count}.log"
           done
           python3 infra/db/compare-read-state-worker-work.py performance-results/300000-plans performance-results/1000000-plans | tee performance-results/plan-comparison.txt
+      - name: Check inbox insert and read plans at 300k and 1m notifications
+        shell: bash
+        env:
+          PGHOST: localhost
+          PGUSER: root
+          PGPASSWORD: password
+          PGOPTIONS: "-c jit=off"
+        run: |
+          set -euo pipefail
+          for count in 300000 1000000; do
+            db="inbox_${count}"
+            psql zoo -v ON_ERROR_STOP=1 -c "CREATE DATABASE $db"
+            atlas migrate apply --dir file://infra/db/migrations --url "${DATABASE_URL%/*}/$db?sslmode=disable"
+            psql "$db" -v ON_ERROR_STOP=1 -v history="$count" -f backend/tests/fixtures/read_history.sql
+          done
+          python3 backend/tests/fixtures/inbox_delivery_plans.py inbox_300000 inbox_1000000 | tee performance-results/inbox-insert.log
+          python3 backend/tests/fixtures/read_plans.py inbox_300000 inbox_1000000 | tee performance-results/inbox-read.log
       - name: Build participant benchmark before measuring
         run: cargo test --manifest-path backend/Cargo.toml --test thread_participants_scale_test --no-run
       - name: Measure thread participants at 300k and 1m users
@@ -84,6 +102,15 @@ jobs:
             python3 backend/tests/notify/federated_write_budget.py "$count" --output "performance-results/federated-notify-${count}.json"
           done
           python3 infra/db/compare-thread-participants-work.py performance-results/participants-300000-plans performance-results/participants-1000000-plans | tee performance-results/participants-plan-comparison.txt
+      - name: Check keyword fanout with 300k and 1m accounts, notifications and jobs
+        shell: bash
+        env:
+          ZOO_NOTIFY_MODE: dedicated
+          SCALE_PLAN_DIR: performance-results/keywords
+        run: |
+          set -euo pipefail
+          export SCALE_PLAN_DIR="$PWD/$SCALE_PLAN_DIR"
+          cargo test --locked --manifest-path backend/Cargo.toml -p backend --test notifications_test keywords:: -- --include-ignored --nocapture 2>&1 | tee performance-results/keywords.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

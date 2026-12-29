@@ -266,6 +266,7 @@ fn message_lines(
                 &text,
                 Some(ctx.me_name),
                 &ctx.store.account_profiles,
+                ctx.store.dotted_user_names(),
                 &links.inline,
             ));
             if let Some(app) = message
@@ -316,6 +317,7 @@ fn message_lines(
                 &d.body,
                 mentions_me.then_some(ctx.me_name),
                 &ctx.store.account_profiles,
+                ctx.store.dotted_user_names(),
                 &links.inline,
             ));
             for attachment in &d.attachments {

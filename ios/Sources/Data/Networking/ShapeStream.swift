@@ -139,7 +139,10 @@ struct ShapeState: Codable, Sendable, Equatable {
                 next.rows[key] = value
                 next.recordTags(event.headers, key: key)
             case "update":
-                guard let value = event.value, var row = next.rows[key] else { throw ZooError.invalidResponse }
+                guard let value = event.value else { throw ZooError.invalidResponse }
+                // 全件購読では move-out や delete の後にも部分更新が届くことがある。
+                // 新しい insert が来るまで無視し、退出と同じ応答の他の更新も確定する。
+                guard var row = next.rows[key] else { continue }
                 row.merge(value) { _, new in new }
                 next.rows[key] = row
                 next.recordTags(event.headers, key: key)
@@ -159,6 +162,13 @@ struct ShapeState: Codable, Sendable, Equatable {
 struct ShapeStream {
     let api: APIClient
     var sync: SyncSession? = nil
+
+    // 通知の対応状況はリクエストにだけ付ける。権限を失ったときに破棄するキャッシュのキーは変えない。
+    private func requestQuery(_ path: String, _ query: [String: String], _ cursor: [String: String]) -> [String: String] {
+        var params = query.merging(cursor) { _, new in new }
+        if path == "api/shapes/notifications" { params["include_in_app_only"] = "true" }
+        return params
+    }
 
     private func cacheKey(_ path: String, query: [String: String], prefix: String) -> String {
         prefix + path + query.sorted { $0.key < $1.key }.map { "|\($0.key)=\($0.value)" }.joined()
@@ -182,7 +192,7 @@ struct ShapeStream {
         state.isLive = false
         do {
             while !Task.isCancelled {
-                let request = try await api.request(path, query: query.merging(state.query) { _, new in new })
+                let request = try await api.request(path, query: requestQuery(path, query, state.query))
                 let (data, response) = try await api.transport.send(request)
                 try Task.checkCancellation()
                 let result = try await applyShape(state, data: data, response: response, as: type)
@@ -230,7 +240,7 @@ struct ShapeStream {
         do {
             while !Task.isCancelled {
                 try sync?.check(channelID: query["channel_id"])
-                let parameters = query.merging(state.query) { _, new in new }
+                let parameters = requestQuery(path, query, state.query)
                 let useSSE = sync != nil && state.isLive && sseFailures < 3
                 let started = ContinuousClock.now
                 do {

@@ -7,7 +7,7 @@ on:
       - "buf.*"
       - "crates/zoo-rpc/src/generated/**"
       - "frontend/src/lib/api/generated/**"
-      - "frontend-compose/androidApp/src/main/proto-generated/**"
+      - "frontend-compose/data/auth/src/main/proto-generated/**"
       - "ios/Sources/RPC/Generated/**"
       - "scripts/rpc-*.sh"
       - "scripts/rpc-tools.sha256"
@@ -17,7 +17,8 @@ permissions:
   contents: read
 jobs:
   schema:
-    runs-on: macos-15
+    # The Ubuntu image includes Swift for building the Swift protoc plugins.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -34,9 +35,9 @@ jobs:
           key: rpc-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/rpc-tools.sh', 'scripts/rpc-tools.sha256') }}
       - name: Install pinned generators
         run: |
-          export JAVA_HOME="$(/usr/libexec/java_home -v 21)"
+          export JAVA_HOME="$JAVA_HOME_21_X64"
           export PATH="$JAVA_HOME/bin:$PATH"
-          if [ "${{ steps.rpc-tools.outputs.cache-hit }}" != "true" ] || [ ! -x "$HOME/.cache/zoo-rpc/bin/buf" ] || [ ! -x "$HOME/.cache/zoo-rpc/bin/protoc-gen-swift" ]; then
+          if [ "${{ steps.rpc-tools.outputs.cache-hit }}" != "true" ] || [ ! -x "$HOME/.cache/zoo-rpc/bin/buf" ] || [ ! -x "$HOME/.cache/zoo-rpc/bin/protoc-gen-swift" ] || [ ! -x "$HOME/.cache/zoo-rpc/bin/protoc-gen-connect-swift" ]; then
             rm -rf "$HOME/.cache/zoo-rpc"
             ./scripts/rpc-tools.sh "$HOME/.cache/zoo-rpc"
           fi

@@ -273,8 +273,35 @@ fn cut_snippet(text: &str, cut_start: bool, cut_end: bool) -> String {
 /// 自分が参加中の会話の、所属チャンネル以外の条件（[`month_sql`] の $11・$12）。参加しているスレッド・
 /// メンションされたスレッドの親か返信か、本文で自分へのメンション（`is_mention`）があるか。
 /// スレッドは `IN (SELECT …)` にして、ハッシュの SubPlan で 1 行あたり O(1) で照合する。
-const INVOLVING_MESSAGE: &str = " OR COALESCE(m.parent_id, m.id) IN (SELECT json_array_elements_text($11::json)) \
-     OR ($12 <> '' AND is_mention(m.content, $12))";
+/// Bot 用の is_mention は変えない。温かい宛先は完全一致を先に調べ、末尾の
+/// ピリオドを全て除いた名前への読み替えは、元の名前に一致する利用者がいない時だけ行う。
+/// URL 内の @@ は除く。該当しうる候補だけを文字列長に比例する時間で確認する。
+/// 対応の取れない開き括弧の先読みは 1 つの URL につき最大 1,024 文字。
+/// 同名にピリオドを足した名前の集合は本文と相関しない。月ごとに 1 回、最大 79 個の
+/// 候補を users_user_name_key で引く。追加の探索量は候補本文の総長 B、利用者数 U、
+/// 名前の候補数 D に対して O(B + D log U)。
+fn involving_message(alias: &str) -> String {
+    format!(
+        r#" OR COALESCE({alias}.parent_id, {alias}.id) IN (SELECT json_array_elements_text($11::json))
+         OR ($12 <> '' AND (is_mention({alias}.content, $12)
+             OR (strpos({alias}.content, '@@' || $12) > 0
+                AND $12 ~ '^[a-zA-Z0-9._-]+$' AND lower(rtrim($12, '.')) NOT IN ('here', 'channel')
+                AND EXISTS (
+                    SELECT FROM regexp_matches(
+                        CASE WHEN strpos({alias}.content, '://') > 0
+                            THEN mask_mention_urls({alias}.content)
+                            ELSE {alias}.content END,
+                        '(?:^|[[:space:]([{{<（「『"''。、]|[*][*]|~~|<(?:b|i|s|small|center)>)@@('
+                        || replace($12, '.', '[.]') || '[.]*)(?![a-zA-Z0-9._@＠０-９Ａ-Ｚａ-ｚ＿－．-])', 'g') AS token
+                    WHERE token[1] = $12 OR (rtrim(token[1], '.') = $12 AND token[1] NOT IN (
+                        SELECT user_name FROM users WHERE user_name = ANY(ARRAY(
+                            SELECT $12 || repeat('.', d) FROM generate_series(1, {max} - length($12)) d
+                        ))
+                    ))
+                ))))"#,
+        max = crate::validation::MAX_USER_NAME_LENGTH,
+    )
+}
 
 /// 1 か月分を引く SQL。
 ///
@@ -325,7 +352,7 @@ pub fn month_sql(kind: SearchKind, terms: &[&str]) -> String {
              JOIN channels c ON c.id = m.channel_id ORDER BY m.created_at DESC, m.id DESC",
             likes = like_clauses("m.content", terms, FIRST_TERM),
             text = snippet_source("m.content", terms.len()),
-            common = common("m", "user_id", INVOLVING_MESSAGE),
+            common = common("m", "user_id", &involving_message("m")),
         ),
         SearchKind::Files => format!(
             "SELECT json_build_object('id', a.id, 'message_id', a.message_id, 'channel_id', a.channel_id, \
@@ -345,7 +372,7 @@ pub fn month_sql(kind: SearchKind, terms: &[&str]) -> String {
             text = snippet_source("a.file_name", terms.len()),
             // 所属とスレッドの条件は、添付の親のメッセージ（`live`）で見る。
             common = common("a", "uploader_id", " OR true"),
-            file_thread = INVOLVING_MESSAGE.replace("m.", "live."),
+            file_thread = involving_message("live"),
         ),
         SearchKind::Notes => format!(
             "SELECT json_build_object('id', n.id, 'channel_id', n.channel_id, 'channel_name', c.channel_name, \
@@ -370,7 +397,7 @@ pub fn month_sql(kind: SearchKind, terms: &[&str]) -> String {
 /// スレッドかメンションされたスレッド（メンションは正本の通知 `notification_events` の `mention` で引く）の
 /// うち、所属しないチャンネルの親を `threads` に、自分の `user_name` を `user_name` に入れ、[`month_sql`] の
 /// 行の条件に渡す。メンションの通知はチャンネルのメンバーにしか作られないので、所属しないチャンネルの
-/// 本文のメンションは `is_mention` で見る。そのため探すチャンネル（`ids`）は見えるチャンネル全部のまま。
+/// 本文のメンションは [`involving_message`] で見る。そのため探すチャンネル（`ids`）は見えるチャンネル全部のまま。
 /// `floor` は見えるチャンネルのうち、最も古い生きているメッセージ（トップレベルと返信）かチャンネル作成の月の
 /// 1 つ前。親が削除されても返信は残り、取り込みではチャンネルの作成日時より古いこともあるので、返信も入れる。
 /// 添付はメッセージより少し前にアップロードされうるので 1 か月の余裕を持たせる。

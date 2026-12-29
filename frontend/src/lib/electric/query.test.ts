@@ -184,7 +184,7 @@ describe("notification shapes", () => {
   });
   it("lets the authenticated proxy determine notification ownership", () => {
     expect(buildShapeRequestUrl("notifications", proxyConfig, { userId: "ignored" })).toBe(
-      "http://localhost:8000/api/shapes/notifications",
+      "http://localhost:8000/api/shapes/notifications?include_in_app_only=true",
     );
   });
 });

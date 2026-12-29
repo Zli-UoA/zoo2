@@ -45,6 +45,7 @@ final class WatchCompanionService {
             case "mention": title = "メンション"
             case "reply": title = "返信"
             case "channel_message": title = "チャンネルのメッセージ"
+            case "keyword": title = "キーワード通知"
             case "reaction", "like": title = "リアクション"
             case "missed_call": title = "不在着信"
             case "follow_request": title = "フォロー申請"
