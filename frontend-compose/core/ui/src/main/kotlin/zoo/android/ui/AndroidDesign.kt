@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -286,4 +287,19 @@ object UserStatusDesign {
     val cardInset = 16.dp
     val fieldCorner = 10.dp
     val noteSize = 13.sp
+}
+
+/** 在席のランプと本人のメニュー（docs/user-status.md の段階 2）。 */
+object PresenceDesign {
+    /** アバターの右下に重ねるランプ。アバターの大きさに合わせて選ぶ。 */
+    fun lamp(avatar: Dp): Dp = when {
+        avatar >= 48.dp -> 14.dp
+        avatar >= 32.dp -> 12.dp
+        else -> 10.dp
+    }
+    /** ランプとアバターの境目（背景色の縁）と、離席の輪の太さ。 */
+    val lampEdge = 2.dp
+    val awayRing = 2.dp
+    val ownAvatar = 56.dp
+    val ownNameSize = 18.sp
 }

@@ -53,7 +53,8 @@ internal fun needsStatusEmojiCatalog(
 @Composable
 internal fun UserStatusSheets(
     session: Session, state: ConnectedScreenState, env: Environment, usersById: Map<String, Row>,
-    display: UserStatusDisplay, loadImage: suspend (TimelineMedia) -> ImageBitmap?, kitchenImage: suspend (String) -> String?,
+    display: UserStatusDisplay, presence: PresenceDisplay,
+    loadImage: suspend (TimelineMedia) -> ImageBitmap?, kitchenImage: suspend (String) -> String?,
 ) {
     val editor = state.statusEditor
     val detail = state.channelWindow.userDetail
@@ -62,6 +63,7 @@ internal fun UserStatusSheets(
     CompositionLocalProvider(
         LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
         LocalUserStatusDisplay provides display,
+        LocalPresenceDisplay provides presence,
         LocalTimelineImage provides loadImage,
         LocalCachedTimelineImage provides remember(session) { { media -> cachedTimelineImage(session, media) } },
         LocalKitchenReactionImage provides kitchenImage,
@@ -104,6 +106,8 @@ internal fun UserStatusSheets(
                         state.channelWindow.memberToRemove = item
                     }
                 },
+                userId = detail.userId,
+                presenceChannelId = state.navigation.channelId,
             )
         }
     }

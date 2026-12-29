@@ -367,6 +367,7 @@ fun ConnectedScreens(
     val allowAccountEmoji = reaction == null || pickingStatusEmoji || screen !is AndroidScreen.Home &&
         screen !is AndroidScreen.Post && screen !is AndroidScreen.Profile
     val statusDisplay = rememberUserStatusDisplay(session, users, state.workspaceEmojiIndex)
+    val presenceDisplay = rememberPresenceDisplay(session, usersById)
     val emojiIndex = state.workspaceEmojiIndex
     val draftEmoji = state.statusEditor?.emoji
     val detailUserId = state.channelWindow.userDetail?.userId
@@ -483,6 +484,7 @@ fun ConnectedScreens(
                     LocalMentionProfiles provides mentionProfiles,
                     LocalMentionUsernames provides mentionUsernames,
                     LocalUserStatusDisplay provides statusDisplay,
+                    LocalPresenceDisplay provides presenceDisplay,
                 ) {
                     ForwardRoute(session, state, env, channel, channels, linkLists, memberships,
                         conversation.rowsById, conversation::canForward)
@@ -524,8 +526,9 @@ fun ConnectedScreens(
     if (channelDenied) return
     // 最近使った絵文字（標準とカスタム）。アカウント単位で端末に残す（iOS と同じ）。
     val recentEmojis = remember(session) { mutableStateListOf<String>().apply { addAll(platform.readRecentEmojis()) } }
-    UserStatusSheets(session, state, env, usersById, statusDisplay,
+    UserStatusSheets(session, state, env, usersById, statusDisplay, presenceDisplay,
         remember(loadImage) { { media -> loadImage(media, null) } }, emojiCatalog::kitchenReaction)
+    NotificationPauseRoute(session, state, env)
     if (pickerOpen) {
         val unicode by produceState(emptyList<EmojiChoice>(), emojiCatalog) { value = emojiCatalog.unicode() }
         val dismiss = { state.inputMenu = null; state.confirmingEntry = null; state.pickingStatusEmoji = false }

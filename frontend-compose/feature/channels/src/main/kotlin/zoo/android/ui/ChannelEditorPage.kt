@@ -35,6 +35,7 @@ fun DirectoryPage(
             items(results, key = { it.id }) { item ->
                 LabeledRow(item.title, item.detail, colors, Modifier.clickable(enabled = item.unavailable == null, role = Role.Button) { select(item.id) },
                     titleWeight = if (item.isUserName) AndroidWeights.userName else AndroidWeights.body,
+                    leading = if (item.showAvatar) ({ TimelineAvatar(item.title, item.avatar, colors, presenceUserId = item.id) }) else null,
                     titleSuffix = if (item.isUserName) ({ UserStatusEmoji(item.id, colors) }) else null) {
                     val selected = item.selected
                     val unavailable = item.unavailable

@@ -41,6 +41,7 @@ internal class DirectoryInput(
     private val pending: List<Row>,
     private val canInvite: Boolean,
     private val text: (String) -> String,
+    private val avatarUrl: (Row) -> String? = { null },
 ) : ListProjection<DirectoryRows> {
     override fun prepare(): DirectoryRows {
         val results = when (kind) {
@@ -51,13 +52,13 @@ internal class DirectoryInput(
                 .filter { it.text("id") !in denied && !it.isDmChannel() && it.text("channel_name").contains(query, true) }
                 .map { SelectionItem(it.text("id"), it.text("channel_name"), it.text("description")) }.toList()
             DirectoryKind.Thread -> if (thread.text("id") != scope) emptyList() else
-                thread.array("participants").rows().filter { author(it).contains(query, true) }.map(::person)
+                thread.array("participants").rows().filter { author(it).contains(query, true) }.map(::member)
             DirectoryKind.Members, DirectoryKind.Invite -> {
                 val joined = members.asSequence().filter { it.text("channel_id") == scope && !it.present("deleted_at") }
                     .map { it.text("user_id") }.toSet()
                 if (kind == DirectoryKind.Members) users.filter {
                     it.text("id") in joined && author(it).contains(query, true)
-                }.map(::person) else users.filter {
+                }.map(::member) else users.filter {
                     author(it).contains(query, true) || it.text("user_name").contains(query, true)
                 }.map { user ->
                     person(user).copy(unavailable = when {
@@ -72,6 +73,9 @@ internal class DirectoryInput(
     }
 
     private fun person(row: Row) = SelectionItem(row.text("id"), author(row), row.text("user_name"), isUserName = true)
+
+    /** メンバー一覧と参加者は、アバターと在席のランプを添える（docs/user-status.md）。 */
+    private fun member(row: Row) = person(row).copy(showAvatar = true, avatar = avatarUrl(row))
 
     private fun dms(): DirectoryRows {
         val id = targets.singleOrNull()?.let { peer ->
@@ -139,7 +143,9 @@ private fun directoryInput(
     return remember(state, kind, query, scope, locale, ListRef(users), ListRef(channels), ListRef(members),
         ListRef(denied), ListRef(people), ListRef(bubble), ListRef(thread), targets, encrypted, ListRef(pending), canInvite) {
         DirectoryInput(kind, query, scope, host.me, users, channels, members, denied, people, bubble, thread,
-            targets, encrypted, pending, canInvite, host.platform.conversationLabels(locale))
+            targets, encrypted, pending, canInvite, host.platform.conversationLabels(locale)) { row ->
+            timelineAvatarUrl(host.session.config.apiBaseUrl, row)
+        }
     }
 }
 

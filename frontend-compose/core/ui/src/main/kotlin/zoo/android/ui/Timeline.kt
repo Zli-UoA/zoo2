@@ -1132,7 +1132,9 @@ fun Timeline(
                             horizontalArrangement = Arrangement.spacedBy(if (entry.postAuthor != null && posts) 0.dp else 12.dp),
                         ) {
                             if (continuesGroup) Spacer(Modifier.width(AndroidControlSize.timelineAvatar))
-                            else TimelineAvatar(entry.author, entry.avatar, colors, openProfile = openProfile)
+                            else TimelineAvatar(entry.author, entry.avatar, colors, openProfile = openProfile,
+                                // 会話の発言者だけにランプを出す（ホームの投稿の連合アカウントには在席がない）。
+                                presenceUserId = entry.authorId.takeUnless { posts || entry.postAuthor != null })
                             MessageContent(Modifier.weight(1f), allowThreads) {
                                 if (posts && entry.postHeader != null) {
                                     PostHeader(entry.author, entry.postHeader, colors, openProfile)

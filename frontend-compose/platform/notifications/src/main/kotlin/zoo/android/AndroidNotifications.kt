@@ -201,9 +201,11 @@ class AndroidNotifications(
                 if (previous != row) post(row, refreshSummary = false, batch = posted)
             }
         }
+        // 通知の一時停止中は、サーバーと同じく新しい通知を端末に出さない（期限後や再開後にも出し直さない）。
+        val paused = app.presence.own.value.notificationsPaused(System.currentTimeMillis())
         for (row in inbox.update(rows)) {
             if (row.text("id") !in unread) continue
-            if (allowed() && row.text("channel_id").isNotEmpty() && row.text("notification_type") != "missed_call") {
+            if (!paused && allowed() && row.text("channel_id").isNotEmpty() && row.text("notification_type") != "missed_call") {
                 shown[row.text("id")] = row
                 post(row, refreshSummary = false, batch = posted, newPost = true)
             }

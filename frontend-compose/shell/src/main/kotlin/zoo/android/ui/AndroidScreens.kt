@@ -597,7 +597,7 @@ private fun RenderAndroidScreen(
                     onSelection = { dispatch(AndroidUiAction.SelectInput(it)) })
             }
             is AndroidScreen.SettingsDetail -> SettingsPage(screen.groups, colors, openSetting, toggle, screen.title, back,
-                scopeNote = screen.scopeNote) { scroll, viewport ->
+                scopeNote = screen.scopeNote, header = screen.header?.let { header -> { header(colors) } }) { scroll, viewport ->
                 if (screen.editTabs) NavigationTabSettings(colors, scroll, viewport) { dispatch(AndroidUiAction.SaveTabs(it)) }
                 screen.microphoneTest?.invoke(colors)
                 screen.keywords?.let { NotificationKeywordSettings(it, colors) { action ->

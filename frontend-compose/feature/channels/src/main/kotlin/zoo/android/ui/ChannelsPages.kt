@@ -353,7 +353,8 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
             when {
                 channel.groupDm -> UiGlyph(UiIcon.Groups, colors.secondary)
                 channel.isUserName || channel.avatar != null ->
-                    TimelineAvatar(channel.title, channel.avatar, colors, size = AndroidControlSize.icon)
+                    TimelineAvatar(channel.title, channel.avatar, colors, size = AndroidControlSize.icon,
+                        presenceUserId = channel.peerId, presenceChannelId = channel.id.takeUnless { it == SelfDmPendingId })
                 channel.direct -> UiGlyph(UiIcon.Person, colors.secondary)
                 else -> {
                     val icon = when {

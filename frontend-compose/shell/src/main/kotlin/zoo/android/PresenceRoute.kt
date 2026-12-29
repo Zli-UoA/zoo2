@@ -1,0 +1,43 @@
+package zoo.android
+
+import androidx.compose.runtime.*
+import zoo.*
+import zoo.android.ui.*
+
+/**
+ * 表示中の相手と本人の在席。照会は Session の [PresenceHub] が 1 経路にまとめ、ランプは表示している間だけ対象に加える。
+ * Bot には在席がないので、ランプを出さず照会もしない。
+ */
+@Composable
+internal fun rememberPresenceDisplay(session: Session, usersById: Map<String, Row>): PresenceDisplay {
+    val hub = session.presence
+    val others by hub.others.collectAsState()
+    val own by hub.own.collectAsState()
+    val bots = remember(usersById) { usersById.filterValues { it.flag("is_bot") }.keys }
+    val currentBots by rememberUpdatedState(bots)
+    // 名簿が変わるたびに関数を作り直すと、表示中のランプが外れて付け直され、照会をやり直してしまう。
+    val retain = remember(hub) {
+        { userId: String, channelId: String? -> if (userId in currentBots) ({}) else hub.retain(userId, channelId) }
+    }
+    return remember(others, own.presence, bots, retain) {
+        val presence = others.filterKeys { it !in bots }.toMutableMap()
+        own.presence?.let { presence[session.config.userId] = it }
+        PresenceDisplay(presence, retain)
+    }
+}
+
+/** 設定 → アカウントの「通知」から開く、通知の一時停止のシート。 */
+@Composable
+internal fun NotificationPauseRoute(session: Session, state: ConnectedScreenState, env: Environment) {
+    if (!state.pausingNotifications) return
+    val own by session.presence.own.collectAsState()
+    val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
+    val until = own.dndUntil?.takeIf { own.notificationsPaused(now) }
+    CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
+        NotificationPauseSheet(
+            until?.let { statusUntilLabel(it, now) }, AndroidColors(env.dark), enabled = env.online && !state.savingPresence,
+            choose = state::pauseNotifications,
+            dismiss = { state.pausingNotifications = false },
+        )
+    }
+}

@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -20,6 +21,8 @@ fun LabeledRow(
     detailColor: Color = colors.secondary,
     /** 名前の直後に置く小さな印（ステータスの絵文字など）。 */
     titleSuffix: (@Composable () -> Unit)? = null,
+    /** 一部を太字にした題名。あれば [title] の代わりに表示する。 */
+    richTitle: AnnotatedString? = null,
     trailing: @Composable () -> Unit = {},
 ) {
     Row(Modifier.fillMaxWidth().then(modifier).heightIn(min = AndroidControlSize.target)
@@ -27,7 +30,8 @@ fun LabeledRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         leading?.invoke()
         Column(Modifier.weight(1f)) {
-            if (titleSuffix == null) Text(title, color = titleColor, fontSize = 16.sp, fontWeight = titleWeight)
+            if (richTitle != null) Text(richTitle, color = titleColor, fontSize = 16.sp, fontWeight = titleWeight)
+            else if (titleSuffix == null) Text(title, color = titleColor, fontSize = 16.sp, fontWeight = titleWeight)
             else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(UserStatusDesign.nameGap)) {
                 Text(title, Modifier.weight(1f, fill = false), color = titleColor, fontSize = 16.sp, fontWeight = titleWeight)
                 titleSuffix()

@@ -131,6 +131,12 @@ fun rememberSettingsBinding(
         if (visit.page == "account") {
             session.userStatuses.collectAsState().value
             session.ownUserStatusKnown.collectAsState().value
+            val own = session.presence.own.collectAsState().value
+            session.repo.users.displayRows.collectAsState().value
+            // 起動時に本人の設定を読めなかったら、アカウントを開いたときに読み直す（在席と通知の行はそれまで出さない）。
+            LaunchedEffect(own.loaded, env.online, env.visible) {
+                if (!own.loaded && env.online && env.visible) session.presence.loadOwn()
+            }
         }
         val keywords = if (visit.page == "notification-keywords") remember(session) { KeywordEditor(session) } else null
         val screen = when {
@@ -195,6 +201,8 @@ private fun applySettingsAction(
                 id.startsWith("open-tab:") -> platform.tabs.shortcut(id)?.let(state::navigateTab)
                 id == "account-profile" -> platform.issuer?.let(::accountProfileUrl)?.let { platform.action("open:$it") }
                 id == "user-status" -> state.openStatusEditor()
+                id == "presence" -> if (online) state.toggleManualAway()
+                id == "notification-pause" -> state.openNotificationPause()
                 id == "public-page" -> platform.action("open:" +
                     endpoint(app.config.apiBaseUrl, "/public/users/${app.config.userId.encodeURLParameter()}"))
                 id == "os-notifications" -> enableNotifications()

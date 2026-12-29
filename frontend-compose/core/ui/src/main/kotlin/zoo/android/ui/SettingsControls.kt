@@ -23,6 +23,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 
@@ -50,6 +51,8 @@ sealed interface SettingsEntry {
     ) : SettingsEntry
     data class Choice(override val id: String, override val title: String, val selected: Boolean, val description: String? = null) : SettingsEntry
     data class Information(override val id: String, override val title: String, val detail: String? = null) : SettingsEntry
+    /** 押すとすぐに実行する操作（確認なし）。[rich] は切り替え先などを太字にした表示（読み上げは [title]）。 */
+    data class Command(override val id: String, override val title: String, val rich: AnnotatedString? = null) : SettingsEntry
     data class Toggle(override val id: String, override val title: String, val enabled: Boolean, val description: String? = null) : SettingsEntry
 }
 
@@ -184,7 +187,8 @@ private fun SettingsRow(
     val action = when (entry) {
         is SettingsEntry.Action, is SettingsEntry.Information -> Modifier
         is SettingsEntry.Choice -> Modifier.selectable(entry.selected, role = Role.RadioButton) { open(entry.id) }
-        is SettingsEntry.Confirmation, is SettingsEntry.Destination -> Modifier.clickable(role = Role.Button) { open(entry.id) }
+        is SettingsEntry.Confirmation, is SettingsEntry.Destination, is SettingsEntry.Command ->
+            Modifier.clickable(role = Role.Button) { open(entry.id) }
         is SettingsEntry.Toggle -> Modifier.toggleable(entry.enabled, role = Role.Switch) { toggle(entry.id, it) }
     }
     val detail = when (entry) {
@@ -203,7 +207,8 @@ private fun SettingsRow(
     val rowHeight = if (icon == null) SettingsDesign.rowHeight else SettingsDesign.categoryHeight
     Column(Modifier.fillMaxWidth().then(segment)) {
         LabeledRow(entry.title, detail, colors, action.heightIn(min = rowHeight),
-            titleWeight = AndroidWeights.label, titleColor = ink,
+            titleWeight = if (entry is SettingsEntry.Command && entry.rich != null) AndroidWeights.body else AndroidWeights.label,
+            titleColor = ink, richTitle = (entry as? SettingsEntry.Command)?.rich,
             leading = icon?.let { glyph ->
                 {
                     Box(Modifier.size(SettingsDesign.iconBadge).background(colors.settingsIconSurface, CircleShape),
@@ -213,7 +218,7 @@ private fun SettingsRow(
             detailMaxLines = if (icon == null || (entry is SettingsEntry.Destination && entry.wrapValue)) Int.MAX_VALUE else 1,
         ) {
             when (entry) {
-                is SettingsEntry.Information, is SettingsEntry.Action, is SettingsEntry.Confirmation -> Unit
+                is SettingsEntry.Information, is SettingsEntry.Action, is SettingsEntry.Confirmation, is SettingsEntry.Command -> Unit
                 is SettingsEntry.Choice -> if (entry.selected) UiGlyph(UiIcon.Check, colors.foreground, iconSize = AndroidControlSize.inlineIcon)
                 is SettingsEntry.Destination -> UiGlyph(UiIcon.Next, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
                 is SettingsEntry.Toggle -> SettingsSwitch(checked = entry.enabled, onCheckedChange = null)

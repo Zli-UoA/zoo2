@@ -761,6 +761,11 @@ class AndroidPlatform(
         env = env.copy(visible = value, reducedMotion = reducedMotion())
     }
 
+    /** 端末の画面のオン・オフ（PowerManager.isInteractive）。オフの間は在席を送らない。 */
+    fun interactive(value: Boolean) {
+        if (env.interactive != value) env = env.copy(interactive = value)
+    }
+
     fun systemDark(value: Boolean) {
         if (env.theme == "system") env = env.copy(dark = value)
     }

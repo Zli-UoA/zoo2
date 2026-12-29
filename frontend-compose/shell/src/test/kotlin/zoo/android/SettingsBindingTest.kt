@@ -124,7 +124,9 @@ class SettingsBindingTest {
         }
         ui.waitForIdle()
         assertEquals("Haru", (binding.screen as AndroidScreen.EditChannel).name)
-        assertEquals(listOf("GET /api/activitypub/profile", "GET /api/activitypub/profile"), requests.toList())
+        // アカウントの一覧は本人の在席の設定（GET /api/users/me/profile）を読み直すことがあるので、公開プロフィールの取得だけを見る。
+        assertEquals(listOf("GET /api/activitypub/profile", "GET /api/activitypub/profile"),
+            requests.filter { "/api/activitypub/" in it })
     }
 
     @Test fun keywordActionsBelongToTheCurrentVisitAndRefreshAfterOtherDevicesChangeSettings() {

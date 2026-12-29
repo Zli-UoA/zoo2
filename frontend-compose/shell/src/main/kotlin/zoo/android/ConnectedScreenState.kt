@@ -91,6 +91,40 @@ class ConnectedScreenState(
         if (!app.ownUserStatusKnown.value) return
         statusEditor = UserStatusEditorState(app.userStatuses.value[app.config.userId] ?: UserStatus.Empty)
     }
+    /** 通知の一時停止のシート（設定 → アカウントの「通知」から開く）。 */
+    var pausingNotifications by mutableStateOf(false)
+    /** 手動の離席・通知の一時停止を保存中。続けて押しても 1 件ずつにする。 */
+    var savingPresence by mutableStateOf(false)
+        private set
+    override fun openNotificationPause() {
+        if (app.presence.own.value.loaded) pausingNotifications = true
+    }
+    override fun toggleManualAway() {
+        val own = app.presence.own.value
+        if (!own.loaded) return
+        savePresence { if (!app.presence.setManualAway(!own.manualAway)) app.toast = app.t("userStatus.presenceFailed") }
+    }
+    /** [minutes] 分、押した時刻から通知を一時停止する。null で再開する。 */
+    fun pauseNotifications(minutes: Int?) {
+        val until = minutes?.let { kotlin.time.Clock.System.now().toEpochMilliseconds() + it * 60_000L }
+        savePresence { app.presence.pauseNotifications(until) }
+        pausingNotifications = false
+    }
+    private fun savePresence(block: suspend () -> Unit) {
+        if (savingPresence) return
+        savingPresence = true
+        app.scope.launch {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                app.toast = app.t("userStatus.saveFailed")
+            } finally {
+                savingPresence = false
+            }
+        }
+    }
     override var forwardingId by mutableStateOf<String?>(null)
     override var editing by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
         private set

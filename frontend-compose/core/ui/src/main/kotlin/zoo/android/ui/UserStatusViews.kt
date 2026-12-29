@@ -277,6 +277,8 @@ private fun StatusTextField(value: String, colors: AndroidColors, modifier: Modi
 fun UserDetailSheet(
     name: String, handle: String?, avatar: String?, status: UserStatus?, colors: AndroidColors, dismiss: () -> Unit,
     now: Long = System.currentTimeMillis(), remove: (() -> Unit)? = null,
+    /** アバターに在席のランプを重ねる相手。[presenceChannelId] は相手を表示しているチャンネル。 */
+    userId: String = "", presenceChannelId: String? = null,
 ) {
     ActionSheet(colors, dismiss, Modifier.testTag("user-detail")) {
         Column(
@@ -284,7 +286,8 @@ fun UserDetailSheet(
             verticalArrangement = Arrangement.spacedBy(PopupDesign.inset),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(PopupDesign.gap)) {
-                TimelineAvatar(name, avatar, colors, size = UserStatusDesign.detailAvatar)
+                TimelineAvatar(name, avatar, colors, size = UserStatusDesign.detailAvatar, presenceUserId = userId,
+                    presenceChannelId = presenceChannelId)
                 Column(Modifier.weight(1f)) {
                     Text(name, Modifier.semantics { heading() }, color = colors.foreground, fontSize = UserStatusDesign.detailNameSize,
                         fontWeight = AndroidWeights.emphasis, maxLines = 2, overflow = TextOverflow.Ellipsis)

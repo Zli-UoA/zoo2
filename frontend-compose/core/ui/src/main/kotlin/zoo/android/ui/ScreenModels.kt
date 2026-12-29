@@ -245,7 +245,9 @@ sealed interface AndroidScreen {
         val settingsId: String? = null,
         val microphoneTest: (@Composable (AndroidColors) -> Unit)? = null,
         val scopeNote: String? = null,
-        val keywords: KeywordSettings? = null) : AndroidScreen
+        val keywords: KeywordSettings? = null,
+        /** 項目の前に置く見出し（アカウントの本人のアイコン・名前・在席）。 */
+        val header: (@Composable (AndroidColors) -> Unit)? = null) : AndroidScreen
     data class EditChannel(
         val title: String,
         val name: String,

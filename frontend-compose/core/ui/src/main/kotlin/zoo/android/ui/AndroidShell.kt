@@ -93,6 +93,8 @@ class AndroidColors(internal val dark: Boolean) {
     val reactionUnselectedSurface = if (dark) inputSurface else background
     val reactionSelectedBoundary = if (dark) Color(0xffffd45a) else Color(0xff806100)
     val renote = if (dark) Color(0xff52d9a1) else Color(0xff007747)
+    /** 在席のランプ（アクティブ）。Web の `--success-solid`。 */
+    val presenceActive = if (dark) Color(0xff34d399) else Color(0xff047857)
     val destructive = if (dark) Color(0xffff9494) else Color(0xffb91c1c)
     val unread = destructive
     val accent = Color(0xffffd400)

@@ -22,6 +22,7 @@ fun SettingsPage(
     title: String = androidLabel("settings.navTitle", "設定"),
     onBack: (() -> Unit)? = null,
     scopeNote: String? = null,
+    header: (@Composable () -> Unit)? = null,
     sessionActions: (@Composable (ScrollState, Rect?) -> Unit)? = null,
 ) {
     SettingsFrame(title, colors, onBack) {
@@ -40,6 +41,7 @@ fun SettingsPage(
                         color = colors.secondary, fontSize = 13.sp)
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(SettingsDesign.sectionGap)) {
+                    header?.invoke()
                     for (group in groups) key(group.title) { SettingsGroupColumn(group, colors, open, toggle) }
                     sessionActions?.invoke(scroll, viewport)
                 }

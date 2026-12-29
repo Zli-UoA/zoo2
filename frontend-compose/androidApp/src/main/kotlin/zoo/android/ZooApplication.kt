@@ -60,9 +60,29 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
         return { retryListeners.remove(listener) }
     }
 
+    private val power = app.getSystemService(android.os.PowerManager::class.java)
+    /** 画面のオン・オフ。オフの間は在席の heartbeat を止める（docs/user-status.md）。 */
+    private val screenState = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+            sessions.current?.platform?.interactive(intent.action != android.content.Intent.ACTION_SCREEN_OFF)
+        }
+    }
+
     fun attach(screen: ActivityActions, calls: Boolean) {
-        if (screens.empty) connectivity.registerDefaultNetworkCallback(networkCallback)
+        if (screens.empty) {
+            connectivity.registerDefaultNetworkCallback(networkCallback)
+            androidx.core.content.ContextCompat.registerReceiver(app, screenState, android.content.IntentFilter().apply {
+                addAction(android.content.Intent.ACTION_SCREEN_ON)
+                addAction(android.content.Intent.ACTION_SCREEN_OFF)
+            }, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+            sessions.current?.platform?.interactive(power.isInteractive)
+        }
         screens.attach(screen, calls)
+    }
+
+    /** zoo の画面での本人の操作（タップ・キー・スクロール）。在席の最終操作を更新する。 */
+    fun userInteraction() {
+        sessions.current?.session?.presence?.recordActivity()
     }
 
     fun update(screen: ActivityActions, visible: Boolean, returning: Boolean, resumed: Boolean) {
@@ -86,6 +106,7 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
 
     private fun release() {
         connectivity.unregisterNetworkCallback(networkCallback)
+        runCatching { app.unregisterReceiver(screenState) }
         startupChannels = null
         if (logoutJob == null) sessions.clear()
         imagesFor(null)
@@ -266,6 +287,7 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
                 dataDispatcher = Dispatchers.Default.limitedParallelism(2),
             )
             platform.visible(screens.visible)
+            platform.interactive(power.isInteractive)
             val config = Config(
                 connection.base, "/api/shapes", me.text("id"), me.flag("is_admin"),
                 assetsBaseUrl = connection.base,

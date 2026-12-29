@@ -174,15 +174,38 @@ class Session(
             .stateIn(scope, SharingStarted.Eagerly, known(users.displayRows.value, users.initialSyncReady.value))
     }
 
-    /** 保存を 1 件ずつ送り、先に送った PATCH が後から完了して、後の保存を上書きしないようにする。 */
-    private val userStatusWrite = Mutex()
+    /**
+     * 本人のプロフィールの保存（ステータス・手動の離席・通知の一時停止）を 1 件ずつ送り、先に送った PATCH が後から
+     * 完了して、後の保存を上書きしないようにする。
+     */
+    private val ownProfileWrite = Mutex()
 
     /** 本人のステータスを保存する。応答（保存済みのプロフィール）を名簿に届くまで表示に使う。 */
-    suspend fun saveUserStatus(status: UserStatus): UserStatus = userStatusWrite.withLock {
+    suspend fun saveUserStatus(status: UserStatus): UserStatus = ownProfileWrite.withLock {
         val before = repo.users.displayRows.value.firstOrNull { it.text("id") == config.userId }?.userStatus()
-        val saved = (api.request("/api/users/me/profile", "PATCH", status.payload()) as JsonObject).userStatus()
+        val response = api.request("/api/users/me/profile", "PATCH", status.payload()) as JsonObject
+        val saved = response.userStatus()
         userStatusClock.saved(saved, before)
+        presence.adoptProfile(response)
         saved
+    }
+
+    /**
+     * 在席（docs/user-status.md）。アカウントで 1 つの処理が本人の heartbeat と、表示中の相手の一括照会を受け持つ。
+     * Session の終了（ログアウト・アカウントの切り替え）で scope とともに止まる。
+     */
+    val presence: PresenceHub by lazy {
+        PresenceHub(config.userId, scope, { path, method, body -> api.request(path, method, body) },
+            { kotlin.time.Clock.System.now().toEpochMilliseconds() }, ownProfileWrite, ::sharedChannelForGuest)
+    }
+
+    /** ゲストは相手と共有するチャンネルを照会に添える（サーバーが双方の所属を確かめる）。ゲスト以外は添えない。 */
+    private fun sharedChannelForGuest(userId: String): String? {
+        val me = config.userId
+        if (repo.users.displayRows.value.firstOrNull { it.text("id") == me }?.flag("is_guest") != true) return null
+        val members = repo.members.rows.value.filterNot { it.present("deleted_at") }
+        val mine = members.filter { it.text("user_id") == me }.map { it.text("channel_id") }.toSet()
+        return members.firstOrNull { it.text("user_id") == userId && it.text("channel_id") in mine }?.text("channel_id")
     }
 
     private val pinRevision = MutableStateFlow(0L)
@@ -1097,17 +1120,10 @@ class Session(
             }
         }
         scope.launch { refreshAdmins() }
+        presence.start(env.online, env.visible, env.interactive)
         scope.launch {
-            while (isActive) {
-                if (env.online && env.visible) {
-                    try {
-                        api.request("/api/presence/heartbeat", "POST", obj())
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {}
-                }
-                delay(30_000)
-            }
+            snapshotFlow { Triple(env.online, env.visible, env.interactive) }
+                .collect { (online, visible, interactive) -> presence.update(online, visible, interactive) }
         }
         scope.launch {
             pollWhileVisible(snapshotFlow { env.online && env.visible }, surfaceChanges, 2000, 30000) {
