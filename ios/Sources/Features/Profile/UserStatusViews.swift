@@ -247,6 +247,8 @@ struct UserStatusEditor: View {
 struct MemberStatusView: View {
     let person: Person
     let workspace: WorkspaceStore
+    /// 名簿の外から渡された `person` の期限を、表示している間だけ共有タイマーに登録する鍵。
+    @State private var timerKey = UUID()
     @Environment(\.dismiss) private var dismiss
 
     /// 開いている間に名簿が更新されたら、その値を使う。
@@ -291,5 +293,8 @@ struct MemberStatusView: View {
             .task { await workspace.loadStatusEmojis() }
         }
         .presentationDetents([.medium, .large])
+        // 対象が名簿から外れても、渡された行の期限で表示を消せるようにする。
+        .onAppear { workspace.showStatusRow(person, id: timerKey) }
+        .onDisappear { workspace.hideStatusRow(id: timerKey) }
     }
 }

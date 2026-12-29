@@ -528,6 +528,69 @@ struct UserStatusTests {
         #expect(client.requests("ownStatus").isEmpty)
     }
 
+    @Test("保存の待ちは期限で打ち切り、処理が取り消しに応じなくても期限で戻る")
+    func saveDeadline() async throws {
+        #expect(NativeChatClient.statusSaveTimeout == .seconds(15))
+        let started = ContinuousClock.now
+        do {
+            _ = try await RequestDeadline.run(.milliseconds(200)) { () async throws -> Int in
+                // 共有のトークン更新を待つ場合のように、取り消しに応じない処理。
+                while ContinuousClock.now - started < .seconds(5) { try? await Task.sleep(for: .milliseconds(50)) }
+                return 1
+            }
+            Issue.record("期限を過ぎても戻りませんでした")
+        } catch {
+            #expect((error as? URLError)?.code == .timedOut)
+        }
+        #expect(ContinuousClock.now - started < .seconds(2))
+        // 期限内に終われば、その結果を返す。
+        #expect(try await RequestDeadline.run(.seconds(5)) { 7 } == 7)
+    }
+
+    @Test("ステータスの編集は、本人の値が分かってから、開いた時点の値と版でルートのシートとして開く")
+    func opensEditorAtWorkspaceLevel() async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        workspace.openStatusEditor(current: nil)
+        #expect(workspace.presentedSheet == nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.ownStatusLoad == .known }
+        let current = workspace.selfPerson.status(at: .now)
+        workspace.openStatusEditor(current: current)
+        guard case .userStatus(let opened, let baseRev) = workspace.presentedSheet else {
+            Issue.record("編集が開きませんでした")
+            return
+        }
+        #expect(opened == client.previewStatus)
+        #expect(baseRev == client.previewRev)
+        #expect(workspace.presentedSheet?.id == "user-status")
+    }
+
+    @Test("名簿の外の行も、表示している間はその期限で共有タイマーが判定し直し、外したら数えない")
+    func timerCoversRowsOutsideRoster() async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        func outsider(expiring at: Date) -> Person {
+            Person(id: "outside", user_name: "outside", display_name: "外の人", status_text: "会議中",
+                   status_expires_at: Date.ISO8601FormatStyle(includingFractionalSeconds: true).format(at))
+        }
+        let shown = UUID()
+        let expiry = Date.now.addingTimeInterval(0.4)
+        let row = outsider(expiring: expiry)
+        #expect(row.status(at: workspace.statusNow) != nil)
+        workspace.showStatusRow(row, id: shown)
+        try await waitUntil { workspace.statusNow >= expiry }
+        #expect(row.status(at: workspace.statusNow) == nil)
+        workspace.hideStatusRow(id: shown)
+        // 外した行の期限では起こさない。
+        let hidden = UUID()
+        let before = workspace.statusNow
+        workspace.showStatusRow(outsider(expiring: Date.now.addingTimeInterval(0.3)), id: hidden)
+        workspace.hideStatusRow(id: hidden)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(workspace.statusNow == before)
+    }
+
     @Test("絵文字の一覧は、応答が遅れても画面ごとに要求を重ねず、空の一覧も取得済みとして扱う")
     func sharesEmojiLoads() async throws {
         let client = PreviewChatClient()

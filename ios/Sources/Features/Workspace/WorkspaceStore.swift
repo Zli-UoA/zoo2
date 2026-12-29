@@ -12,6 +12,9 @@ enum WorkspaceSheet: Identifiable {
     case messageActions(MessageActionSheet)
     /// アプリのモーダル（`AppSurfaces`）。
     case appModal(String)
+    /// 本人のステータスの編集。開いた時点の値と版（`base_rev`）を持つ。iPad の画面幅の切り替えでも、入力と保存中の要求を保つため、
+    /// プロフィール画面ではなくルートのシートで開く。
+    case userStatus(current: UserStatus?, baseRev: Int64?)
 
     var id: String {
         switch self {
@@ -25,6 +28,7 @@ enum WorkspaceSheet: Identifiable {
         case .channelDetails(let channel): "details-\(channel.id)"
         case .messageActions(let sheet): sheet.id.uuidString
         case .appModal(let id): "app-modal-\(id)"
+        case .userStatus: "user-status"
         }
     }
 }
@@ -179,7 +183,8 @@ final class WorkspaceStore {
     /// 取得中に届いた要求。完了後に 1 回だけ取り直す（取得前に始まった管理者の変更を取りこぼさない）。
     @ObservationIgnored private var themeTopicsReloadPending = false
     let themeTopicFolders: ThemeTopicFolderState
-    private(set) var channelMembers: [String: [Person]] = [:]
+    /// チャンネルのメンバー一覧。共有名簿にいない行のステータスの期限も、共有タイマーに含める。
+    private(set) var channelMembers: [String: [Person]] = [:] { didSet { scheduleStatusClock() } }
     private(set) var memberErrors: [String: String] = [:]
     private var memberRequests: [String: Task<Void, Never>] = [:]
     private var memberRevisions: [String: UUID] = [:]
@@ -376,6 +381,19 @@ final class WorkspaceStore {
     @ObservationIgnored private var statusClockTask: Task<Void, Never>?
     @ObservationIgnored private var statusClockTarget: Date?
 
+    /// 画面が名簿の外から渡された行を表示している間、その期限を共有タイマーに含める（`hideStatusRow` で外す）。
+    @ObservationIgnored private var shownStatusRows: [UUID: Person] = [:]
+
+    func showStatusRow(_ person: Person, id: UUID) {
+        shownStatusRows[id] = person
+        scheduleStatusClock()
+    }
+
+    func hideStatusRow(id: UUID) {
+        guard shownStatusRows.removeValue(forKey: id) != nil else { return }
+        scheduleStatusClock()
+    }
+
     /// 今の時刻でステータスの期限を判定し直す（前面復帰時など）。
     func refreshStatusClock() {
         statusNow = Date()
@@ -394,6 +412,9 @@ final class WorkspaceStore {
         }
         people.values.forEach(consider)
         directory?.values.forEach(consider)
+        // 名簿の外の行（チャンネルのメンバー一覧、表示中のメンバー詳細が持つ行）も、表示している間は含める。
+        channelMembers.values.forEach { $0.forEach(consider) }
+        shownStatusRows.values.forEach(consider)
         guard active, next != statusClockTarget else { return }
         statusClockTask?.cancel()
         statusClockTarget = next
@@ -434,6 +455,12 @@ final class WorkspaceStore {
     private(set) var ownStatusFailed = false
     /// 共有ユーザーに本人の行がないときに読む本人のプロフィール。読めたらセッションで読み直さず、進行中は共有する。
     @ObservationIgnored private var ownStatusTask: Task<Void, Never>?
+
+    /// 本人のステータスの編集を、`current`（表示中の本人の値）と分かっている最新の版で開く。値が分かるまでは開かない。
+    func openStatusEditor(current: UserStatus?) {
+        guard ownStatusLoad == .known else { return }
+        presentedSheet = .userStatus(current: current, baseRev: ownStatusRev)
+    }
 
     /// 保存の応答を、名簿の次の同期を待たずに本人の行へ反映する。応答の版以上の行が名簿に届くまで、保存した値を表示する。
     func applyOwnStatus(_ profile: OwnProfile) {
@@ -1789,7 +1816,7 @@ final class WorkspaceStore {
         channelWrites = [:]
         people = [:]
         directory = nil
-        statusClockTask?.cancel(); statusClockTask = nil; statusClockTarget = nil
+        statusClockTask?.cancel(); statusClockTask = nil; statusClockTarget = nil; shownStatusRows = [:]
         ownStatus = OwnStatusTracker()
         ownStatusTask?.cancel(); ownStatusTask = nil; ownRowMissing = false; ownStatusFailed = false; ownStatusConfirmed = false
         directoryFailed = false

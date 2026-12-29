@@ -114,6 +114,8 @@ struct WorkspaceView: View {
                     }
                     .onAppear { messageActionSheet = action }
                 }
+            case .userStatus(let current, let baseRev):
+                UserStatusEditor(workspace: workspace, current: current, baseRev: baseRev)
             case .appModal(let id):
                 if let surface = workspace.appSurfaces.surfaces.first(where: { $0.id == id }) {
                     AppModalView(surface: surface, workspace: workspace, onDone: {
