@@ -38,7 +38,8 @@
     "saving": "等緊上一次儲存…",
     "conflict": "已儲存嘅個人檔案比呢次編輯讀取嗰個版本更新。請睇清楚而家嘅內容，再儲存一次。",
     "savedNow": "而家儲存咗嘅狀態",
-    "useSaved": "用呢個內容編輯"
+    "useSaved": "用呢個內容編輯",
+    "alreadyCleared": "狀態已經清除咗。"
   },
   "integrationStatus": {
     "slackQueueDescription": "已到預定執行時間嘅工作。統計唔計租約同提早喚醒訊號。",

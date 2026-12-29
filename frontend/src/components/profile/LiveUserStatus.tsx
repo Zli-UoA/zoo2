@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { useCurrentUser } from "../../hooks/useCurrentUser";
-import { useUsers } from "../../hooks/useRealtime";
+import { useUsers, useUsersNetworkSynced } from "../../hooks/useRealtime";
 import { ApiError, createConfiguredApiClient } from "../../lib/api/client";
+import { apiPath } from "../../lib/api/path";
+import { ownProfileUrl } from "../../lib/oidc/accountUrl";
 import { useCollections } from "../../lib/electric/collections-context";
 import { liveStatus, parseInstant, useExpiryClock, type StatusRow } from "./status-context";
 import { StatusConflictError, UserStatusProvider, type StatusMember } from "./UserStatus";
@@ -45,6 +47,7 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
   const client = useMemo(() => createConfiguredApiClient(config), [config]);
   const { currentUserId, me } = useCurrentUser();
   const usersQuery = useUsers();
+  const usersSynced = useUsersNetworkSynced();
   const rows = usersQuery.data;
   // The newest own profile the API answered (a save, or the current one with a conflict). It
   // bridges the gap until the Shape delivers that revision. Keeping only the newest is enough:
@@ -56,8 +59,10 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
   const [fallbackFailed, setFallbackFailed] = useState(false);
   const [fallbackAttempt, setFallbackAttempt] = useState(0);
   const selfRow = rows?.find((row) => row.id === currentUserId);
-  // useLiveQuery returns [] before the first sync; only a synced roster proves absence.
-  const loaded = usersQuery.isReady;
+  // useLiveQuery returns [] before the first sync, and saved rows make it ready before the network
+  // answers. Only the first network sync proves the own row current (or absent): editing from a
+  // cached row saved before another device's change would end in a needless conflict.
+  const loaded = usersQuery.isReady && usersSynced;
 
   // Guests and users without channels are absent from the shared Shape.
   useEffect(() => {
@@ -120,16 +125,23 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     ...(row.id === currentUserId && { rev: revision(ownSource) }),
   }));
 
-  // Editing from an unknown value would save empty fields over the real ones.
-  const selfLoad: { state: "loading" | "failed"; retry: () => void } | undefined = ownSource
-    ? undefined
-    : {
-        state: loaded && fallbackFailed ? "failed" : "loading",
-        retry: () => {
-          setFallbackFailed(false);
-          setFallbackAttempt((attempt) => attempt + 1);
-        },
-      };
+  // Editing from an unknown or cached value would save over newer fields (or end in a conflict).
+  const selfLoad: { state: "loading" | "failed"; retry: () => void } | undefined =
+    ownSource && loaded
+      ? undefined
+      : {
+          state: loaded && fallbackFailed ? "failed" : "loading",
+          retry: () => {
+            setFallbackFailed(false);
+            setFallbackAttempt((attempt) => attempt + 1);
+          },
+        };
+
+  const loadProfile = useCallback(
+    (userId: string, signal: AbortSignal) =>
+      client.get<StatusRow>(apiPath`/api/users/${userId}/profile`, { signal }),
+    [client],
+  );
 
   if (!currentUserId) return children;
   return (
@@ -138,6 +150,8 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
       selfId={currentUserId}
       now={now}
       selfLoad={selfLoad}
+      profileUrl={ownProfileUrl(config.oidc)}
+      loadProfile={loadProfile}
       onSave={async (next) => {
         // A stalled answer must not block editing: give up, show the error and keep the input.
         // Aborting also drops a late answer, so it cannot bring back an older value.
