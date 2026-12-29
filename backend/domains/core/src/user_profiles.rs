@@ -20,8 +20,9 @@ mod repository {
         toasty::sql::statement("INSERT INTO user_event_settings(user_id) VALUES($1) ON CONFLICT(user_id) DO UPDATE SET user_id=EXCLUDED.user_id").bind(user_id).exec(tx).await?;
         toasty::sql::statement("UPDATE user_event_settings SET preferences=CASE WHEN $2::jsonb->'preferences'<>'null'::jsonb THEN ($2::jsonb->'preferences')::text ELSE preferences END,presence_override=COALESCE($2::jsonb->>'presence',presence_override),presence=CASE WHEN $2::jsonb->>'presence'='away' THEN 'away' WHEN $2::jsonb->>'presence'='auto' THEN CASE WHEN active_until>now() THEN 'active' ELSE 'away' END ELSE presence END,dnd_until=CASE WHEN $2::jsonb->>'dnd_until' IS NOT NULL THEN NULLIF($2::jsonb->>'dnd_until','')::timestamptz ELSE dnd_until END WHERE user_id=$1").bind(user_id).bind(patch).exec(tx).await?;
         // Presence and pause are part of the own profile that clients order by `profile_rev`
-        // (docs/user-status.md), so changing them is a new revision. Other preferences are not.
-        toasty::sql::statement("UPDATE users SET profile_rev=profile_rev+1 WHERE id=$1 AND ($2::jsonb->>'presence' IS NOT NULL OR $2::jsonb->>'dnd_until' IS NOT NULL)").bind(user_id).bind(patch).exec(tx).await?;
+        // (docs/user-status.md), so changing them is a new revision, once per save: a save that
+        // also wrote the user's columns (`rev_taken`) already took it. Other preferences are not.
+        toasty::sql::statement("UPDATE users SET profile_rev=profile_rev+1 WHERE id=$1 AND ($2::jsonb->>'presence' IS NOT NULL OR $2::jsonb->>'dnd_until' IS NOT NULL) AND NOT COALESCE(($2::jsonb->>'rev_taken')::boolean,false)").bind(user_id).bind(patch).exec(tx).await?;
         Ok(())
     }
 

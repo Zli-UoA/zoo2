@@ -106,6 +106,8 @@ const DAY = 86_400_000;
 describe("LiveUserStatus", () => {
   afterEach(() => {
     vi.useRealTimers();
+    // The clock-correction test replaces Date.now.
+    vi.restoreAllMocks();
   });
 
   beforeEach(() => {
@@ -294,6 +296,13 @@ describe("LiveUserStatus", () => {
     await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 3));
     expect(patchBodies().map((body) => body.base_rev)).toEqual([1, 2]);
     expect(state.setDnd).toHaveBeenCalledTimes(3);
+    // Another tab saves a status: the pause is the same, but the app learns the newer revision
+    // (otherwise its own older read could bring back an earlier pause).
+    const other = new BroadcastChannel("zoo:presence:own:me");
+    other.postMessage({ kind: "profile", profile: { ...state.profile, profile_rev: 4 } });
+    other.close();
+    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 4));
+    expect(state.setDnd).toHaveBeenCalledTimes(4);
   });
 
   it("adopts the current settings when a pause meets a change saved elsewhere", async () => {
@@ -516,6 +525,44 @@ describe("LiveUserStatus", () => {
       { timeout: 4000 },
     );
     expect(expiry.querySelector('option[value="keep"]')).toBeNull();
+  });
+
+  it("re-arms the editor's deadline after the clock is set back on wake-up", async () => {
+    const real = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => real() + offset);
+    const until = new Date(real() + 1500).toISOString();
+    state.rows[0] = {
+      ...state.rows[0],
+      status_text: "A",
+      status_expires_at: until,
+      profile_rev: "0",
+    };
+    const view = renderSlots();
+    await userEvent.click(await screen.findByRole("button", { name: "Alice のメニュー" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /ステータスを更新する/ }));
+    const expiry = await screen.findByRole("combobox", { name: "ステータスの解除" });
+    // Another device saves without a deadline, so only the editor follows the kept one.
+    state.rows = [
+      { ...state.rows[0], status_text: "B", status_expires_at: null, profile_rev: "1" },
+      ...state.rows.slice(1),
+    ];
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    const keep = () => expiry.querySelector('option[value="keep"]');
+    expect(keep()).not.toBeNull();
+    await waitFor(() => expect(keep()).toBeNull(), { timeout: 4000 });
+    // The wall clock is corrected back before the deadline and the page wakes up.
+    offset = -2000;
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await waitFor(() => expect(keep()).not.toBeNull());
+    // The deadline passes again: the editor's timer must have been re-armed.
+    await waitFor(() => expect(keep()).toBeNull(), { timeout: 4000 });
   });
 
   it("copies the status saved elsewhere into the input after a conflict", async () => {
