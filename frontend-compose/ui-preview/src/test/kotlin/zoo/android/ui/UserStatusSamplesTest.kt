@@ -197,24 +197,75 @@ class UserStatusSamplesTest {
     }
 
     @Test
-    fun aConflictKeepsTheInputAndUsesTheCurrentValue() {
+    fun aConflictShowsTheSavedStatusNextToTheKeptInput() {
         val editor = UserStatusEditorState(UserStatus("🍱", "昼休み", now + hour), baseRev = 4)
+        var clock = now
+        var dark by mutableStateOf(false)
         ui.setContent {
-            UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
-                now = { now }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) {}
+            CompositionLocalProvider(LocalUserStatusDisplay provides display) {
+                Box(Modifier.fillMaxSize().background(AndroidColors(dark).background))
+                UserStatusEditorSheet(editor, AndroidColors(dark), online = true, pickEmoji = {}, dismiss = {},
+                    now = { clock }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) {}
+            }
         }
         ui.runOnIdle {
             editor.text = "会議中"
-            editor.adopt(UserStatus("🚃", "外出中", null), 5)
+            editor.adopt(UserStatus("🚃", "移動中", now + 2 * hour), 5)
         }
         ui.onNodeWithText("別の変更が先に保存されていました。現在の値を確かめて、もう一度保存してください。").assertExists()
+        ui.onNodeWithTag("user-status-saved-now").performScrollTo()
+        ui.onNodeWithText("保存されている今のステータス").assertIsDisplayed()
+        ui.onNodeWithText("移動中").assertIsDisplayed()
+        ui.onNodeWithText("14:00 まで").assertIsDisplayed()
+        // 入力は残し、「現在の期限を維持」は編集を始めたときの期限（13:00）を指したまま。
         ui.onNodeWithContentDescription("ステータス").assertTextEquals("会議中")
+        ui.onNodeWithText("13:00 まで").assertExists()
+        ui.runOnIdle { assertEquals(5L, editor.baseRev) }
+        capture("user-status-editor-conflict-light")
+        ui.runOnIdle { dark = true }
+        capture("user-status-editor-conflict-dark")
+
+        // 押した時点で今のステータスを入力に写し、その期限を維持する。
+        ui.onNode(hasText("この内容を編集する") and hasClickAction()).performScrollTo().performClick()
+        ui.onNodeWithTag("user-status-saved-now").assertDoesNotExist()
+        ui.onNodeWithContentDescription("ステータス").assertTextEquals("移動中")
         ui.runOnIdle {
-            assertEquals(5L, editor.baseRev)
-            // 新しい現在値には期限がないので、「現在の期限を維持」から自動で解除しないに移す。
-            assertEquals(StatusExpiry.Never, editor.expiry)
+            assertEquals("🚃", editor.emoji)
+            assertEquals(StatusExpiry.Keep, editor.expiry)
+            assertEquals(UserStatus("🚃", "移動中", now + 2 * hour), editor.draft.status(clock, editor.current, kotlinx.datetime.TimeZone.of("Asia/Tokyo")))
         }
-        ui.onNodeWithText("現在の期限を維持").assertDoesNotExist()
+        ui.onNodeWithText("14:00 まで").assertExists()
+    }
+
+    @Test
+    fun theSavedStatusIsJudgedWhenShownAndWhenCopied() {
+        val editor = UserStatusEditorState(UserStatus.Empty, baseRev = 4)
+        var clock = now
+        var visible by mutableStateOf(true)
+        ui.setContent {
+            UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                now = { clock }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo"), visible = visible) {}
+        }
+        ui.runOnIdle {
+            editor.text = "会議中"
+            editor.adopt(UserStatus("🚃", "移動中", now + hour), 5)
+        }
+        ui.onNodeWithText("移動中").assertExists()
+        // 表示している間に期限を過ぎたら、描き直した時点で未設定と示す。
+        clock = now + hour
+        ui.runOnIdle { visible = false }
+        ui.runOnIdle { visible = true }
+        ui.onNodeWithTag("user-status-saved-now").performScrollTo()
+        ui.onNodeWithText("移動中").assertDoesNotExist()
+        ui.onNode(hasText("未設定") and hasAnyAncestor(hasTestTag("user-status-saved-now"))).assertExists()
+        // 写すときも押した時点で判定し、期限切れなら未設定として写す。
+        ui.onNode(hasText("この内容を編集する") and hasClickAction()).performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals("", editor.text)
+            assertEquals("", editor.emoji)
+            assertEquals(StatusExpiry.Never, editor.expiry)
+            assertEquals(5L, editor.baseRev)
+        }
     }
 
     @Test

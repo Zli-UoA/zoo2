@@ -12,10 +12,10 @@ import zoo.android.ui.*
  * アカウント絵文字は名簿のアバターから引き、ステータスのために別の取得はしない。
  */
 @Composable
-internal fun rememberUserStatusDisplay(session: Session, users: List<Row>, emojiIndex: Map<String, String>): UserStatusDisplay {
+internal fun rememberUserStatusDisplay(session: Session, usersById: Map<String, Row>, emojiIndex: Map<String, String>): UserStatusDisplay {
     val statuses by session.userStatuses.collectAsState()
     val base = session.config.apiBaseUrl
-    val byName = remember(users) { users.associateBy { it.text("user_name").removePrefix("@") } }
+    val byName = remember(usersById) { usersById.values.associateBy { it.text("user_name").removePrefix("@") } }
     val image = remember(byName, emojiIndex, base) {
         { code: String ->
             emojiIndex[code] ?: accountEmojiName(code)?.let { name -> byName[name]?.let { timelineAvatarUrl(base, it) } }

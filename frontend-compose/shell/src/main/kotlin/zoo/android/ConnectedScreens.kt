@@ -454,7 +454,7 @@ fun ConnectedScreens(
     val pickerOpen = insertingEmoji || reaction != null || pickingStatusEmoji
     val allowAccountEmoji = reaction == null || pickingStatusEmoji || screen !is AndroidScreen.Home &&
         screen !is AndroidScreen.Post && screen !is AndroidScreen.Profile
-    val statusDisplay = rememberUserStatusDisplay(session, users, state.workspaceEmojiIndex)
+    val statusDisplay = rememberUserStatusDisplay(session, usersById, state.workspaceEmojiIndex)
     val emojiIndex = state.workspaceEmojiIndex
     val draftEmoji = state.statusEditor?.emoji
     val detailUserId = state.channelWindow.userDetail?.userId
