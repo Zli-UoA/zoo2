@@ -45,14 +45,22 @@ class ScreenTransitionTest {
     )
 
     @Test
-    fun tabsShowNewContentImmediatelyAndKeepNavigationStationaryDuringMotion() {
+    fun tabsShowNewContentImmediatelyAndKeepNavigationStationaryDuringMotion() = checkTabMotion(reduced = false)
+
+    @Test
+    fun tabsChangeImmediatelyAtZeroMotionScale() = checkTabMotion(reduced = true)
+
+    private fun checkTabMotion(reduced: Boolean) {
+        durationScale = if (reduced) 0f else 1f
         val channels = AndroidScreen.Channels(emptyList())
         val home = AndroidScreen.Home(listOf(TimelineItem("post", "Alice", "Hello", "12:00")), timeline = "home")
         var screen by mutableStateOf<AndroidScreen>(channels)
         ui.setContent {
             AndroidScreens(screen, false, true, { action ->
                 if (action is AndroidUiAction.Navigate) {
-                    screen = if (action.page == TopPage.Home) home else channels
+                    androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                        screen = if (action.page == TopPage.Home) home else channels
+                    }
                 }
             },
                 interaction = AndroidInteractionSettings(reducedMotion = windowReducedMotion())) { _, _ -> }
@@ -67,26 +75,24 @@ class ScreenTransitionTest {
         try {
             val tab = ui.onNode(hasContentDescription("ホーム") and isSelectable())
             val navPosition = tab.getUnclippedBoundsInRoot()
-            for (reduced in listOf(false, true)) {
-                ui.runOnIdle { durationScale = if (reduced) 0f else 1f }
+            for ((target, visible) in listOf(home to hasText("Hello"), channels to hasTestTag("channel-unread-only"))) {
+                val label = if (target == home) "ホーム" else "チャンネル"
+                ui.onNode(hasContentDescription(label) and isSelectable()).performClick()
+                ui.runOnIdle { assertEquals(target, screen) }
+                ui.mainClock.advanceTimeBy(64)
+                ui.onNode(visible).assertExists()
+                if (target == home) ui.onNodeWithTag("channel-unread-only").assertDoesNotExist()
+                else ui.onNodeWithText("Hello").assertDoesNotExist()
+                assertEquals(navPosition, tab.getUnclippedBoundsInRoot())
+                val first = snapshot()
                 ui.mainClock.advanceTimeBy(300)
-                for ((target, visible) in listOf(home to hasText("Hello"), channels to hasTestTag("channel-unread-only"))) {
-                    val label = if (target == home) "ホーム" else "チャンネル"
-                    ui.onNode(hasContentDescription(label) and isSelectable()).performClick()
-                    ui.mainClock.advanceTimeBy(32)
-                    ui.onNode(visible).assertIsDisplayed()
-                    if (target == home) ui.onNodeWithTag("channel-unread-only").assertDoesNotExist()
-                    else ui.onNodeWithText("Hello").assertDoesNotExist()
-                    assertEquals(navPosition, tab.getUnclippedBoundsInRoot())
-                    val first = snapshot()
-                    ui.mainClock.advanceTimeBy(300)
-                    val settled = snapshot()
-                    try {
-                        assertEquals("タブ切替と端末の倍率: ${target::class.simpleName}", reduced, first.sameAs(settled))
-                    } finally {
-                        first.recycle()
-                        settled.recycle()
-                    }
+                ui.onNode(visible).assertIsDisplayed()
+                val settled = snapshot()
+                try {
+                    assertEquals("タブ切替と端末の倍率: ${target::class.simpleName}", reduced, first.sameAs(settled))
+                } finally {
+                    first.recycle()
+                    settled.recycle()
                 }
             }
             ui.onNodeWithTag("channel-unread-only").assertIsSelected()
