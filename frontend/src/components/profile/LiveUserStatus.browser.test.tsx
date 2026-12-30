@@ -526,6 +526,33 @@ describe("LiveUserStatus", () => {
     expect(minutes).toBeLessThanOrEqual(30);
   });
 
+  it("reads the own settings again on opening the menu after the own row left the roster", async () => {
+    state.profile = { ...state.profile, profile_rev: 1 };
+    state.rows = state.rows.map((row) => (row.id === "me" ? { ...row, profile_rev: "1" } : row));
+    const view = renderSlots();
+    await waitFor(() => expect(state.get).toHaveBeenCalledTimes(1));
+    // The user leaves their last channel: the own row leaves the roster.
+    state.rows = state.rows.filter((row) => row.id !== "me");
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    // Another device pauses notifications; no roster revision tells of it.
+    state.profile = {
+      ...state.profile,
+      dnd_until: "2099-01-01T00:00:00Z",
+      profile_rev: 2,
+    };
+    await openMenu();
+    await waitFor(() => expect(state.get).toHaveBeenCalledTimes(2));
+    await userEvent.keyboard("{Escape}");
+    await openMenu();
+    expect(await screen.findByRole("menuitem", { name: /通知.*オフ/ })).toBeInTheDocument();
+  });
+
   it("follows a change made elsewhere after saving without an own roster row", async () => {
     state.rows = state.rows.filter((row) => row.id !== "me");
     renderSlots();

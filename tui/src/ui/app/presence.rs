@@ -2220,6 +2220,16 @@ mod tests {
             },
         ));
         assert!(!read(&mut app));
+        // 最後のチャンネルを退出して、自分の行が名簿 Shape から消えた。開くたびにまた読む。
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![Change::Delete { key: "u1".into() }],
+                up_to_date: true,
+            },
+        ));
+        assert!(read(&mut app));
     }
 
     #[tokio::test]
