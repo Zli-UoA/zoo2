@@ -878,12 +878,14 @@ final class WorkspaceStore {
         let wasOffline = !lastOnline
         lastOnline = online
         presence.connectionChanged(online: online)
-        guard online, wasOffline, active, ownProfileStale else { return }
+        guard online, wasOffline, active else { return }
         // 読んでいる間なら、その取得が終わった後に、まだ読み直すべきなら 1 回だけ読む（失敗した取得を回線の復帰の後に試し直す）。
+        // 読んでいる間は失敗の印を消しているので、読み直すべきかは読み終えた後に判定する（設定を読めた後の読み直しも含む）。
         if ownProfileReading {
             ownProfileReconnected = true
             return
         }
+        guard ownProfileStale else { return }
         startOwnStatus()
     }
 
