@@ -303,6 +303,11 @@ pub struct DndState {
     /// 分からなければ `None`（受け取った順に使う）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_rev: Option<i64>,
+    /// 通知の一時停止・再開の保存が、15 秒で待つのをやめた後も結果の分からないまま動いている
+    /// （または失敗して、その後の読み込みで確かめるまで）。この間は新着の OS 通知を出さない
+    /// （`dnd_until` は保存の前の値かもしれないため）。旧版の画面は送らない（`false`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settling: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

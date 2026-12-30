@@ -201,7 +201,12 @@ export async function desktopMainWindowVisible(): Promise<boolean> {
   }
 }
 
-let dndPending: { user_id: string; dnd_until: string | null; profile_rev?: number } | null = null;
+let dndPending: {
+  user_id: string;
+  dnd_until: string | null;
+  profile_rev?: number;
+  settling?: true;
+} | null = null;
 
 /**
  * 保存済みの通知の一時停止の期限（再開は null）を、アプリの OS 通知の抑止へすぐに渡す。
@@ -209,12 +214,20 @@ let dndPending: { user_id: string; dnd_until: string | null; profile_rev?: numbe
  * 利用者と違えばアプリ側が捨てる。`profileRev` はその値の本人のプロフィールの版で、アプリは
  * 自分の取得より古い版の値を使わない（分からなければ送らない）。送り方は `desktopSetBadge` と
  * 同じく、前の呼び出しの完了を待ってから最後の値だけ送る。古い版のアプリでは何も起きない。
+ * `settling` は、通知の一時停止・再開の保存の結果がまだ分からない間（`OwnPresence.dndSettling`）。
+ * アプリはその間、新着の OS 通知を出さない。
  */
-export function desktopSetDnd(userId: string, dndUntil: string | null, profileRev?: number): void {
+export function desktopSetDnd(
+  userId: string,
+  dndUntil: string | null,
+  profileRev?: number,
+  settling = false,
+): void {
   dndPending = {
     user_id: userId,
     dnd_until: dndUntil,
     ...(profileRev !== undefined && { profile_rev: profileRev }),
+    ...(settling && { settling: true }),
   };
   if (dndInFlight) return;
   dndInFlight = true;
