@@ -325,6 +325,46 @@ describe("syncDeviceZone", () => {
     stop();
   });
 
+  it("says once that the first zone is public when sending it again succeeds after a lost answer", async () => {
+    vi.useFakeTimers();
+    deviceZone("Asia/Tokyo");
+    const { hub, saves } = fakeHub({ name: null, automatic: true });
+    hub.saveZone.mockImplementationOnce(async (name: string) => {
+      saves.push(name);
+      throw new Error("no answer");
+    });
+    const onFirst = vi.fn();
+    const stop = syncDeviceZone(hub as unknown as PresenceHub, { onFirst });
+    await vi.advanceTimersByTimeAsync(0);
+    // Still unset when read again: sent again after the pause. Like the hub, the answer is
+    // applied (and its listeners told) before the save resolves.
+    hub.saveZone.mockImplementationOnce(async (name: string) => {
+      saves.push(name);
+      hub.set({ name, automatic: true });
+      return { time_zone: name, time_zone_automatic: true };
+    });
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS + 100);
+    expect(saves).toEqual(["Asia/Tokyo", "Asia/Tokyo"]);
+    expect(onFirst).toHaveBeenCalledTimes(1);
+    expect(onFirst).toHaveBeenCalledWith("Asia/Tokyo");
+    stop();
+  });
+
+  it("says once that the first zone is public when the hub applies the answer first", async () => {
+    vi.useFakeTimers();
+    deviceZone("Asia/Tokyo");
+    const { hub } = fakeHub({ name: null, automatic: true });
+    hub.saveZone.mockImplementationOnce(async (name: string) => {
+      hub.set({ name, automatic: true });
+      return { time_zone: name, time_zone_automatic: true };
+    });
+    const onFirst = vi.fn();
+    const stop = syncDeviceZone(hub as unknown as PresenceHub, { onFirst });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onFirst).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
   it("does not send again a save that failed after a manual turn and back", async () => {
     vi.useFakeTimers();
     deviceZone("Asia/Tokyo");

@@ -37,7 +37,12 @@ describe("presence timing", () => {
   });
 });
 
-type Options = { method?: string; body?: Record<string, unknown>; signal?: AbortSignal };
+type Options = {
+  method?: string;
+  body?: Record<string, unknown>;
+  signal?: AbortSignal;
+  beforeSend?: () => void;
+};
 
 const LEADER = "zoo:presence:me";
 
@@ -160,6 +165,8 @@ function setup({
     beatDelay: Promise.resolve() as Promise<unknown>,
     queryDelay: Promise.resolve() as Promise<unknown>,
     patchDelay: Promise.resolve() as Promise<unknown>,
+    /** Holds a heartbeat while its token is refreshed, before it leaves. */
+    authDelay: Promise.resolve() as Promise<unknown>,
     leftChannels: [] as string[],
   };
   const held = (delay: Promise<unknown>, signal?: AbortSignal) =>
@@ -177,7 +184,14 @@ function setup({
       return profile;
     }),
     request: vi.fn(async (path: string, options?: Options) => {
-      calls.push([path, options]);
+      if (path === "/api/presence/heartbeat") {
+        await server.authDelay;
+        options?.beforeSend?.();
+        // Recorded as sent: the body is read as it left.
+        calls.push([path, options && { ...options, body: { ...options.body } }]);
+      } else {
+        calls.push([path, options]);
+      }
       if (path === "/api/presence/heartbeat") {
         if (server.failBeat) throw new Error("offline");
         const presence = server.profile.presence_override === "away" ? "away" : "active";
@@ -1444,6 +1458,37 @@ describe("PresenceHub", () => {
     expect(env.count("/api/presence/heartbeat")).toBe(2);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(env.count("/api/presence/heartbeat")).toBe(3);
+  });
+
+  it("decides the time left after waiting for the token, and does not send once it ran out", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(20_000);
+    env.fire(env.win, "keydown");
+    // The tick at 60:00 (20 s left) waits for a token refresh; the clock moves 10 s meanwhile.
+    await vi.advanceTimersByTimeAsync(3_579_000);
+    let authorize!: () => void;
+    env.server.authDelay = new Promise<void>((resolve) => (authorize = resolve));
+    await vi.advanceTimersByTimeAsync(1_000);
+    const before = env.count("/api/presence/heartbeat");
+    vi.setSystemTime(Date.now() + 10_000);
+    authorize();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(before + 1);
+    expect(env.calls.at(-1)?.[1]?.body).toEqual({ remaining_seconds: 10 });
+    expect(hub.getOwn().presence).toBe("active");
+    // The user returns; that send waits for a token past the idle limit of the operation
+    // before (a sleep): it is not sent, and the lamp goes unknown.
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(0);
+    const resumed = env.count("/api/presence/heartbeat");
+    env.server.authDelay = new Promise<void>((resolve) => (authorize = resolve));
+    await vi.advanceTimersByTimeAsync(30_000);
+    vi.setSystemTime(Date.now() + 3_600_000);
+    authorize();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(resumed);
+    expect(hub.getOwn().presence).toBeUndefined();
   });
 
   it("reports again after the send in flight when an operation asked for an immediate send", async () => {
