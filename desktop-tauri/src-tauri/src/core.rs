@@ -511,11 +511,7 @@ impl Core {
                 // 保存済みの値を受け取っていたら、この応答はそれより古いかもしれないので使わない。
                 // 厳密に新しい版なら使い、同じ版か版が分からなければ取得中に受け取ったかで決める。
                 if let Ok(profile) = profile
-                    && refresh_applies(
-                        inner.dnd_rev,
-                        profile.profile_rev,
-                        inner.dnd_seq == seq,
-                    )
+                    && refresh_applies(inner.dnd_rev, profile.profile_rev, inner.dnd_seq == seq)
                 {
                     inner.dnd_until = profile
                         .dnd_until
