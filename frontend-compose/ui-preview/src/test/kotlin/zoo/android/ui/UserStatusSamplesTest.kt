@@ -156,6 +156,38 @@ class UserStatusSamplesTest {
     }
 
     @Test
+    fun aSpecificDateAndTimeCanBeChosenForTheExpiry() {
+        // 期限なしの「昼休み」を、翌日（12/28）の 13 時までにする。
+        val editor = UserStatusEditorState(UserStatus("🍱", "昼休み"))
+        val saved = mutableListOf<UserStatus>()
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            CompositionLocalProvider(LocalUserStatusDisplay provides display) {
+                Box(Modifier.fillMaxSize().background(AndroidColors(dark).background))
+                UserStatusEditorSheet(editor, AndroidColors(dark), online = true, pickEmoji = {}, dismiss = {},
+                    now = { now }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) { saved += it }
+            }
+        }
+        ui.onNodeWithText("日時を指定").performScrollTo().performClick()
+        // 日付を選ぶまでは保存できない。
+        ui.onNode(hasText("保存") and hasClickAction()).assertIsNotEnabled()
+        ui.onNodeWithTag("user-status-custom-date").assertExists()
+        capture("user-status-editor-custom-date-light")
+        ui.onNode(hasText("2026年12月28日", substring = true) and hasClickAction()).performClick()
+        ui.onNode(hasText("OK") and hasClickAction()).performClick()
+        ui.onNodeWithTag("user-status-custom-time").assertExists()
+        capture("user-status-editor-custom-time-light")
+        // 初期値は今（12:00）の次の正時の 13 時。
+        ui.onNode(hasText("OK") and hasClickAction()).performClick()
+        ui.onNodeWithText("12月28日 13:00 まで", substring = true).assertIsDisplayed()
+        capture("user-status-editor-custom-light")
+        ui.runOnIdle { dark = true }
+        capture("user-status-editor-custom-dark")
+        ui.onNode(hasText("保存") and hasClickAction()).performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf(UserStatus("🍱", "昼休み", now + 25 * hour)), saved) }
+    }
+
+    @Test
     fun aKeptExpiryThatPassedBeforeThePressIsNotSentAndTheChoicesUpdate() {
         val current = UserStatus("🍱", "昼休み", now + hour)
         val editor = UserStatusEditorState(current)
@@ -497,11 +529,14 @@ class UserStatusSamplesTest {
             try {
                 val canvas = Canvas(bitmap)
                 view.draw(canvas)
-                ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.window?.decorView?.let { dialog ->
+                // 開いている窓（下部シートと、その上の日付・時刻の選択など）を開いた順に重ねる。
+                ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }.forEach { dialog ->
                     val location = IntArray(2)
                     dialog.getLocationOnScreen(location)
+                    canvas.save()
                     canvas.translate(location[0].toFloat(), location[1].toFloat())
                     dialog.draw(canvas)
+                    canvas.restore()
                 }
                 val out = File("build/reports/android-ui").apply { mkdirs() }
                 out.resolve("$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
