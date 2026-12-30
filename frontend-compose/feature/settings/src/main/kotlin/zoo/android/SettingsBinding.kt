@@ -135,9 +135,10 @@ fun rememberSettingsBinding(
             session.ownUserStatus.collectAsState().value
             val own = session.presence.own.collectAsState().value
             session.repo.users.displayRows.collectAsState().value
-            // 起動時に本人の設定を読めなかったら、アカウントを開いたときに読み直す（それまで在席の行は出さず、通知は「確認中…」）。
+            // 起動時に本人の設定を読めなかったら（それまで在席の行は出さず、通知は「確認中…」）、または名簿で見た新しい版の
+            // 読み込みに失敗していたら、アカウントを開いたときに読み直す。
             LaunchedEffect(own.loaded, env.online, env.visible) {
-                if (!own.loaded && env.online && env.visible) session.presence.loadOwn()
+                if (env.online && env.visible) session.presence.retryOwn()
             }
             // 保存の応答を待って編集を開く待機は、この訪問の間だけ続ける。
             DisposableEffect(Unit) { onDispose(state::cancelStatusEditorOpening) }

@@ -236,6 +236,11 @@ class PresenceHub(
         var pinned: String? = null
         /** 画面に見えているランプ（開いているプロフィールを含む）。1 つでもあれば先に照会する。 */
         val shownBy = mutableSetOf<Any>()
+        /**
+         * 照会に添えたのに相手が答えから外れたチャンネル（サーバーでは共有していない。退出したメンバーの古い発言など）。
+         * 次の照会は、表示箇所のほかのチャンネルで読む。そのチャンネルの登録がすべて外れたら忘れる。
+         */
+        val unshared = mutableSetOf<String>()
     }
     /** 直前の照会に入れた相手。 */
     private var lastQueried: Set<String> = emptySet()
@@ -514,6 +519,17 @@ class PresenceHub(
         return lastProfile ?: error("Own profile is unavailable")
     }
 
+    /**
+     * 本人の設定のメニュー（設定のアカウント・通知の一時停止のシート）を開いた。まだ読めていない、名簿で見た新しい版の
+     * 読み込みに失敗した（設定は分かっていても古い）、結果の分からない通知の一時停止の保存を確かめていないときだけ読み直す。
+     * 読み込み中なら何もしない。
+     */
+    fun retryOwn() {
+        if (stopped || ownLoad?.isActive == true) return
+        val own = ownState.value
+        if (!own.loaded || own.behindRoster || pauseUnknownSince != null) refreshOwn(fresh = true)
+    }
+
     private fun refreshOwn(fresh: Boolean = false): Job? {
         if (stopped) return null
         ownLoad?.let { running ->
@@ -599,6 +615,10 @@ class PresenceHub(
         // 表示している設定より新しい版で手動の設定が違えば（ほかの端末での手動の離席・解除）、読む間の heartbeat の応答より
         // 読み込みの手動の設定を使う。手動の設定が同じなら、heartbeat の自動の在席を守る。
         val newer = rev != null && (shownRev == null || rev > shownRev)
+        // この端末が在席を送っていない（背面だけで動き、操作から60分を過ぎた・まだ操作がない、画面オフ）なら、本人のランプは
+        // 読み込みの在席で点けず不明のままにする（手動の離席は離席を示す）。
+        val reporting = interactive && presenceShouldSend(now(), lastActivity, lastSent)
+        val before = ownState.value
         ownState.update {
             val keep = keepPresence && !(newer && it.manualAway != manualAway)
             OwnPresence(
@@ -607,6 +627,7 @@ class PresenceHub(
                     manualAway -> Presence.Away
                     // 読む間に不明にした。手動の離席が示していた離席は、終わったので不明にする。
                     lampCleared -> if (it.manualAway) null else it.presence
+                    !reporting -> null
                     else -> presence
                 },
                 manualAway = if (keep) it.manualAway else manualAway,
@@ -617,6 +638,8 @@ class PresenceHub(
                 behindRoster = it.behindRoster,
             )
         }
+        // 新しい版が手動の設定を変えた（ほかの端末での保存）。その前に送った heartbeat は古い設定で答えるので、応答を使わない。
+        if (before.loaded && newer && before.manualAway != manualAway) ownGen++
         markBehind()
         expireDnd()
     }
@@ -751,6 +774,7 @@ class PresenceHub(
             val current = targets[userId]
             if (current !== registered) return@release
             current.channels.remove(channelId)
+            if (channelId != null && channelId !in current.channels) current.unshared.remove(channelId)
             if (current.channels.isEmpty()) {
                 targets.remove(userId)
                 othersState.update { it - userId }
@@ -824,10 +848,15 @@ class PresenceHub(
         dirtyWake = false
     }
 
-    /** ゲストの照会に添えるチャンネル。固定中のチャンネルを優先し、なければ表示箇所の新しい順に選ぶ。 */
-    private fun channelOf(userId: String, target: Target): String? {
+    /**
+     * ゲストの照会に添えるチャンネル。固定中のチャンネルを優先し、なければ表示箇所の新しい順に選ぶ。相手が答えから外れた
+     * チャンネルは、ほかに候補があれば使わない。
+     */
+    private fun channelOf(userId: String, target: Target): String? = nextChannel(userId, target).also { target.pinned = it }
+
+    private fun nextChannel(userId: String, target: Target): String? {
         val candidates = (listOfNotNull(target.pinned) + target.channels.filterNotNull().asReversed()).distinct()
-        return channelFor(userId, candidates).also { target.pinned = it }
+        return channelFor(userId, candidates.filter { it !in target.unshared }.ifEmpty { candidates })
     }
 
     private suspend fun query() {
@@ -884,6 +913,13 @@ class PresenceHub(
                         continue
                     }
                     val presence = seen[id]
+                    // 添えたチャンネルで答えから外れた。表示箇所のほかのチャンネル（DM など）があれば、次はそれで早めに読む。
+                    if (id !in seen && channel != null && target != null) {
+                        target.unshared += channel
+                        target.pinned = null
+                        val next = nextChannel(id, target)
+                        if (next != null && next != channel && next !in target.unshared) dirty = true
+                    }
                     // 照会中に表示をやめた相手は不明のままにする。存在しない・閲覧できない相手も不明。
                     if (presence != null && target != null) updated[id] = presence else updated.remove(id)
                 }
