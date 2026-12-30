@@ -404,7 +404,7 @@ class PresenceHub(
         inflight = done
         // 認証ヘッダーを待つ間に画面が消えたり切断したりしたら、要求を始めない（サーバーのリースを延ばさない）。
         return try {
-            val result = awaitWithin(scope, PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause) { seconds, checkedAt ->
+            val result = awaitWithin(scope, PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause, byUser = mode != Beat.Periodic) { seconds, checkedAt ->
                 sentSeconds = seconds
                 sentAt = checkedAt
                 // 次の定期の送信は、実際に要求を始めた時刻（認証を待った後）から30秒で数え直す。
@@ -470,10 +470,11 @@ class PresenceHub(
 
     /**
      * heartbeat を 1 件送る。認証ヘッダーの取得の後、要求を始める直前（`beforeSend`）に画面・回線・休止と無操作の残りを
-     * 確かめる。待つ間に60分を過ぎていたら送らない。残り秒数が減っていたら、その要求は始めず、数え直した値で作り直す
+     * 確かめる。待つ間に60分を過ぎていたら送らない。定期の送信は、待つ間にリースが切れていても送らない（[byUser] の
+     * 本人の操作から始めた送信は送る）。残り秒数が減っていたら、その要求は始めず、数え直した値で作り直す
      * （本文は `beforeSend` の前に変換されるため）。
      */
-    private suspend fun sendHeartbeat(remaining: Int, pause: Int, sent: (seconds: Int, at: Long) -> Unit): JsonElement {
+    private suspend fun sendHeartbeat(remaining: Int, pause: Int, byUser: Boolean, sent: (seconds: Int, at: Long) -> Unit): JsonElement {
         var seconds = remaining
         repeat(3) {
             val sending = seconds
@@ -481,7 +482,9 @@ class PresenceHub(
             val check: suspend () -> Unit = {
                 if (stopped || !started || !interactive || !online || pause != pauseGen) throw HeartbeatSkipped()
                 // 認証を待つ間にリースが切れていたら、その後の本人の操作がない限り送らない（画面オンだけでは再開しない）。
-                if (!presenceShouldSend(now(), lastActivity, lastSent)) throw HeartbeatSkipped()
+                // 本人の操作から始めた送信（アクティブに変更、無操作・失効からの操作、開いたとき）は、前の成功からの
+                // リースでは止めない。
+                if (!byUser && !presenceShouldSend(now(), lastActivity, lastSent)) throw HeartbeatSkipped()
                 val left = presenceRemainingSeconds(now(), lastActivity)
                 if (left <= 0) throw HeartbeatSkipped()
                 if (left < sending) {

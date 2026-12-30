@@ -1749,6 +1749,68 @@ class PresenceHubTest {
     }
 
     @Test
+    fun settingActiveSendsEvenWhenTheAuthWaitOfAnEarlierSendRunsPastTheLease() = runTest {
+        val server = Server(this)
+        var authWait = 0L
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                val wait = authWait
+                authWait = 0
+                delay(wait)
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = true, interactive = true)
+        hub.recordActivity()
+        runCurrent()
+        assertEquals(1, server.beats().size)
+        // 画面を消し、80 秒で点けた。そのときの送信は認証を14秒待ち、その間にリース（90秒）が切れるので送らない。
+        hub.update(online = true, visible = true, interactive = false)
+        advanceTimeBy(80 * second)
+        authWait = 14 * second
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        // その送信の待ち中に「アクティブに変更」を押した。先の送信が送らずに終わっても、この操作の送信は前の成功からの
+        // 90秒で止めずに送り、その結果を返す。
+        advanceTimeBy(5 * second)
+        val result = async { hub.setManualAway(false) }
+        advanceTimeBy(10 * second)
+        runCurrent()
+        assertTrue(result.await(), "先に待っていた送信を送らなくても、アクティブに変更の送信の結果を返す")
+        assertEquals(2, server.beats().size)
+        assertEquals(Presence.Active, hub.own.value.presence)
+    }
+
+    @Test
+    fun anOperationAfterAnHourIdleSendsEvenWhenTheAuthWaitRunsPastTheLease() = runTest {
+        val server = Server(this)
+        var authWait = 0L
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                val wait = authWait
+                authWait = 0
+                delay(wait)
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = false, interactive = true)
+        hub.recordActivity()
+        runCurrent()
+        // 操作から60分まで30秒ごとに送り（最後は 59 分 30 秒）、その後は送らない。
+        advanceTimeBy(60 * 60 * second + 50 * second)
+        runCurrent()
+        val beats = server.beats().size
+        assertNull(hub.own.value.presence)
+        // 60 分 50 秒の操作で直ちに送る。認証を14秒待つ間に、最後の送信からのリース（90秒）が切れても送る。
+        authWait = 14 * second
+        hub.recordActivity()
+        advanceTimeBy(14 * second + 1)
+        runCurrent()
+        assertEquals(beats + 1, server.beats().size, "本人の操作から始めた送信は、前の成功からのリースで止めない")
+        assertEquals(Presence.Active, hub.own.value.presence)
+    }
+
+    @Test
     fun aFirstReadWithADifferentManualSettingDropsTheStartupHeartbeatAnswer() = runTest {
         val server = Server(this)
         server.rev = 5
