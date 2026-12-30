@@ -115,6 +115,11 @@ pub(in crate::ui) struct ZoneSync {
     /// かもしれないので、読み直しの結果が届くまで端末のゾーンと比べない（比べると、送っていない
     /// 検出を確定済みとして残しうる）。
     settling: bool,
+    /// 手動のゾーンを採った回数。送信中の検出値の保存が、その後に手動を経ていたら（応答の前に
+    /// 自動へ戻っていても）、失敗しても再送の対象にしない。
+    manual_turns: u64,
+    /// 送信中の検出値の保存を送ったときの `manual_turns`。
+    sent_turns: u64,
 }
 
 impl ZoneSync {
@@ -124,6 +129,7 @@ impl ZoneSync {
         if !zone.automatic {
             self.unsure = None;
             self.retry_at = None;
+            self.manual_turns += 1;
         }
         self.zone = Some(zone);
     }
@@ -263,6 +269,10 @@ impl App {
                 sync.overlapped = true;
                 sync.settling = true;
             }
+        } else if !fresh && sync.settling {
+            // 待っている間に保存が版を進め、この取得はそれより古い: 表示中のゾーンを確かめるため
+            // もう1回読む（版は戻らないので、次の取得は古くならない）。
+            self.own.profile_due = Some(Instant::now());
         }
         self.check_device_zone(true);
         self.settle_zone_saves();
@@ -275,6 +285,7 @@ impl App {
             return;
         }
         if let Some(zone) = OwnZone::from_profile(profile) {
+            let in_read = self.own.profile_in_flight;
             let sync = &mut self.own.zone;
             sync.saves += 1;
             // ほかの保存と重なった応答は、後で確定した値か分からない（別の端末が自動へ戻す前の
@@ -283,10 +294,11 @@ impl App {
             if sync.overlapped {
                 sync.settling = true;
             } else {
-                // 重なりの後の応答（重なった保存はすべて応答済み）なので、サーバーの最新の値。
-                // 読み直しが古い版で捨てられても、待ち続けない。
+                // 重なりの後の応答（重なった保存はすべて応答済み）。取得中でなければサーバーの最新
+                // の値で、読み直しが古い版で捨てられても待ち続けない。取得中なら、その取得が別の
+                // 端末の後の変更を読んだかもしれないので、取得（と読み直し）の結果まで待つ。
                 sync.adopt(zone);
-                sync.settling = false;
+                sync.settling = in_read;
             }
         }
     }
@@ -329,6 +341,7 @@ impl App {
             Action::Keep => self.remember_detected(&detected),
             Action::Send => {
                 self.own.zone.in_flight = true;
+                self.own.zone.sent_turns = self.own.zone.manual_turns;
                 self.own.zone.overlapped |= self.own.zone.others > 0;
                 let first = zone.name.is_none();
                 let api = self.api.clone();
@@ -374,14 +387,15 @@ impl App {
             // 同じ値は、端末の設定が変わるまで送らない。
             Err(true) => self.remember_detected(&detected),
             // 自動の間だけ。手動のゾーン（後で自動へ戻した別の端末のゾーンも）は、この端末が
-            // 取り戻すものではない。
+            // 取り戻すものではない。送った後に一度でも手動を経ていたら、今は自動でも同じ。
             Err(false)
-                if self
-                    .own
-                    .zone
-                    .zone
-                    .as_ref()
-                    .is_some_and(|zone| zone.automatic) =>
+                if self.own.zone.sent_turns == self.own.zone.manual_turns
+                    && self
+                        .own
+                        .zone
+                        .zone
+                        .as_ref()
+                        .is_some_and(|zone| zone.automatic) =>
             {
                 self.own.zone.retry_at = Some(Instant::now() + RETRY_AFTER);
                 self.own.zone.unsure = Some(detected);
@@ -1053,7 +1067,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_later_save_answer_ends_the_wait_when_the_read_again_is_older() {
+    async fn a_read_again_older_than_a_later_save_reads_once_more() {
         let server = MockServer::start().await;
         let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
         app.own.zone.fixed = Some("Europe/Paris".into());
@@ -1082,10 +1096,17 @@ mod tests {
         app.own.rev = Some(6);
         app.profile_save_finished();
         app.own.zone.fixed = Some("Asia/Tokyo".into());
+        app.own.profile_due = None;
         app.zone_read(&at(5, "Europe/Paris"));
-        // The device has moved: it is sent rather than waiting for a read nobody asks for.
+        // That read is older than the save: it is read once more rather than waiting for a read
+        // nobody asks for, and the device is not compared meanwhile.
+        assert!(app.own.zone.settling);
+        assert!(app.own.profile_due.is_some());
+        assert!(!app.own.zone.in_flight);
+        app.zone_read_started();
+        app.zone_read(&at(6, "Europe/Paris"));
+        // The device has moved: it is sent.
         assert!(!app.own.zone.settling);
-        app.check_device_zone(true);
         assert!(app.own.zone.in_flight);
     }
 
@@ -1112,6 +1133,73 @@ mod tests {
         // not compared with the device until the read again.
         app.zone_read(&read("America/Chicago"));
         assert_eq!(app.own.zone.last.as_deref(), Some("Europe/Paris"));
+        app.zone_read_started();
+        app.zone_read(&read("America/Chicago"));
+        assert!(app.own.zone.in_flight);
+    }
+
+    #[tokio::test]
+    async fn a_save_that_fails_after_a_manual_turn_and_back_is_not_sent_again() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Asia/Tokyo".into());
+        app.own.network = true;
+        app.own.profile_in_flight = true;
+        let read = |zone: &str, automatic: bool| -> MyProfile {
+            serde_json::from_value(
+                json!({"id":"u1","time_zone":zone,"time_zone_automatic":automatic}),
+            )
+            .unwrap()
+        };
+        app.zone_read(&read("Asia/Tokyo", true));
+        app.remember_detected("Asia/Tokyo");
+        // The device moves; its save is under way while the account turns manual, and then
+        // another device turns it automatic again with its own zone.
+        app.own.zone.fixed = Some("Europe/Paris".into());
+        app.check_device_zone(true);
+        assert!(app.own.zone.in_flight);
+        app.zone_read(&read("Europe/Berlin", false));
+        app.zone_read(&read("America/Chicago", true));
+        // The device is back on its last zone when the save fails, now on automatic.
+        app.own.zone.fixed = Some("Asia/Tokyo".into());
+        app.finish_time_zone("Europe/Paris".into(), false, Err(false));
+        assert!(app.own.zone.unsure.is_none());
+        if app.own.zone.retry_at.is_some() {
+            app.own.zone.retry_at = Some(Instant::now());
+        }
+        app.retry_device_zone();
+        app.check_device_zone(true);
+        assert!(!app.own.zone.in_flight);
+        assert_eq!(
+            app.own.zone.zone.as_ref().and_then(|z| z.name.as_deref()),
+            Some("America/Chicago")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_save_answer_during_a_read_is_not_settled_against_until_the_read() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Europe/Paris".into());
+        app.own.network = true;
+        let read = |zone: &str| -> MyProfile {
+            serde_json::from_value(json!({"id":"u1","time_zone":zone,"time_zone_automatic":true}))
+                .unwrap()
+        };
+        app.own.profile_in_flight = true;
+        app.zone_read(&read("Europe/Paris"));
+        app.remember_detected("Europe/Paris");
+        // A read is under way when a status save answers alone with Tokyo.
+        app.zone_read_started();
+        app.profile_save_started();
+        app.zone_saved(&read("Asia/Tokyo"));
+        app.profile_save_finished();
+        // The device moves to Tokyo before the read answers: not settled against the answer.
+        app.own.zone.fixed = Some("Asia/Tokyo".into());
+        app.check_device_zone(true);
+        assert_eq!(app.own.zone.last.as_deref(), Some("Europe/Paris"));
+        // The read is not taken (a save answered meanwhile); the read again finds Chicago.
+        app.zone_read(&read("Europe/Paris"));
         app.zone_read_started();
         app.zone_read(&read("America/Chicago"));
         assert!(app.own.zone.in_flight);

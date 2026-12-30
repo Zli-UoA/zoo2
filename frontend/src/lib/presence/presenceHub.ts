@@ -478,7 +478,12 @@ export class PresenceHub {
         ) {
           this.markZoneSettling(true);
           void this.loadOwn();
-        } else this.applyZone(message.profile);
+        } else {
+          // A read in flight may find a later change from another device: the zone is not
+          // compared with the device's until it has answered (see `zoneSettling`).
+          if (this.ownRead) this.markZoneSettling(true);
+          this.applyZone(message.profile);
+        }
       }
     } else if (message.kind === "reload") {
       this.markZoneSettling(true);
@@ -1094,6 +1099,8 @@ export class PresenceHub {
         this.ownGen += 1;
       }
       if (this.zoneGen === sentZoneGen) {
+        // A read in flight may find a later change from another device (see `zoneSettling`).
+        if (this.ownRead) this.markZoneSettling(true);
         this.applyZone(profile);
         // Posted before the lock is released, so the next save (in any tab) answers later.
         this.post({ kind: "profile", profile, savedAt, zoneSentAt, ...(zoneOnly && { zoneOnly }) });
