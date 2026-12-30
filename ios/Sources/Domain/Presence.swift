@@ -22,6 +22,9 @@ struct PresenceTarget: Hashable, Sendable {
 /// heartbeat（`POST /api/presence/heartbeat`）の応答。`presence` は手動の離席中だけ away（ほかは active）、
 /// `effective_presence` は書き込んだ時点の実効の在席（#1295）。行ロックを待つ間に短い延長が切れていれば、
 /// `presence` が active のまま `effective_presence` だけが away になる（自動の離席）。
+/// 認証を待つ間に 90 秒の期限が切れたので、heartbeat を送らなかった。
+struct HeartbeatSkipped: Error {}
+
 struct HeartbeatReply: Equatable, Sendable {
     var presence: Presence?
     /// 返さない旧サーバーでは `nil`。

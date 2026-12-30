@@ -378,6 +378,10 @@ private final class PresenceStub: PresenceClient {
     var queryError: (any Error)?
     /// heartbeat の応答に添える、要求を実際に送った時刻（認証を待った後）。`nil` は添えない。
     var heartbeatSentAt: Date?
+    /// 真の間は、認証を待つ（要求を送る前）。
+    var holdAuth = false
+    /// 認証を待った後に、実際に送った heartbeat の数。
+    var sentHeartbeats = 0
     /// 相手ごとの、もう共有していないチャンネル。そのチャンネルで照会すると、相手を省いて返す。
     var unshared: [String: Set<String>] = [:]
     var holdPatch = false
@@ -395,9 +399,13 @@ private final class PresenceStub: PresenceClient {
     /// 在席・通知の一時停止だけの保存でも版を進めるか。#1295 の契約では進める。`false` は進めない API（#1295 の初期の版）。
     var bumpsRev = true
 
-    func sendHeartbeat(remainingSeconds: Int) async throws -> HeartbeatReply {
+    func sendHeartbeat(remainingSeconds: Int, beforeSend: @escaping @MainActor @Sendable () -> Bool) async throws -> HeartbeatReply {
         heartbeats.append(remainingSeconds)
         let index = heartbeats.count - 1
+        // 認証（アクセストークンの更新）の待ち。
+        while holdAuth { try await Task.sleep(for: .milliseconds(10)) }
+        guard beforeSend() else { throw HeartbeatSkipped() }
+        sentHeartbeats += 1
         while holdHeartbeat, index >= releasedHeartbeats { try await Task.sleep(for: .milliseconds(10)) }
         if let heartbeatError { throw heartbeatError }
         return HeartbeatReply(presence: manualAway ? .away : .active, effectivePresence: effectivePresence, sentAt: heartbeatSentAt)
@@ -1468,6 +1476,44 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "me") == nil)
         store.sceneChanged(active: true)
         try await until { client.heartbeats.count == 2 && store.presence(of: "me") == .active }
+    }
+
+    @Test("認証を待つ間に 90 秒の期限が切れたら送らず、ランプを不明にし、次の操作まで送らない")
+    func leaseLapsedDuringAuthWaitSkipsSend() async throws {
+        let client = PresenceStub()
+        client.holdAuth = true
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 }
+        // 認証を 95 秒待った（OS の停止など）。その間に本人の操作はない。
+        clock = at(95)
+        client.heartbeatSentAt = at(95)
+        client.holdAuth = false
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(client.sentHeartbeats == 0)
+        #expect(store.presence(of: "me") == nil)
+        #expect(client.heartbeats.count == 1)
+        // 次の操作で、その操作から数え直して送る。
+        store.recordActivity()
+        try await until { client.sentHeartbeats == 1 && store.presence(of: "me") == .active }
+    }
+
+    @Test("最初の取得が、送った後の heartbeat と違う手動の設定を示したら、その heartbeat の応答で戻さない（前の値がなくても）")
+    func firstReadDropsEarlierHeartbeat() async throws {
+        let client = PresenceStub()
+        client.holdHeartbeat = true
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 }
+        // heartbeat を送った後に、別の端末が手動の離席にした。最初の取得がそれを示す。
+        store.receive(OwnProfile(status: .empty, rev: 2, presence: .away, manualAway: true), from: store.beginProfileRead())
+        client.releasedHeartbeats = 1
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(store.own.manualAway == true)
+        #expect(store.presence(of: "me") == .away)
     }
 
     @Test("認証を待ってから送った heartbeat は、送信を始めた時刻ではなく、実際に送った時刻から 90 秒の期限を数える")

@@ -304,7 +304,13 @@ final class PresenceStore {
         heartbeatTask = Task { [weak self] in
             var answer: HeartbeatReply?
             var failure: (any Error)?
-            do { answer = try await client.sendHeartbeat(remainingSeconds: remaining) } catch { failure = error }
+            // 認証を待つ間に 90 秒の期限が切れていたら（その後に本人の操作がなければ）、送らない。
+            // 送らなかった送信は失敗として扱い、次の判定で止める（次の操作まで送らない）。
+            let beforeSend: @MainActor @Sendable () -> Bool = { [weak self] in
+                guard let self, !self.stopped, epoch == self.heartbeatEpoch else { return false }
+                return !self.heartbeat.lapsed(at: self.now())
+            }
+            do { answer = try await client.sendHeartbeat(remainingSeconds: remaining, beforeSend: beforeSend) } catch { failure = error }
             guard let self, !self.stopped, epoch == self.heartbeatEpoch else {
                 waiters.forEach { $0.resume(returning: false) }
                 return
