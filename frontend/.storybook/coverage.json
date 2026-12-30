@@ -19,7 +19,8 @@
         "SavedEdit",
         "Conflict",
         "BackToAutomaticZone",
-        "ZoneSaveFails"
+        "ZoneSaveFails",
+        "ZoneLoadFails"
       ]
     },
     {

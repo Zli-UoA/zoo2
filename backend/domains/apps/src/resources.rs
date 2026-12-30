@@ -5,7 +5,7 @@ use super::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{MatchedPath, Path, State},
     middleware,
     routing::{delete, get, patch, post},
 };
@@ -255,18 +255,22 @@ const LIVE_STATUS: &str = "'status_text',CASE WHEN u.status_expires_at<=now() TH
 async fn own_profile(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<Value, AppError> {
     one(tx,&format!("SELECT json_build_object('id',u.id,'profile_rev',u.profile_rev,'display_name',u.display_name,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{{}}')::jsonb,'presence',{LIVE_PRESENCE},'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',CASE WHEN e.dnd_until>now() THEN e.dnd_until END,'dnd_resumed_at',e.dnd_resumed_at,'time_zone',z.time_zone,'time_zone_automatic',COALESCE(z.automatic,true))::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id LEFT JOIN user_time_zones z ON z.user_id=u.id WHERE u.id=$1"),&[user]).await
 }
-async fn my_profile(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
+async fn my_profile(
+    State(s): State<AppState>,
+    a: Actor,
+    route: MatchedPath,
+) -> Result<Json<Value>, AppError> {
     a.require("users:read")?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let v = own_profile(&mut tx, &a.user.id).await?;
-    Ok(Json(readable_own_profile(&a, v)))
+    Ok(Json(readable_own_profile(&a, without_zones(&a, &route), v)))
 }
 /// The own profile as `a` may read it: Apps without `preferences:read` do not get the private settings,
 /// and no App gets the time zone (people only; docs/user-status.md).
 /// GET and the 409 of a save from an older `base_rev` both answer through this.
-fn readable_own_profile(a: &Actor, mut v: Value) -> Value {
-    without_time_zone(a, &mut v);
+fn readable_own_profile(a: &Actor, no_zone: bool, mut v: Value) -> Value {
+    without_time_zone(no_zone, &mut v);
     if a.principal
         .as_ref()
         .is_some_and(|p| !p.scopes.iter().any(|s| s == "preferences:read"))
@@ -285,6 +289,7 @@ fn readable_own_profile(a: &Actor, mut v: Value) -> Value {
 async fn user_profile(
     State(s): State<AppState>,
     a: Actor,
+    route: MatchedPath,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     a.require("users:read")?;
@@ -293,14 +298,17 @@ async fn user_profile(
     a.visible_user(&mut tx, &id).await?;
     // The time zone is public to every signed-in person (the same value for all of them).
     let mut v=one(&mut tx,&format!("SELECT json_build_object('id',u.id,'user_name',u.user_name,'display_name',u.display_name,'avatar_url',u.avatar_url,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'presence',{LIVE_PRESENCE},'time_zone',z.time_zone)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id LEFT JOIN user_time_zones z ON z.user_id=u.id WHERE u.id=$1"),&[&id]).await?;
-    without_time_zone(&a, &mut v);
+    without_time_zone(without_zones(&a, &route), &mut v);
     Ok(Json(v))
 }
-/// Time zones are for people signed in to zoo: Apps (and bots acting through them) never read them.
-fn without_time_zone(a: &Actor, v: &mut Value) {
-    if a.principal.is_some()
-        && let Some(v) = v.as_object_mut()
-    {
+/// Time zones are for people signed in to zoo: Apps (and bots acting through them) never read or
+/// set them. The App API (`/api/apps/v1/*`) leaves them out whoever calls it, since its handlers
+/// are shared with the routes for people (docs/user-status.md).
+fn without_zones(a: &Actor, route: &MatchedPath) -> bool {
+    a.principal.is_some() || route.as_str().starts_with("/api/apps/v1/")
+}
+fn without_time_zone(no_zone: bool, v: &mut Value) {
+    if no_zone && let Some(v) = v.as_object_mut() {
         v.remove("time_zone");
         v.remove("time_zone_automatic");
     }
@@ -383,8 +391,10 @@ fn timestamp(v: &Value) -> Result<String, AppError> {
 async fn profile(
     State(s): State<AppState>,
     a: Actor,
+    route: MatchedPath,
     Json(b): Json<Profile>,
 ) -> Result<Json<Value>, AppError> {
+    let no_zone = without_zones(&a, &route);
     if b.display_name.is_some()
         || b.status_text.is_some()
         || b.status_emoji.is_some()
@@ -419,7 +429,7 @@ async fn profile(
         return Err(AppError::BadRequest("Presence must be auto or away".into()));
     }
     // Time zones belong to people signed in to zoo; Apps can neither read nor set them.
-    if (b.time_zone.is_some() || b.time_zone_automatic.is_some()) && a.principal.is_some() {
+    if (b.time_zone.is_some() || b.time_zone_automatic.is_some()) && no_zone {
         return Err(AppError::Forbidden(
             "Apps cannot change the time zone".into(),
         ));
@@ -444,7 +454,7 @@ async fn profile(
     {
         let mut extra = serde_json::Map::new();
         let current = own_profile(&mut tx, &a.user.id).await?;
-        extra.insert("profile".into(), readable_own_profile(&a, current));
+        extra.insert("profile".into(), readable_own_profile(&a, no_zone, current));
         return Err(AppError::Coded {
             status: axum::http::StatusCode::CONFLICT,
             code: "profile_conflict",
@@ -527,11 +537,12 @@ async fn profile(
             .await?;
     }
     // Interactive clients get the saved state, including expiry and presence settings.
-    let v = if a.principal.is_none() {
+    let mut v = if a.principal.is_none() {
         own_profile(&mut tx, &a.user.id).await?
     } else {
         v
     };
+    without_time_zone(no_zone, &mut v);
     tx.commit().await?;
     Ok(Json(v))
 }

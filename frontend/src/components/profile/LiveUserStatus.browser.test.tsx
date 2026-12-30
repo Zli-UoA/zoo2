@@ -1117,6 +1117,35 @@ describe("LiveUserStatus", () => {
     expect(peerCalls()).toHaveLength(2);
   });
 
+  it("drops a time zone read for a roster member when they leave the roster", async () => {
+    state.profileId = "peer";
+    const peerCalls = () =>
+      state.get.mock.calls.filter(([path]) => path === "/api/users/peer/profile");
+    state.get.mockImplementation(async (path: string) => {
+      if (path !== "/api/users/peer/profile") return state.profile;
+      if (peerCalls().length === 1) return { id: "peer", time_zone: "Asia/Kathmandu" };
+      // No longer allowed to see them (a guest without a shared channel).
+      throw new ApiError(404, "not found");
+    });
+    const view = renderSlots();
+    const peer = await screen.findByTestId("profile");
+    await waitFor(() => expect(peer.textContent).toContain("Asia/Kathmandu、UTC+05:45"));
+    state.rows = state.rows.filter((row) => row.id !== "peer");
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    await waitFor(() => expect(peerCalls()).toHaveLength(2));
+    await waitFor(() =>
+      expect(screen.getByTestId("profile").textContent).toContain("読み込めませんでした"),
+    );
+    expect(screen.getByTestId("profile").textContent).not.toContain("Asia/Kathmandu");
+    expect(screen.getByTestId("profile").textContent).not.toContain("昼休み");
+  });
+
   it("applies the device time zone while automatic and says that everyone sees it", async () => {
     const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
     state.profile = { ...state.profile, time_zone: null, time_zone_automatic: true };
@@ -1129,6 +1158,38 @@ describe("LiveUserStatus", () => {
     window.dispatchEvent(new Event("focus"));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(patchBodies()).toHaveLength(1);
+  });
+
+  it("reads the own settings again from the time zone setting after the first read failed", async () => {
+    const manual = "Asia/Kathmandu";
+    state.profile = { ...state.profile, time_zone: manual, time_zone_automatic: false };
+    const reads = () => state.get.mock.calls.filter(([path]) => path === "/api/users/me/profile");
+    let fail = true;
+    state.get.mockImplementation(async () => {
+      if (fail) throw new Error("offline");
+      return state.profile;
+    });
+    const view = renderSlots();
+    await waitFor(() => expect(reads()).toHaveLength(1));
+    // Back online: opening the settings reads again and shows the setting.
+    state.settings = true;
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    const settings = await screen.findByTestId("settings");
+    await waitFor(() =>
+      expect(settings.textContent).toContain("タイムゾーンの設定を読み込めませんでした。"),
+    );
+    await waitFor(() => expect(reads().length).toBeGreaterThanOrEqual(2));
+    // A retry once the connection is back shows the setting to change.
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "再試行" }));
+    const toggle = await screen.findByRole("switch", { name: "自動で設定する" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
   });
 
   it("keeps a manual time zone and switches back to the device's from the settings", async () => {
