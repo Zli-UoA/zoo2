@@ -111,6 +111,10 @@ pub(in crate::ui) struct ZoneSync {
     /// タイムゾーンの保存と、ほかの保存が重なった。応答の届く順はサーバーで確定した順と限らず、
     /// タイムゾーンだけの保存では版も進まないので、全部の応答が届いたら本人のプロフィールを読み直す。
     overlapped: bool,
+    /// 重なった保存の応答のゾーンを採らず、読み直しを待っている。表示中のゾーンはサーバーより古い
+    /// かもしれないので、読み直しの結果が届くまで端末のゾーンと比べない（比べると、送っていない
+    /// 検出を確定済みとして残しうる）。
+    settling: bool,
 }
 
 impl ZoneSync {
@@ -247,6 +251,7 @@ impl App {
         if fresh && let Some(zone) = OwnZone::from_profile(profile) {
             if sync.read_saves == sync.saves {
                 sync.adopt(zone);
+                sync.settling = false;
                 // 送信中の保存（ステータス・本人メニュー・タイムゾーン）の応答が、この取得より前の
                 // 値で後から届くかもしれない。タイムゾーンだけの保存は版を進めないので、版では比べ
                 // られない。
@@ -273,7 +278,9 @@ impl App {
             // ほかの保存と重なった応答は、後で確定した値か分からない（別の端末が自動へ戻す前の
             // 手動かもしれない）。表示も再送の扱いも変えず、全部の応答の後の読み直しに任せる（Web
             // の保存の応答と同じ）。
-            if !sync.overlapped {
+            if sync.overlapped {
+                sync.settling = true;
+            } else {
                 sync.adopt(zone);
             }
         }
@@ -296,7 +303,11 @@ impl App {
         let Some(zone) = sync.zone.clone() else {
             return;
         };
-        if !zone.automatic || sync.in_flight || sync.retry_at.is_some_and(|at| now < at) {
+        if !zone.automatic
+            || sync.in_flight
+            || sync.settling
+            || sync.retry_at.is_some_and(|at| now < at)
+        {
             return;
         }
         self.own.zone.checked_at = Some(now);
@@ -1003,6 +1014,37 @@ mod tests {
         app.profile_save_finished();
         app.profile_save_finished();
         assert!(app.own.profile_due.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_detection_is_not_settled_against_a_zone_shown_before_the_read_again() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Asia/Tokyo".into());
+        app.own.network = true;
+        app.own.profile_in_flight = true;
+        let read = |zone: &str| -> MyProfile {
+            serde_json::from_value(json!({"id":"u1","time_zone":zone,"time_zone_automatic":true}))
+                .unwrap()
+        };
+        app.zone_read(&read("Asia/Tokyo"));
+        app.remember_detected("Asia/Tokyo");
+        // A status save is under way when the device moves and its zone is sent.
+        app.profile_save_started();
+        app.own.zone.fixed = Some("Europe/Paris".into());
+        app.check_device_zone(true);
+        assert!(app.own.zone.in_flight);
+        // The save lands; its answer overlapped, so the old zone stays until the read again.
+        app.finish_time_zone("Europe/Paris".into(), false, Ok(read("Europe/Paris")));
+        // The device is back on the zone still shown: nothing is decided against it yet.
+        app.own.zone.fixed = Some("Asia/Tokyo".into());
+        app.check_device_zone(true);
+        assert!(!app.own.zone.in_flight);
+        app.profile_save_finished();
+        // The read shows the zone that landed: this device's current one is sent.
+        app.zone_read_started();
+        app.zone_read(&read("Europe/Paris"));
+        assert!(app.own.zone.in_flight);
     }
 
     #[tokio::test]

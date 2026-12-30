@@ -120,6 +120,13 @@ export function syncDeviceZone(
     const detected = readDeviceZone();
     // A device that cannot tell keeps the last valid zone.
     if (!zone || !detected || sending) return;
+    // The zone shown may be older than the server's (a save's answer was not taken): comparing
+    // with it could store this detection as settled without sending it. Wait for the read, and
+    // read again if it failed.
+    if (hub.getOwn().zoneSettling) {
+      hub.retryOwn();
+      return;
+    }
     const action =
       unsure && zone.automatic ? "send" : zoneAction(detected, readDetected(userId), zone);
     if (action === "keep") writeDetected(userId, detected);
@@ -159,9 +166,12 @@ export function syncDeviceZone(
         sending = false;
       });
   };
+  let settling = false;
   const follow = () => {
     const zone = hub.getOwn().zone;
     const automatic = zone?.automatic === true;
+    const wasSettling = settling;
+    settling = hub.getOwn().zoneSettling === true;
     if (zone && !automatic) {
       // Every time it is manual, watching or not: switching back to automatic in the settings
       // saves the device's zone itself, and another device's switch keeps its own zone.
@@ -172,7 +182,7 @@ export function syncDeviceZone(
     else if (!automatic && unwatch) {
       unwatch();
       unwatch = null;
-    }
+    } else if (automatic && wasSettling && !settling) check();
   };
   const unsubscribe = hub.subscribe(follow);
   follow();

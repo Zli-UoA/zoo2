@@ -1857,6 +1857,52 @@ describe("PresenceHub", () => {
     expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
   });
 
+  it("marks the zone as settling in every tab until the read after a save answer it did not take", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    env.client.request.mockImplementationOnce(async () => {
+      await answered;
+      return {
+        presence_override: "auto",
+        profile_rev: 5,
+        time_zone: "Asia/Tokyo",
+        time_zone_automatic: true,
+      };
+    });
+    const saving = a.saveZone("Asia/Tokyo");
+    await vi.advanceTimersByTimeAsync(0);
+    // A read in tab a finds another zone while the save waits for its answer.
+    env.server.profile = { ...env.server.profile, time_zone: "America/Chicago" };
+    await a.loadOwn();
+    expect(a.getOwn().zoneSettling).not.toBe(true);
+    // The server keeps Tokyo from here on; the reads are held until checked below.
+    env.server.profile = { ...env.server.profile, time_zone: "Asia/Tokyo" };
+    let release!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (release = resolve));
+    answer();
+    await saving;
+    channels.flush();
+    // Neither tab took the answer's zone: both still show Chicago, marked as settling.
+    expect(a.getOwn()).toMatchObject({ zone: { name: "America/Chicago" }, zoneSettling: true });
+    expect(b.getOwn().zoneSettling).toBe(true);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn()).toMatchObject({ zone: { name: "Asia/Tokyo" }, zoneSettling: false });
+    expect(b.getOwn()).toMatchObject({ zone: { name: "Asia/Tokyo" }, zoneSettling: false });
+  });
+
   it("drops a heartbeat in flight when a zone-only save answers with a newer manual setting", async () => {
     env = setup();
     env.server.profile = {

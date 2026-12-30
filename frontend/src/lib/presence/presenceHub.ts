@@ -36,6 +36,12 @@ export type OwnPresence = {
    * may be the value from before it, so the desktop app shows no new notifications meanwhile.
    */
   dndSettling?: boolean;
+  /**
+   * A zone answer was not taken because which save landed last is not known, and the own profile
+   * is being read again: `zone` may be older than the server's until a read finishes. The
+   * device's zone is not compared with it meanwhile (docs/user-status.md).
+   */
+  zoneSettling?: boolean;
 };
 
 export type OwnZone = { name: string | null; automatic: boolean };
@@ -420,6 +426,9 @@ export class PresenceHub {
     if (before.override === undefined) return fromUnknown && this.own.override === "away";
     return this.own.override !== before.override;
   }
+  private markZoneSettling(settling: boolean) {
+    if (settling !== (this.own.zoneSettling === true)) this.setOwn({ zoneSettling: settling });
+  }
   /** The time zone of a saved profile, which is newer than any read in flight. */
   private applyZone(profile: OwnProfile) {
     const zone = ownZone(profile);
@@ -471,11 +480,13 @@ export class PresenceHub {
           message.zoneSentAt !== undefined &&
           this.zoneReadAt >= message.zoneSentAt &&
           ownZone(message.profile)
-        )
+        ) {
+          this.markZoneSettling(true);
           void this.loadOwn();
-        else this.applyZone(message.profile);
+        } else this.applyZone(message.profile);
       }
     } else if (message.kind === "reload") {
+      this.markZoneSettling(true);
       void this.loadOwn();
     } else {
       // The lease is per account, so every tab judges a lapse from the latest accepted send.
@@ -1009,6 +1020,8 @@ export class PresenceHub {
           this.setOwn({ zone });
         }
       }
+      // The zone shown is the latest known unless another read is still to come.
+      if (!this.stopped && !this.readAgain) this.markZoneSettling(false);
     } catch {
       this.readFailed = true;
       // Keep the last known values; a missing own status can be retried.
@@ -1083,6 +1096,7 @@ export class PresenceHub {
         delete rest.time_zone_automatic;
         this.post({ kind: "profile", profile: rest, savedAt });
       }
+      this.markZoneSettling(true);
       void this.loadOwn();
       this.post({ kind: "reload" });
     };
