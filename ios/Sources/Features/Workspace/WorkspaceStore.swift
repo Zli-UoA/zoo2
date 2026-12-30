@@ -12,6 +12,9 @@ enum WorkspaceSheet: Identifiable {
     case messageActions(MessageActionSheet)
     /// アプリのモーダル（`AppSurfaces`）。
     case appModal(String)
+    /// 本人のステータスの編集。開いた時点の値と版（`base_rev`）を持つ。iPad の画面幅の切り替えでも、入力と保存中の要求を保つため、
+    /// プロフィール画面ではなくルートのシートで開く。
+    case userStatus(current: UserStatus?, baseRev: Int64?)
 
     var id: String {
         switch self {
@@ -25,6 +28,7 @@ enum WorkspaceSheet: Identifiable {
         case .channelDetails(let channel): "details-\(channel.id)"
         case .messageActions(let sheet): sheet.id.uuidString
         case .appModal(let id): "app-modal-\(id)"
+        case .userStatus: "user-status"
         }
     }
 }
@@ -81,6 +85,10 @@ final class WorkspaceStore {
     var pendingCapture: String?
     var captureZapCatalog = false
     var captureNotificationKeywords = false
+    /// 撮影で、プロフィールからステータスの編集を開く（`25-status-editor`）。
+    var captureStatusEditor = false
+    /// 撮影で、チャンネル詳細からステータスのあるメンバーの詳細を開く（`24-member-status`）。
+    var captureMemberStatus = false
 
     private func openCaptureScreen() {
         guard let screen = pendingCapture else { return }
@@ -93,14 +101,18 @@ final class WorkspaceStore {
             selectedTab = .profile
             profileSettingsShown = true
         case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details",
-             "10-attachment-size", "12-blocked-attachment", "13-encrypted-video", "23-warm-mention":
+             "10-attachment-size", "12-blocked-attachment", "13-encrypted-video", "23-warm-mention", "24-member-status":
             guard let channel = channels.first(where: { $0.id == PreviewChatClient.channelID }) else { return }
             selectedTab = .channels
             channelPath = [.channel(channel.id)]
-            if screen == "04-channel-details" { presentedSheet = .channelDetails(channel) }
+            if screen == "04-channel-details" || screen == "24-member-status" { presentedSheet = .channelDetails(channel) }
+            if screen == "24-member-status" { captureMemberStatus = true }
         case "05-direct-messages": selectedTab = .directMessages
         case "06-notifications": selectedTab = .notifications
         case "07-profile": selectedTab = .profile
+        case "25-status-editor":
+            selectedTab = .profile
+            captureStatusEditor = true
         case "09-zap-catalog":
             selectedTab = .profile
             captureZapCatalog = true
@@ -181,12 +193,18 @@ final class WorkspaceStore {
     private var emojisByKey: [String: WorkspaceEmoji] = [:]
     private var kitchenImages: [String: URL] = [:]
     private var emojiGeneration = UUID()
+    @ObservationIgnored private var emojiTask: Task<Void, Never>?
     private(set) var emojiAccounts: [EmojiAccount] = []
     private(set) var emojiAccountError: String?
     private var accountsByName: [String: EmojiAccount] = [:]
     private var accountGeneration = UUID()
+    @ObservationIgnored private var emojiAccountsTask: Task<Void, Never>?
+    /// アカウントの絵文字の一覧を、このセッションで取得できたか（空の一覧を含む）。
+    @ObservationIgnored private var emojiAccountsLoaded = false
     private(set) var loading = false
     private var refreshAfterLeavePending = false
+    /// 更新中に押された名簿の再読み込み。進行中の更新が終わったら、もう 1 回更新する（`retryPeopleSync`）。
+    @ObservationIgnored private var peopleRetryPending = false
     private(set) var hasLoaded = false
     var pinsReady: Bool { hasLoadedPins || pinsError != nil }
     var directoryReady: Bool { hasLoaded && pinsReady }
@@ -359,6 +377,314 @@ final class WorkspaceStore {
         appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
     }
 
+    /// ステータスの期限を判定する時刻。名簿にある最も近い期限と前面復帰でだけ進める（画面ごとにタイマーを持たない）。
+    private(set) var statusNow = Date()
+    @ObservationIgnored private var statusClockTask: Task<Void, Never>?
+    @ObservationIgnored private var statusClockTarget: Date?
+
+    /// 表示中の画面が名簿の外から持つ行（メンバー一覧・メンバー詳細）のうち、期限つきのステータスがある行。
+    /// 表示している間だけ共有タイマーに含め（`showStatusRows`）、閉じたら外す（`hideStatusRows`）。
+    /// 閉じた一覧の保持中の行（`channelMembers` のキャッシュ）は数えない。
+    @ObservationIgnored private var shownStatusRows: [UUID: [Person]] = [:]
+
+    /// `rows` を表示している間、名簿から読めない行の期限を共有タイマーに含める。同じ `id` で呼ぶと置き換える。
+    func showStatusRows(_ rows: [Person], id: UUID) {
+        let expiring = rows.filter { (!$0.status_text.isEmpty || !$0.status_emoji.isEmpty) && $0.statusExpiresAt != nil }
+        if expiring.isEmpty {
+            hideStatusRows(id: id)
+            return
+        }
+        guard shownStatusRows[id] != expiring else { return }
+        shownStatusRows[id] = expiring
+        scheduleStatusClock()
+    }
+
+    func hideStatusRows(id: UUID) {
+        guard shownStatusRows.removeValue(forKey: id) != nil else { return }
+        scheduleStatusClock()
+    }
+
+    /// このセッションで、共有ユーザーをサーバーから受け取ったか（名簿の初回の同期）。それまでは名簿にいない人を個別に読まない。
+    private(set) var peopleSynced = false
+    /// 名簿の初回の同期に失敗したか（共有ユーザーの取得・その前の一覧の同期の失敗、保存済みの名簿しか読めなかった）。
+    /// 同期できるまで、名簿にいない人のメンバー詳細が再読み込みを示す。
+    private(set) var peopleSyncFailed = false
+    /// `people` のうち、共有ユーザー（名簿 Shape・保存済みの名簿）の行の id。`people` には、ステータスを返さない
+    /// `GET /api/users/{id}` で補った投稿の作者の行も入るので、ステータスの表示と取得の要否にはこちらを使う。
+    @ObservationIgnored private var sharedPeopleIDs: Set<String> = []
+    /// 表示中のメンバー詳細が、名簿にいない人について `GET /api/users/{id}/profile` で読んだステータス。閉じたら捨てる。
+    private(set) var memberProfiles: [String: MemberProfile] = [:]
+    /// 名簿にいない人の行を読めなかった人。メンバー詳細が再読み込みを示す。
+    private(set) var memberProfileFailed: Set<String> = []
+    @ObservationIgnored private var memberProfileTasks: [String: Task<Void, Never>] = [:]
+
+    /// 共有ユーザーの行（投稿の作者として補った行は含めない）。本人の行は、名簿にいなくても受け取った値を置くので含める。
+    func sharedPerson(_ id: String) -> Person? {
+        guard sharedPeopleIDs.contains(id) || id == user.id else { return nil }
+        return people[id]
+    }
+
+    /// 画面が名簿の外から持つ行のステータスが分かるか。個別に取得したメンバーや投稿の作者の行（`GET /api/users/:id`）は
+    /// ステータスを持たないので、名簿（共有ユーザー・全件名簿）か、名簿にいない人のプロフィールで分かるまでは「未設定」と区別する。
+    enum MemberStatusLoad: Equatable { case known, loading, failed }
+    func memberStatusLoad(_ row: Person) -> MemberStatusLoad {
+        if sharedPerson(row.id) != nil || directory?[row.id] != nil || memberProfiles[row.id] != nil { return .known }
+        if !peopleSynced { return peopleSyncFailed ? .failed : .loading }
+        return memberProfileFailed.contains(row.id) ? .failed : .loading
+    }
+
+    /// メンバー詳細が、相手のプロフィールを読む必要があるか。名簿の初回の同期の後も名簿にいない人だけ（名簿にいる人には読まない）。
+    /// 表示中に名簿から外れたときや、同期が後から終わったときも読むよう、詳細の取得のキーにする。読んだ後と失敗の後は、再読み込みまで読まない。
+    func memberNeedsProfile(_ row: Person) -> Bool {
+        peopleSynced && memberStatusLoad(row) == .loading
+    }
+
+    /// メンバー詳細の再読み込み。名簿の初回の同期ができていなければ共有ユーザーの取得をやり直し（同期の後も名簿にいなければ、
+    /// 詳細の取得のキーが変わってプロフィールを読む）、同期済みならプロフィールを読み直す。
+    func retryMemberStatus(_ row: Person) async {
+        guard active else { return }
+        if peopleSynced { await loadMemberProfile(row, retry: true); return }
+        await retryPeopleSync()
+    }
+
+    /// 名簿にいない人のプロフィールを 1 回読む。同じ人の取得が進行中なら共有する。`retry` は失敗の後の再読み込み。
+    func loadMemberProfile(_ row: Person, retry: Bool = false) async {
+        guard active else { return }
+        if retry { memberProfileFailed.remove(row.id) }
+        guard memberNeedsProfile(row) else { return }
+        let id = row.id
+        if memberProfileTasks[id] == nil {
+            let token = sessionToken
+            memberProfileTasks[id] = Task { [weak self] in
+                guard let self else { return }
+                let result: Result<MemberProfile, any Error>
+                do { result = .success(try await client.memberProfile(id: id)) } catch { result = .failure(error) }
+                // 閉じて捨てた取得（`forgetMemberProfile`）の結果は使わない。
+                guard !Task.isCancelled, active, sessionToken == token else { return }
+                memberProfileTasks[id] = nil
+                switch result {
+                case .success(let profile): memberProfiles[id] = profile
+                case .failure(let error):
+                    if case ZooError.expiredSession = error { report(error) }
+                    memberProfileFailed.insert(id)
+                }
+                scheduleStatusClock()
+            }
+        }
+        await memberProfileTasks[id]?.value
+    }
+
+    /// メンバー詳細を閉じたら、読んだ値を捨てる（次に開いたときは名簿か、もう一度読んだ値を使う）。
+    func forgetMemberProfile(id: String) {
+        memberProfileTasks.removeValue(forKey: id)?.cancel()
+        memberProfiles[id] = nil
+        memberProfileFailed.remove(id)
+    }
+
+    /// 画面が名簿の外から持つ行（メンバー一覧・メンバー詳細）を表示するときの行。画面と期限の監視は、どちらもこれで決める。
+    /// - 共有名簿（Shape で更新され続ける）にいれば、その行（投稿の作者として補った行は、ステータスがないので使わない）。
+    /// - 全件名簿にだけいれば、表示名などは持っている行（直前に個別に取得したメンバーの行）を使い、
+    ///   ステータスと版だけを全件名簿から補う（開いた後に取り直していない全件名簿の古い表示名で上書きしない）。
+    /// - どちらにもいなければ、表示中のメンバー詳細が読んだ相手のプロフィールのステータスで補う。それもなければ、持っている行。
+    func statusRow(_ row: Person) -> Person {
+        if let shared = sharedPerson(row.id) { return shared }
+        if let listed = directory?[row.id] {
+            var person = row
+            person.status_text = listed.status_text
+            person.status_emoji = listed.status_emoji
+            person.status_expires_at = listed.status_expires_at
+            person.profile_rev = listed.profile_rev
+            return person
+        }
+        return memberProfiles[row.id].map(row.applying) ?? row
+    }
+
+    /// 表示中の画面が持つ、名簿の行ではない期限（編集画面の「現在の期限を維持」と、409 で示した今の値の期限）。
+    /// 名簿が変わって共有タイマーの対象から外れても、表示している間は期限で描き直せるようにする。
+    @ObservationIgnored private var shownStatusDeadlines: [UUID: [Date]] = [:]
+
+    func showStatusDeadlines(_ deadlines: [Date], id: UUID) {
+        if deadlines.isEmpty {
+            hideStatusDeadlines(id: id)
+            return
+        }
+        guard shownStatusDeadlines[id] != deadlines else { return }
+        shownStatusDeadlines[id] = deadlines
+        scheduleStatusClock()
+    }
+
+    func hideStatusDeadlines(id: UUID) {
+        guard shownStatusDeadlines.removeValue(forKey: id) != nil else { return }
+        scheduleStatusClock()
+    }
+
+    /// 今の時刻でステータスの期限を判定し直す（前面復帰時など）。
+    func refreshStatusClock() {
+        statusNow = Date()
+        statusClockTarget = nil
+        scheduleStatusClock()
+    }
+
+    /// 名簿で次に切れるステータスの期限に、1 つだけのタイマーを合わせる。
+    private func scheduleStatusClock() {
+        let now = statusNow
+        var next: Date?
+        func consider(_ person: Person) {
+            guard !person.status_text.isEmpty || !person.status_emoji.isEmpty,
+                  let at = person.statusExpiresAt, at > now else { return }
+            if next.map({ at < $0 }) ?? true { next = at }
+        }
+        people.values.forEach(consider)
+        directory?.values.forEach(consider)
+        // 表示中の画面が名簿の外から持つ行は、画面と同じく `statusRow` で決めた値を数える。
+        // 共有名簿にいる人は画面も共有名簿の行を表示し、その期限は上で数えた。
+        for rows in shownStatusRows.values {
+            for person in rows where sharedPerson(person.id) == nil { consider(statusRow(person)) }
+        }
+        for at in shownStatusDeadlines.values.joined() where at > now {
+            if next.map({ at < $0 }) ?? true { next = at }
+        }
+        guard active, next != statusClockTarget else { return }
+        statusClockTask?.cancel()
+        statusClockTarget = next
+        guard let target = next else { statusClockTask = nil; return }
+        statusClockTask = Task { [weak self] in
+            // 期限ちょうどの判定（`date > now`）で取りこぼさないよう、少し遅らせて起こす。
+            do { try await Task.sleep(for: .seconds(max(0, target.timeIntervalSinceNow) + 0.05)) } catch { return }
+            self?.refreshStatusClock()
+        }
+    }
+
+    private func peopleChanged() {
+        // 古い基準時刻のまま、届いた行の切れた期限を表示しないようにする。
+        statusNow = Date()
+        scheduleStatusClock()
+        onPeopleChanged?()
+    }
+
+    /// 本人のステータスの、サーバーで確認した値と、保存したがまだ名簿に届いていない値（全クライアントで共通の規則）。
+    /// どの保存が届いたかは、値の比較や取得の順番ではなく、サーバーの版（`profile_rev`）だけで決める。
+    /// 共有ユーザーに本人がいない（所属 0 件など）ときも、受け取った値と保存した値を表示し続ける。
+    private var ownStatus = OwnStatusTracker()
+    /// 本人のステータスを読み込めているか。読み込み中・失敗を「未設定」と区別し、分かるまで編集を開かない。
+    enum OwnStatusLoad: Equatable { case loading, failed, known }
+    var ownStatusLoad: OwnStatusLoad {
+        if ownStatusConfirmed { return .known }
+        return ownStatusFailed ? .failed : .loading
+    }
+    /// このセッションで、サーバーから本人の値（共有ユーザー・全件名簿の本人の行、本人のプロフィール、保存・409 の応答）を受け取ったか。
+    /// 保存済みの名簿の行は版がない（更新前のキャッシュ）ことや古いことがあるので表示だけに使い、編集は受け取ってから開く
+    /// （開いた時点の版を `base_rev` に送るため）。
+    private(set) var ownStatusConfirmed = false
+    /// 分かっている本人のプロフィールの最新の版。編集を開いた値の版として、保存の `base_rev` に使う。
+    var ownStatusRev: Int64? { ownStatus.rev }
+    /// 直近に取得できた共有ユーザーに、本人の行がなかったか（所属 0 件・ゲストなど）。プロフィール画面が本人のプロフィールを読む条件。
+    private(set) var ownRowMissing = false
+    /// 本人の値が分からないまま、共有ユーザーか本人のプロフィールの取得に失敗したか。プロフィール画面が再試行を出す。
+    private(set) var ownStatusFailed = false
+    /// 共有ユーザーに本人の行がないときに読む本人のプロフィール。読めたらセッションで読み直さず、進行中は共有する。
+    @ObservationIgnored private var ownStatusTask: Task<Void, Never>?
+
+    /// 本人のステータスの編集を、`current`（表示中の本人の値）と分かっている最新の版で開く。値が分かるまでは開かない。
+    func openStatusEditor(current: UserStatus?) {
+        guard ownStatusLoad == .known else { return }
+        presentedSheet = .userStatus(current: current, baseRev: ownStatusRev)
+    }
+
+    /// 保存の応答を、名簿の次の同期を待たずに本人の行へ反映する。応答の版以上の行が名簿に届くまで、保存した値を表示する。
+    func applyOwnStatus(_ profile: OwnProfile) {
+        guard active else { return }
+        ownStatus.saved(profile)
+        ownStatusConfirmed = true
+        showOwnStatus()
+        peopleChanged()
+    }
+
+    /// 保存が 409（`profile_conflict`）で拒否されたとき、応答にあるサーバーの今の本人のプロフィールを使う。
+    func adoptOwnProfile(_ profile: OwnProfile) {
+        guard active else { return }
+        ownStatus.receive(UserStatusRow(profile))
+        ownStatusConfirmed = true
+        showOwnStatus()
+        peopleChanged()
+    }
+
+    /// 取得で届いた本人の行を受け取り、名簿に置く本人の行を返す。`fresh` はサーバーから届いた行か
+    /// （保持中の名簿から引き継いだ行は、表示のために重ねた値を含むので、値が分かった後は受け取らない。
+    /// 保存済みの名簿の行は、値が分かる前の表示にだけ使い、編集を開く条件にしない）。
+    /// 版の古い行は使わず、受け入れた最新の値か、まだ名簿に届いていない保存した値に置き換える。
+    private func receiveOwnRow(_ person: Person, fresh: Bool) -> Person {
+        if fresh || !ownStatus.known { ownStatus.receive(UserStatusRow(person)) }
+        if fresh { ownStatusConfirmed = true }
+        return ownStatus.shown.map(person.applying) ?? person
+    }
+
+    /// 表示する本人の値を、共有ユーザーと全件名簿の本人の行に置く。
+    private func showOwnStatus() {
+        guard let shown = ownStatus.shown else { return }
+        people[user.id] = (people[user.id] ?? user).applying(shown)
+        if let own = directory?[user.id] { directory?[user.id] = own.applying(shown) }
+    }
+
+    /// 保存済みの名簿を復元した後に呼ぶ。本人の行を記録する。
+    private func restoreOwnStatus() {
+        if let own = people[user.id] { people[user.id] = receiveOwnRow(own, fresh: false) }
+    }
+
+    /// 共有ユーザーの取得に成功し、本人の行がなかったとき（所属 0 件・ゲストなど）だけ、`GET /api/users/me/profile` を読み、
+    /// 読み終わるまで待つ。プロフィール画面と再試行が呼ぶ。読めたらセッションで読み直さず、進行中の取得は共有する（失敗したら次に呼んだときにやり直す）。
+    func loadOwnStatusIfMissing() async {
+        guard active, ownRowMissing else { return }
+        if ownStatusTask == nil { startOwnStatus() }
+        await ownStatusTask?.value
+    }
+
+    /// 本人の値を読めなかったときの再試行。共有ユーザーに本人がいなければ本人のプロフィールを、そうでなければ共有ユーザーを読み直す。
+    func retryOwnStatus() async {
+        guard active else { return }
+        if ownRowMissing {
+            ownStatusFailed = false
+            await loadOwnStatusIfMissing()
+        } else { await retryPeopleSync() }
+    }
+
+    /// 名簿の再読み込み。更新中なら `refresh()` は何もせずに戻るので、その更新が終わった後に 1 回だけ更新し直す。
+    /// 失敗の表示は、名簿の取得を実際に始めたときに消す（`refresh`）。
+    private func retryPeopleSync() async {
+        guard active else { return }
+        if loading { peopleRetryPending = true } else { await refresh() }
+    }
+
+    private func startOwnStatus() {
+        let token = sessionToken
+        ownStatusFailed = false
+        ownStatusTask = Task { [weak self] in
+            guard let self else { return }
+            let profile: OwnProfile
+            do { profile = try await client.ownStatus() }
+            catch {
+                guard active, sessionToken == token else { return }
+                if case ZooError.expiredSession = error { report(error) }
+                ownStatusTask = nil
+                if !ownStatusConfirmed { ownStatusFailed = true }
+                return
+            }
+            guard active, sessionToken == token else { return }
+            ownStatus.receive(UserStatusRow(profile))
+            ownStatusConfirmed = true
+            showOwnStatus()
+            peopleChanged()
+        }
+    }
+
+    /// ステータスに使うカスタム・アカウントの絵文字の一覧。カスタムは期限つきで再利用し、アカウントは未取得のときだけ読む。
+    /// どちらも取得中なら、その取得を待つ（画面ごとに要求を重ねない）。空の一覧も取得済みとして扱う。
+    func loadStatusEmojis() async {
+        async let emojis: Void = loadEmojis()
+        if !emojiAccountsLoaded, emojiAccountError == nil { await loadEmojiAccounts() }
+        await emojis
+    }
+
     /// 本人の情報。`/api/users/me` は `avatar_url` を返さないので、同期済みの共有ユーザーを優先する（プロフィール画面と同じ）。
     var selfPerson: Person { people[user.id] ?? user }
 
@@ -433,8 +759,9 @@ final class WorkspaceStore {
         var readRevision = readStateRevision
         defer {
             loading = false
-            if refreshAfterLeavePending {
+            if refreshAfterLeavePending || peopleRetryPending {
                 refreshAfterLeavePending = false
+                peopleRetryPending = false
                 Task { await refresh() }
             }
         }
@@ -442,7 +769,13 @@ final class WorkspaceStore {
         // 取得中の更新が重なっても 1 件にまとめ、遅れた応答が新しい結果を上書きしないようにする。
         let sharedPeople = peopleInFlight
         let peopleTask = sharedPeople ?? Task { try await client.peopleSnapshot() }
-        if sharedPeople == nil { fetchClock += 1; peopleInFlightStamp = fetchClock }
+        if sharedPeople == nil {
+            fetchClock += 1
+            peopleInFlightStamp = fetchClock
+            // 名簿の取得を実際に始めたときに、前の失敗の表示を消す（結果が出るまでは読み込み中）。
+            peopleSyncFailed = false
+            if !ownStatusConfirmed, !ownRowMissing { ownStatusFailed = false }
+        }
         let peopleStamp = peopleInFlightStamp
         peopleInFlight = peopleTask
         var peopleHandedOff = false
@@ -498,7 +831,14 @@ final class WorkspaceStore {
                 groupMembers = Dictionary(grouping: members.filter { groups.contains($0.channel_id) }, by: \.channel_id)
                     .mapValues { $0.map(\.user_id) }
             } else { groupMembers = [:] }
-        } catch { report(error) }
+        } catch {
+            // 共有ユーザーの取得を引き渡す前に同期が失敗し、本人の値もまだ分からないときは、プロフィール画面で再試行できるようにする。
+            if !peopleHandedOff, !(error is CancellationError) {
+                if !ownStatusConfirmed { ownStatusFailed = true }
+                if !peopleSynced { peopleSyncFailed = true }
+            }
+            report(error)
+        }
     }
 
     /// 全員が必要な画面用。取得前は共有ユーザーだけを返す。
@@ -531,6 +871,10 @@ final class WorkspaceStore {
             directoryFailed = !fresh
             var next = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
             directoryLastFresh = fresh
+            // 全件名簿の本人の行は、共有ユーザーの行を重ねる前に版で受け取る（後から始めた共有ユーザーの取得が
+            // 古い版を先に返していても、全件名簿の新しい版を失わない）。
+            let previousPeople = people
+            if fresh, let own = next[user.id] { _ = receiveOwnRow(own, fresh: true) }
             if !fresh {
                 // オフラインで保存済みの名簿を復元したときは、保持中の名簿を維持する（共有ユーザーの更新は applyPeople が重ねている）。
                 // 名簿がまだないときだけ、このセッションで受け取った共有ユーザーの行を重ねる。
@@ -541,9 +885,12 @@ final class WorkspaceStore {
                 for person in lastSharedPeople { next[person.id] = person }
             }
             if fresh { directoryStamp = stamp }
-            guard next != directory else { return }
+            // 重ねた後の本人の行も版で受け取り、古い行なら受け入れた値か、まだ届いていない保存した値に置き換える。
+            if let own = next[user.id] { next[user.id] = receiveOwnRow(own, fresh: fresh) }
+            showOwnStatus()
+            guard next != directory || people != previousPeople else { return }
             directory = next
-            onPeopleChanged?()
+            peopleChanged()
         }
         directoryTask = task
         await task.value
@@ -607,26 +954,41 @@ final class WorkspaceStore {
         do { result = .success(try await task.value) } catch { result = .failure(error) }
         if peopleInFlight == task { peopleInFlight = nil }
         guard active, channelGeneration == epoch else { return }
-        let people: [Person], fresh: Bool
+        var people: [Person], fresh: Bool
         switch result {
         case .success(let value): (people, fresh) = (value.people, value.fresh)
         case .failure(let error):
             // 認証切れは、従来どおり refresh の失敗と同じ経路で伝える。
             if case ZooError.expiredSession = error { report(error) }
+            if !ownStatusConfirmed { ownStatusFailed = true }
+            if !peopleSynced { peopleSyncFailed = true }
             return
         }
         let previousPeople = self.people
         let previousDirectory = directory
+        // 全件名簿へ後から重ねる行は、サーバーから届いたままの値にする（本人の行を受け取り直しても、版で判定できる）。
+        let received = people
+        // 本人の行は版で受け取り、古い行なら受け入れた値か、まだ届いていない保存した値に置き換える。
+        let ownIndex = people.firstIndex { $0.id == user.id }
+        if let ownIndex { people[ownIndex] = receiveOwnRow(people[ownIndex], fresh: fresh) }
         self.people = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        sharedPeopleIDs = Set(people.map(\.id))
         self.people.merge(resolvedAuthors) { current, _ in current }
+        if fresh, ownRowMissing != (ownIndex == nil) { ownRowMissing = ownIndex == nil }
+        if fresh { peopleSynced = true; peopleSyncFailed = false }
+        else if !peopleSynced { peopleSyncFailed = true }
+        // サーバーから本人の値を受け取れず、保存済みの名簿しか読めなかったときは、プロフィール画面で再試行できるようにする。
+        if !fresh, !ownStatusConfirmed { ownStatusFailed = true }
         // 全件名簿は、取得できた時点の内容を優先し、その後に届いた共有ユーザーの更新だけを重ねる。
         // 全件名簿より後に始めた取得の結果だけを重ねる（先に始めた古い応答で、新しい名簿を戻さない）。
         // オフラインで復元した保存済みの共有ユーザーは、サーバーで確認していないため全件名簿へ重ねない。
-        if fresh, stamp >= peopleAppliedStamp { lastSharedPeople = people }
+        if fresh, stamp >= peopleAppliedStamp { lastSharedPeople = received }
         if fresh { peopleAppliedStamp = max(peopleAppliedStamp, stamp) }
         if fresh, directory != nil, stamp > directoryStamp { for person in people { directory?[person.id] = person } }
+        // 共有ユーザーに本人がいない（所属 0 件など）ときも、受け取った本人の値（本人のプロフィールを含む）と保存した値を使う。
+        showOwnStatus()
         // 全件名簿だけが変わった場合（無効化・再有効化など）も、Siri の候補の再登録のために通知する。
-        if self.people != previousPeople || directory != previousDirectory { onPeopleChanged?() }
+        if self.people != previousPeople || directory != previousDirectory { peopleChanged() }
     }
 
     func run() async {
@@ -641,16 +1003,20 @@ final class WorkspaceStore {
                     if let topics = cached.themeTopics, !hasFetchedThemeTopics { themeTopics = topics.validTopics }
                     channels = cached.channels.filter { $0.deleted_at == nil }.map { applyingDowngradeCheck($0) }.sorted { $0.channel_name.localizedStandardCompare($1.channel_name) == .orderedAscending }
                     people = Dictionary(cached.people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+                    sharedPeopleIDs = Set(people.keys)
                     unread = Set(cached.readStates.filter(\.has_unread).map(\.channel_id))
                     readStateRevision = UUID()
                     applyListedMemberships(cached.readStates)
                     hasLoaded = true
                     restoredWorkspace = true
-                    onPeopleChanged?()
+                    restoreOwnStatus()
+                    peopleChanged()
                 } else if let cachedPeople = try await client.cachedPeople(), active, !hasLoaded, !Task.isCancelled,
                           channelGeneration == epoch {
                     people = Dictionary(cachedPeople.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-                    onPeopleChanged?()
+                    sharedPeopleIDs = Set(people.keys)
+                    restoreOwnStatus()
+                    peopleChanged()
                 }
             } catch { report(error) }
             if !restoredWorkspace { await restoreCachedThemeTopics() }
@@ -1105,6 +1471,7 @@ final class WorkspaceStore {
         }
     }
 
+    /// 取得中の一覧があれば、強制でないかぎりその取得を待つ（画面ごとに要求を重ねない）。
     func loadEmojis(force: Bool = false) async {
         guard active else { return }
         if !emojisHydrated {
@@ -1117,11 +1484,21 @@ final class WorkspaceStore {
         }
         if !force, emojiError == nil, let checked = emojisCheckedAt,
            Date().timeIntervalSince(checked) < Self.emojiFreshness { return }
+        if !force, let emojiTask { await emojiTask.value; return }
         let epoch = UUID()
         emojiGeneration = epoch
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await fetchEmojis(epoch: epoch)
+        }
+        emojiTask = task
+        await task.value
+        if emojiTask == task { emojiTask = nil }
+    }
+
+    private func fetchEmojis(epoch: UUID) async {
         do {
             let response = try await client.emojiCatalog(ifNoneMatch: emojiEtag)
-            try Task.checkCancellation()
             guard active, emojiGeneration == epoch else { return }
             if let response {
                 applyEmojis(response.emojis)
@@ -1131,7 +1508,7 @@ final class WorkspaceStore {
             emojiError = nil
             emojiCatalogStore?.save(EmojiCatalogSnapshot(emojis: emojis, etag: emojiEtag, checkedAt: emojisCheckedAt ?? Date()))
         } catch {
-            guard active, emojiGeneration == epoch, !Task.isCancelled, !(error is CancellationError) else { return }
+            guard active, emojiGeneration == epoch, !(error is CancellationError) else { return }
             if case ZooError.expiredSession = error { onExpiredSession?() }
             else { emojiError = "ワークスペースのスタンプを読み込めませんでした。" }
         }
@@ -1198,19 +1575,31 @@ final class WorkspaceStore {
 
     func emojiAccount(named username: String) -> EmojiAccount? { accountsByName[username] }
 
+    /// アカウントの絵文字の一覧を読み直す。取得中なら、その取得を待つ（画面ごとに要求を重ねない）。
     func loadEmojiAccounts() async {
         guard active else { return }
+        if let emojiAccountsTask { await emojiAccountsTask.value; return }
         let epoch = UUID()
         accountGeneration = epoch
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await fetchEmojiAccounts(epoch: epoch)
+        }
+        emojiAccountsTask = task
+        await task.value
+        if emojiAccountsTask == task { emojiAccountsTask = nil }
+    }
+
+    private func fetchEmojiAccounts(epoch: UUID) async {
         do {
             let accounts = try await client.emojiAccounts()
-            try Task.checkCancellation()
             guard active, accountGeneration == epoch else { return }
             accountsByName = Dictionary(accounts.map { ($0.username, $0) }, uniquingKeysWith: { first, _ in first })
             emojiAccounts = accounts
+            emojiAccountsLoaded = true
             emojiAccountError = nil
         } catch {
-            guard active, accountGeneration == epoch, !Task.isCancelled, !(error is CancellationError) else { return }
+            guard active, accountGeneration == epoch, !(error is CancellationError) else { return }
             if case ZooError.expiredSession = error { onExpiredSession?() }
             else { emojiAccountError = "アカウントのスタンプを読み込めませんでした。" }
         }
@@ -1410,6 +1799,7 @@ final class WorkspaceStore {
                 if people[id] == nil {
                     people[id] = person
                     resolvedAuthors[id] = person
+                    scheduleStatusClock()
                 }
             } catch {
                 if case ZooError.expiredSession = error { report(error); return }
@@ -1592,10 +1982,17 @@ final class WorkspaceStore {
         channelWrites = [:]
         people = [:]
         directory = nil
+        statusClockTask?.cancel(); statusClockTask = nil; statusClockTarget = nil; shownStatusRows = [:]; shownStatusDeadlines = [:]
+        ownStatus = OwnStatusTracker()
+        ownStatusTask?.cancel(); ownStatusTask = nil; ownRowMissing = false; ownStatusFailed = false; ownStatusConfirmed = false
         directoryFailed = false
         peopleDirectoryLoading = false
         directoryStamp = 0; peopleAppliedStamp = 0
         directoryLastFresh = false; lastSharedPeople = []
+        peopleRetryPending = false
+        peopleSynced = false; peopleSyncFailed = false; sharedPeopleIDs = []; memberProfiles = [:]; memberProfileFailed = []
+        for task in memberProfileTasks.values { task.cancel() }
+        memberProfileTasks = [:]
         sessionToken = UUID()
         directoryTask?.cancel(); directoryTask = nil
         peopleInFlight?.cancel(); peopleInFlight = nil
@@ -1605,6 +2002,8 @@ final class WorkspaceStore {
         markingReadChannelIDs = []
         readUpdateError = nil
         emojis = []; emojisCheckedAt = nil; emojiEtag = nil
+        emojiTask?.cancel(); emojiTask = nil; emojiGeneration = UUID()
+        emojiAccountsTask?.cancel(); emojiAccountsTask = nil; emojiAccountsLoaded = false; accountGeneration = UUID()
         emojisByKey = [:]
         emojiError = nil
         emojiAccounts = []

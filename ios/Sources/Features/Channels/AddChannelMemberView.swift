@@ -34,7 +34,7 @@ struct AddChannelMemberView: View {
                 Section("追加するメンバー") {
                     ForEach(candidates) { person in
                         Button { selected = person } label: {
-                            PersonRow(person: person).foregroundStyle(.primary)
+                            PersonRow(person: person, workspace: workspace).foregroundStyle(.primary)
                         }
                         .accessibilityIdentifier("add-channel-member-\(person.id)")
                     }

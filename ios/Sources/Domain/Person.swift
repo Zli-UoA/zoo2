@@ -12,6 +12,13 @@ struct Person: Codable, Identifiable, Hashable, Sendable {
     var app_id: String? = nil
     /// 利用者から DM を始められる Bot か（承認済み・dm_enabled・通知専用でない。Web の `bot_dm_enabled`）。
     var bot_dm_enabled: Bool = false
+    /// ステータス（`users` の列）。期限を過ぎた値も、サーバーの保守処理が消すまでは残るので、表示は `status(at:)` で判定する。
+    var status_text: String = ""
+    var status_emoji: String = ""
+    /// Electric は「2026-12-27 03:15:00+00」、REST は RFC 3339。無期限は `nil`。
+    var status_expires_at: String? = nil
+    /// 本人のプロフィールの版（`users.profile_rev`）。保存のたびにサーバーが 1 つ進める。列を持たない旧サーバー・保存済みの名簿は `nil`。
+    var profile_rev: Int64? = nil
 
     var name: String { display_name.isEmpty ? user_name : display_name }
 
@@ -58,5 +65,10 @@ extension Person {
         is_admin = try flag(.is_admin)
         is_deactivated = try flag(.is_deactivated) ?? false
         bot_dm_enabled = try flag(.bot_dm_enabled) ?? false
+        // ステータスを読めなくても、名簿の行そのものは使えるようにする（旧サーバー・保存済みの名簿は列を持たない）。
+        status_text = (try? values.decodeIfPresent(String.self, forKey: .status_text)) ?? ""
+        status_emoji = (try? values.decodeIfPresent(String.self, forKey: .status_emoji)) ?? ""
+        status_expires_at = try? values.decodeIfPresent(String.self, forKey: .status_expires_at)
+        profile_rev = OwnProfile.revision(values, .profile_rev)
     }
 }

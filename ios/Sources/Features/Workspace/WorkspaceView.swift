@@ -114,6 +114,8 @@ struct WorkspaceView: View {
                     }
                     .onAppear { messageActionSheet = action }
                 }
+            case .userStatus(let current, let baseRev):
+                UserStatusEditor(workspace: workspace, current: current, baseRev: baseRev)
             case .appModal(let id):
                 if let surface = workspace.appSurfaces.surfaces.first(where: { $0.id == id }) {
                     AppModalView(surface: surface, workspace: workspace, onDone: {
@@ -187,6 +189,8 @@ struct WorkspaceView: View {
         // アプリの画面（モーダル・一時の返信）は、前面にいる間だけ取る。
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { workspace.appSurfaces.resume() } else { workspace.appSurfaces.suspend() }
+            // 停止中に切れたステータスを、復帰した時点で隠す。
+            if phase == .active { workspace.refreshStatusClock() }
         }
     }
 

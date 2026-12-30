@@ -21,11 +21,13 @@ final class ScreenCaptureUITests: XCTestCase {
             ("03-conversation-dark", { self.composer($0) }),
             ("23-warm-mention", { self.composer($0) }),
             ("04-channel-details", { $0.navigationBars["チャンネル詳細"] }),
+            ("24-member-status", { $0.staticTexts["member-status-text"] }),
             // iPhone では DM のタブがなく、チャンネルの一覧の「DM」の欄に出る。iPad は DM の一覧（撮影の既定は iPhone）。
             ("05-direct-messages", { compact ? $0.buttons["channel-section-direct-messages"] : $0.buttons["new-dm"] }),
             ("15-pdf-navigation", { $0.buttons["PDFを全画面で表示：確認資料.pdf"] }),
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
+            ("25-status-editor", { $0.textFields["status-text"] }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
             ("22-keyword-notifications", { $0.buttons["keyword-add"] }),
             ("14-call-video-zoom", { $0.buttons.matching(NSPredicate(format: "label == %@", "拡大")).firstMatch }),
@@ -116,6 +118,13 @@ final class ScreenCaptureUITests: XCTestCase {
                 let readChannel = app.buttons["channel-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb05"]
                 let hidden = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: readChannel)
                 XCTAssertEqual(XCTWaiter().wait(for: [hidden], timeout: 5), .completed)
+            }
+            if name == "25-status-editor" {
+                // 保存済みのステータスを入力欄に読み込んで開く。
+                XCTAssertEqual(app.textFields["status-text"].value as? String, "集中して作業中")
+            }
+            if name == "24-member-status" {
+                XCTAssertEqual(app.staticTexts["member-status-text"].label, "昼休み")
             }
             if name == "21-remote-profile" {
                 ready(app).tap()

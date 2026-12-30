@@ -38,6 +38,7 @@ struct ChannelDetailsView: View {
     @State private var archiving = false
     @State private var showingAddMember = false
     @State private var confirmingLeave = false
+    @State private var memberDetail: Person?
     @State private var leaving = false
     @State private var memberToRemove: Person?
     @State private var removingMember: Person?
@@ -130,15 +131,24 @@ struct ChannelDetailsView: View {
                         Button("再読み込み") { Task { await workspace.loadMembers(channelID: channel.id) } }
                     } else if let members = workspace.channelMembers[channel.id] {
                         Text("\(members.count)人").foregroundStyle(.secondary)
-                        ForEach(members) { person in
+                        ForEach(members) { member in
+                            // 名簿（共有名簿・全件名簿）に同じ人がいれば、その値（ステータスなど）を使う。期限の監視も同じ順で決める。
+                            let person = workspace.statusRow(member)
                             HStack {
-                                PersonRow(person: person)
+                                Button { memberDetail = person } label: {
+                                    PersonRow(person: person, workspace: workspace)
+                                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("channel-member-\(person.id)")
                                 if channel.canRemoveMember(person, by: workspace.user) {
                                     Spacer()
                                     Button("\(person.name)を削除", systemImage: "person.badge.minus", role: .destructive) {
                                         memberToRemove = person
                                     }
                                     .labelStyle(.iconOnly)
+                                    // 同じ行のメンバー詳細のボタンと、押した位置で区別する。
+                                    .buttonStyle(.borderless)
                                     .accessibilityIdentifier("remove-channel-member-\(person.id)")
                                     .confirmationDialog("\(person.name)をチャンネルから削除しますか？", isPresented: Binding(
                                         get: { memberToRemove?.id == person.id },
@@ -172,7 +182,20 @@ struct ChannelDetailsView: View {
             .disabled(!workspace.active || workspace.updatingChannels.contains(channel.id) || archiving || leaving || removingMember != nil)
             .navigationTitle("チャンネル詳細").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() }.disabled(archiving || leaving || removingMember != nil) } }
-            .task { await workspace.loadMembers(channelID: channel.id) }
+            // 表示中のメンバー一覧のうち、名簿から読めない行の期限で表示を消せるようにする。
+            .statusExpiries(workspace.channelMembers[channel.id] ?? [], workspace: workspace)
+            .task {
+                await workspace.loadMembers(channelID: channel.id)
+                #if DEBUG
+                if workspace.captureMemberStatus {
+                    workspace.captureMemberStatus = false
+                    let members = workspace.channelMembers[channel.id] ?? []
+                    // 撮影の画像と確認を固定するため、期限つきのステータスの人（固定データのさくら）を選ぶ。
+                    memberDetail = members.first(where: { $0.id != workspace.user.id && $0.status(at: .now)?.expiresAt != nil })
+                }
+                #endif
+            }
+            .sheet(item: $memberDetail) { person in MemberStatusView(person: person, workspace: workspace) }
             .sheet(isPresented: $editing) { ChannelEditor(channel: currentChannel, workspace: workspace) }
             .sheet(isPresented: $showingAddMember) { AddChannelMemberView(channel: currentChannel, workspace: workspace) }
             .task(id: archiving) {
@@ -310,11 +333,18 @@ struct PersonRow: View {
     let person: Person
     /// 名前の後ろに付ける印（自分自身との DM の宛先で「（自分）」）。
     var suffix: String? = nil
+    /// 渡したときは、名前の横にステータスの絵文字を出す（期限は `statusNow` で判定）。
+    var workspace: WorkspaceStore? = nil
     var body: some View {
         HStack(spacing: AppDesign.spacing) {
             AvatarView(name: person.name, url: person.avatarURL)
             VStack(alignment: .leading, spacing: 2) {
-                Text(person.name + (suffix ?? ""))
+                HStack(spacing: 4) {
+                    Text(person.name + (suffix ?? ""))
+                    if let workspace, let emoji = person.status(at: workspace.statusNow)?.emoji, !emoji.isEmpty {
+                        StatusEmojiView(emoji: emoji, workspace: workspace)
+                    }
+                }
                 Text("@\(person.user_name)").font(.caption).foregroundStyle(.secondary)
             }
             if person.is_bot { Text("アプリ").font(.caption).foregroundStyle(.secondary) }

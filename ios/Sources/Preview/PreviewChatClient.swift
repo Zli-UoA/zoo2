@@ -77,8 +77,65 @@ final class PreviewChatClient: ChatClient {
     static let messageID = "22222222-2222-4222-8222-222222222222"
     let currentUser = Person(id: "33333333-3333-4333-8333-333333333333", user_name: "you", display_name: "あなた")
     var previewProfile = PublicProfile(display_name: "", default_display_name: "あなた", summary: "")
-    private let colleague = Person(id: "44444444-4444-4444-8444-444444444444", user_name: "sakura", display_name: "さくら", avatar_url: "https://ui.test.invalid/stamp.png")
-    private let otherColleague = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "aoi", display_name: "あおい")
+    /// 本人のステータス（撮影では期限ありの状態から編集画面を開く）。保存すると名簿の本人の行に反映する。
+    /// 期限は撮影日によって画像が変わらないよう、遠い将来の固定の日時にする（2099-01-01T05:30:00Z）。
+    /// 変えるたびに、サーバーと同じく本人のプロフィールの版（`previewRev`）を 1 つ進める。
+    var previewStatus = UserStatus(emoji: "🎧", text: "集中して作業中", expiresAt: Date(timeIntervalSince1970: 4_070_928_600)) {
+        didSet { previewRev += 1 }
+    }
+    /// 本人のプロフィールの版（`profile_rev`）。
+    private(set) var previewRev: Int64 = 1
+    var previewOwnProfile: OwnProfile { OwnProfile(status: previewStatus, rev: previewRev) }
+    /// テスト用：名簿（共有ユーザー・全件名簿）が返す本人の行。Shape の反映の遅れを試すときに、保存前の値と版を入れる。
+    /// `nil` なら今の値を返す。
+    var shapeOwnRow: OwnProfile?
+    private let colleague = Person(id: "44444444-4444-4444-8444-444444444444", user_name: "sakura", display_name: "さくら", avatar_url: "https://ui.test.invalid/stamp.png",
+                                   status_text: "昼休み", status_emoji: "🍱", status_expires_at: "2099-01-01 03:00:00+00")
+    private let otherColleague = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "aoi", display_name: "あおい",
+                                        status_text: "在宅勤務", status_emoji: ":sakura:")
+    /// 共有ユーザーに本人を含めるか（所属 0 件の本人を試すときは `false`）。
+    var listsCurrentUser = true
+    /// アカウントの絵文字の一覧（空の一覧を試すときに変える）。
+    var previewEmojiAccounts = [EmojiAccount(username: "sakura", display_name: "さくら", avatar_url: "https://ui.test.invalid/stamp.png"),
+                                EmojiAccount(username: "zoo", display_name: "動物園", avatar_url: nil)]
+    private var previewPeople: [Person] {
+        [currentUser.applying(UserStatusRow(shapeOwnRow ?? previewOwnProfile)), colleague, otherColleague]
+    }
+    /// テスト用：受けた取得の種類（添字が受けた順番）。
+    private(set) var requestLog: [String] = []
+    /// テスト用：この種類の取得は、受けた順番が `heldRequests` から外されるまで応答しない。
+    var heldKinds: Set<String> = []
+    var heldRequests: Set<Int> = []
+    /// テスト用：この種類の取得は、受けた後に失敗する（`people`・`directory`・`channels`・`ownStatus`・`memberProfile`）。
+    var failingKinds: Set<String> = []
+    /// テスト用：共有ユーザーに含めない人（全件名簿にだけいる人を試す）。
+    var hiddenFromShared: Set<String> = []
+    /// テスト用：共有ユーザーの取得を、保存済みの名簿の復元（`fresh == false`）として返す。
+    var peopleFromCache = false
+
+    /// 取得を記録し、止められていれば外されるまで待ってから返す。応答の内容は、取得を受けた時点の値にする。
+    func respond<T: Sendable>(_ kind: String, _ value: T) async -> T {
+        let index = requestLog.count
+        requestLog.append(kind)
+        if heldKinds.contains(kind) { heldRequests.insert(index) }
+        while heldRequests.contains(index), !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
+        return value
+    }
+
+    func requests(_ kind: String) -> [Int] { requestLog.indices.filter { requestLog[$0] == kind } }
+
+    func peopleSnapshot() async throws -> (people: [Person], fresh: Bool) {
+        let people = previewPeople.filter { (listsCurrentUser || $0.id != currentUser.id) && !hiddenFromShared.contains($0.id) }
+        let value = await respond("people", people)
+        if failingKinds.contains("people") { throw ZooError.rejected(503, "") }
+        return (value, !peopleFromCache)
+    }
+
+    func directorySnapshot() async throws -> (people: [Person], fresh: Bool) {
+        let people = await respond("directory", previewPeople)
+        if failingKinds.contains("directory") { throw ZooError.rejected(503, "") }
+        return (people, true)
+    }
     private static let discoverableID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     private var unjoinedPublicIDs: Set<String> = [PreviewChatClient.discoverableID]
     private var readPositions: [String: String] = [:]
@@ -631,6 +688,7 @@ final class PreviewChatClient: ChatClient {
     }
 
     func channels() async throws -> [Channel] {
+        if failingKinds.contains("channels") { throw ZooError.rejected(503, "") }
         directoryRequests += 1
         let retry = ProcessInfo.processInfo.arguments.contains("--uitesting-directory-retry")
         if ProcessInfo.processInfo.arguments.contains("--uitesting-directory-error") || (retry && directoryRequests == 1) {
@@ -666,10 +724,22 @@ final class PreviewChatClient: ChatClient {
         guard let value = allChannels.first(where: { $0.id == id }) else { throw ZooError.rejected(404, "チャンネルがありません。") }
         return value
     }
-    func people() async throws -> [Person] { [currentUser, colleague, otherColleague] }
+    func people() async throws -> [Person] { previewPeople }
     func person(id: String) async throws -> Person {
-        guard let person = [currentUser, colleague, otherColleague].first(where: { $0.id == id }) else { throw ZooError.rejected(404, "ユーザーがいません。") }
+        guard var person = previewPeople.first(where: { $0.id == id }) else { throw ZooError.rejected(404, "ユーザーがいません。") }
+        // サーバーと同じく、個別の取得（`GET /api/users/{id}`）はステータスを返さない。
+        person.status_text = ""
+        person.status_emoji = ""
+        person.status_expires_at = nil
+        person.profile_rev = nil
         return person
+    }
+    func memberProfile(id: String) async throws -> MemberProfile {
+        let person = await respond("memberProfile", previewPeople.first { $0.id == id })
+        if failingKinds.contains("memberProfile") { throw ZooError.rejected(503, "") }
+        guard let person else { throw ZooError.rejected(404, "ユーザーがいません。") }
+        return MemberProfile(id: person.id, status_text: person.status_text, status_emoji: person.status_emoji,
+                             status_expires_at: person.status_expires_at)
     }
     func readStates(allowCached: Bool) async throws -> [ChannelReadState] {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-directory-read-error") {
@@ -679,12 +749,11 @@ final class PreviewChatClient: ChatClient {
             .map { previewReadState($0.id) }
     }
     func emojis() async throws -> [WorkspaceEmoji] {
-        [WorkspaceEmoji(name: "sakura", url: "https://ui.test.invalid/stamp.png", category: "動物園", aliases: ["hana"])]
+        await respond("emojis", [WorkspaceEmoji(name: "sakura", url: "https://ui.test.invalid/stamp.png", category: "動物園", aliases: ["hana"])])
     }
 
     func emojiAccounts() async throws -> [EmojiAccount] {
-        [EmojiAccount(username: "sakura", display_name: "さくら", avatar_url: "https://ui.test.invalid/stamp.png"),
-         EmojiAccount(username: "zoo", display_name: "動物園", avatar_url: nil)]
+        await respond("emojiAccounts", previewEmojiAccounts)
     }
 
     func observeReactions(channelID: String, receive: @MainActor ([MessageReaction]?) -> Void) async throws {
@@ -889,7 +958,7 @@ final class PreviewChatClient: ChatClient {
         allChannels[index].updated_at = allChannels[index].archive_at
         return allChannels[index]
     }
-    func dmMemberships() async throws -> [ChannelMembership] { memberships }
+    func dmMemberships() async throws -> [ChannelMembership] { await respond("dmMemberships", memberships) }
 
     func unarchiveChannel(id: String) async throws -> Channel {
         guard let index = allChannels.firstIndex(where: { $0.id == id }), allChannels[index].canAdminister(by: currentUser) else {

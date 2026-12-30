@@ -131,6 +131,8 @@ struct ConversationDirectory: View {
             if showsThreadIndex { await workspace.threads.refresh() }
         }
         .task(id: showsThreadIndex) { if showsThreadIndex { await workspace.threads.run() } }
+        // DM の相手のステータスにあるカスタム・アカウントの絵文字を、画像で出せるようにする。
+        .task { await workspace.loadStatusEmojis() }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button("未読のみ", systemImage: unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") {
@@ -161,6 +163,9 @@ struct ConversationDirectory: View {
             HStack(spacing: 12) {
                 AvatarView(name: workspace.selfPerson.name, url: workspace.selfPerson.avatarURL)
                 Text("\(workspace.selfPerson.name)（自分）").foregroundStyle(AppDesign.readConversationForeground)
+                if let emoji = workspace.selfPerson.status(at: workspace.statusNow)?.emoji, !emoji.isEmpty {
+                    StatusEmojiView(emoji: emoji, workspace: workspace)
+                }
                 Spacer(minLength: 4)
             }
             .contentShape(Rectangle())
@@ -302,6 +307,10 @@ struct ConversationDirectory: View {
                                      ? AppDesign.selectionForeground
                                      : workspace.unread.contains(channel.id)
                                         ? AppDesign.unreadConversationForeground : AppDesign.readConversationForeground)
+                // 1 対 1 の DM（自分とのメモを含む）は、相手のステータスの絵文字を名前の横に出す。
+                if let emoji = workspace.directMessagePeer(for: channel)?.status(at: workspace.statusNow)?.emoji, !emoji.isEmpty {
+                    StatusEmojiView(emoji: emoji, workspace: workspace)
+                }
                 if channel.is_dm, channel.encrypted == true {
                     Image(systemName: "lock.shield")
                         .font(.caption).foregroundStyle(.secondary)

@@ -42,8 +42,14 @@ struct ReactionPicker: View {
 
     private var accounts: [EmojiAccount] {
         guard !query.isEmpty || category == .accounts else { return [] }
+        return Self.accounts(workspace.emojiAccounts, matching: query)
+    }
+
+    /// アカウントのスタンプの検索。共有のアカウント一覧（`WorkspaceStore.emojiAccounts`）を、ユーザー名か表示名で絞る。
+    /// リアクションとステータスの絵文字選択で共通に使い、検索のための取得はしない。
+    static func accounts(_ accounts: [EmojiAccount], matching query: String) -> [EmojiAccount] {
         let name = query.trimmingCharacters(in: CharacterSet(charactersIn: ":@"))
-        return workspace.emojiAccounts.filter {
+        return accounts.filter {
             name.isEmpty || $0.username.localizedCaseInsensitiveContains(name) || $0.display_name.localizedCaseInsensitiveContains(name)
         }
     }
