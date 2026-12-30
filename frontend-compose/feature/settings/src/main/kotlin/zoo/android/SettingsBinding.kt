@@ -136,9 +136,10 @@ fun rememberSettingsBinding(
             val own = session.presence.own.collectAsState().value
             session.presence.zone.collectAsState().value
             session.repo.users.displayRows.collectAsState().value
-            // 起動時に本人の設定を読めなかったら、アカウントを開いたときに読み直す（それまで在席の行は出さず、通知は「確認中…」）。
+            // 起動時に本人の設定を読めなかったら（それまで在席の行は出さず、通知は「確認中…」）、または名簿で見た新しい版の
+            // 読み込みに失敗していたら、アカウントを開いたときに読み直す。
             LaunchedEffect(own.loaded, env.online, env.visible) {
-                if (!own.loaded && env.online && env.visible) session.presence.loadOwn()
+                if (env.online && env.visible) session.presence.retryOwn()
             }
             // ほかの端末でのタイムゾーンだけの変更は版を進めず、名簿からは分からないので、開いたときに 1 回読む
             // （読み込み中ならそれを待つ）。

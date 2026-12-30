@@ -33,6 +33,8 @@ pub(in crate::ui) const QUERY_CHANGE_GAP: Duration = Duration::from_secs(5);
 pub(in crate::ui) const QUERY_LIMIT: usize = 100;
 /// 本人の設定の読み直しに失敗したときの待ち時間。
 const PROFILE_RETRY: Duration = Duration::from_secs(60);
+/// 本人の設定の取得の期限（認証の準備から本文まで）。
+const PROFILE_TIMEOUT: Duration = Duration::from_secs(15);
 /// 本人メニューの保存が 409 `profile_conflict` になったとき（Web の `userStatus.settingConflict`
 /// と同じ）。別の端末の保存か、待つのをやめた自分の先の保存かは分からないため、原因を断定しない。
 const OWN_CONFLICT_MESSAGE: &str = "保存されている設定が、表示していたものより新しくなっていました。今の設定を表示しています。もう一度選んでください";
@@ -409,8 +411,8 @@ pub(in crate::ui) struct Own {
     /// 本人の設定の世代。保存のたびに進め、古い取得や heartbeat の応答で上書きしない。
     generation: u64,
     /// 本人の設定を読む時刻。None なら次の復帰まで読まない。
-    pub(super) profile_due: Option<Instant>,
-    pub(super) profile_in_flight: bool,
+    profile_due: Option<Instant>,
+    profile_in_flight: bool,
     /// 最後に読んだ（または保存の応答で受け取った）本人のプロフィール。Shape に自分の行が
     /// ないとき、ステータスの編集はこれを使い、同じものを取り直さない。
     pub(in crate::ui) profile: Option<MyProfile>,
@@ -433,8 +435,8 @@ pub(in crate::ui) struct Own {
     /// 在席の送信・照会と本人の設定の取得をするか。単体テストでは、要求を数えるほかの
     /// テストに混ざらないよう既定で止め、在席のテストだけで有効にする。
     pub(in crate::ui) network: bool,
-    /// タイムゾーンの自動設定（docs/user-status.md）。
-    pub(in crate::ui) zone: super::zone::ZoneSync,
+    /// テストで短くする本人の設定の取得の期限。None なら [`PROFILE_TIMEOUT`]。
+    pub(in crate::ui) profile_timeout: Option<Duration>,
 }
 
 impl Default for Own {
@@ -458,7 +460,7 @@ impl Default for Own {
             shape_rev: None,
             confirm_auto: None,
             network: !cfg!(test),
-            zone: Default::default(),
+            profile_timeout: None,
         }
     }
 }
@@ -487,14 +489,15 @@ impl Own {
         actions
     }
 
+    /// `keep_presence`: 読み始めた後に heartbeat が受理されたので、その在席を残す。
+    /// `profile` の版が、知っている版より古くないか。版が分からなければ `fallback`（旧サーバー）。
     /// 本人の設定の取得を始めた時点を覚える（その後の heartbeat と点の不明を、取得より新しく扱う）。
     pub(in crate::ui) fn mark_read_start(&mut self) {
         self.profile_beats = self.beats;
         self.profile_cleared = self.cleared;
     }
 
-    /// `profile` の版が、知っている版より古くないか。版が分からなければ `fallback`（旧サーバー）。
-    pub(super) fn fresh(&self, profile: &MyProfile, fallback: bool) -> bool {
+    fn fresh(&self, profile: &MyProfile, fallback: bool) -> bool {
         match (profile.profile_rev, self.rev) {
             (Some(rev), Some(known)) => rev >= known,
             (Some(_), None) => true,
@@ -510,7 +513,6 @@ impl Own {
         }
     }
 
-    /// `keep_presence`: 読み始めた後に heartbeat が受理されたので、その在席を残す。
     fn apply_profile(&mut self, profile: &MyProfile, keep_presence: bool) {
         if let Some(value) = profile.presence_override.as_deref() {
             self.manual_away = Some(value == "away");
@@ -544,7 +546,6 @@ impl App {
             self.forget_own_presence();
         }
         self.poll_heartbeat();
-        self.check_device_zone(false);
     }
 
     /// この端末の在席の報告が止まった・失効したとき。他の端末が動いているかもしれないので、
@@ -565,7 +566,6 @@ impl App {
     /// 設定と通知の一時停止もこの版に合わせる（次の本人メニューの保存が、自分の保存で 409 に
     /// ならないように）。
     pub(super) fn learn_own_profile(&mut self, profile: &MyProfile) {
-        self.zone_saved(profile);
         if self.own.fresh(profile, true) {
             // A heartbeat sent before this answer may carry an older manual setting.
             self.own.generation += 1;
@@ -580,7 +580,6 @@ impl App {
             return;
         }
         self.poll_heartbeat();
-        self.retry_device_zone();
         self.poll_own_profile();
         if self.terminal_active {
             self.poll_presence_query();
@@ -686,12 +685,17 @@ impl App {
         self.own.profile_due = None;
         self.own.profile_in_flight = true;
         self.own.mark_read_start();
-        self.zone_read_started();
         let generation = self.own.generation;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
+        let limit = self.own.profile_timeout.unwrap_or(PROFILE_TIMEOUT);
         tokio::spawn(async move {
-            let result = api.my_profile().await.map_err(|err| err.to_string());
+            // 認証の準備（トークンの更新待ち）から本文を読み終えるまでを 15 秒で打ち切る（Web と
+            // 同じ）。期限切れも失敗として扱い、取得中の状態を残さない。
+            let result = match tokio::time::timeout(limit, api.my_profile()).await {
+                Ok(result) => result.map_err(|err| err.to_string()),
+                Err(_) => Err("応答がありません".to_owned()),
+            };
             let _ = tx.send(AppEvent::OwnProfileLoaded { generation, result });
         });
     }
@@ -719,8 +723,22 @@ impl App {
                     let ended_away = newer
                         && self.own.manual_away == Some(true)
                         && profile.presence_override.as_deref() == Some("auto");
-                    let keep_presence = self.own.beats != self.own.profile_beats && !ended_away;
+                    let after_beat = self.own.beats != self.own.profile_beats;
+                    let keep_presence = after_beat && !ended_away;
+                    let manual = self.own.manual_away;
                     self.own.apply_profile(profile, keep_presence);
+                    if after_beat && !newer {
+                        // 同じ版（または版のない旧サーバー）の取得は、読み始めた後に受理された
+                        // heartbeat より古い。その heartbeat の手動の設定を戻さない。
+                        self.own.manual_away = manual;
+                        if manual == Some(true) {
+                            self.own.presence = Some(Presence::Away);
+                        }
+                    } else if newer && manual.is_some() && self.own.manual_away != manual {
+                        // 新しい版が手動の設定を変えた（別の端末の保存）。それより前に送った
+                        // heartbeat の応答は古い設定から答えるので、表示に使わない。
+                        self.own.generation += 1;
+                    }
                     if self.own.cleared != self.own.profile_cleared
                         && self.own.manual_away != Some(true)
                     {
@@ -732,8 +750,6 @@ impl App {
                         self.own.menu.rev = self.own.rev;
                     }
                 }
-                // 起動と再開で読んだ設定から、OS のタイムゾーンを確かめる。
-                self.zone_read(profile);
             }
             Err(_) => self.own.profile_due = Some(Instant::now() + PROFILE_RETRY),
         }
@@ -881,7 +897,6 @@ impl App {
     }
 
     fn save_own(&mut self, action: OwnAction) {
-        self.profile_save_started();
         let menu = &mut self.own.menu;
         menu.busy = true;
         menu.error = None;
@@ -908,7 +923,7 @@ impl App {
             // 次の保存は知っている版を送るので 409 になり、黙って上書きしない。
             let result = match tokio::time::timeout(limit, saving).await {
                 Ok(result) => result.map_err(|err| match err.downcast_ref::<ProfileConflict>() {
-                    Some(conflict) => SaveError::Conflict(Box::new(conflict.profile.clone())),
+                    Some(conflict) => SaveError::Conflict(conflict.profile.clone()),
                     None => SaveError::Failed(err.to_string()),
                 }),
                 Err(_) => Err(SaveError::Failed("応答がありません".into())),
@@ -927,28 +942,11 @@ impl App {
         action: OwnAction,
         result: Result<MyProfile, SaveError>,
     ) {
-        self.apply_own_answer(seq, action, result);
-        // Every save sends one answer, also one the menu no longer waits for. After the answer
-        // took effect, so a read it starts is newer than this answer.
-        self.profile_save_finished();
-    }
-
-    fn apply_own_answer(
-        &mut self,
-        seq: u64,
-        action: OwnAction,
-        result: Result<MyProfile, SaveError>,
-    ) {
         if seq != self.own.menu.seq {
             return;
         }
         self.own.menu.busy = false;
         let current = self.mode == Mode::OwnMenu;
-        match &result {
-            Ok(profile) => self.zone_saved(profile),
-            Err(SaveError::Conflict(profile)) => self.zone_saved(profile),
-            Err(SaveError::Failed(_)) => {}
-        }
         let profile = match result {
             Ok(profile) => profile,
             Err(SaveError::Conflict(profile)) => {
@@ -1353,6 +1351,86 @@ mod tests {
         answer_heartbeat(&mut app, Ok(beat("active", None)));
         app.finish_own_profile(0, Ok(profile("away", "auto", 4)));
         assert_eq!(app.own.presence, Some(Presence::Active));
+    }
+
+    #[tokio::test]
+    async fn a_same_revision_read_keeps_the_manual_setting_of_a_later_heartbeat() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let profile = |presence: &str, manual: &str, rev: i64| -> MyProfile {
+            serde_json::from_value(
+                json!({"presence":presence,"presence_override":manual,"profile_rev":rev}),
+            )
+            .unwrap()
+        };
+        app.finish_own_profile(0, Ok(profile("active", "auto", 1)));
+        // A read of revision 1 starts; manual away is saved on another device and the next
+        // heartbeat reports it; then the read (revision 1, automatic) answers.
+        app.own.profile_in_flight = true;
+        app.own.mark_read_start();
+        answer_heartbeat(&mut app, Ok(beat("away", None)));
+        assert_eq!(app.own.manual_away, Some(true));
+        app.finish_own_profile(0, Ok(profile("active", "auto", 1)));
+        assert_eq!(app.own.manual_away, Some(true));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+        // The menu offers going back to automatic, matching the lamp.
+        assert_eq!(
+            app.own.actions(Timestamp::now()).first(),
+            Some(&OwnAction::Auto)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_sent_before_a_newer_manual_setting_does_not_undo_it() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let profile = |presence: &str, manual: &str, rev: i64| -> MyProfile {
+            serde_json::from_value(
+                json!({"presence":presence,"presence_override":manual,"profile_rev":rev}),
+            )
+            .unwrap()
+        };
+        app.finish_own_profile(0, Ok(profile("active", "auto", 1)));
+        // A heartbeat is sent (automatic); another device sets manual away (revision 2) and a
+        // read shows it before the heartbeat's answer arrives.
+        let sent = app.own.generation;
+        let now = SystemTime::now();
+        app.own.heartbeat.wake(now);
+        assert!(app.own.heartbeat.start(now).is_some());
+        app.own.profile_in_flight = true;
+        app.own.mark_read_start();
+        app.finish_own_profile(0, Ok(profile("away", "away", 2)));
+        assert_eq!(app.own.manual_away, Some(true));
+        app.finish_heartbeat(sent, Ok(beat("active", Some("active"))));
+        assert_eq!(app.own.manual_away, Some(true));
+        assert_eq!(app.own.presence, Some(Presence::Away));
+    }
+
+    #[tokio::test]
+    async fn a_hanging_own_profile_read_is_given_up_after_its_time_limit() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        app.own.network = true;
+        app.own.profile_timeout = Some(Duration::from_millis(200));
+        Mock::given(method("GET"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id":"u1","presence_override":"auto"}))
+                    .set_delay(Duration::from_secs(30)),
+            )
+            .mount(&server)
+            .await;
+        app.load_own_profile();
+        assert!(app.own.profile_in_flight);
+        timeout(Duration::from_secs(5), async {
+            while app.own.profile_in_flight {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+        // Failed like any read: retried later, nothing kept in flight.
+        assert!(app.own.profile.is_none());
+        assert!(app.own.profile_due.is_some());
     }
 
     #[tokio::test]
@@ -1994,12 +2072,12 @@ mod tests {
         app.finish_own(
             seq,
             OwnAction::Resume,
-            Err(SaveError::Conflict(Box::new(
+            Err(SaveError::Conflict(
                 serde_json::from_value(json!({
                     "id":"u1","presence_override":"auto","dnd_until":null,"profile_rev":3
                 }))
                 .unwrap(),
-            ))),
+            )),
         );
         assert_eq!(app.own.dnd_at(Timestamp::now()), Some(until));
         assert!(app.own.menu.error.is_some());

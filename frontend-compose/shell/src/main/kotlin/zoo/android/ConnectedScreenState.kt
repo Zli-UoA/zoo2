@@ -118,6 +118,8 @@ class ConnectedScreenState(
     /** シートを開いたときの本人の設定の版。選んだ保存の `base_rev` に送り、開いた後のほかの端末の変更を 409 で知る。 */
     private var pauseMenuRev: Long? = null
     override fun openNotificationPause() {
+        // 名簿で見た新しい版の読み込みに失敗していたら読み直す（シートの項目は開いた時点の値で決め、読み直した値は次に開いたときに使う）。
+        app.presence.retryOwn()
         val own = app.presence.own.value
         if (!own.loaded) return
         val now = kotlin.time.Clock.System.now().toEpochMilliseconds()

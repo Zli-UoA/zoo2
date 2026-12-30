@@ -33,6 +33,8 @@ class PresenceHubTest {
         /** heartbeat の応答の `effective_presence`（書き込んだ時点の実効値）。null なら返さない旧サーバー。 */
         var effective: String? = null
         val active = mutableSetOf<String>()
+        /** 照会に添えられても、相手を答えから外すチャンネル（サーバーでは共有していない）。 */
+        val omitVia = mutableSetOf<String>()
 
         fun profile() = obj("presence" to (effective ?: if (override == "away") "away" else "active"),
             "presence_override" to override, "dnd_until" to dndUntil,
@@ -81,7 +83,8 @@ class PresenceHubTest {
                 "/api/presence/query" -> {
                     queryGate?.await()
                     if (failQueries) error("unavailable")
-                    val users = (body as JsonObject)["users"]!!.jsonArray.map { it.jsonObject.text("user_id") }
+                    val users = (body as JsonObject)["users"]!!.jsonArray.map { it.jsonObject }
+                        .filterNot { it["channel_id"]?.jsonPrimitive?.contentOrNull in omitVia }.map { it.text("user_id") }
                     obj("users" to JsonArray(users.map { obj("user_id" to it, "presence" to if (it in active) "active" else "away") }))
                 }
                 else -> error("unexpected $path")
@@ -690,6 +693,32 @@ class PresenceHubTest {
         advanceTimeBy(5 * second)
         runCurrent()
         assertEquals(mapOf("a" to "list"), server.queried(3))
+    }
+
+    @Test
+    fun aGuestLeftOutThroughOneChannelIsAskedThroughAnotherShownChannelSoon() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        // 端末の同期では古い発言のチャンネルもまだ共有しているが、サーバーでは相手が退出していて答えから外れる。
+        server.omitVia += "old"
+        val hub = hub(server) { _, candidates -> candidates.firstOrNull() }
+        hub.start(online = true, visible = true, interactive = true)
+        hub.retain("a", "dm")
+        hub.retain("a", "old")
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(mapOf("a" to "old"), server.queried(0))
+        assertNull(hub.others.value["a"])
+        // 30秒を待たず（照会の間隔の5秒をあけて）、表示している DM で読み直す。
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(mapOf("a" to "dm"), server.queried(1))
+        assertEquals(Presence.Active, hub.others.value["a"])
+        // 以後も DM で読む。
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(mapOf("a" to "dm"), server.queried(2))
+        assertEquals(3, server.queries().size)
     }
 
     @Test
@@ -1562,6 +1591,107 @@ class PresenceHubTest {
         assertEquals(6L, hub.settingsRev)
         assertFalse(hub.own.value.manualAway, "新しい版の解除を示す")
         assertEquals(Presence.Active, hub.own.value.presence, "終わった手動の離席から来た離席のランプを残さない")
+    }
+
+    @Test
+    fun aHeartbeatSentBeforeANewerReadChangedTheManualSettingIsNotApplied() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertFalse(hub.own.value.manualAway)
+        // 30 秒の heartbeat を送ったが、応答は遅い。その間にほかの端末が手動の離席にし（版 6）、それを読んだ。
+        server.beatGate = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(2, server.beats().size)
+        server.override = "away"
+        server.rev = 6
+        hub.loadOwn(fresh = true)
+        assertTrue(hub.own.value.manualAway)
+        // heartbeat は離席の前の設定（自動・アクティブ）で答えた。新しい版の手動の離席を戻さない。
+        server.override = "auto"
+        server.beatGate!!.complete(Unit)
+        server.beatGate = null
+        runCurrent()
+        assertTrue(hub.own.value.manualAway, "読み込みの前に送った heartbeat の応答で手動の離席を戻さない")
+        assertEquals(Presence.Away, hub.own.value.presence)
+    }
+
+    @Test
+    fun aSameRevisionReadKeepsTheManualSettingOfAHeartbeatAcceptedDuringIt() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        advanceTimeBy(25 * second)
+        // 読み込みは版 5（自動）を読んだ。応答の前に、heartbeat が手動の離席を返した（版の進んだ名簿はまだ届かない）。
+        server.profileGate = CompletableDeferred()
+        val read = async { hub.loadOwn(fresh = true) }
+        runCurrent()
+        server.override = "away"
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertTrue(hub.own.value.manualAway)
+        server.override = "auto"
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        read.await()
+        assertEquals(5L, hub.settingsRev)
+        assertTrue(hub.own.value.manualAway, "同じ版の読み込みで heartbeat の手動の離席を戻さない")
+        assertEquals(Presence.Away, hub.own.value.presence)
+    }
+
+    @Test
+    fun aReadWhileOnlyInTheBackgroundDoesNotLightTheOwnLampButShowsManualAway() = runTest {
+        val server = Server(this)
+        // 背面だけで始まり、まだ操作がない（この端末は在席を送らない）。サーバーはほかの端末のアクティブを返す。
+        val hub = hub(server)
+        hub.start(online = true, visible = false, interactive = true)
+        runCurrent()
+        assertEquals(0, server.beats().size)
+        assertTrue(hub.own.value.loaded)
+        assertNull(hub.own.value.presence, "読み込みの在席で本人のランプを点けない")
+        server.override = "away"
+        hub.loadOwn(fresh = true)
+        assertTrue(hub.own.value.manualAway)
+        assertEquals(Presence.Away, hub.own.value.presence, "手動の離席は示す")
+        // 前面に戻したら（操作）、送った heartbeat と読み込みでランプを点ける。
+        server.override = "auto"
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(Presence.Active, hub.own.value.presence)
+    }
+
+    @Test
+    fun openingTheMenuReadsAgainAfterAFailedReadOfANewerRevisionOnly() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(1, server.reads().size)
+        hub.retryOwn()
+        runCurrent()
+        assertEquals(1, server.reads().size, "設定が分かっていて新しい版もなければ読まない")
+        // 名簿が版 6 を示したが、その読み込みは失敗した。設定は分かっている（読み込み済み）が古い。
+        server.failProfile = true
+        hub.noticeRev(6)
+        runCurrent()
+        assertEquals(2, server.reads().size)
+        assertTrue(hub.own.value.loaded)
+        server.failProfile = false
+        server.rev = 6
+        hub.retryOwn()
+        runCurrent()
+        assertEquals(3, server.reads().size)
+        assertEquals(6L, hub.settingsRev)
+        hub.retryOwn()
+        runCurrent()
+        assertEquals(3, server.reads().size, "追いついたら読まない")
     }
 
     @Test
