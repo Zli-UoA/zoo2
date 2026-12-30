@@ -1113,6 +1113,31 @@ struct PresenceStoreTests {
         }
     }
 
+    @Test("手動の離席中に読み始めた同じ版（または版なし）の取得が、別の端末が自動判定に戻した後の heartbeat より遅れて届いても、手動の設定もランプも離席に戻さない")
+    func staleSameRevReadAfterHeartbeatEndsAway() async throws {
+        for rev in [Int64(3), nil] {
+            let client = PresenceStub()
+            client.manualAway = true
+            client.effectivePresence = .away
+            client.holdHeartbeat = true
+            let store = PresenceStore(client: client, userID: "me")
+            defer { store.shutdown() }
+            store.receive(OwnProfile(status: .empty, rev: rev, presence: .away, manualAway: true), from: store.beginProfileRead())
+            store.sceneChanged(active: true)
+            try await until { client.heartbeats.count == 1 }
+            let read = store.beginProfileRead()
+            // 別の端末が自動判定に戻し、送信中の heartbeat がアクティブと答えて受理される。
+            client.manualAway = false
+            client.effectivePresence = .active
+            client.releasedHeartbeats = 1
+            try await until { store.own.manualAway == false && store.presence(of: "me") == .active }
+            // 読み始めた時点の、手動の離席の値が遅れて届く。
+            store.receive(OwnProfile(status: .empty, rev: rev, presence: .away, manualAway: true), from: read)
+            #expect(store.own.manualAway == false)
+            #expect(store.presence(of: "me") == .active)
+        }
+    }
+
     @Test("読み始めた後に heartbeat を表示に使っていても、新しい版の手動の離席は使う")
     func newerManualAwayAfterHeartbeat() async throws {
         let client = PresenceStub()
