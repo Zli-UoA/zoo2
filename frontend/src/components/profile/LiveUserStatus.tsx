@@ -122,10 +122,11 @@ function usePresenceHub(enabled: boolean, userId: string | null) {
           const own = next.getOwn();
           if (!own.dndKnown) return;
           const until = own.dndUntil === null ? null : new Date(own.dndUntil).toISOString();
-          const shown = JSON.stringify([until, own.rev ?? null]);
+          const settling = own.dndSettling === true;
+          const shown = JSON.stringify([until, own.rev ?? null, settling]);
           if (shown === shownDnd) return;
           shownDnd = shown;
-          desktopSetDnd(userId, until, own.rev);
+          desktopSetDnd(userId, until, own.rev, settling);
         })
       : () => {};
     return () => {

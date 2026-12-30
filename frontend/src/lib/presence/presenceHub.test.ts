@@ -1394,6 +1394,53 @@ describe("PresenceHub", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(env.count("/api/presence/heartbeat")).toBe(1);
   });
+  it("holds the pause as unsettled while a save given up after the limit still runs", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ dndUntil: null, rev: 1 });
+    let land!: () => void;
+    env.server.patchDelay = new Promise<void>((resolve) => (land = resolve));
+    const until = Date.now() + 30 * 60_000;
+    const saving = hub.pauseNotifications(until).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(15_000);
+    // The menu stops waiting, but the request still runs: the pause is unsettled.
+    expect(await saving).toBeInstanceOf(DOMException);
+    expect(hub.getOwn().dndSettling).toBe(true);
+    // The read after giving up answers before the save lands: its old setting does not end
+    // the hold.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    expect(hub.getOwn()).toMatchObject({ dndUntil: null, dndSettling: true });
+    // The late answer is adopted and ends the hold.
+    env.server.profile = { ...env.server.profile, profile_rev: 2 };
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ dndUntil: until, rev: 2, dndSettling: false });
+  });
+
+  it("holds the pause as unsettled after a late save failed, until a later read answers", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    env.server.patchDelay = new Promise(() => {});
+    void hub.pauseNotifications(Date.now() + 30 * 60_000).catch(() => {});
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(hub.getOwn().dndSettling).toBe(true);
+    // A read started after the late request failed confirms the setting.
+    let finishRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    // The late request gives up 2 minutes after it was sent.
+    await vi.advanceTimersByTimeAsync(105_000);
+    expect(env.client.get).toHaveBeenCalledTimes(3);
+    expect(hub.getOwn().dndSettling).toBe(true);
+    finishRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ dndUntil: null, dndSettling: false });
+  });
+
   it("keeps the own lamp unknown for a save answered after going offline", async () => {
     env = setup();
     env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };

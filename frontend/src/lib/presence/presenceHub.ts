@@ -30,6 +30,12 @@ export type OwnPresence = {
    * move the revision (docs/user-status.md).
    */
   zone?: OwnZone;
+  /**
+   * A pause or resume saved here has an unknown outcome: given up after the time limit but still
+   * running, or failed after that until a read started later confirms the setting. `dndUntil`
+   * may be the value from before it, so the desktop app shows no new notifications meanwhile.
+   */
+  dndSettling?: boolean;
 };
 
 export type OwnZone = { name: string | null; automatic: boolean };
@@ -45,6 +51,11 @@ export const MIN_QUERY_GAP_MS = 5_000;
 export const MAX_TARGETS = 100;
 const MAX_BACKOFF_MS = 5 * 60_000;
 const ACTIVITY_WRITE_MS = 15_000;
+/**
+ * A pause or resume save given up after `REQUEST_TIMEOUT_MS` still runs until then for its
+ * outcome (then it counts as failed).
+ */
+const LATE_SAVE_MS = 120_000;
 /** A heartbeat or query that has not answered by then is given up (and counts as failed). */
 export const REQUEST_TIMEOUT_MS = 15_000;
 /** Why a query was given up without counting as a failure. */
@@ -870,6 +881,7 @@ export class PresenceHub {
   }
 
   private async readOwn() {
+    const index = ++this.readStarts;
     const gen = this.ownGen;
     const zoneGen = this.zoneGen;
     const beats = this.beatsAccepted;
@@ -896,6 +908,12 @@ export class PresenceHub {
           beats !== this.beatsAccepted,
           cleared !== this.lampCleared,
         );
+        // A read may predate a pause save of unknown outcome, so it does not end the hold. Only
+        // one started after such a save failed shows the saved setting.
+        if (this.pauseUnknownSince !== null && index > this.pauseUnknownSince) {
+          this.pauseUnknownSince = null;
+          this.markPauseSettling();
+        }
         // A newer revision changed the manual setting (saved on another device): a heartbeat
         // sent before it answers from the older setting, so its answer is not applied.
         const rev = profile.profile_rev;
@@ -987,17 +1005,40 @@ export class PresenceHub {
       void this.loadOwn();
       this.post({ kind: "reload" });
     };
+    // A pause or resume decides the desktop app's notifications: given up after the limit, it
+    // still runs for its outcome (see `settleLate`).
+    const pause = "dnd_until" in body;
     const save = async () => {
       // A save that does not answer within the limit releases the lock for the other tabs.
       sentZoneGen = this.zoneGen;
       try {
-        saved = await limited(abort, (limit) =>
-          this.client.request<OwnProfile>("/api/users/me/profile", {
-            method: "PATCH",
-            body,
-            signal: limit,
-          }),
-        );
+        if (!pause) {
+          saved = await limited(abort, (limit) =>
+            this.client.request<OwnProfile>("/api/users/me/profile", {
+              method: "PATCH",
+              body,
+              signal: limit,
+            }),
+          );
+        } else {
+          const late = new AbortController();
+          const cap = window.setTimeout(() => late.abort(), LATE_SAVE_MS);
+          const request = this.client
+            .request<OwnProfile>("/api/users/me/profile", {
+              method: "PATCH",
+              body,
+              signal: anySignal(this.abort.signal, late.signal),
+            })
+            .finally(() => window.clearTimeout(cap));
+          try {
+            saved = await limited(abort, () => request);
+          } catch (error) {
+            if (error instanceof DOMException && error.name === "TimeoutError")
+              this.settleLate(request, adopt);
+            else late.abort();
+            throw error;
+          }
+        }
       } catch (error) {
         // Another save landed after `base_rev`: nothing was written. Every tab shows the
         // current profile the server sent.
@@ -1026,6 +1067,43 @@ export class PresenceHub {
       throw error;
     }
     return saved!;
+  }
+
+  /** Pause saves given up after the limit that still run. */
+  private latePauses = 0;
+  /**
+   * After such a save failed: the read count then. Until a read started after it answers, the
+   * pause shown may predate the save.
+   */
+  private pauseUnknownSince: number | null = null;
+  /** Reads of the own profile started so far. */
+  private readStarts = 0;
+  private markPauseSettling() {
+    const settling = this.latePauses > 0 || this.pauseUnknownSince !== null;
+    if (settling !== (this.own.dndSettling === true)) this.setOwn({ dndSettling: settling });
+  }
+  /**
+   * A pause save given up after the limit: hold until its outcome. Its answer (or a 409 with the
+   * current profile) is adopted after the revision check and ends the hold; a failure holds
+   * until a read started after it answers.
+   */
+  private settleLate(request: Promise<OwnProfile>, adopt: (profile: OwnProfile) => void) {
+    this.latePauses += 1;
+    const mark = this.readStarts;
+    this.markPauseSettling();
+    const done = (profile: OwnProfile | undefined) => {
+      this.latePauses -= 1;
+      if (this.stopped) return;
+      if (profile) {
+        adopt(profile);
+        if (this.pauseUnknownSince === mark) this.pauseUnknownSince = null;
+      } else {
+        this.pauseUnknownSince = this.readStarts;
+        void this.loadOwn();
+      }
+      this.markPauseSettling();
+    };
+    request.then(done, (error) => done(conflictProfile(error) ?? undefined));
   }
 
   /**
