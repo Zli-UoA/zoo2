@@ -76,6 +76,23 @@ fn elapsed(since: SystemTime, now: SystemTime) -> Duration {
     now.duration_since(since).unwrap_or(Duration::ZERO)
 }
 
+/// 認証の準備を待った後、`now` に heartbeat を送るなら残り秒数を返す。待つ間に無操作 60 分か、
+/// 最後に受理された送信 `last_success` からの 90 秒を過ぎていたら None（送らない。古い active で
+/// リースを延ばさず、次の操作で再開する）。期限の後の操作は `Heartbeat::input` が
+/// `last_success` を消すので送る。
+pub(in crate::ui) fn send_now(
+    last_input: SystemTime,
+    last_success: Option<SystemTime>,
+    now: SystemTime,
+) -> Option<u32> {
+    if elapsed(last_input, now) >= IDLE_LIMIT
+        || last_success.is_some_and(|at| elapsed(at, now) > LEASE)
+    {
+        return None;
+    }
+    Some(remaining_at(last_input, now))
+}
+
 /// 最後の操作 `last_input` から、`now` に送る heartbeat の無操作 60 分までの残り秒数（1..=3600）。
 pub(in crate::ui) fn remaining_at(last_input: SystemTime, now: SystemTime) -> u32 {
     (IDLE_LIMIT.saturating_sub(elapsed(last_input, now)))
@@ -183,6 +200,19 @@ impl Heartbeat {
     /// 最後の操作の時刻（送信の残り秒数を、実際に送る時刻で数え直すため）。
     pub(in crate::ui) fn last_input(&self) -> SystemTime {
         self.last_input
+    }
+
+    /// 最後に受理された送信の時刻（実際に送る時刻にリースを確かめ直すため）。
+    pub(in crate::ui) fn last_success(&self) -> Option<SystemTime> {
+        self.last_success
+    }
+
+    /// 認証を待つ間に期限が切れ、送らなかった。送信中を終え、切れていれば次の操作まで止める。
+    pub(in crate::ui) fn skip(&mut self, now: SystemTime) {
+        self.in_flight = None;
+        if !self.forced && self.lapsed(now) {
+            self.halted = true;
+        }
     }
 
     /// 送信の完了。受理された送信のリースが今も残っているか（応答の在席を表示してよいか）を返す。
@@ -661,17 +691,37 @@ impl App {
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         // 残り秒数と期限は、認証の準備（トークンの更新）を待った後に実際に送る時刻で数える。
+        // 待つ間にリースが切れていたら送らない。
         let last_input = self.own.heartbeat.last_input();
+        let last_success = self.own.heartbeat.last_success();
         tokio::spawn(async move {
             let (sent, result) = api
-                .presence_heartbeat(move |at| remaining_at(last_input, at))
+                .presence_heartbeat(move |at| send_now(last_input, last_success, at))
                 .await;
+            let result = match result {
+                Ok(Some(reply)) => Ok(reply),
+                Ok(None) => {
+                    let _ = tx.send(AppEvent::HeartbeatSkipped);
+                    return;
+                }
+                Err(_) => Err(()),
+            };
             let _ = tx.send(AppEvent::HeartbeatDone {
                 generation,
                 sent,
-                result: result.map_err(|_| ()),
+                result,
             });
         });
+    }
+
+    /// 認証を待つ間に期限が切れて送らなかった。止めたなら自分の点を不明にする（手動の離席は
+    /// 維持する）。送信中に頼まれた「アクティブに変更」は続けて送る。
+    pub(super) fn skip_heartbeat(&mut self) {
+        self.own.heartbeat.skip(SystemTime::now());
+        if self.own.heartbeat.halted() {
+            self.forget_own_presence();
+        }
+        self.poll_heartbeat();
     }
 
     pub(super) fn finish_heartbeat(
@@ -802,9 +852,14 @@ impl App {
                         // （取得の手動の離席で点だけ away にすると、メニューと食い違う）。
                         self.own.manual_away = manual;
                         self.own.presence = lamp;
-                    } else if newer && manual.is_some() && self.own.manual_away != manual {
+                    } else if newer
+                        && self.own.manual_away.is_some()
+                        && self.own.manual_away != Some(manual.unwrap_or(false))
+                    {
                         // 新しい版が手動の設定を変えた（別の端末の保存）。それより前に送った
-                        // heartbeat の応答は古い設定から答えるので、表示に使わない。
+                        // heartbeat の応答は古い設定から答えるので、表示に使わない。最初の取得
+                        // でも、まだ何も示していなければ自動判定として比べる（起動時に送った
+                        // heartbeat の応答が、取得の見つけた手動の離席を戻さない）。
                         self.own.generation += 1;
                     }
                     if self.own.cleared != self.own.profile_cleared
@@ -1293,6 +1348,49 @@ mod tests {
         // 送る前に失敗したら、送信を決めた時刻のまま。
         assert!(!beat.finish(at(t0, 95), None, false));
         assert!(beat.lease_over(at(t0, 151)));
+    }
+
+    #[test]
+    fn a_heartbeat_whose_lease_ran_out_during_the_auth_wait_is_not_sent() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        // 最後の成功から 90 秒以内なら送り、残りは送る時刻で数える。
+        assert_eq!(send_now(t0, Some(t0), at(t0, 90)), Some(3510));
+        // 認証を待つ間に 90 秒を過ぎた。古い active でリースを延ばさない。
+        assert_eq!(send_now(t0, Some(t0), at(t0, 91)), None);
+        // 無操作 60 分を過ぎた。
+        assert_eq!(send_now(t0, None, at(t0, 3600)), None);
+        // 送らなかった送信は送信中を終え、期限が切れていれば次の操作まで止める。
+        let mut beat = Heartbeat::new(t0);
+        assert!(beat.start(t0).is_some());
+        assert!(beat.finish(at(t0, 1), Some((t0, 3600)), true));
+        assert!(beat.start(at(t0, 30)).is_some());
+        beat.skip(at(t0, 100));
+        assert!(beat.halted());
+        assert_eq!(beat.start(at(t0, 100)), None);
+        assert!(beat.input(at(t0, 110)));
+        assert_eq!(beat.start(at(t0, 110)), Some(3600));
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_sent_before_the_first_read_does_not_undo_the_manual_away_it_found() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let now = SystemTime::now();
+        // 起動時の heartbeat（自動判定の設定から答える）を送った後、別の端末で手動の離席に
+        // した（版 2）。最初の取得がそれを見つけてから、heartbeat の応答が届く。
+        app.own.heartbeat = Heartbeat::new(now);
+        assert!(app.own.heartbeat.start(now).is_some());
+        let generation = app.own.generation;
+        app.own.profile_in_flight = true;
+        app.own.mark_read_start();
+        let away: MyProfile = serde_json::from_value(
+            json!({"presence":"away","presence_override":"away","profile_rev":2}),
+        )
+        .unwrap();
+        app.finish_own_profile(generation, Ok(away));
+        assert_eq!(app.own.manual_away, Some(true));
+        app.finish_heartbeat(generation, None, Ok(beat("active", Some("active"))));
+        assert_eq!(app.own.manual_away, Some(true));
+        assert_eq!(app.own.presence, Some(Presence::Away));
     }
 
     #[tokio::test]

@@ -1285,6 +1285,26 @@ describe("PresenceHub", () => {
     expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
   });
 
+  it("does not let a heartbeat sent before the first read undo the manual away it found", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    // The heartbeat at start answers from the automatic setting after the first read, which
+    // shows manual away set on another device meanwhile (revision 2).
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    env.client.get.mockImplementationOnce(async () => ({
+      presence: "away",
+      presence_override: "away",
+      profile_rev: 2,
+    }));
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away", rev: 2 });
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
+  });
+
   it("gives up a query on going offline or hidden and reads again when back", async () => {
     env = setup();
     env.server.others.peer = "active";

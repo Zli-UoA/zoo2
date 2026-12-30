@@ -887,13 +887,14 @@ export class PresenceHub {
           this.markPauseSettling();
         }
         // A newer revision changed the manual setting (saved on another device): a heartbeat
-        // sent before it answers from the older setting, so its answer is not applied.
+        // sent before it answers from the older setting, so its answer is not applied. The first
+        // read counts too: nothing shown yet stands for automatic, so a manual away it finds is
+        // not undone by a heartbeat sent at start.
         const rev = profile.profile_rev;
         if (
           typeof rev === "number" &&
           (before.rev === undefined || rev > before.rev) &&
-          before.override !== undefined &&
-          this.own.override !== before.override
+          this.own.override !== (before.override ?? "auto")
         ) {
           this.ownGen += 1;
           this.manualReadAt = Date.now();
