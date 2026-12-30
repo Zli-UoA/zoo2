@@ -126,7 +126,8 @@ internal class MemberStatusView(val status: UserStatus?, val load: MemberStatusL
  * メンバーの詳細のステータス。名簿（users Shape）に行があればその値を使う。名簿が今の接続で追いつくまでは待ち、
  * 追いついた名簿にいないと初めて分かったときに GET /api/users/{id}/profile を 1 回読む。追いついたかと、いるかは
  * 同じ `connectionRows` で決める（[usersById] は別に非同期で作るので、追いついた直後は古いことがある）。結果（成功・失敗）は
- * 詳細の対象ごとに保ち、名簿が再接続して追いつき直しても読み直さない。読み直すのは「再読み込み」を押したときだけ。
+ * 詳細の対象ごとに保ち、名簿が再接続して追いつき直しても読み直さない。読み直すのは「再読み込み」を押したときと、
+ * 相手が名簿に入った後にまた外れたとき（名簿に入る前の値は古いかもしれない）だけ。
  */
 @Composable
 internal fun rememberMemberStatus(
@@ -143,6 +144,12 @@ internal fun rememberMemberStatus(
     var result by remember(detail) { mutableStateOf<ProfileRead?>(null) }
     var requested by remember(detail) { mutableIntStateOf(0) }
     var started by remember(detail) { mutableIntStateOf(-1) }
+    // 名簿に入ったら、それまでに読んだ結果を捨てる。また名簿から外れたときは、古い値を示さず読み直す。
+    LaunchedEffect(detail, listed) {
+        if (!listed) return@LaunchedEffect
+        result = null
+        started = -1
+    }
     val wanted = detail != null && !listed && (source == MemberStatusSource.Profile || result != null)
     LaunchedEffect(detail, requested, wanted) {
         if (detail == null || !wanted || started == requested) return@LaunchedEffect
