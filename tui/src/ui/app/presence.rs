@@ -2043,6 +2043,8 @@ mod tests {
             app.notice.as_ref().map(|(text, _)| text.as_str()),
             Some("ログイン状態をアクティブにしました")
         );
+        // 保存の後に送った heartbeat の応答で、点もアクティブに戻す。
+        assert_eq!(app.own.presence, Some(Presence::Active));
         let sent = heartbeats(&server).await;
         assert!(sent.len() > before);
         let remaining = sent.last().unwrap()["remaining_seconds"].as_u64().unwrap();
