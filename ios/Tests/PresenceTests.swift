@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import Observation
 import Testing
 @testable import Zoo
 
@@ -875,6 +876,21 @@ struct PresenceStoreTests {
         store.retain("a", channelID: "c1")
         try await until(seconds: 8) { store.presence(of: "a") == .active }
         #expect(client.queries.count == 2)
+    }
+
+    @Test("在席と通知の一時停止が同じまま版だけが進んでも、画面が示す設定の版の変化として通知する（離席のボタンが新しい版で保存する）")
+    func revOnlyChangeIsObserved() async throws {
+        let client = PresenceStub()
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty, rev: 3, presence: .active, manualAway: false), from: store.beginProfileRead())
+        final class Flag: @unchecked Sendable { var changed = false }
+        let flag = Flag()
+        let before = withObservationTracking { store.shownSettings() } onChange: { flag.changed = true }
+        // ステータスだけを保存した応答。在席・手動の離席・通知の一時停止は同じで、版だけが進む。
+        store.adopt(OwnProfile(status: .empty, rev: 4, presence: .active, manualAway: false))
+        #expect(flag.changed)
+        #expect(store.shownSettings() != before)
     }
 
     @Test("起動して最初に前面へ来る前に届いた本人のプロフィールでは、自動判定の点を示さず、送信も始めない（手動の離席は示す）")

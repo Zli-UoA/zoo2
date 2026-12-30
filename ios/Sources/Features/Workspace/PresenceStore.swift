@@ -20,7 +20,8 @@ final class PresenceStore {
     @ObservationIgnored var onExpiredSession: (() -> Void)?
     /// 表示している在席・通知の一時停止の設定を読んだ本人のプロフィールの版（取得・保存の応答・409・ステータスの保存の応答）。
     /// 保存の `base_rev` に送る。名簿（Shape）で進んだ版は使わない（古い表示からの保存を 409 にするため）。
-    @ObservationIgnored private(set) var settingsRev: Int64?
+    /// 画面が観測する（ステータスの保存の応答などで版だけが進んでも、離席のボタンを描き直して新しい版を持たせる）。
+    private(set) var settingsRev: Int64?
     /// 保存の応答と、409 で返ったサーバーの今の本人のプロフィールを、本人の行の記録へ渡す
     /// （受け入れた本人の行より版が新しいときだけ、ステータスもその値にそろえる。`WorkspaceStore.receiveOwnProfileAnswer`）。
     @ObservationIgnored var onProfileSaved: ((OwnProfile) -> Void)?
