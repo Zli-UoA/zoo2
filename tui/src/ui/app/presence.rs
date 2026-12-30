@@ -1969,7 +1969,7 @@ mod tests {
         app.on_app_event(AppEvent::OwnSaved {
             seq: 2,
             action: OwnAction::Resume,
-            result: Err(SaveError::Conflict(profile(3, None))),
+            result: Err(SaveError::Conflict(Box::new(profile(3, None)))),
         });
         assert_eq!(app.own.presence, None);
         assert_eq!(app.own.dnd_at(Timestamp::now()), None);
