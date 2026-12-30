@@ -102,6 +102,11 @@ final class TimeZoneStore {
     /// 失敗の後の時間をおいた送り直しの時が来たが、まだ送るかを判定していない（保存・読み直しを待つ間、バックグラウンドの間）。
     /// 判定できるようになったら、送り直しとして確かめる（失敗ごとに 1 回だけ）。
     @ObservationIgnored private var pendingResend = false
+    /// 応答を待っている本人のプロフィールの取得の数。保存の応答のゾーンを使っても、その前に読み始めた取得が応答するまでは
+    /// 落ち着いていない（取得が古ければ読み直す）ので、端末の値と比べない。
+    @ObservationIgnored private var readsInFlight = 0
+    /// 手動のゾーンを受け取った回数。送った後に手動になっていたら、今は自動に戻っていても、その送信の失敗を残さない。
+    @ObservationIgnored private var manualTurns = 0
 
     init(client: any TimeZoneClient, server: String, userID: String, defaults: UserDefaults?,
          device: @escaping () -> TimeZone = { TimeZone.autoupdatingCurrent }, now: @escaping () -> Date = { Date() }) {
@@ -117,12 +122,16 @@ final class TimeZoneStore {
     // MARK: - 本人のプロフィール
 
     /// 本人のプロフィールを読み始める。結果は `receiveRead(_:from:)` に渡す。
-    func beginRead() -> Int { generation }
+    func beginRead() -> Int {
+        if !stopped { readsInFlight += 1 }
+        return generation
+    }
 
     /// 読んだ本人のプロフィールの設定。読み始めた後に保存の応答（ほかの保存を含む）のタイムゾーンを使っていたら、どちらが後に
     /// 確定したかは分からない（タイムゾーンの保存は版を進めない）ので、取得のゾーンは使わずに 1 回読み直してもらう。
     func receiveRead(_ profile: OwnProfile, from read: Int) {
         guard !stopped else { return }
+        if readsInFlight > 0 { readsInFlight -= 1 }
         // タイムゾーンを返さない旧サーバーでは、待つものがない。
         guard profile.timeZone != nil else {
             endWait()
@@ -156,7 +165,9 @@ final class TimeZoneStore {
     /// 本人のプロフィールの取得に失敗した。読み直しを待っているなら、`retryDelay` の後に（バックグラウンドなら前面に戻ったときに）
     /// 読み直す。
     func readFailed() {
-        guard !stopped, awaitingRead else { return }
+        guard !stopped else { return }
+        if readsInFlight > 0 { readsInFlight -= 1 }
+        guard awaitingRead else { return }
         rereadRetryTask?.cancel()
         let delay = retryDelay
         rereadRetryTask = Task { [weak self] in
@@ -234,7 +245,7 @@ final class TimeZoneStore {
         taken += 1
         generation += 1
         zoneAnsweredAt = now()
-        endWait()
+        settleAfterSave()
         apply(zone)
         return true
     }
@@ -270,15 +281,28 @@ final class TimeZoneStore {
         guard takesRev(profile) else { return }
         taken += 1
         generation += 1
-        endWait()
+        settleAfterSave()
         apply(zone)
+    }
+
+    /// 保存の応答のゾーンを使った。それより前に読み始めた取得が応答を待っていれば、その応答まで（古ければ読み直すまで）
+    /// 端末の値と比べない。待っていなければ、読み直しの待ちも終わる。
+    private func settleAfterSave() {
+        if readsInFlight > 0 {
+            awaitingRead = true
+        } else {
+            endWait()
+        }
     }
 
     private func apply(_ zone: OwnTimeZone?) {
         guard let zone else { return }
         if setting != zone { setting = zone }
         // 手動の間は送らないので、失敗の後の待ちも捨てる。
-        if !zone.automatic { clearFailure() }
+        if !zone.automatic {
+            manualTurns += 1
+            clearFailure()
+        }
         // 自動になった（自動のまま受け取った）なら、この端末の値と合っているかを確かめる。
         check()
     }
@@ -356,6 +380,7 @@ final class TimeZoneStore {
         if !resend { retried = false }
         let client = self.client
         let sent = taken
+        let turns = manualTurns
         saveStarted()
         sendTask = Task { [weak self] in
             let result: Result<OwnProfile, any Error>
@@ -383,8 +408,8 @@ final class TimeZoneStore {
                     memory.value = zone
                     rejectedZone = zone
                     unsure = nil
-                } else if setting?.automatic == true {
-                    // 待つ間に手動になっていたら、失敗も送り直しも残さない（手動になるたびに消すのと同じ）。
+                } else if setting?.automatic == true, manualTurns == turns {
+                    // 送った後に手動になっていたら（今は自動に戻っていても）、失敗も送り直しも残さない（手動になるたびに消すのと同じ）。
                     failedAt = now()
                     failedZone = zone
                     unsure = zone
@@ -503,6 +528,7 @@ final class TimeZoneStore {
         overlapped = false
         checkAfterSaves = false
         pendingResend = false
+        readsInFlight = 0
         awaitingRead = false
         rereadDue = false
         setting = nil
