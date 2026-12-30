@@ -65,7 +65,7 @@ private struct PresenceTargetModifier: ViewModifier {
 /// 本人メニューのうち、ログイン状態（手動の離席・アクティブへの切替）と通知の一時停止。プロフィールのステータスの下に置く。
 struct OwnPresenceSection: View {
     let workspace: WorkspaceStore
-    @State private var message: String?
+    @State private var message = OperationMessage()
     /// 通知のメニューを開いた時点の設定の版。開いている間に別の端末の変更を読み直しても、選んだ操作はこの版を送る（違えば 409）。
     @State private var menuShown: PresenceStore.ShownSettings?
 
@@ -76,7 +76,7 @@ struct OwnPresenceSection: View {
         Section {
             awayToggle(own)
             notificationsMenu(own)
-            if let message {
+            if let message = message.text {
                 Text(message).font(.footnote).foregroundStyle(.red).accessibilityIdentifier("presence-error")
             }
             // 最初の取得だけでなく、名簿の新しい版による読み直しに失敗したときも（表示が古いかもしれない）読み直せるようにする。
@@ -168,15 +168,16 @@ struct OwnPresenceSection: View {
 
     private func toggleAway(_ manualAway: Bool?, shown: PresenceStore.ShownSettings) {
         guard let away = manualAway else { return }
-        message = nil
+        let operation = message.begin()
         Task {
             let result: PresenceStore.SaveResult = await store.setManualAway(!away, shown: shown)
-            switch result {
-            case .saved: break
-            case .savedWithoutReport: message = "自動判定に戻しましたが、在席を更新できませんでした。操作すると、もう一度送ります。"
-            case .conflict, .timedOut: message = result.message
-            case .failed: message = "ログイン状態を変更できませんでした。もう一度お試しください。"
+            let text: String? = switch result {
+            case .saved: nil
+            case .savedWithoutReport: "自動判定に戻しましたが、在席を更新できませんでした。操作すると、もう一度送ります。"
+            case .conflict, .timedOut: result.message
+            case .failed: "ログイン状態を変更できませんでした。もう一度お試しください。"
             }
+            message.finish(operation, text)
         }
     }
 
@@ -189,16 +190,17 @@ struct OwnPresenceSection: View {
     }
 
     private func change(_ pause: NotificationPause?, shown: PresenceStore.ShownSettings) {
-        message = nil
+        let operation = message.begin()
         menuShown = nil
         Task {
             let result: PresenceStore.SaveResult = await store.pauseNotifications(pause, shown: shown)
-            switch result {
-            case .saved, .savedWithoutReport: break
-            case .conflict, .timedOut: message = result.message
+            let text: String? = switch result {
+            case .saved, .savedWithoutReport: nil
+            case .conflict, .timedOut: result.message
             case .failed:
-                message = pause == nil ? "通知を再開できませんでした。もう一度お試しください。" : "通知を一時停止できませんでした。もう一度お試しください。"
+                pause == nil ? "通知を再開できませんでした。もう一度お試しください。" : "通知を一時停止できませんでした。もう一度お試しください。"
             }
+            message.finish(operation, text)
         }
     }
 }

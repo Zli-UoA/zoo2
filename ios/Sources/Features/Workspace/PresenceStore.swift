@@ -63,7 +63,8 @@ final class PresenceStore {
     /// 表示している設定より新しい版を返したときだけ使う（`receive(_:from:)`。版を返さない旧 API や同じ版・古い版は使わない）。
     @ObservationIgnored private var ownGeneration = 0
     /// 送信中の heartbeat が送る直前に数え直した残り秒数（送信の番号と組）。延長が切れたかの判定に使う。
-    @ObservationIgnored private var sentRemaining: (sequence: Int, seconds: Int)?
+    /// 送る時刻も記録し、送った後に失敗しても、次の定期の送信はその時刻から数える。
+    @ObservationIgnored private var sentRemaining: (sequence: Int, seconds: Int, at: Date)?
     /// 本人のランプを消した回数（回線の切断・送信の停止・シーンの切断・heartbeat の失敗）。それより前に読み始めた取得の自動判定の在席で、ランプを戻さない。
     @ObservationIgnored private var lampClears = 0
     /// 受理して表示に使った heartbeat の数。本人のプロフィールを読み始めた後に表示に使っていれば、その在席を優先する。
@@ -316,7 +317,7 @@ final class PresenceStore {
             let remainingNow: @MainActor @Sendable () -> Int? = { [weak self] in
                 guard let self, !self.stopped, epoch == self.heartbeatEpoch,
                       let seconds = self.heartbeat.remainingBeforeSend(at: self.now()) else { return nil }
-                self.sentRemaining = (sequence, seconds)
+                self.sentRemaining = (sequence, seconds, self.now())
                 return seconds
             }
             do { answer = try await client.sendHeartbeat(remainingSeconds: remainingNow) } catch { failure = error }
@@ -328,12 +329,14 @@ final class PresenceStore {
             if let failure, case ZooError.expiredSession = failure { onExpiredSession?() }
             // サーバーの延長は、認証を待った後に要求が届いてから数える。端末の期限も、実際に送った時刻から数える
             // （送信を始めた時刻と応答を処理した時刻の間に収める）。
-            let sentAt = answer?.sentAt.map { min(max($0, startedAt), self.now()) } ?? startedAt
+            // 送った後に失敗したら、送る直前の時刻を使う（送らなかった・認証の前に失敗したなら、送信を始めた時刻）。
+            let sentRecord = sentRemaining.flatMap { $0.sequence == sequence ? $0 : nil }
+            let sentAt = (answer?.sentAt ?? sentRecord?.at).map { min(max($0, startedAt), self.now()) } ?? startedAt
             // 送信から 90 秒を過ぎて届いた成功は、サーバーの期限がもう切れているので、アクティブに戻さない。
             // 成功した送信の時刻は、期限と再送の判定に残す（期限が切れていれば、次の操作まで送らない）。
             let succeeded = failure == nil
             let accepted = succeeded && self.now().timeIntervalSince(sentAt) <= HeartbeatSchedule.lease
-            let sent = sentRemaining.flatMap { $0.sequence == sequence ? $0.seconds : nil } ?? remaining
+            let sent = sentRecord?.seconds ?? remaining
             let wasForced = heartbeat.forced
             heartbeat.finish(sentAt: sentAt, ok: succeeded)
             // 予約した即時送信（「アクティブに変更」など）より後に実際に送れた成功で、その即時送信を済ませたか。

@@ -797,7 +797,17 @@ final class WorkspaceStore {
         guard sessionToken == token else { return }
         ownProfileReading = false
         let forced = ownProfileForcedAgain
-        guard ownProfileReadAgain || forced, active else { return }
+        let reconnected = ownProfileReconnected
+        ownProfileReconnected = false
+        guard active else { return }
+        // 読んでいる間に回線が戻り、まだ読み直すべき（失敗した・名簿に本人の行がない）なら、もう 1 回だけ読む。
+        if reconnected, lastOnline, ownProfileStale {
+            ownProfileReadAgain = false
+            ownProfileForcedAgain = false
+            startOwnStatus()
+            return
+        }
+        guard ownProfileReadAgain || forced else { return }
         ownProfileReadAgain = false
         ownProfileForcedAgain = false
         // 読んだ設定の版が、読んでいる間に名簿で知った版に追いついていれば、読み直さない（版の分からない読み直しは除く）。
@@ -868,7 +878,12 @@ final class WorkspaceStore {
         let wasOffline = !lastOnline
         lastOnline = online
         presence.connectionChanged(online: online)
-        guard online, wasOffline, active, ownProfileStale, !ownProfileReading else { return }
+        guard online, wasOffline, active, ownProfileStale else { return }
+        // 読んでいる間なら、その取得が終わった後に、まだ読み直すべきなら 1 回だけ読む（失敗した取得を回線の復帰の後に試し直す）。
+        if ownProfileReading {
+            ownProfileReconnected = true
+            return
+        }
         startOwnStatus()
     }
 
@@ -879,6 +894,8 @@ final class WorkspaceStore {
     @ObservationIgnored private var ownProfileReadAgain = false
     /// 版によらない読み直し（`rereadOwnProfile`）を、読んでいる間に求められたか。
     @ObservationIgnored private var ownProfileForcedAgain = false
+    /// 読んでいる間に回線が戻った。読み終えた後に、まだ読み直すべきなら 1 回だけ読む。
+    @ObservationIgnored private var ownProfileReconnected = false
     /// 名簿の版で読み直しを求めた最後の版。
     @ObservationIgnored private var ownProfileRequestedRev: Int64?
     /// 本人のプロフィールの取得の期限（認証の待ちから応答の受信まで）。過ぎたら失敗とし、待っている読み直しがあれば進む
@@ -2230,7 +2247,7 @@ final class WorkspaceStore {
         statusClockTask?.cancel(); statusClockTask = nil; statusClockTarget = nil; shownStatusRows = [:]; shownStatusDeadlines = [:]
         ownStatus = OwnStatusTracker()
         ownStatusTask?.cancel(); ownStatusTask = nil; ownRowMissing = false; ownStatusFailed = false; ownStatusConfirmed = false; ownProfileFailed = false
-        ownProfileReading = false; ownProfileReadAgain = false; ownProfileForcedAgain = false; ownProfileRequestedRev = nil
+        ownProfileReading = false; ownProfileReadAgain = false; ownProfileForcedAgain = false; ownProfileReconnected = false; ownProfileRequestedRev = nil
         presence.shutdown()
         timeZone.shutdown()
         directoryFailed = false
