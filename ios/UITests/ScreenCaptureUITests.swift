@@ -85,8 +85,8 @@ final class ScreenCaptureUITests: XCTestCase {
                 XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
             }
             if name == "23-warm-mention" {
-                ready(app).tap()
-                ready(app).typeText("@aoi @@sak")
+                focusComposer(app)
+                composer(app).typeText("@aoi @@sak")
                 XCTAssertTrue(app.buttons["mention-sakura"].waitForExistence(timeout: 5))
             }
             if name == "15-pdf-navigation" {
@@ -232,6 +232,20 @@ final class ScreenCaptureUITests: XCTestCase {
     }
 
     @MainActor
+    /// 入力欄を叩き、キーボードの入力先になるまで待つ。
+    /// 起動直後は描画や同期で 1 回目のタップが入力先にならないことがあるため、なるまで叩き直す。
+    private func focusComposer(_ app: XCUIApplication) {
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        for _ in 0..<3 {
+            let input = composer(app)
+            XCTAssertTrue(input.waitForExistence(timeout: 5))
+            input.tap()
+            let wait = XCTNSPredicateExpectation(predicate: focused, object: composer(app))
+            if XCTWaiter().wait(for: [wait], timeout: 5) == .completed { return }
+        }
+        XCTFail("message-input がキーボードの入力先になりません")
+    }
+
     private func composer(_ app: XCUIApplication) -> XCUIElement {
         // iOSでは入力状態によってTextFieldとTextViewが切り替わるため、識別子で追跡する。
         app.descendants(matching: .any).matching(NSPredicate(

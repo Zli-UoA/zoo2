@@ -221,8 +221,9 @@ struct UserStatusEditor: View {
             }
             .interactiveDismissDisabled(saving != nil)
             // 維持する期限が来たら、選択肢から「現在の期限を維持」を外し、「30分後」にする。
-            .onChange(of: canKeep(now: now)) { _, keep in
-                if !keep, expiry == .keep { expiry = .minutes30 }
+            // 開いてから最初に描くまでに期限が来ていた場合も、最初の描画でそろえる（`initial`）。
+            .onChange(of: canKeep(now: now), initial: true) { _, _ in
+                expiry = expiry.effective(keep: current?.expiresAt, now: now)
             }
             .statusDeadlines(deadlines, workspace: workspace)
             .sheet(isPresented: $pickingEmoji) {
