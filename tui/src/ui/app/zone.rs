@@ -258,8 +258,10 @@ impl App {
                 sync.overlapped |= sync.others > 0 || sync.in_flight;
             } else {
                 // 取得の間に保存が応答した。どちらが後に確定したかは分からない（取得が別の端末の
-                // 後の変更を読んだかもしれない）ので、取得のゾーンは使わずにもう1回読む。
+                // 後の変更を読んだかもしれない）ので、取得のゾーンは使わずにもう1回読む。それまで
+                // 表示中のゾーンと端末のゾーンを比べない。
                 sync.overlapped = true;
+                sync.settling = true;
             }
         }
         self.check_device_zone(true);
@@ -281,7 +283,10 @@ impl App {
             if sync.overlapped {
                 sync.settling = true;
             } else {
+                // 重なりの後の応答（重なった保存はすべて応答済み）なので、サーバーの最新の値。
+                // 読み直しが古い版で捨てられても、待ち続けない。
                 sync.adopt(zone);
+                sync.settling = false;
             }
         }
     }
@@ -1044,6 +1049,71 @@ mod tests {
         // The read shows the zone that landed: this device's current one is sent.
         app.zone_read_started();
         app.zone_read(&read("Europe/Paris"));
+        assert!(app.own.zone.in_flight);
+    }
+
+    #[tokio::test]
+    async fn a_later_save_answer_ends_the_wait_when_the_read_again_is_older() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Europe/Paris".into());
+        app.own.network = true;
+        app.own.profile_in_flight = true;
+        app.own.rev = Some(5);
+        let at = |rev: i64, zone: &str| -> MyProfile {
+            serde_json::from_value(json!({
+                "id":"u1","profile_rev":rev,"time_zone":zone,"time_zone_automatic":true
+            }))
+            .unwrap()
+        };
+        app.zone_read(&at(5, "Europe/Paris"));
+        app.remember_detected("Europe/Paris");
+        // Two saves overlap; the answer of one is not taken and the zone is read again.
+        app.profile_save_started();
+        app.profile_save_started();
+        app.zone_saved(&at(5, "Europe/Paris"));
+        app.profile_save_finished();
+        app.profile_save_finished();
+        assert!(app.own.zone.settling);
+        // A save after them answers revision 6; the read again then answers revision 5.
+        app.zone_read_started();
+        app.profile_save_started();
+        app.zone_saved(&at(6, "Europe/Paris"));
+        app.own.rev = Some(6);
+        app.profile_save_finished();
+        app.own.zone.fixed = Some("Asia/Tokyo".into());
+        app.zone_read(&at(5, "Europe/Paris"));
+        // The device has moved: it is sent rather than waiting for a read nobody asks for.
+        assert!(!app.own.zone.settling);
+        app.check_device_zone(true);
+        assert!(app.own.zone.in_flight);
+    }
+
+    #[tokio::test]
+    async fn a_read_whose_zone_is_discarded_does_not_settle_the_detection() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Europe/Paris".into());
+        app.own.network = true;
+        app.own.profile_in_flight = true;
+        let read = |zone: &str| -> MyProfile {
+            serde_json::from_value(json!({"id":"u1","time_zone":zone,"time_zone_automatic":true}))
+                .unwrap()
+        };
+        app.zone_read(&read("Europe/Paris"));
+        app.remember_detected("Europe/Paris");
+        // A read starts; a status save then answers with Tokyo, and the device moves there.
+        app.zone_read_started();
+        app.profile_save_started();
+        app.zone_saved(&read("Asia/Tokyo"));
+        app.profile_save_finished();
+        app.own.zone.fixed = Some("Asia/Tokyo".into());
+        // The read answers Chicago (another device): its zone is not taken, and Tokyo shown is
+        // not compared with the device until the read again.
+        app.zone_read(&read("America/Chicago"));
+        assert_eq!(app.own.zone.last.as_deref(), Some("Europe/Paris"));
+        app.zone_read_started();
+        app.zone_read(&read("America/Chicago"));
         assert!(app.own.zone.in_flight);
     }
 

@@ -936,7 +936,8 @@ export class PresenceHub {
    */
   retryOwn() {
     if (this.stopped || this.ownRead) return;
-    if (this.own.dndKnown && !this.readFailed && this.ownRow) return;
+    // A zone waiting to be read again (see `zoneSettling`) is read too.
+    if (this.own.dndKnown && !this.readFailed && this.ownRow && !this.own.zoneSettling) return;
     void this.loadOwn();
   }
   /**
@@ -954,20 +955,28 @@ export class PresenceHub {
       return this.ownRead;
     }
     const run = async () => {
-      do {
-        this.readAgain = false;
-        await this.readOwn();
-        // A newer revision the Shape showed during the read (also before the first answer).
-        if (!this.stopped && this.needsRead()) this.readAgain = true;
-      } while (this.readAgain && !this.stopped);
+      let read = false;
+      try {
+        do {
+          this.readAgain = false;
+          read = await this.readOwn();
+          // A newer revision the Shape showed during the read (also before the first answer).
+          if (!this.stopped && this.needsRead()) this.readAgain = true;
+        } while (this.readAgain && !this.stopped);
+      } finally {
+        // In the same step as the last check of `readAgain`: a request after it starts a new
+        // read instead of being left to a loop that has ended.
+        this.ownRead = null;
+      }
+      // The zone shown is the latest known once the last read has answered.
+      if (read && !this.stopped) this.markZoneSettling(false);
     };
-    this.ownRead = run().finally(() => {
-      this.ownRead = null;
-    });
+    this.ownRead = run();
     return this.ownRead;
   }
 
-  private async readOwn() {
+  /** Whether the server answered. */
+  private async readOwn(): Promise<boolean> {
     const index = ++this.readStarts;
     const gen = this.ownGen;
     const zoneGen = this.zoneGen;
@@ -1011,7 +1020,10 @@ export class PresenceHub {
         const zone = ownZone(profile);
         // A save answered during the read with a zone: which landed last is not known, so read
         // once more (the zone the read found may be the later one).
-        if (applied && zone && zoneGen !== this.zoneGen && !this.stopped) this.readAgain = true;
+        if (applied && zone && zoneGen !== this.zoneGen && !this.stopped) {
+          this.markZoneSettling(true);
+          this.readAgain = true;
+        }
         if (applied && zone && zoneGen === this.zoneGen) {
           this.zoneReadFrom = Math.max(this.zoneReadFrom, readFrom);
           this.zoneReadAt = Date.now();
@@ -1020,12 +1032,12 @@ export class PresenceHub {
           this.setOwn({ zone });
         }
       }
-      // The zone shown is the latest known unless another read is still to come.
-      if (!this.stopped && !this.readAgain) this.markZoneSettling(false);
+      return true;
     } catch {
       this.readFailed = true;
       // Keep the last known values; a missing own status can be retried.
       if (!this.stopped && !this.own.status) this.setOwn({ profileFailed: true });
+      return false;
     }
   }
 
