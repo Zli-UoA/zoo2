@@ -365,6 +365,24 @@ describe("syncDeviceZone", () => {
     stop();
   });
 
+  it("does not say the first zone is public when the answer shows it chosen by hand", async () => {
+    vi.useFakeTimers();
+    deviceZone("Asia/Tokyo");
+    const { hub } = fakeHub({ name: null, automatic: true });
+    // Another device chose the same zone by hand before this save landed; the hub has not
+    // applied the answer yet.
+    hub.saveZone.mockImplementationOnce(async (name: string) => ({
+      time_zone: name,
+      time_zone_automatic: false,
+    }));
+    const onFirst = vi.fn();
+    const stop = syncDeviceZone(hub as unknown as PresenceHub, { onFirst });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.saveZone).toHaveBeenCalledTimes(1);
+    expect(onFirst).not.toHaveBeenCalled();
+    stop();
+  });
+
   it("does not send again a save that failed after a manual turn and back", async () => {
     vi.useFakeTimers();
     deviceZone("Asia/Tokyo");

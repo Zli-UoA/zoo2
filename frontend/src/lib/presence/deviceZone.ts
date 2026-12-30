@@ -154,10 +154,17 @@ export function syncDeviceZone(
           unsure = null;
           writeDetected(userId, detected);
           // Not yet shown by a read (or by the hub applying this answer), nor after a switch of
-          // account or a close that came first.
+          // account or a close that came first. A manual answer (another device chose the zone by
+          // hand first) is not a detection made public.
           const notice = pendingFirst === detected;
           pendingFirst = null;
-          if (!stopped && notice && saved.time_zone === detected) onFirst?.(detected);
+          if (
+            !stopped &&
+            notice &&
+            saved.time_zone_automatic === true &&
+            saved.time_zone === detected
+          )
+            onFirst?.(detected);
         },
         (error: unknown) => {
           if (stopped) return;
