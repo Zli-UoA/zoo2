@@ -178,6 +178,30 @@ struct HeartbeatScheduleTests {
         #expect(schedule.lapsed(at: at(4000)))
     }
 
+    @Test("即時送信でも、無操作 60 分は今の時刻で判定し、送り始めにも認証を待った後にも、過ぎていたら送らない")
+    func forcedSendRespectsIdleLimit() {
+        var schedule = HeartbeatSchedule()
+        _ = schedule.input(at: at(0))
+        _ = schedule.start(at: at(0))
+        schedule.finish(sentAt: at(0), ok: true)
+        _ = schedule.input(at: at(10))
+        let forced = schedule.forceIfRunning(at: at(10))
+        #expect(forced)
+        // 頼んだ後に中断し、60 分を過ぎて背面で再開した。送り始めない。
+        let late = schedule.start(at: at(10 + 3600))
+        #expect(late == nil)
+        #expect(schedule.halted)
+        // 送り始めた後、認証を待つ間に 60 分を過ぎたら送らない。
+        _ = schedule.input(at: at(5000))
+        schedule.finish(sentAt: at(5000), ok: true)
+        let again = schedule.forceIfRunning(at: at(5001))
+        #expect(again)
+        let started = schedule.start(at: at(5001))
+        #expect(started != nil)
+        #expect(schedule.mayStillSend(at: at(5001 + 60)))
+        #expect(!schedule.mayStillSend(at: at(5000 + 3600)))
+    }
+
     @Test("止まった後は、即時送信を予約しない")
     func noForceWhenHalted() {
         var schedule = HeartbeatSchedule()
