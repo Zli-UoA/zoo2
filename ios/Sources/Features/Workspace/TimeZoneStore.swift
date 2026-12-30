@@ -325,6 +325,9 @@ final class TimeZoneStore {
             manualTurns += 1
             noticePending = nil
             dropPendingDetection()
+        } else if let pending = noticePending, let name = zone.name, name != pending, !awaitingRead {
+            // 別の値で確定した（ほかの端末の値など）。後で同じ値に戻っても、初回の案内は示さない。
+            noticePending = nil
         } else if let pending = noticePending, zone.name == pending {
             // 初回の反映を、応答か読み直しで確かめた。応答を失った送信の再送は要らない。
             noticePending = nil
@@ -542,7 +545,13 @@ final class TimeZoneStore {
             saving = false
             switch result {
             case .success(let profile):
-                clearFailure()
+                if automatic {
+                    clearFailure()
+                } else {
+                    // 手動にした。待っていた検出は捨て、端末の今の値を前回の検出値とする。初回の案内も示さない。
+                    dropPendingDetection()
+                    noticePending = nil
+                }
                 if let detected { memory.value = detected }
                 onSaved?(profile)
                 // 古い版か、待つ間に別の値を受け取って使わなかったときも、保存の間に変わった端末の値を確かめる。

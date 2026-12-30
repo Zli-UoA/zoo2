@@ -529,7 +529,13 @@ final class WorkspaceStore {
     private func loadMemberProfile(id: String, retry: Bool = false) async {
         guard active else { return }
         if retry { memberProfileFailed.remove(id) }
-        guard memberNeedsProfile(id: id) else { return }
+        startMemberProfileLoad(id: id)
+        await memberProfileTasks[id]?.value
+    }
+
+    /// 相手のプロフィールの取得を、同期的に始める（`memberProfileTasks` に登録し、閉じたら取り消せるようにする）。
+    private func startMemberProfileLoad(id: String) {
+        guard active, memberNeedsProfile(id: id) else { return }
         if memberProfileTasks[id] == nil {
             if inRoster(id) { memberProfileInRoster.insert(id) } else { memberProfileInRoster.remove(id) }
             let token = sessionToken
@@ -549,7 +555,6 @@ final class WorkspaceStore {
                 scheduleStatusClock()
             }
         }
-        await memberProfileTasks[id]?.value
     }
 
     /// メンバー詳細を閉じたら、読んだ値を捨てる（次に開いたときは名簿か、もう一度読んだ値を使う）。
@@ -573,7 +578,7 @@ final class WorkspaceStore {
             memberProfileTasks.removeValue(forKey: id)?.cancel()
             memberProfiles[id] = nil
             memberProfileFailed.remove(id)
-            Task { [weak self] in await self?.loadMemberProfile(id: id) }
+            startMemberProfileLoad(id: id)
         }
     }
 

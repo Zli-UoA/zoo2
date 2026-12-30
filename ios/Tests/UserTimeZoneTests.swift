@@ -757,6 +757,40 @@ struct UserTimeZoneTests {
         #expect(old.readState == .unsupported)
     }
 
+    @Test("応答を失った検出を待つ間に、この端末の設定画面で手動にしたら、端末の今の値を前回の検出値とし、ほかの端末が自動に戻したゾーンを上書きしない")
+    func manualSaveSettlesUnsureDetection() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
+        harness.client.failures = [URLError(.timedOut)]
+        let store = harness.store()
+        store.retryDelay = .seconds(10)
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.sent.count == 1 && !harness.client.waiting }
+        try await settle()
+        store.setAutomatic(false)
+        try await waitUntil { store.setting?.automatic == false }
+        // ほかの端末で自動に戻し、その端末のゾーンを保存した。
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Europe/London", automatic: true)), from: store.beginRead())
+        try await settle()
+        #expect(harness.client.sent.count == 2)
+    }
+
+    @Test("初回の反映を確かめる前に別の値で確定したら、後で同じ値に戻っても初回の案内を示さない")
+    func otherZoneDropsPendingNotice() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: nil, automatic: true))
+        harness.client.failures = [URLError(.timedOut)]
+        let store = harness.store()
+        store.retryDelay = .seconds(10)
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.sent.count == 1 && !harness.client.waiting }
+        try await settle()
+        // ほかの端末のゾーンで確定した。
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Europe/London", automatic: true)), from: store.beginRead())
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)), from: store.beginRead())
+        #expect(store.notice == nil)
+    }
+
     @Test("未設定のアカウントで端末の値が拒否されたら送り直さず、手動にすると UTC から選べる")
     func rejectedFirstZone() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: nil, automatic: true))

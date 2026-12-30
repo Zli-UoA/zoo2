@@ -1159,6 +1159,25 @@ struct UserStatusTests {
         #expect(workspace.memberTimeZone(shown) == nil)
     }
 
+    @Test("名簿から外れた相手の読み直しは同期的に始め、直後に詳細を閉じたら取り消して値を残さない")
+    func closingDetailCancelsLeftMemberReread() async throws {
+        let client = PreviewChatClient()
+        let sakura = "44444444-4444-4444-8444-444444444444"
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.people[sakura] != nil }
+        let shown = Person(id: sakura, user_name: "sakura", display_name: "さくら")
+        await workspace.loadMemberProfile(shown)
+        client.hiddenFromShared = [sakura]
+        await workspace.refresh()
+        // 名簿から外れた直後に詳細を閉じた。
+        workspace.forgetMemberProfile(id: sakura)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(workspace.people[sakura] == nil)
+        #expect(workspace.memberTimeZone(shown) == nil)
+        #expect(workspace.memberNeedsProfile(shown))
+    }
+
     @Test("解除がサーバーで確定した後に解除を再試行して 409 になったら、解除済みと示す。別の値が保存されていたら共通の文言にする")
     func clearRetryConflict() async throws {
         let client = PreviewChatClient()
