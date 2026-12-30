@@ -331,7 +331,7 @@ fun UserStatusEditorSheet(
                                     state.failed = false
                                 }
                             }
-                            .padding(horizontal = PopupDesign.gap),
+                            .padding(horizontal = PopupDesign.gap, vertical = PopupDesign.actionGap),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap),
                     ) {
