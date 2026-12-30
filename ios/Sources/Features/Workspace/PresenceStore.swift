@@ -26,6 +26,8 @@ final class PresenceStore {
     /// （受け入れた本人の行より版が新しいときだけ、ステータスもその値にそろえる。`WorkspaceStore.receiveOwnProfileAnswer`）。
     @ObservationIgnored var onProfileSaved: ((OwnProfile) -> Void)?
     @ObservationIgnored var onProfileConflict: ((OwnProfile) -> Void)?
+    /// 本人の設定の保存を送る（`true`）・終えた（`false`。応答は先に `onProfileSaved`・`onProfileConflict` へ渡す）。
+    @ObservationIgnored var onSaving: ((Bool) -> Void)?
 
     let userID: String
     @ObservationIgnored private let client: any PresenceClient
@@ -501,7 +503,11 @@ final class PresenceStore {
         // 本人のプロフィールを読むまでは保存しない（表示している設定の版を base_rev に添えられないため）。
         guard !stopped, !saving, own.profileKnown else { return .failed }
         saving = true
-        defer { saving = false }
+        onSaving?(true)
+        defer {
+            saving = false
+            onSaving?(false)
+        }
         var body = body
         let baseRev: Int64? = if let shown { shown.rev } else { settingsRev }
         if let baseRev { body["base_rev"] = .number(Double(baseRev)) }

@@ -404,6 +404,20 @@ final class WorkspaceStore {
         // 版のない旧 API の応答では書き戻さない）。
         presence.onProfileSaved = { [weak self] in self?.receiveOwnProfileAnswer($0) }
         presence.onProfileConflict = { [weak self] in self?.adoptOwnProfile($0) }
+        // 本人のプロフィールの保存が重なったら、タイムゾーンは全部の応答の後に読み直した値を使う。
+        presence.onSaving = { [weak self] started in
+            if started { self?.ownProfileSaveStarted() } else { self?.ownProfileSaveEnded() }
+        }
+    }
+
+    /// 本人のプロフィールの保存（ステータス・在席・通知の一時停止）を送る。応答を渡した後に `ownProfileSaveEnded` を呼ぶ。
+    func ownProfileSaveStarted() {
+        guard active else { return }
+        timeZone.saveStarted()
+    }
+
+    func ownProfileSaveEnded() {
+        timeZone.saveEnded()
     }
 
     /// ステータスの期限を判定する時刻。名簿にある最も近い期限と前面復帰でだけ進める（画面ごとにタイマーを持たない）。
@@ -858,6 +872,8 @@ final class WorkspaceStore {
                 ownProfileFailed = true
                 // 名簿の版による読み直しに失敗したら、同じ版でも次の名簿の行や本人メニューから読み直せるようにする。
                 ownProfileRequestedRev = nil
+                // タイムゾーンの読み直しを待っていたら、時間をおいて読み直す。
+                timeZone.readFailed()
                 return
             }
             guard active, sessionToken == token else { return }

@@ -339,6 +339,82 @@ struct UserTimeZoneTests {
         #expect(harness.client.sent.last == ["time_zone": .string("Asia/Tokyo")])
     }
 
+    @Test("ほかの保存と重なったタイムゾーンの保存の応答のゾーンは使わず、全部の応答の後に読み直す。読み直すまで端末の値と比べない")
+    func overlappingSaveAnswerRereads() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
+        let store = harness.store()
+        var rereads = 0
+        store.onSuperseded = { rereads += 1 }
+        store.sceneChanged(active: true)
+        harness.client.hold = true
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.waiting }
+        // 端末の値を送っている間に、ステータスの保存を送った。
+        store.saveStarted()
+        harness.client.hold = false
+        try await waitUntil { !harness.client.waiting }
+        try await settle()
+        #expect(store.setting == OwnTimeZone(name: "Europe/London", automatic: true))
+        #expect(rereads == 0)
+        store.saveEnded()
+        #expect(rereads == 1)
+        #expect(store.awaitingRead)
+        // 読み直すまでは、端末の値が変わっても送らない。
+        harness.device = TimeZone(identifier: "Asia/Kathmandu")!
+        store.deviceZoneChanged()
+        try await settle()
+        #expect(harness.client.sent.count == 1)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        #expect(!store.awaitingRead)
+        try await waitUntil { harness.client.sent.count == 2 }
+        #expect(harness.client.sent.last == ["time_zone": .string("Asia/Kathmandu")])
+    }
+
+    @Test("ほかの保存どうしが重なったら、その応答のタイムゾーンは使わず、全部の応答の後に読み直す")
+    func overlappingOtherSavesReread() {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        let store = harness.store()
+        var rereads = 0
+        store.onSuperseded = { rereads += 1 }
+        store.receiveRead(harness.profile, from: store.beginRead())
+        store.saveStarted()
+        store.saveStarted()
+        store.receiveOtherSave(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Europe/Berlin", automatic: false)))
+        store.saveEnded()
+        #expect(rereads == 0)
+        store.receiveOtherSave(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Europe/Berlin", automatic: false)))
+        store.saveEnded()
+        #expect(store.setting == OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        #expect(rereads == 1)
+    }
+
+    @Test("読み直しが失敗したら時間をおいて読み直し、待つ間は端末の値と比べない。重ならない保存の応答がゾーンを示したら待ちを終える")
+    func failedRereadRetries() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        harness.device = TimeZone(identifier: "Europe/London")!
+        let store = harness.store()
+        store.retryDelay = .milliseconds(50)
+        var rereads = 0
+        store.onSuperseded = { rereads += 1 }
+        store.receiveRead(harness.profile, from: store.beginRead())
+        store.saveStarted()
+        store.saveStarted()
+        store.saveEnded()
+        store.saveEnded()
+        #expect(rereads == 1)
+        store.sceneChanged(active: true)
+        try await settle()
+        #expect(harness.client.sent.isEmpty)
+        store.readFailed()
+        try await waitUntil { rereads == 2 }
+        #expect(harness.client.sent.isEmpty)
+        // 重ならないほかの保存の応答がゾーンを示した。
+        store.receiveOtherSave(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)))
+        #expect(!store.awaitingRead)
+        try await waitUntil { harness.client.sent.count == 1 }
+        #expect(harness.client.sent.last == ["time_zone": .string("Europe/London")])
+    }
+
     @Test("未設定のアカウントで端末の値が拒否されたら送り直さず、手動にすると UTC から選べる")
     func rejectedFirstZone() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: nil, automatic: true))

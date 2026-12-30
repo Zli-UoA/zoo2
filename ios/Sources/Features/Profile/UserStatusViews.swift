@@ -235,6 +235,9 @@ struct UserStatusEditor: View {
             .task { await workspace.loadStatusEmojis() }
             .task(id: saving) {
                 guard let request = saving else { return }
+                workspace.ownProfileSaveStarted()
+                // 応答を渡した後に終える（ほかの保存と重なっていれば、タイムゾーンは全部の応答の後に読み直す）。
+                defer { workspace.ownProfileSaveEnded() }
                 do {
                     let saved = try await workspace.client.updateStatus(request, baseRev: baseRev)
                     try Task.checkCancellation()

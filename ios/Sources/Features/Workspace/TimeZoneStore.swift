@@ -83,6 +83,17 @@ final class TimeZoneStore {
     @ObservationIgnored private var knownRev: Int64?
     /// タイムゾーンを受け取るたびに進める（取得・保存の応答・ほかの保存）。保存を送ったときから進んでいたら、その応答は使わない。
     @ObservationIgnored private var taken = 0
+    /// 応答を待っている本人のプロフィールの保存（タイムゾーン・ステータス・在席・通知の一時停止）の数。
+    @ObservationIgnored private var savesInFlight = 0
+    /// 保存が重なった。応答の届く順はサーバーで確定した順と限らず、タイムゾーンだけの保存では版も進まないので、重なった保存の
+    /// 応答のゾーンは使わず、全部の応答が届いたら本人のプロフィールを読み直す。
+    @ObservationIgnored private var overlapped = false
+    /// 保存の応答や取得のゾーンを使わずに、読み直しを待っている。表示しているゾーンがサーバーより古いかもしれないので、
+    /// 端末の値と比べず、前回の検出値にも記録しない。読み直しが応答したとき、または重ならない保存の応答がゾーンを示したときに終わる。
+    @ObservationIgnored private(set) var awaitingRead = false
+    /// 待っている読み直しが失敗し、`retryDelay` を過ぎた。前面にいるときに読み直す。
+    @ObservationIgnored private var rereadDue = false
+    @ObservationIgnored private var rereadRetryTask: Task<Void, Never>?
 
     init(client: any TimeZoneClient, server: String, userID: String, defaults: UserDefaults?,
          device: @escaping () -> TimeZone = { TimeZone.autoupdatingCurrent }, now: @escaping () -> Date = { Date() }) {
@@ -105,28 +116,89 @@ final class TimeZoneStore {
     func receiveRead(_ profile: OwnProfile, from read: Int) {
         guard !stopped, profile.timeZone != nil else { return }
         guard read == generation else {
-            onSuperseded?()
+            requestReread()
             return
         }
-        guard takesRev(profile) else { return }
+        // 読み直しを待っていたなら、ここで終わる（古い版で使わなくても、表示している値はこの取得以後のもの）。
+        let waited = awaitingRead
+        endWait()
+        guard takesRev(profile) else {
+            if waited { check() }
+            return
+        }
         taken += 1
         apply(profile.timeZone)
+    }
+
+    /// 本人のプロフィールの取得に失敗した。読み直しを待っているなら、`retryDelay` の後に（バックグラウンドなら前面に戻ったときに）
+    /// 読み直す。
+    func readFailed() {
+        guard !stopped, awaitingRead else { return }
+        rereadRetryTask?.cancel()
+        let delay = retryDelay
+        rereadRetryTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, !stopped, awaitingRead else { return }
+            rereadRetryTask = nil
+            if foreground { requestReread() } else { rereadDue = true }
+        }
+    }
+
+    /// 本人のプロフィールの保存（ステータス・在席・通知の一時停止）を送る・応答を受け取った（失敗を含む）。応答は終わる前に渡す。
+    func saveStarted() {
+        guard !stopped else { return }
+        if savesInFlight > 0 { overlapped = true }
+        savesInFlight += 1
+    }
+
+    func saveEnded() {
+        guard !stopped, savesInFlight > 0 else { return }
+        savesInFlight -= 1
+        guard savesInFlight == 0, overlapped else { return }
+        overlapped = false
+        requestReread()
+    }
+
+    /// 本人のプロフィールを読み直してもらい、応答まで端末の値と比べない。
+    private func requestReread() {
+        awaitingRead = true
+        rereadDue = false
+        rereadRetryTask?.cancel(); rereadRetryTask = nil
+        onSuperseded?()
+    }
+
+    private func endWait() {
+        awaitingRead = false
+        rereadDue = false
+        rereadRetryTask?.cancel(); rereadRetryTask = nil
+    }
+
+    /// 重なった保存の応答。ゾーンは使わず、全部の応答の後の読み直しに任せる。それより前に読み始めた取得の値でも戻さない。
+    private func receiveOverlapped() {
+        generation += 1
+        awaitingRead = true
     }
 
     /// タイムゾーンの保存の応答。`sent` は送ったときの `taken`。使ったかを返す。
     private func receiveSaved(_ profile: OwnProfile, sent: Int) -> Bool {
         guard !stopped, let zone = profile.timeZone else { return false }
+        // 応答の時刻は記録する。その前にサーバーが書いた、ほかの保存の遅れた応答で、読み直した値を戻さない。
+        if overlapped {
+            if !isOlderRev(profile) { zoneAnsweredAt = now() }
+            receiveOverlapped()
+            return false
+        }
         // 待つ間に取得・ほかの保存でタイムゾーンを受け取っていたら、応答のゾーンは使わずに読み直す。
         guard taken == sent else {
-            // 応答の時刻は記録する。その前にサーバーが書いた、ほかの保存の遅れた応答で、読み直した値を戻さない。
             if !isOlderRev(profile) { zoneAnsweredAt = now() }
-            onSuperseded?()
+            requestReread()
             return false
         }
         guard takesRev(profile) else { return false }
         taken += 1
         generation += 1
         zoneAnsweredAt = now()
+        endWait()
         apply(zone)
         return true
     }
@@ -149,7 +221,12 @@ final class TimeZoneStore {
     /// タイムゾーンの保存の応答を待っている間と、その応答から保存の期限（15 秒）の間は、それより前にサーバーが書いた値
     /// かもしれないため使わない。使ったら、それより前に読み始めた取得の値で戻さない。
     func receiveOtherSave(_ profile: OwnProfile) {
-        guard !stopped, let zone = profile.timeZone, !sending, !saving else { return }
+        guard !stopped, let zone = profile.timeZone else { return }
+        if overlapped {
+            receiveOverlapped()
+            return
+        }
+        guard !sending, !saving else { return }
         if let zoneAnsweredAt {
             let elapsed = now().timeIntervalSince(zoneAnsweredAt)
             if elapsed >= 0, elapsed < Self.otherSaveTimeout { return }
@@ -157,6 +234,7 @@ final class TimeZoneStore {
         guard takesRev(profile) else { return }
         taken += 1
         generation += 1
+        endWait()
         apply(zone)
     }
 
@@ -201,7 +279,13 @@ final class TimeZoneStore {
     private func check(resend: Bool = false) {
         let zone = device().identifier
         if detected != zone { detected = zone }
-        guard !stopped, foreground, let setting, setting.automatic, !sending, !saving else { return }
+        guard !stopped, foreground else { return }
+        // 読み直しを待つ間は、表示しているゾーンと比べない（送っていない検出を確定済みとして残しうる）。
+        if awaitingRead {
+            if rereadDue { requestReread() }
+            return
+        }
+        guard let setting, setting.automatic, !sending, !saving else { return }
         if let rejectedZone {
             guard rejectedZone != zone else { return }
             self.rejectedZone = nil
@@ -225,11 +309,14 @@ final class TimeZoneStore {
         if !resend { retried = false }
         let client = self.client
         let sent = taken
+        saveStarted()
         sendTask = Task { [weak self] in
             let result: Result<OwnProfile, any Error>
             do { result = .success(try await client.updateTimeZone(zone, automatic: nil)) } catch { result = .failure(error) }
             // サインアウト・アカウント切替の後は、結果を使わず、失敗も示さない。
             guard let self, !stopped else { return }
+            // 応答を渡した後に終える（重なっていれば、全部の応答の後に読み直す）。
+            defer { saveEnded() }
             sendTask = nil
             switch result {
             case .success(let profile):
@@ -322,9 +409,11 @@ final class TimeZoneStore {
             // 待つ間にサインアウト・アカウント切替があれば送らない。
             guard let self, !stopped, !Task.isCancelled else { return }
             let sent = taken
+            saveStarted()
             let result: Result<OwnProfile, any Error>
             do { result = .success(try await client.updateTimeZone(name, automatic: automatic)) } catch { result = .failure(error) }
             guard !stopped else { return }
+            defer { saveEnded() }
             saveTask = nil
             saving = false
             switch result {
@@ -357,6 +446,11 @@ final class TimeZoneStore {
         sendTask?.cancel(); sendTask = nil
         saveTask?.cancel(); saveTask = nil
         retryTask?.cancel(); retryTask = nil
+        rereadRetryTask?.cancel(); rereadRetryTask = nil
+        savesInFlight = 0
+        overlapped = false
+        awaitingRead = false
+        rereadDue = false
         setting = nil
         saving = false
         error = nil
