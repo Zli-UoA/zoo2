@@ -176,6 +176,7 @@ class UserStatusTest {
         // 日時をまだ選んでいなければ、期限なしとして保存しない。
         assertFalse(draft.canSave(base, current, zone))
         assertFalse(draft.copy(customAt = base - 1).canSave(base, current, zone))
+        assertFalse(draft.copy(customAt = base).canSave(base, current, zone))
         val chosen = draft.copy(customAt = base + 25 * 3_600_000L)
         assertTrue(chosen.canSave(base, current, zone))
         assertEquals(base + 25 * 3_600_000L, chosen.status(base, current, zone).expiresAt)

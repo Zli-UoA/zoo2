@@ -20,6 +20,7 @@ import java.io.File
 import java.util.TimeZone
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -168,9 +169,15 @@ class UserStatusSamplesTest {
                     now = { now }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) { saved += it }
             }
         }
+        // 開いて取り消すと、元の選択（自動で解除しない）のまま。
         ui.onNodeWithText("日時を指定").performScrollTo().performClick()
-        // 日付を選ぶまでは保存できない。
-        ui.onNode(hasText("保存") and hasClickAction()).assertIsNotEnabled()
+        ui.onNodeWithTag("user-status-custom-date").assertExists()
+        ui.onAllNodes(hasText("キャンセル") and hasClickAction()).onLast().performClick()
+        ui.onNodeWithTag("user-status-custom-date").assertDoesNotExist()
+        ui.onNode(hasText("自動で解除しない") and isSelectable()).assertIsSelected()
+        ui.onNode(hasText("日時を指定") and isSelectable()).assertIsNotSelected()
+
+        ui.onNodeWithText("日時を指定").performScrollTo().performClick()
         ui.onNodeWithTag("user-status-custom-date").assertExists()
         capture("user-status-editor-custom-date-light")
         ui.onNode(hasText("2026年12月28日", substring = true) and hasClickAction()).performClick()
@@ -185,6 +192,39 @@ class UserStatusSamplesTest {
         capture("user-status-editor-custom-dark")
         ui.onNode(hasText("保存") and hasClickAction()).performScrollTo().performClick()
         ui.runOnIdle { assertEquals(listOf(UserStatus("🍱", "昼休み", now + 25 * hour)), saved) }
+    }
+
+    @Test
+    fun aChosenDateAndTimeThatPassesWhileOpenCannotBeSavedAndIsResetByUseSaved() {
+        val editor = UserStatusEditorState(UserStatus("🍱", "昼休み"), baseRev = 4)
+        var clock = now
+        ui.mainClock.autoAdvance = false
+        ui.setContent {
+            UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                now = { clock }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) {}
+        }
+        // 12:30 までを指定した。
+        ui.runOnIdle {
+            editor.customAt = now + hour / 2
+            editor.expiry = StatusExpiry.Custom
+        }
+        ui.mainClock.advanceTimeBy(5_000)
+        ui.onNode(hasText("保存") and hasClickAction()).assertIsEnabled()
+        ui.onNodeWithTag("user-status-past-expiry").assertDoesNotExist()
+        // 開いたまま 12:30 を過ぎたら、保存できないことを文で示す。
+        clock = now + hour / 2
+        ui.mainClock.advanceTimeBy(hour / 2 + 1)
+        ui.onNodeWithTag("user-status-past-expiry").assertExists()
+        ui.onNode(hasText("保存") and hasClickAction()).assertIsNotEnabled()
+        // 409 の今の値を入力に写すと、指定した日時も捨てる。
+        ui.runOnIdle {
+            editor.adopt(UserStatus("🚃", "移動中"), 5)
+            editor.useSaved(clock)
+            assertNull(editor.customAt)
+            editor.customAt = now + 2 * hour
+            editor.adoptAfterClear(UserStatus.Empty, 6, clock)
+            assertNull(editor.customAt)
+        }
     }
 
     @Test
