@@ -364,6 +364,8 @@ private final class PresenceStub: PresenceClient {
     var releasedHeartbeats = 0
     var holdQuery = false
     var queryError: (any Error)?
+    /// heartbeat の応答に添える、要求を実際に送った時刻（認証を待った後）。`nil` は添えない。
+    var heartbeatSentAt: Date?
     /// 相手ごとの、もう共有していないチャンネル。そのチャンネルで照会すると、相手を省いて返す。
     var unshared: [String: Set<String>] = [:]
     var holdPatch = false
@@ -386,7 +388,7 @@ private final class PresenceStub: PresenceClient {
         let index = heartbeats.count - 1
         while holdHeartbeat, index >= releasedHeartbeats { try await Task.sleep(for: .milliseconds(10)) }
         if let heartbeatError { throw heartbeatError }
-        return HeartbeatReply(presence: manualAway ? .away : .active, effectivePresence: effectivePresence)
+        return HeartbeatReply(presence: manualAway ? .away : .active, effectivePresence: effectivePresence, sentAt: heartbeatSentAt)
     }
 
     func queryPresence(_ targets: [PresenceTarget]) async throws -> [String: Presence] {
@@ -1456,6 +1458,22 @@ struct PresenceStoreTests {
         try await until { client.heartbeats.count == 2 && store.presence(of: "me") == .active }
     }
 
+    @Test("認証を待ってから送った heartbeat は、送信を始めた時刻ではなく、実際に送った時刻から 90 秒の期限を数える")
+    func leaseCountsFromActualSend() async throws {
+        let client = PresenceStub()
+        client.holdHeartbeat = true
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 }
+        // アクセストークンの更新を 80 秒待ってから要求を送り、その 20 秒後に応答が届いた。
+        client.heartbeatSentAt = at(80)
+        clock = at(100)
+        client.releasedHeartbeats = 1
+        try await until { store.presence(of: "me") == .active }
+    }
+
     @Test("送信から 90 秒を過ぎて届いた成功では、アクティブに戻さず、次の操作まで送らない")
     func lateSuccessIsIgnored() async throws {
         let client = PresenceStub()
@@ -1917,8 +1935,15 @@ struct PresenceAPITests {
                 return (404, [:], Data())
             }
         }
-        #expect(try await harness.client.sendHeartbeat(remainingSeconds: 3540) == HeartbeatReply(presence: .active, effectivePresence: .away))
-        #expect(try await harness.client.sendHeartbeat(remainingSeconds: 3540) == HeartbeatReply(presence: .active))
+        // 応答には、認証を待った後に要求を送った時刻を添える（端末の 90 秒の期限をそこから数える）。
+        let before = Date()
+        var first = try await harness.client.sendHeartbeat(remainingSeconds: 3540)
+        #expect(try #require(first.sentAt) >= before)
+        first.sentAt = nil
+        #expect(first == HeartbeatReply(presence: .active, effectivePresence: .away))
+        var second = try await harness.client.sendHeartbeat(remainingSeconds: 3540)
+        second.sentAt = nil
+        #expect(second == HeartbeatReply(presence: .active))
         let result = try await harness.client.queryPresence([PresenceTarget(userID: "a", channelID: "c1"), PresenceTarget(userID: "b", channelID: nil)])
         #expect(result == ["a": .away])
     }

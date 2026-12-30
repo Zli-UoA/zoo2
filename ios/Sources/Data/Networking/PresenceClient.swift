@@ -31,25 +31,32 @@ extension NativeChatClient {
     /// 期限は認証の待ち（`api.request` のアクセストークンの更新）から応答の受信までをまとめて数える。
     /// トークンの更新そのものは取り消さず、共有したまま続ける（この呼び出しだけが待つのをやめる）。
     private func presenceRequest(_ path: String, method: String, body: [String: JSONValue]) async throws -> Data {
+        try await sentPresenceRequest(path, method: method, body: body).data
+    }
+
+    /// `presenceRequest` と同じ要求。認証を待った後に要求を送った時刻（`sent`）も返す。
+    private func sentPresenceRequest(_ path: String, method: String, body: [String: JSONValue]) async throws -> (data: Data, sent: Date) {
         let api = self.api
         return try await RequestDeadline.run(.seconds(15)) {
             var request = try await api.request(path, method: method, body: body)
             request.timeoutInterval = 15
+            let sent = Date()
             let (data, response) = try await api.transport.send(request, timeout: .seconds(15))
             if response.statusCode == 409, let conflict = ProfileConflict.decode(data) { throw conflict }
             try HTTPTransport.check(data, response)
-            return data
+            return (data, sent)
         }
     }
 }
 
 extension NativeChatClient {
     func sendHeartbeat(remainingSeconds: Int) async throws -> HeartbeatReply {
-        let data = try await presenceRequest("api/presence/heartbeat", method: "POST",
-                                             body: ["remaining_seconds": .number(Double(remainingSeconds))])
+        let (data, sent) = try await sentPresenceRequest("api/presence/heartbeat", method: "POST",
+                                                         body: ["remaining_seconds": .number(Double(remainingSeconds))])
         let answer = try JSONDecoder().decode(HeartbeatAnswer.self, from: data)
         return HeartbeatReply(presence: answer.presence.flatMap { Presence(rawValue: $0) },
-                              effectivePresence: answer.effective_presence.flatMap { Presence(rawValue: $0) })
+                              effectivePresence: answer.effective_presence.flatMap { Presence(rawValue: $0) },
+                              sentAt: sent)
     }
 
     func queryPresence(_ targets: [PresenceTarget]) async throws -> [String: Presence] {
