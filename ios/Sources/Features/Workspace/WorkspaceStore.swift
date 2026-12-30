@@ -720,6 +720,17 @@ final class WorkspaceStore {
         await ownStatusTask?.value
     }
 
+    /// 本人メニューを開いたとき。設定がまだ分からないか、最後の取得に失敗したか、名簿に本人の行がない
+    /// （名簿の版で別の端末の変更を知れない）ときに読み直す。読んでいる間は、その取得を待つ。
+    func reloadOwnProfileIfStale() async {
+        guard active, ownProfileStale else { return }
+        if !ownProfileReading { startOwnStatus() }
+        await ownStatusTask?.value
+    }
+
+    /// 本人の設定を読み直すべきか（本人メニューを開いたとき・回線が戻ったとき）。
+    private var ownProfileStale: Bool { !presence.own.profileKnown || ownProfileFailed || ownRowMissing }
+
     /// 読み終えた。読んでいる間に読み直しを求められていたら、もう 1 回だけ読む。
     private func finishOwnProfileRead(_ token: UUID) {
         guard sessionToken == token else { return }
@@ -783,12 +794,13 @@ final class WorkspaceStore {
         startOwnStatus()
     }
 
-    /// 回線の有無が変わった。在席の共有処理へ渡し、回線が戻ったときに本人のプロフィールがまだ分からない（最初の取得の失敗を含む）なら読み直す。
+    /// 回線の有無が変わった。在席の共有処理へ渡し、回線が戻ったときに本人のプロフィールがまだ分からない（最初の取得の失敗を含む）か、
+    /// 名簿に本人の行がない（切断の間の別の端末の変更を名簿の版で知れない）なら読み直す。
     func connectionChanged(online: Bool) {
         let wasOffline = !lastOnline
         lastOnline = online
         presence.connectionChanged(online: online)
-        guard online, wasOffline, active, !presence.own.profileKnown || ownProfileFailed, ownStatusTask == nil else { return }
+        guard online, wasOffline, active, ownProfileStale, !ownProfileReading else { return }
         startOwnStatus()
     }
 

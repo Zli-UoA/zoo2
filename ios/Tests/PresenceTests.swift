@@ -1138,6 +1138,103 @@ struct PresenceStoreTests {
         }
     }
 
+    @Test("回線の切断の後に届いた保存の応答では、自動判定のランプを戻さない（通知の一時停止と版は使う）")
+    func saveAnswerOfflineKeepsLampUnknown() async throws {
+        let client = PresenceStub()
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty, rev: 1, presence: .active, manualAway: false), from: store.beginProfileRead())
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.presence(of: "me") == .active }
+        client.holdResponse = true
+        let saving = Task { await store.pauseNotifications(.hour1) }
+        try await until { client.patches.count == 1 }
+        store.connectionChanged(online: false)
+        #expect(store.presence(of: "me") == nil)
+        client.holdResponse = false
+        #expect(await saving.value == .saved)
+        #expect(store.presence(of: "me") == nil)
+        #expect(store.own.dndUntil != nil)
+        #expect(store.settingsRev == 2)
+    }
+
+    @Test("表示がすべて外れた後に同じ相手を同じチャンネルで表示し直したら、外れる前に始めた照会の応答を使わず、読み直すまで不明にする")
+    func reregisteredTargetIgnoresEarlierQuery() async throws {
+        let client = PresenceStub()
+        client.presences = ["a": .away]
+        client.holdQuery = true
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        store.retain("a", channelID: "c1")
+        try await until { client.queries.count == 1 }
+        store.release("a", channelID: "c1")
+        store.retain("a", channelID: "c1")
+        client.presences = ["a": .active]
+        client.holdQuery = false
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(store.presence(of: "a") == nil)
+        // 前回の開始から 5 秒後に読み直す。
+        try await until(seconds: 8) { store.presence(of: "a") == .active }
+        #expect(client.queries.count == 2)
+    }
+
+    @Test("表示中のチャンネルがすべて相手を省いたら追加の照会はせず、次の照会で省かれたのが最も前のチャンネルを試し、答えたチャンネルは省かれた記録から外す")
+    func allChannelsLeftOutRotate() async throws {
+        let client = PresenceStub()
+        client.presences = ["a": .active]
+        client.unshared = ["a": ["c1", "c2"]]
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        store.retain("a", channelID: "c1")
+        store.retain("a", channelID: "c2")
+        try await until { client.queries.count == 1 }
+        #expect(client.queries[0] == [PresenceTarget(userID: "a", channelID: "c2")])
+        // c2 で省かれたので、5 秒後に c1 で試す。
+        try await until(seconds: 8) { client.queries.count == 2 }
+        #expect(client.queries[1] == [PresenceTarget(userID: "a", channelID: "c1")])
+        // どちらも省いたので、追加の照会はしない（次の定期の照会を待つ）。
+        try await Task.sleep(for: .milliseconds(6500))
+        #expect(client.queries.count == 2)
+        #expect(store.presence(of: "a") == nil)
+        // 相手が c2 に参加し直した。次の照会（ここでは前面への復帰）は、省かれたのが最も前の c2 で行う。
+        client.unshared = ["a": ["c1"]]
+        store.sceneChanged(active: false)
+        store.sceneChanged(active: true)
+        try await until { store.presence(of: "a") == .active }
+        #expect(client.queries.last == [PresenceTarget(userID: "a", channelID: "c2")])
+        // 答えた c2 は省かれた記録から外れ、以後も c2 で照会する。
+        store.sceneChanged(active: false)
+        try await Task.sleep(for: .milliseconds(5100))
+        store.sceneChanged(active: true)
+        try await until { client.queries.count == 4 }
+        #expect(client.queries.last == [PresenceTarget(userID: "a", channelID: "c2")])
+    }
+
+    @Test("iPad で複数のウィンドウを開いているとき、ほかのウィンドウが背面に移っても、前面のウィンドウがあれば照会を続ける")
+    func otherWindowBackgroundKeepsQuery() async throws {
+        let client = PresenceStub()
+        client.presences = ["a": .active]
+        client.holdQuery = true
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.sceneChanged(active: true, scene: "A")
+        store.sceneChanged(active: true, scene: "B")
+        store.retain("a", channelID: nil)
+        try await until { client.queries.count == 1 }
+        // ウィンドウ B だけが背面に移る。A は前面のまま。
+        store.sceneChanged(active: false, background: true, scene: "B")
+        client.holdQuery = false
+        try await until { store.presence(of: "a") == .active }
+        // A も前面を離れたら照会しない。
+        store.sceneChanged(active: false, scene: "A")
+        let count = client.queries.count
+        store.retain("b", channelID: nil)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(client.queries.count == count)
+    }
+
     @Test("読み始めた後に heartbeat を表示に使っていても、新しい版の手動の離席は使う")
     func newerManualAwayAfterHeartbeat() async throws {
         let client = PresenceStub()
