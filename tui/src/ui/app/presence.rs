@@ -419,11 +419,15 @@ pub(in crate::ui) struct Own {
     pub(in crate::ui) rev: Option<i64>,
     /// 名簿 Shape の自分の行で、読み直しを決めた最後の版（同じ版で何度も読まない）。
     shape_rev: Option<i64>,
-    /// 受理された heartbeat と自分の点を不明にした回数の和と、取得中の本人の設定を読み始めた
-    /// 時点の数。読み始めた後の heartbeat の在席や不明（停止・失効・接続断）を、古い設定の在席で
-    /// 上書きしない。
+    /// 受理された heartbeat の数と、取得中の本人の設定を読み始めた時点の数。読み始めた後の
+    /// heartbeat の在席を、古い設定の在席で上書きしない。
     beats: u64,
     profile_beats: u64,
+    /// この端末の送信が止まって自分の点を不明にした（手動の離席中は、離席のまま示した）回数と、
+    /// 読み始めた時点の数。読み始めた後に不明にしていたら、取得の自動の在席で点を付けない。
+    /// 取得が手動の離席を終えていても、離席の点を残さず不明にする。
+    cleared: u64,
+    profile_cleared: u64,
     /// 「アクティブに変更」の直後の heartbeat の結果を通知する（その世代の応答だけ）。
     confirm_auto: Option<u64>,
     /// 在席の送信・照会と本人の設定の取得をするか。単体テストでは、要求を数えるほかの
@@ -446,6 +450,8 @@ impl Default for Own {
             profile: None,
             beats: 0,
             profile_beats: 0,
+            cleared: 0,
+            profile_cleared: 0,
             rev: None,
             shape_rev: None,
             confirm_auto: None,
@@ -480,6 +486,12 @@ impl Own {
 
     /// `keep_presence`: 読み始めた後に heartbeat が受理されたので、その在席を残す。
     /// `profile` の版が、知っている版より古くないか。版が分からなければ `fallback`（旧サーバー）。
+    /// 本人の設定の取得を始めた時点を覚える（その後の heartbeat と点の不明を、取得より新しく扱う）。
+    pub(in crate::ui) fn mark_read_start(&mut self) {
+        self.profile_beats = self.beats;
+        self.profile_cleared = self.cleared;
+    }
+
     fn fresh(&self, profile: &MyProfile, fallback: bool) -> bool {
         match (profile.profile_rev, self.rev) {
             (Some(rev), Some(known)) => rev >= known,
@@ -534,10 +546,14 @@ impl App {
     /// この端末の在席の報告が止まった・失効したとき。他の端末が動いているかもしれないので、
     /// 自分の点は不明にする。手動の離席は全端末で維持するので、離席のまま示す。
     fn forget_own_presence(&mut self) {
-        if self.own.manual_away != Some(true) && self.own.presence.is_some() {
+        if self.own.presence.is_none() {
+            return;
+        }
+        // 不明は、取得中の本人の設定より新しい。その応答の自動の在席で点をまた付けない。手動の
+        // 離席中は離席のまま示すが、取得がその離席を終えていたら不明にする。
+        self.own.cleared += 1;
+        if self.own.manual_away != Some(true) {
             self.own.presence = None;
-            // 不明は、取得中の本人の設定より新しい。その応答で点をまた付けない。
-            self.own.beats += 1;
         }
     }
 
@@ -663,7 +679,7 @@ impl App {
         // 成功したら、次の復帰まで読まない。
         self.own.profile_due = None;
         self.own.profile_in_flight = true;
-        self.own.profile_beats = self.own.beats;
+        self.own.mark_read_start();
         let generation = self.own.generation;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
@@ -698,6 +714,11 @@ impl App {
                         && profile.presence_override.as_deref() == Some("auto");
                     let keep_presence = self.own.beats != self.own.profile_beats && !ended_away;
                     self.own.apply_profile(profile, keep_presence);
+                    if self.own.cleared != self.own.profile_cleared
+                        && self.own.manual_away != Some(true)
+                    {
+                        self.own.presence = None;
+                    }
                     self.own.remember(profile);
                     // 読めないまま開いたメニューは、最初に読めた設定を示し始める。
                     if self.mode == Mode::OwnMenu && self.own.menu.rev.is_none() {
@@ -1182,7 +1203,7 @@ mod tests {
         app.own.heartbeat = Heartbeat::new(sent - (IDLE_LIMIT - Duration::from_secs(5)));
         assert_eq!(app.own.heartbeat.start(sent), Some(5));
         app.own.profile_in_flight = true;
-        app.own.profile_beats = app.own.beats;
+        app.own.mark_read_start();
         app.finish_heartbeat(0, Ok(beat("active", Some("active"))));
         let away: MyProfile =
             serde_json::from_value(json!({"presence":"away","presence_override":"auto"})).unwrap();
@@ -1207,7 +1228,7 @@ mod tests {
         assert!(app.own.heartbeat.start(sent).is_some());
         // 期限の前に本人の設定の取得も始めていた。
         app.own.profile_in_flight = true;
-        app.own.profile_beats = app.own.beats;
+        app.own.mark_read_start();
         // 200 秒前に送った heartbeat の成功が、スリープからの復帰後に処理される。
         app.finish_heartbeat(0, Ok(beat("active", None)));
         assert_eq!(app.own.presence, None);
@@ -1238,7 +1259,7 @@ mod tests {
         app.own.heartbeat = Heartbeat::new(sent);
         assert!(app.own.heartbeat.start(sent).is_some());
         app.own.profile_in_flight = true;
-        app.own.profile_beats = app.own.beats;
+        app.own.mark_read_start();
         app.finish_heartbeat(0, Err(()));
         assert_eq!(app.own.presence, None);
         app.finish_own_profile(0, Ok(active()));
@@ -1250,15 +1271,27 @@ mod tests {
         // 無操作で送信が止まって点を不明にした後に届いた取得も同じ。
         app.own.presence = Some(Presence::Active);
         app.own.profile_in_flight = true;
-        app.own.profile_beats = app.own.beats;
+        app.own.mark_read_start();
         app.forget_own_presence();
         app.finish_own_profile(0, Ok(active()));
         assert_eq!(app.own.presence, None);
         // 不明にする前に始めていない取得は、そのまま使う。
         app.own.profile_in_flight = true;
-        app.own.profile_beats = app.own.beats;
+        app.own.mark_read_start();
         app.finish_own_profile(0, Ok(active()));
         assert_eq!(app.own.presence, Some(Presence::Active));
+
+        // 手動の離席中に送信が止まり（離席のまま示す）、その前に始めた取得が手動の離席を終えて
+        // いた（別の端末で自動判定に戻した）。離席の点を残さず、取得の自動の在席も使わない。
+        app.own.manual_away = Some(true);
+        app.own.presence = Some(Presence::Away);
+        app.own.profile_in_flight = true;
+        app.own.mark_read_start();
+        app.forget_own_presence();
+        assert_eq!(app.own.presence, Some(Presence::Away));
+        app.finish_own_profile(0, Ok(active()));
+        assert_eq!(app.own.manual_away, Some(false));
+        assert_eq!(app.own.presence, None);
     }
 
     #[tokio::test]
@@ -1274,7 +1307,7 @@ mod tests {
         // A read starts, a heartbeat answers active (automatic), then the read answers with
         // manual away set on another device (revision 2): manual away is shown.
         app.own.profile_in_flight = true;
-        app.own.profile_beats = app.own.beats;
+        app.own.mark_read_start();
         answer_heartbeat(&mut app, Ok(beat("active", None)));
         app.finish_own_profile(0, Ok(profile("away", "away", 2)));
         assert_eq!(app.own.manual_away, Some(true));
@@ -1282,14 +1315,14 @@ mod tests {
         // Back to automatic on another device (revision 3) while a heartbeat answered away (the
         // manual away it saw): the lamp from that ended manual away is not kept.
         app.own.profile_in_flight = true;
-        app.own.profile_beats = app.own.beats;
+        app.own.mark_read_start();
         answer_heartbeat(&mut app, Ok(beat("away", None)));
         app.finish_own_profile(0, Ok(profile("active", "auto", 3)));
         assert_eq!(app.own.manual_away, Some(false));
         assert_eq!(app.own.presence, Some(Presence::Active));
         // A newer read with the same automatic setting keeps the heartbeat's lamp.
         app.own.profile_in_flight = true;
-        app.own.profile_beats = app.own.beats;
+        app.own.mark_read_start();
         answer_heartbeat(&mut app, Ok(beat("active", None)));
         app.finish_own_profile(0, Ok(profile("away", "auto", 4)));
         assert_eq!(app.own.presence, Some(Presence::Active));
@@ -1303,7 +1336,7 @@ mod tests {
         };
         // 起動時の設定の取得中に heartbeat が受理され、その後に古い設定が届く。
         app.own.profile_in_flight = true;
-        app.own.profile_beats = app.own.beats;
+        app.own.mark_read_start();
         answer_heartbeat(&mut app, Ok(beat("active", None)));
         app.finish_own_profile(0, Ok(profile("away", "auto")));
         assert_eq!(app.own.presence, Some(Presence::Active));
