@@ -238,9 +238,10 @@ class PresenceHub(
         val shownBy = mutableSetOf<Any>()
         /**
          * 照会に添えたのに相手が答えから外れたチャンネル（サーバーでは共有していない。退出したメンバーの古い発言など）。
-         * 次の照会は、表示箇所のほかのチャンネルで読む。そのチャンネルの登録がすべて外れたら忘れる。
+         * 次の照会は、表示箇所のほかのチャンネルで読む。すべてで外れたら、外れたのが最も前のチャンネルで次の定期の照会を
+         * 行う（外れた順に並べる）。答えたチャンネルと、登録がすべて外れたチャンネルは忘れる。
          */
-        val unshared = mutableSetOf<String>()
+        val unshared = LinkedHashSet<String>()
     }
     /** 直前の照会に入れた相手。 */
     private var lastQueried: Set<String> = emptySet()
@@ -315,7 +316,10 @@ class PresenceHub(
             // 起動時に読めなかった本人の設定（通知の一時停止など）を読み直す。
             // 名簿で見た版の設定を読めていない（切断で読み直しに失敗した）ときも読み直す。同じ名簿の版は再び知らされない。
             // 結果の分からない通知の一時停止の保存を、まだ読み込みで確かめていないときも読み直す。
-            if (!ownState.value.loaded || ownState.value.behindRoster || pauseUnknownSince != null) refreshOwn(fresh = true)
+            // 名簿に本人の行がなく、ほかの端末の保存を版で知れないときも読み直す。
+            if (!ownState.value.loaded || ownState.value.behindRoster || pauseUnknownSince != null || ownUnlisted) {
+                refreshOwn(fresh = true)
+            }
             scheduleQuery(0, wake = true)
         }
         if (visible && !wasVisible) {
@@ -527,8 +531,14 @@ class PresenceHub(
     fun retryOwn() {
         if (stopped || ownLoad?.isActive == true) return
         val own = ownState.value
-        if (!own.loaded || own.behindRoster || pauseUnknownSince != null) refreshOwn(fresh = true)
+        if (!own.loaded || own.behindRoster || pauseUnknownSince != null || ownUnlisted) refreshOwn(fresh = true)
     }
+
+    /**
+     * 名簿 Shape に本人の行がない（参加チャンネルがない）。ほかの端末の保存を版で知れないので、設定を読めた後もメニューを
+     * 開いたとき・オンラインに戻ったときに読み直す。
+     */
+    var ownUnlisted = false
 
     private fun refreshOwn(fresh: Boolean = false): Job? {
         if (stopped) return null
@@ -857,7 +867,10 @@ class PresenceHub(
 
     private fun nextChannel(userId: String, target: Target): String? {
         val candidates = (listOfNotNull(target.pinned) + target.channels.filterNotNull().asReversed()).distinct()
-        return channelFor(userId, candidates.filter { it !in target.unshared }.ifEmpty { candidates })
+        // すべてで外れたら、外れたのが最も前のチャンネルから（相手が再び参加したチャンネルを見つける）。
+        val usable = candidates.filter { it !in target.unshared }
+            .ifEmpty { target.unshared.filter { it in candidates } }
+        return channelFor(userId, usable.ifEmpty { candidates })
     }
 
     private suspend fun query() {
@@ -923,7 +936,10 @@ class PresenceHub(
                     }
                     val presence = seen[id]
                     // 添えたチャンネルで答えから外れた。表示箇所のほかのチャンネル（DM など）があれば、次はそれで早めに読む。
+                    if (id in seen && channel != null && target != null) target.unshared.remove(channel)
                     if (id !in seen && channel != null && target != null) {
+                        // 外れた順に並べ直す。
+                        target.unshared.remove(channel)
                         target.unshared += channel
                         target.pinned = null
                         val next = nextChannel(id, target)

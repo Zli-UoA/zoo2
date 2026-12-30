@@ -722,6 +722,48 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aGuestLeftOutEverywhereIsAskedRegularlyThroughTheChannelLeftOutLongestAgo() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        server.omitVia += listOf("c1", "c2", "c3")
+        val hub = hub(server) { _, candidates -> candidates.firstOrNull() }
+        hub.start(online = true, visible = true, interactive = true)
+        hub.retain("a", "c1")
+        hub.retain("a", "c2")
+        hub.retain("a", "c3")
+        advanceTimeBy(300)
+        runCurrent()
+        // 新しい表示箇所から順に、5秒あけて読み直す。
+        advanceTimeBy(5 * second)
+        runCurrent()
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(listOf("c3", "c2", "c1"), (0..2).map { server.queried(it)["a"] })
+        // すべてで外れた。追加の要求はせず、次の定期の照会を待つ。相手は c1 に再び参加した。
+        server.omitVia -= "c1"
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(3, server.queries().size, "すべてで外れたら追加の要求はしない")
+        // 定期の照会は、外れたのが最も前のチャンネルから順に読む。
+        advanceTimeBy(25 * second)
+        runCurrent()
+        assertEquals(4, server.queries().size)
+        assertEquals("c3", server.queried(3)["a"])
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals("c2", server.queried(4)["a"])
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals("c1", server.queried(5)["a"])
+        assertEquals(Presence.Active, hub.others.value["a"])
+        // 答えたチャンネルは外れた一覧から消え、以後はそれで読む。
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals("c1", server.queried(6)["a"])
+        assertEquals(7, server.queries().size)
+    }
+
+    @Test
     fun anAnswerFromAQueryStartedBeforeTheTargetWasReopenedIsNotUsed() = runTest {
         val server = Server(this)
         server.active += "a"
