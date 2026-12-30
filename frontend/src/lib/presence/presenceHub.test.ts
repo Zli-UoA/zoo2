@@ -2016,6 +2016,55 @@ describe("PresenceHub", () => {
     expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
   });
 
+  it("reads again when another tab's save was sent at the same time as a zone this tab read", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    // Tab a's save lands first but answers late.
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    env.client.request.mockImplementationOnce(async () => {
+      await answered;
+      return {
+        presence_override: "auto",
+        profile_rev: 5,
+        time_zone: "Asia/Tokyo",
+        time_zone_automatic: true,
+      };
+    });
+    const saving = a.saveZone("Asia/Tokyo");
+    // The save is sent, but the clock does not move before tab b's read applies its zone.
+    await vi.advanceTimersByTimeAsync(0);
+    const sentAt = Date.now();
+    // Another device then chose a zone by hand (same revision); only tab b reads it.
+    env.server.profile = {
+      ...env.server.profile,
+      time_zone: "America/Chicago",
+      time_zone_automatic: false,
+    };
+    await b.loadOwn();
+    expect(Date.now()).toBe(sentAt);
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    const reads = env.client.get.mock.calls.length;
+    answer();
+    await saving;
+    channels.flush();
+    // Tab b cannot tell which landed last: it reads again instead of taking tab a's zone.
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get.mock.calls.length).toBe(reads + 1);
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+  });
+
   it("keeps a heartbeat in flight valid across a save of the time zone alone", async () => {
     env = setup();
     // The profile still reads away from before; the heartbeat in flight makes it active.
