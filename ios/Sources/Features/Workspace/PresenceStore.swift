@@ -36,6 +36,8 @@ final class PresenceStore {
     @ObservationIgnored private var started = false
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var foreground = false
+    /// 前面にあるウィンドウ（シーン）。どれかがあれば前面として扱う。
+    @ObservationIgnored private var activeScenes: Set<AnyHashable> = []
     /// 回線があるか（`connectionChanged(online:)`）。回線がない間は送信も照会もしない。
     @ObservationIgnored private var online = true
     /// 起動後か、最後に前面にいた後でバックグラウンドへ移ったか。次に前面へ来たときだけ、開いた操作として数える。
@@ -65,6 +67,8 @@ final class PresenceStore {
         var registrations: [String?]
         /// 最後に表示した順番。上限を超えたときは、最近表示した相手を優先する。
         var order: Int
+        /// 登録の世代。表示がすべて外れて登録し直したら変わる（外れる前に始めた照会の応答を、登録し直した表示に使わない）。
+        var generation: Int
 
         /// 照会で相手が省かれたチャンネル（相手が退出したチャンネルの過去の投稿など、もう共有していない）。
         /// 次の照会は、表示中のほかの共有チャンネルで行う。そのチャンネルの登録がすべて外れたら消す。
@@ -135,16 +139,24 @@ final class PresenceStore {
     /// シーンの状態が変わった（`scenePhase`）。前面に来たら相手の照会を再開し、起動後とバックグラウンドからの復帰のときだけ
     /// 開いた操作として数える（通知センターや着信などのシステムの割り込みで `.inactive` から戻っただけでは数えない）。
     /// 前面を離れたら相手の照会だけを止める。自分の送信は、OS が実行を許す間だけ続く。
-    func sceneChanged(active: Bool, background: Bool = false) {
+    /// `scene` はウィンドウ（シーン）ごとの識別子。iPad で複数のウィンドウを開いているときは、どれかが前面にある間は前面として扱う
+    /// （背面に移ったほかのウィンドウの通知で、前面のウィンドウの照会を止めない）。
+    func sceneChanged(active: Bool, background: Bool = false, scene: AnyHashable = PresenceStore.mainScene) {
         guard !stopped else { return }
         started = true
+        if active { activeScenes.insert(scene) } else { activeScenes.remove(scene) }
+        let active = !activeScenes.isEmpty
+        // ほかのウィンドウが前面に残っていれば、アプリを開き直したことにはしない。
+        if background, !active { reopening = true }
+        let wasForeground = foreground
         foreground = active
-        if background { reopening = true }
         guard active else {
             // 非表示の間は照会しない。進行中の照会も取り消し、その応答は復帰後の表示に使わない。
             stopQuery()
             return
         }
+        // ほかのウィンドウが前面にあるまま、別のウィンドウが前面に来ただけなら、照会を始め直さない。
+        guard !wasForeground else { return }
         refreshNotificationPause()
         if reopening {
             reopening = false
@@ -153,6 +165,15 @@ final class PresenceStore {
         query.wake()
         pumpQuery()
     }
+
+    /// ウィンドウ（シーン）の画面が閉じた。そのウィンドウを前面の数から外す（切断の前に背面へ移らなかった場合）。
+    func sceneEnded(_ scene: AnyHashable) {
+        guard activeScenes.contains(scene) else { return }
+        sceneChanged(active: false, scene: scene)
+    }
+
+    /// ウィンドウが 1 つのとき（テストなど）の識別子。
+    static let mainScene: AnyHashable = "main"
 
     /// 回線の有無が変わった。回線がなくなったら照会を取り消して応答を捨て（失敗には数えない）、送信を止める。
     /// 回線が戻ったら、前面なら直ちに照会し、送信は期限と操作の条件に従って再開する。
@@ -187,6 +208,7 @@ final class PresenceStore {
         // 次にシーンが前面に来るまで、保存の応答や操作でも送信を再開しない。
         started = false
         foreground = false
+        activeScenes = []
         reopening = true
         stopHeartbeat()
         stopQuery()
@@ -393,11 +415,12 @@ final class PresenceStore {
     }
 
     /// ほかの経路で届いた本人のプロフィール（ステータスの保存の応答や 409）。表示している設定より古い版なら使わない。
+    /// 回線のない間に届いたら（切断の前に送った保存の応答）、自動判定の在席でランプを戻さない（手動の設定・通知の一時停止・版は使う）。
     @discardableResult
     func adopt(_ profile: OwnProfile) -> Bool {
         guard !stopped, !isOlder(profile) else { return false }
         ownGeneration += 1
-        apply(profile, keepPresence: false)
+        apply(profile, keepPresence: false, keepLamp: !online)
         return true
     }
 
@@ -556,7 +579,7 @@ final class PresenceStore {
             if target.channelID != before { channelChanged(userID) }
             return
         }
-        targets[userID] = Target(registrations: [channelID], order: targetOrder)
+        targets[userID] = Target(registrations: [channelID], order: targetOrder, generation: targetOrder)
         // 一覧の行が続けて現れる間は、少し待ってまとめて読む。
         pumpQuery(startNow: false)
     }
@@ -608,6 +631,8 @@ final class PresenceStore {
 
     private func runQuery(_ sequence: Int, _ chosen: [PresenceTarget]) {
         let client = self.client
+        // 照会を始めた時点の登録の世代。応答までに表示が外れて登録し直した相手には、この応答を使わない。
+        let generations = targets.mapValues(\.generation)
         queryTask = Task { [weak self] in
             var result: [String: Presence]?
             var failure: (any Error)?
@@ -624,11 +649,13 @@ final class PresenceStore {
                 // 照会したチャンネルで相手が省かれた（もう共有していない）。表示中のほかの共有チャンネルがあれば、
                 // 次の照会をそのチャンネルで行う（照会済みの組と違うので、前回の開始から 5 秒後に読み直す）。
                 if let result, result[target.userID] == nil, let channelID = target.channelID,
-                   var current = targets[target.userID], current.channelID == channelID {
+                   var current = targets[target.userID], current.channelID == channelID,
+                   current.generation == generations[target.userID] {
                     current.unshared.insert(channelID)
                     targets[target.userID] = current
                 }
-                if let presence = result?[target.userID], let current = targets[target.userID], current.channelID == target.channelID {
+                if let presence = result?[target.userID], let current = targets[target.userID], current.channelID == target.channelID,
+                   current.generation == generations[target.userID] {
                     next[target.userID] = presence
                 } else {
                     next[target.userID] = nil

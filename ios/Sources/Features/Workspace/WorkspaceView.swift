@@ -256,6 +256,8 @@ struct WorkspaceView: View {
 private struct PresenceLifecycle: ViewModifier {
     let workspace: WorkspaceStore
     @Environment(\.scenePhase) private var scenePhase
+    /// このウィンドウ（シーン）の識別子。iPad の複数のウィンドウは同じ在席の共有処理を使うので、前面かどうかをウィンドウごとに渡す。
+    @State private var scene = UUID()
 
     private var presence: PresenceStore { workspace.presence }
 
@@ -265,6 +267,8 @@ private struct PresenceLifecycle: ViewModifier {
             .onChange(of: scenePhase, initial: true) { (_: ScenePhase, phase: ScenePhase) in
                 sceneChanged(phase)
             }
+            // このウィンドウの画面が閉じたら、前面のウィンドウの数から外す。
+            .onDisappear { presence.sceneEnded(scene) }
             // 回線のない間は在席の送信と照会を止め、戻ったら読み直す。
             .task { await watchConnection() }
             // 本人のプロフィール（在席・手動の離席・通知の一時停止）は、セッションの開始時に 1 回だけ読む。
@@ -285,7 +289,7 @@ private struct PresenceLifecycle: ViewModifier {
     private func sceneChanged(_ phase: ScenePhase) {
         let active: Bool = phase == .active
         let background: Bool = phase == .background
-        presence.sceneChanged(active: active, background: background)
+        presence.sceneChanged(active: active, background: background, scene: scene)
     }
 
     private func watchConnection() async {
