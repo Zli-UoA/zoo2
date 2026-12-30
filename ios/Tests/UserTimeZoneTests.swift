@@ -286,6 +286,37 @@ struct UserTimeZoneTests {
         #expect(!store.saving)
     }
 
+    @Test("自動を切ると、自動の間に示していた端末の値を手動で保存する（ほかの端末が保存した値には切り替えない）")
+    func turningOffKeepsShownZone() async throws {
+        // アカウントの値はほかの端末が検出したロンドン。この端末はまだ確かめていない（前面に来ていない）。
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
+        let store = harness.store()
+        store.receiveRead(harness.profile, from: store.beginRead())
+        #expect(store.detected == "Asia/Tokyo")
+        store.setAutomatic(false)
+        try await waitUntil { store.setting?.automatic == false }
+        #expect(harness.client.sent == [["time_zone": .string("Asia/Tokyo"), "time_zone_automatic": .bool(false)]])
+        #expect(store.setting == OwnTimeZone(name: "Asia/Tokyo", automatic: false))
+        #expect(store.error == nil)
+    }
+
+    @Test("自動を切るときに端末の値をサーバーが拒否したら（400）、拒否を示して保存済みの値を手動で残す")
+    func turningOffWithRejectedDeviceKeepsSavedZone() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
+        harness.client.failures = [ZooError.rejected(400, "unknown time zone")]
+        let store = harness.store()
+        store.receiveRead(harness.profile, from: store.beginRead())
+        store.setAutomatic(false)
+        try await waitUntil { store.setting?.automatic == false }
+        #expect(harness.client.sent == [
+            ["time_zone": .string("Asia/Tokyo"), "time_zone_automatic": .bool(false)],
+            ["time_zone": .string("Europe/London"), "time_zone_automatic": .bool(false)],
+        ])
+        #expect(store.setting == OwnTimeZone(name: "Europe/London", automatic: false))
+        #expect(store.error == UserTimeZoneText.invalid)
+        #expect(!store.saving)
+    }
+
     @Test("未設定のアカウントで端末の値が拒否されたら送り直さず、手動にすると UTC から選べる")
     func rejectedFirstZone() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: nil, automatic: true))

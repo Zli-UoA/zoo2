@@ -281,15 +281,25 @@ final class TimeZoneStore {
 
     // MARK: - 設定画面
 
-    /// 「自動で設定する」の切り替え。自動に戻すときは端末の今の値を、手動にするときは今の値をそのまま保存する。
+    /// 「自動で設定する」の切り替え。自動に戻すときは端末の今の値を保存する。手動にするときは、自動の間に示していた値
+    /// （端末の値）を手動で保存する。保存済みの値はほかの端末が検出した値かもしれないので、示していない値には切り替えない。
     func setAutomatic(_ on: Bool) {
         guard let setting, setting.automatic != on else { return }
         let device = self.device().identifier
-        // 未設定で端末の値をサーバーが拒否していたら、手動は UTC から始める（選択の画面を開けるように）。
-        // 未設定のまま前回の検出値と同じなのは拒否されたときだけなので、起動し直した後もそれで判断する。
+        if on {
+            save(device, automatic: true, detected: device)
+            return
+        }
+        // サーバーが端末の値を拒否したら（400）、保存済みの値（未設定なら UTC）を手動で残す（選択の画面を開けるように）。
+        let kept = setting.name ?? "UTC"
+        // 拒否を知っているなら、端末の値は送らない。未設定のまま前回の検出値と同じなのは拒否されたときだけなので、
+        // 起動し直した後もそれで判断する。
         let rejected = device == rejectedZone || (setting.name == nil && device == memory.value)
-        let fallback = rejected ? "UTC" : device
-        save(on ? device : (setting.name ?? fallback), automatic: on, detected: on ? device : nil)
+        if rejected {
+            save(kept, automatic: false, detected: nil)
+        } else {
+            save(device, automatic: false, detected: nil, fallback: kept == device ? nil : kept)
+        }
     }
 
     /// 手動の間に選んだタイムゾーン。
@@ -298,10 +308,11 @@ final class TimeZoneStore {
         save(name, automatic: false, detected: nil)
     }
 
-    private func save(_ name: String, automatic: Bool, detected: String?) {
+    /// `fallback`: 手動の保存をサーバーが拒否したら（400）、拒否を示したうえで代わりに手動で保存する値。
+    private func save(_ name: String, automatic: Bool, detected: String?, fallback: String? = nil, keepError: Bool = false) {
         guard !stopped, !saving else { return }
         saving = true
-        error = nil
+        if !keepError { error = nil }
         let client = self.client
         let pending = sendTask
         saveTask = Task { [weak self] in
@@ -324,7 +335,15 @@ final class TimeZoneStore {
                 if !receiveSaved(profile, sent: sent) { check() }
             case .failure(let error):
                 if case ZooError.expiredSession = error { onExpiredSession?(); return }
-                if case ZooError.rejected(400, _) = error { self.error = UserTimeZoneText.invalid } else { self.error = UserTimeZoneText.saveFailed }
+                if case ZooError.rejected(400, _) = error {
+                    self.error = UserTimeZoneText.invalid
+                    if let fallback {
+                        save(fallback, automatic: false, detected: nil, keepError: true)
+                        return
+                    }
+                } else {
+                    self.error = UserTimeZoneText.saveFailed
+                }
                 // 自動のままなら、保存の間に変わった端末の値を確かめる。
                 check()
             }
