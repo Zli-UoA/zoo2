@@ -182,9 +182,13 @@ internal class PendingStatuses(val before: UserStatus?, val saved: List<OwnUserS
      * 残りがなければ null、何も捨てなければ同じインスタンスを返す。
      *
      * `profile_rev` を返さない旧サーバーでは、Web の `settleSaved` と同じく値で照合する。
+     *
+     * 本人の行がない（[row] が null。名簿から消えて GET の応答を待っている間など）ときは、反映を確かめられないので
+     * 何も捨てない。保存の応答は、同じ版以上の値を受け取るまで残す。
      */
     fun settle(row: OwnUserStatus?): PendingStatuses? {
-        val rev = row?.rev
+        if (row == null) return this
+        val rev = row.rev
         if (rev != null && saved.all { it.rev != null }) {
             val rest = saved.filter { it.rev!! > rev }
             return when {
@@ -193,7 +197,7 @@ internal class PendingStatuses(val before: UserStatus?, val saved: List<OwnUserS
                 else -> PendingStatuses(row.status, rest)
             }
         }
-        val status = row?.status
+        val status = row.status
         val reached = saved.indexOfLast { it.status == status }
         if (reached < 0) return if (status == before) this else null
         val rest = saved.drop(reached + 1)
