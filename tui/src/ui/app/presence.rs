@@ -1321,7 +1321,13 @@ mod tests {
         app.forget_own_presence();
         app.finish_own_profile(0, Ok(active()));
         assert_eq!(app.own.presence, None);
-        // 不明にする前に始めていない取得は、そのまま使う。
+        // 不明にする前に始めていない取得は、接続が戻っていれば（heartbeat が届いた）そのまま使う。
+        // 切断の間に届いた取得は、自動の点を付けない。
+        app.own.profile_in_flight = true;
+        app.own.mark_read_start();
+        app.finish_own_profile(0, Ok(active()));
+        assert_eq!(app.own.presence, None);
+        app.own.presences.reconnected();
         app.own.profile_in_flight = true;
         app.own.mark_read_start();
         app.finish_own_profile(0, Ok(active()));
