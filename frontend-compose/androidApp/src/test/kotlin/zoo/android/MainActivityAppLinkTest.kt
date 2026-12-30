@@ -33,7 +33,9 @@ class MainActivityAppLinkTest {
     private fun view(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url))
 
     @Test fun newerNavigationCancelsTheWaitingDirectShare() = runTest {
-        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        // 共有から起動し、保存済みログインのない初期復元がテスト用の共有先を消す競合を避ける。
+        val initial = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "起動時の共有")
+        val controller = Robolectric.buildActivity(MainActivity::class.java, initial).create()
         val activity = controller.get()
         val store = PushBinding(activity)
         val binding = store.bind(server, "me")
@@ -43,6 +45,7 @@ class MainActivityAppLinkTest {
             controller.newIntent(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "共有")
                 .putExtra(Intent.EXTRA_SHORTCUT_ID, target.id))
             val share = assertNotNull(activity.shared)
+            assertEquals(target, share.target)
             val waiting = launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
                 share.openDirect { awaitCancellation() }
             }
@@ -53,6 +56,7 @@ class MainActivityAppLinkTest {
             controller.newIntent(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "選び直す")
                 .putExtra(Intent.EXTRA_SHORTCUT_ID, target.id))
             val retry = assertNotNull(activity.shared)
+            assertEquals(target, retry.target)
             retry.openDirect { /* Verification ended without consuming the share. */ }
             controller.newIntent(next)
             assertEquals(retry, activity.shared)

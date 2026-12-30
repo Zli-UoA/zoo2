@@ -79,17 +79,28 @@ type Target = {
   shown: number;
   /**
    * Channels a query asked through that left the user out (no longer shared, such as an old
-   * message of a member who left): the next query asks through another registered channel.
+   * message of a member who left), with when (`leftOutSeq`): the next query asks through
+   * another registered channel. An answer through one removes it.
    */
-  unshared?: Set<string>;
+  unshared?: Map<string, number>;
 };
-/** The channel a guest's query asks through: the newest registered one still shared. */
+/** Orders the times a query left a user out. */
+let leftOutSeq = 0;
+/**
+ * The channel a guest's query asks through: the newest registered one still shared. When every
+ * one left the user out, the one left out longest ago, so the regular queries go round them and
+ * find a channel shared again (the user rejoined) without extra requests.
+ */
 function via(target: Target) {
+  let oldest: string | undefined;
+  let oldestAt = Infinity;
   for (let i = target.channels.length - 1; i >= 0; i--) {
     const channel = target.channels[i]!;
-    if (!target.unshared?.has(channel)) return channel;
+    const at = target.unshared?.get(channel);
+    if (at === undefined) return channel;
+    if (at < oldestAt) [oldest, oldestAt] = [channel, at];
   }
-  return target.channels.at(-1);
+  return oldest;
 }
 /**
  * Ends a `retain`. `visible` reports whether this retainer is on screen: with more targets than
@@ -283,9 +294,12 @@ export class PresenceHub {
     const rev = typeof profile.profile_rev === "number" ? profile.profile_rev : undefined;
     if (rev !== undefined && this.own.rev !== undefined && rev < this.own.rev) return false;
     // Closed to the tray, this device does not report: the own lamp stays unknown (manual away
-    // still shows away), also from a read started there before any report.
+    // still shows away), also from a read started there before any report. Offline, an answer
+    // that still arrives (a save or a 409) does not light the automatic lamp either; its manual
+    // setting, pause and revision are taken.
+    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
     const presence =
-      isPresence(profile.presence) && !unknownLamp && !this.hiddenToTray
+      isPresence(profile.presence) && !unknownLamp && !this.hiddenToTray && !offline
         ? profile.presence
         : undefined;
     const override = profile.presence_override === "away" ? "away" : "auto";
@@ -354,6 +368,13 @@ export class PresenceHub {
         this.lampCleared += 1;
         this.setOwn({ presence: undefined });
       }
+      // Delivered past the lease (the tab here was frozen): the presence it reported may have
+      // ended. Not shown; without a send within the lease the lamp here goes unknown (only here:
+      // the other tabs judge their own delivery).
+      else if (message.sentAt !== undefined && Date.now() - message.sentAt > LEASE_MS) {
+        if (this.lastSent === null || Date.now() - this.lastSent > LEASE_MS)
+          this.forgetOwnPresence(false);
+      }
       // A heartbeat sent before a save answered may predate it (manual away saved here while
       // another tab's heartbeat was in flight): keep the saved setting.
       else if (
@@ -374,14 +395,14 @@ export class PresenceHub {
    * This device stopped reporting (idle, lease over or closed to the tray). Another device
    * may still be active, so the own lamp shows unknown rather than a stale value.
    */
-  private forgetOwnPresence() {
+  private forgetOwnPresence(share = true) {
     if (this.own.presence === undefined) return;
     // Newer than a read in flight: its automatic presence is not shown. Manual away still shows
     // away, but a read that ended it leaves the lamp unknown, not away.
     this.lampCleared += 1;
     if (this.own.override === "away") return;
     this.setOwn({ presence: undefined });
-    this.post({ kind: "presence", presence: null });
+    if (share) this.post({ kind: "presence", presence: null });
   }
 
   /** Failing to report past the lease (or before any report) leaves the own state unknown. */
@@ -755,12 +776,14 @@ export class PresenceHub {
     return true;
   }
   /**
-   * Reads the own settings again if they are still unknown (the first read failed): on coming
-   * back online and on opening the own menu. Nothing when they are known or being read.
+   * Reads the own settings again on coming back online and on opening the own menu: while they
+   * are still unknown (the first read failed), and while the Shape shows no own row (a user
+   * without channels), since then no revision tells of a save on another device. Nothing when
+   * they are being read.
    */
   retryOwn() {
     if (this.stopped || this.ownRead) return;
-    if (this.own.dndKnown && !this.readFailed) return;
+    if (this.own.dndKnown && !this.readFailed && this.seenRev !== undefined) return;
     void this.loadOwn();
   }
   /**
@@ -1060,7 +1083,9 @@ export class PresenceHub {
     const sorted = [...this.targets.entries()].sort(
       (a, b) => Number(b[1].shown > 0) - Number(a[1].shown > 0) || b[1].at - a[1].at,
     );
-    const chosen = sorted.slice(0, MAX_TARGETS).map(([id, target]) => [id, via(target)] as const);
+    const chosen = sorted
+      .slice(0, MAX_TARGETS)
+      .map(([id, target]) => [id, via(target), target] as const);
     // Targets beyond the limit stay unknown instead of growing the request.
     for (const [id] of sorted.slice(MAX_TARGETS)) this.others.delete(id);
     this.asked = new Set(chosen.map(([id]) => id));
@@ -1089,15 +1114,17 @@ export class PresenceHub {
       );
       if (this.stopped || this.queryAbort !== controller) return;
       const seen = new Map(result.users.map((u) => [u.user_id, u.presence]));
-      for (const [id, channelId] of chosen) {
+      for (const [id, channelId, asked] of chosen) {
         const presence = seen.get(id);
-        const target = this.targets.get(id);
+        // Released while the query was in flight and registered again (the display closed and
+        // reopened): that registration is newer than the query, so it waits for the next one.
+        const target = this.targets.get(id) === asked ? asked : undefined;
         // Left out when asked through this channel: if another registered channel remains,
         // ask through it next (soon) instead of keeping the user unknown.
         if (presence === undefined && channelId !== undefined && target) {
-          (target.unshared ??= new Set()).add(channelId);
+          (target.unshared ??= new Map()).set(channelId, ++leftOutSeq);
           if (via(target) !== channelId && !target.unshared.has(via(target)!)) retry = true;
-        }
+        } else if (channelId !== undefined) target?.unshared?.delete(channelId);
         // Released while the query was in flight, or asked through a channel that has left
         // since (another query asks through the channel left): keep it unknown.
         const current = target && (channelId === undefined || target.channels.includes(channelId));

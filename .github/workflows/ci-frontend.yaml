@@ -508,13 +508,11 @@ jobs:
       (inputs.test-plan != '' || needs.test-selection.result == 'success') &&
       (fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.browser ||
       fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.vrt ||
-      fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.storybook ||
       fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.avatar ||
       fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.offline ||
       fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.i18n ||
       fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.layout ||
-      fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend['frontend-selection'] ||
-      fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.catalog)
+      fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend['frontend-selection'])
     needs: [crypto-wasm, test-selection]
     # heavyではFirefoxの保存処理が遅延するため、時間制限を維持してHostedで検査する。
     runs-on: ubuntu-latest
@@ -549,15 +547,29 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Restore Playwright browsers
+      # Firefox を使うのは offline-csp.test.mjs だけ。offline が不要な PR では Chromium の共有キャッシュだけを使う。
+      - name: Restore Playwright browsers (Firefox + Chromium)
+        if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend['offline']
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-firefox-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/pnpm-lock.yaml') }}
 
+      - name: Restore Playwright browser (Chromium)
+        if: "!fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend['offline']"
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/pnpm-lock.yaml') }}
+
       # The self-hosted runner image already has the system libraries.
       - name: Install Playwright Firefox and Chromium
+        if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend['offline']
         run: pnpm exec playwright install ${{ runner.environment == 'github-hosted' && '--with-deps' || '' }} firefox chromium
+
+      - name: Install Playwright Chromium
+        if: "!fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend['offline']"
+        run: pnpm exec playwright install ${{ runner.environment == 'github-hosted' && '--with-deps' || '' }} chromium
 
       - name: Avatar cache Service Worker browser test
         if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend['avatar']
@@ -603,6 +615,63 @@ jobs:
         if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend['vrt']
         run: node ../.github/scripts/frontend-test-selection.mjs vrt
 
+      - name: Upload VRT failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: vitest-vrt-artifacts
+          path: frontend/.vitest/attachments
+          if-no-files-found: ignore
+
+  # Storybook のテスト・静的カタログ生成・画面撮影は browser-test と並列実行する。Chromium のみ使用。
+  storybook-test:
+    if: >-
+      !cancelled() && needs.crypto-wasm.result == 'success' &&
+      (inputs.test-plan != '' || needs.test-selection.result == 'success') &&
+      (fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.storybook ||
+      fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend.catalog)
+    needs: [crypto-wasm, test-selection]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ./frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Download wasm package
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: zoo-crypto-wasm
+          path: crates/zoo-crypto-wasm/pkg
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 12.23.0
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Restore Playwright browser
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/pnpm-lock.yaml') }}
+
+      - name: Install Playwright browser
+        run: pnpm exec playwright install ${{ runner.environment == 'github-hosted' && '--with-deps' || '' }} chromium
+
       - name: storybook test
         if: fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').frontend['storybook']
         run: node ../.github/scripts/frontend-test-selection.mjs storybook
@@ -634,11 +703,3 @@ jobs:
           path: frontend/storybook-screenshots/*.png
           retention-days: 7
           if-no-files-found: error
-
-      - name: Upload VRT failure screenshots
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: vitest-vrt-artifacts
-          path: frontend/.vitest/attachments
-          if-no-files-found: ignore

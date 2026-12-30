@@ -100,15 +100,6 @@ pub struct ReorderNotesInput {
 
 pub fn router() -> Router<AppState> {
     Router::new()
-        .route(
-            "/api/channels/{channel_id}/zeee-oauth",
-            axum::routing::post(zeee::oauth::start),
-        )
-        .route("/api/zeee/oauth/callback", get(zeee::oauth::callback))
-        .route(
-            "/api/zeee/oauth",
-            axum::routing::delete(zeee::oauth::disconnect),
-        )
         .route("/api/channels/{channel_id}/notes", get(list).post(create))
         .route(
             "/api/channels/{channel_id}/zeee-notes",
@@ -367,7 +358,7 @@ async fn authorize(
     actor: &str,
     channel_id: &str,
     write: bool,
-) -> Result<Channel, AppError> {
+) -> Result<(Channel, bool), AppError> {
     Uuid::parse_str(channel_id).map_err(|_| AppError::BadRequest("Invalid channel ID".into()))?;
     // AuthUser's active_user check runs in a separate transaction. Recheck and
     // hold the user row through note retrieval; guest_kind updates (including
@@ -457,14 +448,19 @@ async fn authorize(
         // Serialize API note mutations within this channel before reading note
         // order or locking note rows. Direct SQL writers that coordinate with
         // this API must take the same lock before their note statement.
-        toasty::sql::query(
-            "SELECT '{}'::text FROM pg_advisory_xact_lock(hashtextextended('channel-notes:' || $1, 0))",
-        )
-        .bind(channel_id)
-        .exec(&mut *tx)
-        .await?;
+        lock_notes(tx, channel_id).await?;
     }
-    Ok(channel)
+    Ok((channel, guest))
+}
+
+async fn lock_notes(tx: &mut toasty::Transaction<'_>, channel_id: &str) -> Result<(), AppError> {
+    toasty::sql::query(
+        "SELECT '{}'::text FROM pg_advisory_xact_lock(hashtextextended('channel-notes:' || $1, 0))",
+    )
+    .bind(channel_id)
+    .exec(&mut *tx)
+    .await?;
+    Ok(())
 }
 
 /// A channel's active notes are returned and reordered in one request, so the
