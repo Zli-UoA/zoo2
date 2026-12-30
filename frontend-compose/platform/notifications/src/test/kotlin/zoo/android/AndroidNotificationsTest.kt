@@ -189,6 +189,25 @@ class AndroidNotificationsTest {
     }
 
     @Test @Config(sdk = [35])
+    fun heldRowsReadElsewhereDoNotPushUnreadRowsOutOfTheHold() = runTest {
+        val f = Fixture(backgroundScope, profileLoaded = false)
+        try {
+            // 本人の設定を読む前に、上限まで新着を保留した。そのうち先頭以外は、ほかの端末で既読になった。
+            val held = (0 until PausedArrivals.MAX_HELD).map { row("held-$it") }
+            f.notifications.update(held)
+            val read = listOf(held[0]) + held.drop(1).map { obj(*it.map { e -> e.key to e.value }.toTypedArray(), "is_read" to true) }
+            f.notifications.update(read)
+            // さらに新着が届いても、未読の先頭の行を押し出さない。
+            f.notifications.update(read + row("next"))
+            f.app.presence.adoptProfile(obj("presence_override" to "auto"))
+            f.notifications.update(read + row("next"))
+            assertEquals(setOf(notificationTag("me", "held-0"), notificationTag("me", "next")), shownTags(f).toSet())
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
     fun theServerTimeOfAnEarlyResumeEndsTheKnownPauseAndAnExpiryKeepsItsDeadline() = runTest {
         val f = Fixture(backgroundScope)
         val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0)

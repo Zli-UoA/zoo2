@@ -105,7 +105,7 @@ class PresenceHubTest {
     private fun TestScope.hub(
         server: Server,
         channelFor: (String, List<String>) -> String? = { _, candidates -> candidates.firstOrNull() },
-    ) = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime }, channelFor = channelFor)
+    ) = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime }, channelLookup = { channelFor })
 
     private val second = 1_000L
     private val minute = 60 * second
@@ -669,6 +669,62 @@ class PresenceHubTest {
         assertEquals(reads + 1, server.reads().size)
         assertFalse(hub.own.value.pauseUnsettled)
         assertNotNull(hub.own.value.dndUntil)
+    }
+
+    @Test
+    fun aGuestQueryBuildsTheSharedChannelsOnceForTheQueryAndOnceForTheAnswer() = runTest {
+        val server = Server(this)
+        val users = (0 until PRESENCE_MAX_TARGETS).map { "u$it" }
+        server.active += users
+        // 相手ごとに所属を走査し直さない。照会を組み立てるときと答えを反映するときに 1 回ずつ、今の所属から作る。
+        var builds = 0
+        var shared = setOf("team")
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime }, channelLookup = {
+            builds++
+            val now = shared
+            ({ _, candidates -> candidates.firstOrNull { it in now } })
+        })
+        hub.start(online = true, visible = true, interactive = true)
+        for (id in users) hub.retain(id, "team")
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(users.associateWith { "team" }, server.queried(0))
+        assertEquals(2, builds, "照会で 1 回、答えの反映で 1 回")
+        assertEquals(Presence.Active, hub.others.value["u0"])
+        // 反映の前の確かめは、そのときの所属で作り直す。照会の後に共有しなくなったチャンネルの答えは使わず、今の所属で
+        // 読み直す（読み直しも、照会と反映で 1 回ずつ）。
+        builds = 0
+        server.queryGate = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(1, builds)
+        shared = emptySet()
+        server.queryGate!!.complete(Unit)
+        server.queryGate = null
+        runCurrent()
+        assertNull(hub.others.value["u0"])
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(3, server.queries().size, "共有しなくなった相手は、今の所属で（5秒あけて）読み直す")
+        assertEquals(users.associateWith { null }, server.queried(2))
+        assertEquals(4, builds)
+    }
+
+    @Test
+    fun sharedChannelsScanTheMembersOnceForAllUsers() {
+        var scans = 0
+        val rows = (0 until 100).flatMap { listOf(obj("channel_id" to "c$it", "user_id" to "me"), obj("channel_id" to "c$it", "user_id" to "u$it")) }
+        val members = object : AbstractList<Row>() {
+            override val size get() = rows.size
+            override fun get(index: Int) = rows[index]
+            override fun iterator(): Iterator<Row> { scans++; return rows.iterator() }
+        }
+        val channels = (0 until 100).map { obj("id" to "c$it") }
+        val pick = sharedChannels("me", members, channels, emptySet())
+        for (i in 0 until 100) assertEquals("c$i", pick("u$i", emptyList()))
+        assertEquals(1, scans, "所属の一覧は相手の数によらず 1 回だけ走査する")
+        assertEquals("c3", pick("u3", listOf("c9", "c3")))
+        assertNull(pick("nobody", emptyList()))
     }
 
     @Test
@@ -1715,6 +1771,155 @@ class PresenceHubTest {
         advanceTimeBy(10 * second)
         runCurrent()
         assertEquals(beats + 1, server.beats().size, "求めた後に始めた送信が報告済みなら、重ねて送らない")
+    }
+
+    @Test
+    fun aLeaseThatLapsesDuringTheAuthWaitStopsTheSendUntilAnOperation() = runTest {
+        val server = Server(this)
+        var authWait = 0L
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                val wait = authWait
+                authWait = 0
+                delay(wait)
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = false, interactive = true)
+        hub.recordActivity()
+        runCurrent()
+        assertEquals(1, server.beats().size)
+        // 画面を消し、85 秒で点けた（画面オンだけでは操作に数えない）。認証を10秒待つ間に、リース（90秒）が切れた。
+        hub.update(online = true, visible = false, interactive = false)
+        advanceTimeBy(85 * second)
+        authWait = 10 * second
+        hub.update(online = true, visible = false, interactive = true)
+        advanceTimeBy(10 * second + 1)
+        runCurrent()
+        assertEquals(1, server.beats().size, "リースが切れた後は、本人の操作まで送らない")
+        assertNull(hub.own.value.presence)
+        // 操作したら送る。
+        hub.recordActivity()
+        runCurrent()
+        assertEquals(2, server.beats().size)
+    }
+
+    @Test
+    fun settingActiveSendsEvenWhenTheAuthWaitOfAnEarlierSendRunsPastTheLease() = runTest {
+        val server = Server(this)
+        var authWait = 0L
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                val wait = authWait
+                authWait = 0
+                delay(wait)
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = true, interactive = true)
+        hub.recordActivity()
+        runCurrent()
+        assertEquals(1, server.beats().size)
+        assertTrue(hub.setManualAway(true))
+        assertTrue(hub.own.value.manualAway)
+        // 画面を消し、80 秒で点けた。そのときの送信は認証を14秒待ち、その間にリース（90秒）が切れるので送らない。
+        hub.update(online = true, visible = true, interactive = false)
+        advanceTimeBy(80 * second)
+        authWait = 14 * second
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        // その送信の待ち中に「アクティブに変更」を押した。先の送信が送らずに終わっても、この操作の送信は前の成功からの
+        // 90秒で止めずに送り、その結果を返す。
+        advanceTimeBy(5 * second)
+        val result = async { hub.setManualAway(false) }
+        advanceTimeBy(10 * second)
+        runCurrent()
+        assertTrue(result.await(), "先に待っていた送信を送らなくても、アクティブに変更の送信の結果を返す")
+        assertEquals(2, server.beats().size)
+        assertFalse(hub.own.value.manualAway)
+        assertEquals(Presence.Active, hub.own.value.presence)
+    }
+
+    @Test
+    fun anImmediateSendKeptDuringASendIsSentAfterItEvenPastTheLeaseOfThatSend() = runTest {
+        val server = Server(this)
+        // 端末の休止で、時計（壁時計）だけが進む。
+        var skew = 0L
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime + skew },
+            heartbeatSend = { body, beforeSend ->
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = false, interactive = true)
+        hub.recordActivity()
+        runCurrent()
+        assertEquals(1, server.beats().size)
+        // 30 秒の送信は要求を始めた（送った時刻は 30 秒）が、応答の前に端末が休止し、時計が 115 秒になった。
+        server.beatGate = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(2, server.beats().size)
+        skew = 85 * second
+        // リースが切れた後の操作。送信中なので、即時の送信として覚える。
+        hub.recordActivity()
+        runCurrent()
+        // 121 秒に先の送信が成功した。覚えた送信は、その送信（30 秒）からのリースを過ぎていても送る。
+        skew += 6 * second
+        server.beatGate!!.complete(Unit)
+        server.beatGate = null
+        runCurrent()
+        assertEquals(3, server.beats().size, "本人の操作から求めた送信は、先の送信からのリースで止めない")
+        assertEquals(Presence.Active, hub.own.value.presence)
+    }
+
+    @Test
+    fun anOperationAfterAnHourIdleSendsEvenWhenTheAuthWaitRunsPastTheLease() = runTest {
+        val server = Server(this)
+        var authWait = 0L
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                val wait = authWait
+                authWait = 0
+                delay(wait)
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = false, interactive = true)
+        hub.recordActivity()
+        runCurrent()
+        // 操作から60分まで30秒ごとに送り（最後は 59 分 30 秒）、その後は送らない。
+        advanceTimeBy(60 * 60 * second + 50 * second)
+        runCurrent()
+        val beats = server.beats().size
+        assertNull(hub.own.value.presence)
+        // 60 分 50 秒の操作で直ちに送る。認証を14秒待つ間に、最後の送信からのリース（90秒）が切れても送る。
+        authWait = 14 * second
+        hub.recordActivity()
+        advanceTimeBy(14 * second + 1)
+        runCurrent()
+        assertEquals(beats + 1, server.beats().size, "本人の操作から始めた送信は、前の成功からのリースで止めない")
+        assertEquals(Presence.Active, hub.own.value.presence)
+    }
+
+    @Test
+    fun aFirstReadWithADifferentManualSettingDropsTheStartupHeartbeatAnswer() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        // 起動時の heartbeat はサーバーで自動の設定のまま処理されたが、応答が遅い。その間にほかの端末が手動の離席にし、
+        // 最初の読み込みがそれを返した。
+        server.override = "away"
+        server.beatGate = CompletableDeferred()
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.own.value.loaded)
+        assertTrue(hub.own.value.manualAway)
+        server.override = "auto"
+        server.beatGate!!.complete(Unit)
+        server.beatGate = null
+        runCurrent()
+        assertTrue(hub.own.value.manualAway, "読み込みの前に送った heartbeat の応答で、読み込んだ手動の離席を戻さない")
+        assertEquals(Presence.Away, hub.own.value.presence)
     }
 
     @Test

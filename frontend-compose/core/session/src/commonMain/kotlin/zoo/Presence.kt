@@ -148,10 +148,12 @@ class PresenceHub(
     /** 本人のプロフィールの PATCH を 1 件ずつにする（ステータスの保存と共有）。 */
     private val profileWrite: Mutex = Mutex(),
     /**
-     * 相手の照会に添えるチャンネル（ゲストの照会に要る。ゲスト以外は null）。候補（固定中のチャンネル、表示箇所の
-     * 新しい順）のうち、今も相手と共有しているものを選び、なければ共有している別のチャンネルを返す。
+     * 相手の照会に添えるチャンネルの選び方（ゲストの照会に要る。ゲスト以外は null を返す）。照会を組み立てるときと答えを
+     * 反映するときに 1 回ずつ呼び、今の所属から作った選び方を、その回のすべての相手に使う。選び方は、候補（固定中の
+     * チャンネル、表示箇所の新しい順）のうち、今も相手と共有しているものを選び、なければ共有している別のチャンネルを返す。
      */
-    private val channelFor: (userId: String, candidates: List<String>) -> String? = { _, candidates -> candidates.firstOrNull() },
+    private val channelLookup: () -> (userId: String, candidates: List<String>) -> String? =
+        { { _, candidates -> candidates.firstOrNull() } },
     /**
      * 名簿 Shape から分かった本人のプロフィールの最新の版（`profile_rev`）。古い読み込みの応答を捨てる判定にだけ使い、
      * 保存の `base_rev` には使わない。
@@ -448,7 +450,11 @@ class PresenceHub(
         val at = now()
         val activity = lastActivity
         if (mode != Beat.Force) {
-            if (!interactive || !presenceShouldSend(at, activity, lastSent)) {
+            // 前の成功からのリースで止めるのは定期の送信だけ。本人の操作から始めた送信（無操作・失効からの操作、開いたとき、
+            // 送信中に求めて後で送るもの）は、無操作60分だけを確かめる。
+            val expired = if (mode == Beat.Periodic) !presenceShouldSend(at, activity, lastSent)
+                else presenceRemainingSeconds(at, activity) <= 0
+            if (!interactive || expired) {
                 forgetOwnPresence()
                 return false
             }
@@ -480,7 +486,7 @@ class PresenceHub(
         inflight = done
         // 認証ヘッダーを待つ間に画面が消えたり切断したりしたら、要求を始めない（サーバーのリースを延ばさない）。
         return try {
-            val result = awaitWithin(scope, PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause) { seconds, checkedAt ->
+            val result = awaitWithin(scope, PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause, byUser = mode != Beat.Periodic) { seconds, checkedAt ->
                 sentSeconds = seconds
                 sentAt = checkedAt
                 // 次の定期の送信は、実際に要求を始めた時刻（認証を待った後）から30秒で数え直す。
@@ -517,6 +523,8 @@ class PresenceHub(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: HeartbeatSkipped) {
+            // 送る直前に止めた。リースが切れていれば自分のランプを不明にする。
+            forgetIfLapsed(now())
             false
         } catch (_: Exception) {
             // サーバーのリースは自然に切れる。次の30秒で送り直す。
@@ -544,16 +552,21 @@ class PresenceHub(
 
     /**
      * heartbeat を 1 件送る。認証ヘッダーの取得の後、要求を始める直前（`beforeSend`）に画面・回線・休止と無操作の残りを
-     * 確かめる。待つ間に60分を過ぎていたら送らない。残り秒数が減っていたら、その要求は始めず、数え直した値で作り直す
+     * 確かめる。待つ間に60分を過ぎていたら送らない。定期の送信は、待つ間にリースが切れていても送らない（[byUser] の
+     * 本人の操作から始めた送信は送る）。残り秒数が減っていたら、その要求は始めず、数え直した値で作り直す
      * （本文は `beforeSend` の前に変換されるため）。
      */
-    private suspend fun sendHeartbeat(remaining: Int, pause: Int, sent: (seconds: Int, at: Long) -> Unit): JsonElement {
+    private suspend fun sendHeartbeat(remaining: Int, pause: Int, byUser: Boolean, sent: (seconds: Int, at: Long) -> Unit): JsonElement {
         var seconds = remaining
         repeat(3) {
             val sending = seconds
             val body = buildJsonObject { put("remaining_seconds", sending) }
             val check: suspend () -> Unit = {
                 if (stopped || !started || !interactive || !online || pause != pauseGen) throw HeartbeatSkipped()
+                // 認証を待つ間にリースが切れていたら、その後の本人の操作がない限り送らない（画面オンだけでは再開しない）。
+                // 本人の操作から始めた送信（アクティブに変更、無操作・失効からの操作、開いたとき）は、前の成功からの
+                // リースでは止めない。
+                if (!byUser && !presenceShouldSend(now(), lastActivity, lastSent)) throw HeartbeatSkipped()
                 val left = presenceRemainingSeconds(now(), lastActivity)
                 if (left <= 0) throw HeartbeatSkipped()
                 if (left < sending) {
@@ -814,7 +827,8 @@ class PresenceHub(
             )
         }
         // 新しい版が手動の設定を変えた（ほかの端末での保存）。その前に送った heartbeat は古い設定で答えるので、応答を使わない。
-        if (before.loaded && newer && before.manualAway != manualAway) ownGen++
+        // 最初の読み込みでも、表示していた手動の設定と違えば同じ（起動時に送った heartbeat の応答が、読み込みの設定を戻さない）。
+        if (newer && before.manualAway != manualAway) ownGen++
         markBehind()
         expireDnd()
     }
@@ -1132,9 +1146,10 @@ class PresenceHub(
      * ゲストの照会に添えるチャンネル。固定中のチャンネルを優先し、なければ表示箇所の新しい順に選ぶ。相手が答えから外れた
      * チャンネルは、ほかに候補があれば使わない。
      */
-    private fun channelOf(userId: String, target: Target): String? = nextChannel(userId, target).also { target.pinned = it }
+    private fun channelOf(userId: String, target: Target, channelFor: (String, List<String>) -> String?): String? =
+        nextChannel(userId, target, channelFor).also { target.pinned = it }
 
-    private fun nextChannel(userId: String, target: Target): String? {
+    private fun nextChannel(userId: String, target: Target, channelFor: (String, List<String>) -> String?): String? {
         val candidates = (listOfNotNull(target.pinned) + target.channels.filterNotNull().asReversed()).distinct()
         // すべてで外れたら、外れたのが最も前のチャンネルから（相手が再び参加したチャンネルを見つける）。
         val usable = candidates.filter { it !in target.unshared }
@@ -1149,7 +1164,9 @@ class PresenceHub(
         // 上限を超えるときは、画面に見えている相手を先にし、残りを新しく表示した順で埋める。
         val sorted = targets.entries.sortedWith(
             compareByDescending<Map.Entry<String, Target>> { it.value.shownBy.isNotEmpty() }.thenByDescending { it.value.at })
-        val chosen = sorted.take(PRESENCE_MAX_TARGETS).map { it.key to channelOf(it.key, it.value) }
+        // 今の所属から作った選び方を、この照会のすべての相手に使う（相手ごとに所属を走査しない）。
+        val lookup = channelLookup()
+        val chosen = sorted.take(PRESENCE_MAX_TARGETS).map { it.key to channelOf(it.key, it.value, lookup) }
         // 照会した登録。照会中に表示をすべて閉じて開き直した相手（新しい登録）には、この答えを使わない。
         val asked = sorted.take(PRESENCE_MAX_TARGETS).associate { it.key to it.value }
         // 上限を超えた相手は、要求を大きくせず不明にする。
@@ -1179,8 +1196,10 @@ class PresenceHub(
                 .associate { it.text("user_id") to Presence.parse(it.text("presence")) }
             // 照会中に同期で知ったチャンネルの削除・所属の解除・閲覧不可で、照会に使ったチャンネルを今は共有して
             // いない相手は、変更前の答えを使わずランプを消し、今のチャンネルで読み直す。
+            // 反映の前に、今の所属と閲覧可否から選び方を 1 回作り直す（照会の後の変更を確かめる）。
+            val sharing = channelLookup()
             val moved = chosen.filter { (id, channel) ->
-                channel != null && targets[id]?.pinned == channel && channelFor(id, listOf(channel)) != channel
+                channel != null && targets[id]?.pinned == channel && sharing(id, listOf(channel)) != channel
             }.map { it.first }.toSet()
             for (id in moved) targets[id]?.pinned = null
             if (moved.isNotEmpty()) dirty = true
@@ -1211,7 +1230,7 @@ class PresenceHub(
                         target.unshared.remove(channel)
                         target.unshared += channel
                         target.pinned = null
-                        val next = nextChannel(id, target)
+                        val next = nextChannel(id, target, sharing)
                         if (next != null && next != channel && next !in target.unshared) dirty = true
                     }
                     // 照会中に表示をやめた相手は不明のままにする。存在しない・閲覧できない相手も不明。
@@ -1244,12 +1263,30 @@ class PresenceHub(
 fun sharedChannel(
     userId: String, me: String, members: List<Row>, channels: List<Row>, denied: Set<String>,
     preferred: List<String> = emptyList(),
-): String? {
-    val live = channels.asSequence().filterNot { it.present("deleted_at") }.map { it.text("id") }
-        .filter { it !in denied }.toSet()
-    val current = members.filterNot { it.present("deleted_at") }.filter { it.text("channel_id") in live }
-    val mine = current.filter { it.text("user_id") == me }.map { it.text("channel_id") }.toSet()
-    val shared = current.filter { it.text("user_id") == userId && it.text("channel_id") in mine }.map { it.text("channel_id") }
-    // 表示箇所のチャンネル（固定中のものが先）を、今も共有していれば優先する。
-    return preferred.firstOrNull { it in shared } ?: shared.firstOrNull()
+): String? = sharedChannels(me, members, channels, denied)(userId, preferred)
+
+/**
+ * [sharedChannel] の選び方を、所属を 1 回だけ走査して相手ごとの共有チャンネルにまとめて返す。照会や答えの反映で多くの
+ * 相手を選ぶときに、相手ごとにチャンネルと所属の一覧を走査し直さない。
+ */
+fun sharedChannels(
+    me: String, members: List<Row>, channels: List<Row>, denied: Set<String>,
+): (userId: String, preferred: List<String>) -> String? {
+    val live = HashSet<String>()
+    for (channel in channels) {
+        if (!channel.present("deleted_at")) channel.text("id").takeIf { it !in denied }?.let(live::add)
+    }
+    val current = members.filter { !it.present("deleted_at") && it.text("channel_id") in live }
+    val mine = current.mapNotNullTo(HashSet()) { row -> row.text("channel_id").takeIf { row.text("user_id") == me } }
+    // 相手ごとの共有チャンネル（所属の行の順）。
+    val shared = HashMap<String, LinkedHashSet<String>>()
+    for (row in current) {
+        val channel = row.text("channel_id")
+        if (channel in mine) shared.getOrPut(row.text("user_id")) { LinkedHashSet() } += channel
+    }
+    return { userId, preferred ->
+        val with = shared[userId]
+        // 表示箇所のチャンネル（固定中のものが先）を、今も共有していれば優先する。
+        if (with == null) null else preferred.firstOrNull { it in with } ?: with.firstOrNull()
+    }
 }

@@ -142,8 +142,10 @@ internal fun memberProfileWanted(self: Boolean, listed: Boolean, source: MemberS
  * GET /api/users/{id}/profile を開いたときに 1 回読んでタイムゾーンだけを使う。名簿が今の接続で追いつくまでは待ち、
  * 追いついた名簿にいないと初めて分かったときに同じ要求を 1 回読み、ステータスとタイムゾーンを使う。追いついたかと、いるかは
  * 同じ `connectionRows` で決める（[usersById] は別に非同期で作るので、追いついた直後は古いことがある）。結果（成功・失敗）は
- * 詳細の対象ごとに保ち、名簿が再接続して追いつき直しても読み直さない。読み直すのは「再読み込み」を押したときだけ。
- * 開いている間の再取得とポーリングはしない。本人は読まず、本人のプロフィールの設定（[PresenceHub.zone]）を使う。
+ * 詳細の対象ごとに保ち、名簿が再接続して追いつき直しても読み直さない。読み直すのは「再読み込み」を押したときと、
+ * 相手が名簿に入った後にまた外れたとき（名簿に入る前の値は古いかもしれない）、名簿から外れたとき（名簿にいる間に読んだ
+ * タイムゾーンだけの結果では、ステータスを示せない）だけ。開いている間の再取得とポーリングはしない。本人は読まず、本人の
+ * プロフィールの設定（[PresenceHub.zone]）を使う。
  */
 @Composable
 internal fun rememberMemberStatus(
@@ -160,19 +162,23 @@ internal fun rememberMemberStatus(
     val inSynced = remember(synced, id) { id != null && synced?.any { it.text("id") == id } == true }
     val listed = id != null && (inSynced || usersById[id] != null)
     val source = memberStatusSource(listed, synced != null, failure != null)
-    var result by remember(detail) { mutableStateOf<ProfileRead?>(null) }
-    var requested by remember(detail) { mutableIntStateOf(0) }
-    var started by remember(detail) { mutableIntStateOf(-1) }
+    // 読み込みの結果と状態は、詳細の対象と「名簿にいるか」ごとに持つ。名簿に入ったら（タイムゾーンのために）読み直し、
+    // また外れたときは名簿に入る前の値を示さず読み直す（構成の中で切り替わるので、外れた最初の描画から読み込み中になる）。
+    // 名簿の再接続では名簿にいるかが変わらないので保つ。
+    var result by remember(detail, listed) { mutableStateOf<ProfileRead?>(null) }
+    var requested by remember(detail, listed) { mutableIntStateOf(0) }
+    var started by remember(detail, listed) { mutableIntStateOf(-1) }
     val wanted = detail != null && memberProfileWanted(self, listed, source, result != null)
-    LaunchedEffect(detail, requested, wanted) {
+    LaunchedEffect(detail, listed, requested, wanted) {
         if (detail == null || !wanted || started == requested) return@LaunchedEffect
         started = requested
-        result = ProfileRead.Loading
+        val loading = ProfileRead.Loading()
+        result = loading
         result = try {
             ProfileRead.Done(read(detail.userId))
         } catch (cancelled: CancellationException) {
-            // 読み終わる前に詳細を閉じたなどで止めた。次に必要になったら読み直す。
-            if (result == ProfileRead.Loading) {
+            // 読み終わる前に止めた（詳細を閉じた、名簿に入ったなど）。この読み込みのままなら、次に必要になったら読み直す。
+            if (result === loading) {
                 result = null
                 started = -1
             }
@@ -194,7 +200,7 @@ internal fun rememberMemberStatus(
             else -> MemberStatusLoad.Loading
         }) { requested += 1 }
         kept != null -> MemberStatusView(profileStatus, when (kept) {
-            ProfileRead.Loading -> MemberStatusLoad.Loading
+            is ProfileRead.Loading -> MemberStatusLoad.Loading
             ProfileRead.Failed -> MemberStatusLoad.Failed
             is ProfileRead.Done -> MemberStatusLoad.Known
         }, loaded?.timeZone) { requested += 1 }
@@ -214,7 +220,8 @@ internal fun rememberMemberStatus(
 }
 
 private sealed interface ProfileRead {
-    data object Loading : ProfileRead
+    /** 読み込みごとに別のインスタンスにし、止めた読み込みが後の読み込みの状態を消さないようにする。 */
+    class Loading : ProfileRead
     data object Failed : ProfileRead
     data class Done(val profile: MemberProfile) : ProfileRead
 }

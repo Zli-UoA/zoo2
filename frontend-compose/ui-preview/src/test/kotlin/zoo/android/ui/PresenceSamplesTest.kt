@@ -125,6 +125,31 @@ class PresenceSamplesTest {
     }
 
     @Test
+    fun aLampRegisteredBeforeTheRosterLeavesTheQueryWhenItsUserTurnsOutToBeABot() {
+        // 名簿が届く前は Bot か分からないので登録する。名簿で Bot と分かったら、その行だけ外し、ほかの行は登録し直さない。
+        var registrations = 0
+        var bots by mutableStateOf(emptySet<String>())
+        val retain = { id: String, _: String? ->
+            registrations++
+            retains[id] = (retains[id] ?: 0) + 1
+            ({ retains[id] = retains.getValue(id) - 1 })
+        }
+        ui.setContent {
+            val counting = PresenceDisplay(retain = retain, bots = bots)
+            CompositionLocalProvider(LocalPresenceDisplay provides counting) {
+                PresenceLamp("helper-bot", AndroidColors(false), 40.dp)
+                PresenceLamp("mizuki", AndroidColors(false), 40.dp)
+            }
+        }
+        ui.runOnIdle { assertEquals(setOf("helper-bot", "mizuki"), retained) }
+        ui.runOnIdle { bots = setOf("helper-bot") }
+        ui.runOnIdle {
+            assertEquals(setOf("mizuki"), retained)
+            assertEquals(2, registrations)
+        }
+    }
+
+    @Test
     fun aLampWithoutItsOwnChannelRegistersTheShownChannel() {
         val channels = mutableMapOf<String, String?>()
         val registering = PresenceDisplay(retain = { id, channel -> channels[id] = channel; ({}) })

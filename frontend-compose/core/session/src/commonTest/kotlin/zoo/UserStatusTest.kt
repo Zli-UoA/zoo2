@@ -179,6 +179,59 @@ class UserStatusTest {
     }
 
     @Test
+    fun theNewestKnownValueCountsTheRowAndPendingSaves() = runTest {
+        val rows = MutableStateFlow(listOf(userAt(5, "行")))
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, now = { 0L })
+        backgroundScope.launch { clock.statuses.collect {} }
+        runCurrent()
+        val late = OwnUserStatus(UserStatus("", "遅れた応答"), 4)
+        val row = OwnUserStatus(UserStatus("", "行"), 5)
+        // 渡した本人の行が、遅れて届いた応答より新しい。
+        assertEquals(row, clock.newestKnown(late, row))
+        // 本人の行を渡さなくても、すでに受け取った行の版を使う。
+        assertEquals(row, clock.newestKnown(late, null))
+        // まだ名簿に届いていない、より新しい保存の応答も数える。
+        clock.saved(OwnUserStatus(UserStatus("", "保存"), 6), UserStatus("", "行"))
+        assertEquals(OwnUserStatus(UserStatus("", "保存"), 6), clock.newestKnown(late, row))
+        // 応答の方が新しければ、応答を使う。
+        val newest = OwnUserStatus(UserStatus("", "最新"), 7)
+        assertEquals(newest, clock.newestKnown(newest, row))
+        // 同じ版なら、保存の応答や受け取った値より、今の本人の行を使う。
+        val sameRev = OwnUserStatus(UserStatus("", "行（版 6）"), 6)
+        assertEquals(sameRev, clock.newestKnown(OwnUserStatus(UserStatus("", "応答（版 6）"), 6), sameRev))
+        // 版のない（移行前のキャッシュの）行は、版の分かった値を上書きしない。
+        assertEquals(OwnUserStatus(UserStatus("", "保存"), 6), clock.newestKnown(late, legacy(UserStatus("", "キャッシュ"))))
+    }
+
+    @Test
+    fun theNewestKnownValueCountsTheProfileReadByThePresenceHub() = runTest {
+        val rows = MutableStateFlow(listOf(userAt(5, "行")))
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, now = { 0L })
+        backgroundScope.launch { clock.statuses.collect {} }
+        runCurrent()
+        val late = OwnUserStatus(UserStatus("", "遅れた応答"), 4)
+        val row = OwnUserStatus(UserStatus("", "行"), 5)
+        // 在席の処理の読み込み（前面への復帰など）が、名簿より新しい版を先に受け取った。遅れて届いた 409 の値より使う。
+        val read = OwnUserStatus(UserStatus("", "読み込み"), 7)
+        clock.read(read)
+        assertEquals(read, clock.newestKnown(late, row))
+        // 同じ版なら、今の本人の行を使う。
+        val sameRev = OwnUserStatus(UserStatus("", "行（版 7）"), 7)
+        assertEquals(sameRev, clock.newestKnown(late, sameRev))
+    }
+
+    @Test
+    fun withoutRevisionsTheNewestKnownValueIsTheAnswerItself() = runTest {
+        // profile_rev を返さない旧サーバーでは比べられないので、受け取った応答をそのまま使う。
+        val rows = MutableStateFlow(listOf(user("me", "", "行", null)))
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, now = { 0L })
+        backgroundScope.launch { clock.statuses.collect {} }
+        runCurrent()
+        val answer = legacy(UserStatus("", "応答"))
+        assertEquals(answer, clock.newestKnown(answer, legacy(UserStatus("", "行"))))
+    }
+
+    @Test
     fun aRowWithALaterRevSettlesEveryEarlierSave() {
         val b = OwnUserStatus(UserStatus("", "B"), 2)
         val c = OwnUserStatus(UserStatus("", "C"), 3)

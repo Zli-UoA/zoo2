@@ -34,6 +34,8 @@ import zoo.Presence
 class PresenceDisplay(
     val presence: Map<String, Presence> = emptyMap(),
     val retain: (userId: String, channelId: String?) -> () -> Unit = { _, _ -> {} },
+    /** 在席のない相手（Bot）。ランプを出さず、照会にも加えない。名簿で後から分かったら、その行だけ登録を外す。 */
+    val bots: Set<String> = emptySet(),
     /** ランプ（[lamp] は表示箇所ごとの鍵）が画面に見えているか。上限を超えるときに見えている相手を先に照会する。 */
     val shown: (userId: String, lamp: Any, visible: Boolean) -> Unit = { _, _, _ -> },
 )
@@ -63,7 +65,10 @@ fun PresenceLamp(userId: String, colors: AndroidColors, avatar: Dp, modifier: Mo
     val lamp = remember { Any() }
     // 画面に見えているか（スクロールの外に出た行は見えていない）。ランプが不明で描かない間も、同じ場所で確かめる。
     var visible by remember { mutableStateOf(false) }
-    DisposableEffect(userId, channelId, retain, shown) {
+    // Bot かどうかも鍵にする（名簿が届く前に登録した行も、Bot と分かったら照会から外す）。
+    val bot = userId in display.bots
+    DisposableEffect(userId, channelId, bot, retain, shown) {
+        if (bot) return@DisposableEffect onDispose {}
         val release = retain(userId, channelId)
         if (visible) shown(userId, lamp, true)
         onDispose {

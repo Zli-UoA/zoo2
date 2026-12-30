@@ -245,7 +245,10 @@ class Session(
                     val current = failure.profileConflict() ?: throw failure
                     userStatusClock.saved(current, before)
                     failure.conflictProfile()?.let { presence.adoptProfile(it, sentZone = zones) }
-                    throw UserStatusConflict(current)
+                    // 応答より先に、より新しい版の行（別の端末の保存）や保存の応答を受け取っていれば、そちらを今の値として示す。
+                    val row = (users.connectionRows.value ?: users.displayRows.value)
+                        .firstOrNull { it.text("id") == config.userId }?.ownUserStatus()
+                    throw UserStatusConflict(userStatusClock.newestKnown(current, row))
                 }
                 // 手動の離席・通知の一時停止とその版も、同じ応答から受け取る。
                 presence.adoptProfile(response, sentZone = zones)
@@ -262,7 +265,7 @@ class Session(
      */
     private val presenceState = lazy {
         PresenceHub(config.userId, scope, { path, method, body -> api.request(path, method, body) },
-            { kotlin.time.Clock.System.now().toEpochMilliseconds() }, ownProfileWrite, ::sharedChannelForGuest,
+            { kotlin.time.Clock.System.now().toEpochMilliseconds() }, ownProfileWrite, ::guestChannelLookup,
             knownRev = { userStatusClock.own.value.current?.rev },
             onProfile = ::adoptPresenceSave,
             onRead = { profile -> userStatusClock.read(profile.ownUserStatus()) },
@@ -307,14 +310,14 @@ class Session(
     }
 
     /**
-     * ゲストは相手と共有するチャンネルを照会に添える（サーバーが双方の所属を確かめる）。[candidates]（表示箇所の
-     * チャンネル）のうち今も共有しているものを優先する。ゲスト以外は添えない。
+     * ゲストは相手と共有するチャンネルを照会に添える（サーバーが双方の所属を確かめる）。照会と答えの反映のたびに 1 回、
+     * 今の所属と閲覧可否から相手ごとの共有チャンネルをまとめ、候補（表示箇所のチャンネル）のうち今も共有しているものを
+     * 優先して選ぶ。ゲスト以外は添えない。
      */
-    private fun sharedChannelForGuest(userId: String, candidates: List<String>): String? {
+    private fun guestChannelLookup(): (String, List<String>) -> String? {
         val me = config.userId
-        if (repo.users.displayRows.value.firstOrNull { it.text("id") == me }?.flag("is_guest") != true) return null
-        return sharedChannel(userId, me, repo.members.rows.value, repo.channels.rows.value,
-            repo.channelsWithoutAccess.value, candidates)
+        if (repo.users.displayRows.value.firstOrNull { it.text("id") == me }?.flag("is_guest") != true) return { _, _ -> null }
+        return sharedChannels(me, repo.members.rows.value, repo.channels.rows.value, repo.channelsWithoutAccess.value)
     }
 
     val channelPins by lazy { ChannelPins(this) }
