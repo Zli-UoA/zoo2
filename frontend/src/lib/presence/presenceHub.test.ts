@@ -1397,6 +1397,77 @@ describe("PresenceHub", () => {
     expect(env.count("/api/presence/heartbeat")).toBe(2);
   });
 
+  it("counts the next periodic send from when the send left, after waiting for another tab's", async () => {
+    const locks = new FakeLocks();
+    env = setup({ locks });
+    env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    // Another tab's "set active" holds the send lock from 25 s to 40 s; the tick at 30 s waits.
+    await vi.advanceTimersByTimeAsync(25_000);
+    env.fire(env.win, "keydown");
+    const releaseSend = locks.occupy("zoo:presence:send:me");
+    await vi.advanceTimersByTimeAsync(15_000);
+    releaseSend();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    // The next one leaves 30 s after that send (70 s), not 30 s after it was planned.
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(3);
+  });
+
+  it("reports again after the send in flight when an operation asked for an immediate send", async () => {
+    env = setup();
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(20_000);
+    env.fire(env.win, "keydown");
+    // The tick at 60:00 sends with 20 s left and is still in flight when the window is shown
+    // again from the tray (an operation that asks for an immediate send).
+    await vi.advanceTimersByTimeAsync(3_579_000);
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(1_000);
+    const before = env.count("/api/presence/heartbeat");
+    expect(env.calls.at(-1)?.[1]?.body).toEqual({ remaining_seconds: 20 });
+    await vi.advanceTimersByTimeAsync(3_000);
+    hub.setHiddenToTray(true);
+    hub.setHiddenToTray(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(before);
+    env.server.beatDelay = Promise.resolve();
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    // Sent once the one in flight settled, with the full extension, before the next tick.
+    expect(env.count("/api/presence/heartbeat")).toBe(before + 1);
+    expect(env.calls.at(-1)?.[1]?.body).toEqual({ remaining_seconds: 3600 });
+    expect(hub.getOwn().presence).toBe("active");
+  });
+
+  it("does not let another tab's heartbeat sent before a read found a newer manual away undo it", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const other = new channels.FakeChannel("zoo:presence:own:me");
+    // Another tab's heartbeat leaves; then another device sets manual away (revision 2) and a
+    // read here shows it before that heartbeat's answer arrives.
+    const sentAt = Date.now();
+    await vi.advanceTimersByTimeAsync(1_000);
+    env.server.profile = { presence: "away", presence_override: "away", profile_rev: 2 };
+    await hub.loadOwn();
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away", rev: 2 });
+    other.postMessage({ kind: "presence", presence: "active", sentAt });
+    channels.flush();
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
+    // A heartbeat sent after the read is applied.
+    other.postMessage({ kind: "presence", presence: "away", sentAt: Date.now() + 1 });
+    channels.flush();
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
+  });
+
   it("does not show active from a success answered after the lease ran out", async () => {
     env = setup();
     let answer!: () => void;
