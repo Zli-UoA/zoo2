@@ -258,6 +258,7 @@ class UserStatusClock(
     }
 
     /** 受け取った本人の行のうち最も新しい版。これより古い版の行は、遅れて届いたものとして無視する。 */
+    @kotlin.concurrent.Volatile
     private var newestRow: OwnUserStatus? = null
 
     private fun newest(row: OwnUserStatus): OwnUserStatus {
@@ -309,6 +310,10 @@ class UserStatusClock(
      * [before] は、まだ名簿に届いていない保存がないときだけ使う（版のない旧サーバーの照合用）。
      */
     fun saved(status: OwnUserStatus, before: UserStatus?) {
+        // すでに受け取った本人の行（GET を含む）の版以下の応答は、遅れて届いた古い値なので使わない（同じ版なら行を使う）。
+        // 本人の行が名簿から消えている間も、その版より古い値に戻さない。
+        val known = newestRow?.rev
+        if (status.rev != null && known != null && status.rev <= known) return
         pending.update { it?.appending(status) ?: PendingStatuses(before, listOf(status)) }
     }
 

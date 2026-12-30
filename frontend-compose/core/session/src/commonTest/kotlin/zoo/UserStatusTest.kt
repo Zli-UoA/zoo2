@@ -157,6 +157,28 @@ class UserStatusTest {
     }
 
     @Test
+    fun aLateSaveResponseOlderThanTheNewestRowIsNotShownWhileTheOwnRowIsMissing() = runTest {
+        // 本人の行は版 7 まで届いた後、名簿から消えた（GET の応答待ち）。
+        val rows = MutableStateFlow(listOf(userAt(7, "最新")))
+        val synced = MutableStateFlow<List<Row>?>(listOf(userAt(7, "最新")))
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, synced, now = { 0L }) { kotlinx.coroutines.awaitCancellation() }
+        backgroundScope.launch { clock.statuses.collect {} }
+        runCurrent()
+        rows.value = emptyList()
+        synced.value = emptyList()
+        runCurrent()
+        // 版 5 の保存の応答が遅れて届いても、すでに知っている版 7 より古いので本人の値にしない。
+        clock.saved(OwnUserStatus(UserStatus("", "古い保存"), 5), UserStatus("", "最新"))
+        runCurrent()
+        assertNotEquals(UserStatus("", "古い保存"), clock.own.value.current?.status)
+        // 版 7 より新しい保存の応答は、本人の行がなくても使い、保存の応答どうしでは新しい方を残す。
+        clock.saved(OwnUserStatus(UserStatus("", "新しい保存"), 8), UserStatus("", "最新"))
+        clock.saved(OwnUserStatus(UserStatus("", "古い保存"), 6), UserStatus("", "最新"))
+        runCurrent()
+        assertEquals(OwnUserStatus(UserStatus("", "新しい保存"), 8), clock.own.value.current)
+    }
+
+    @Test
     fun aRowWithALaterRevSettlesEveryEarlierSave() {
         val b = OwnUserStatus(UserStatus("", "B"), 2)
         val c = OwnUserStatus(UserStatus("", "C"), 3)
