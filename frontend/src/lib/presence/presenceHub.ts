@@ -827,10 +827,14 @@ export class PresenceHub {
   /**
    * A revision of the own profile seen elsewhere (the users Shape). The Shape carries the
    * public status but not the private settings (manual away, the notification pause), so a
-   * newer revision saved on another device is read once through the own profile.
+   * newer revision saved on another device is read once through the own profile. Undefined:
+   * the Shape has no own row now (no channels, or the last one was left), so no revision tells
+   * of a save elsewhere and `retryOwn` reads again.
    */
-  noteRevision(rev: number) {
+  noteRevision(rev: number | undefined) {
     if (this.stopped) return;
+    this.ownRow = rev !== undefined;
+    if (rev === undefined) return;
     this.seenRev = Math.max(this.seenRev ?? rev, rev);
     if (this.own.rev === undefined) {
       // While the first read is in flight, it decides after its answer (see `loadOwn`). After
@@ -847,6 +851,8 @@ export class PresenceHub {
     }
     if (this.needsRead()) void this.loadOwn();
   }
+  /** Whether the Shape shows an own row now (see `noteRevision`). */
+  private ownRow = false;
   /** The highest own revision the Shape showed, and the last one a read was started for. */
   private seenRev: number | undefined;
   private askedRev: number | undefined;
@@ -866,7 +872,7 @@ export class PresenceHub {
    */
   retryOwn() {
     if (this.stopped || this.ownRead) return;
-    if (this.own.dndKnown && !this.readFailed && this.seenRev !== undefined) return;
+    if (this.own.dndKnown && !this.readFailed && this.ownRow) return;
     void this.loadOwn();
   }
   /**
