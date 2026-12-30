@@ -26,6 +26,8 @@ class PresenceHubTest {
         var beatGate: CompletableDeferred<Unit>? = null
         var profileGate: CompletableDeferred<Unit>? = null
         var patchGate: CompletableDeferred<Unit>? = null
+        /** PATCH を、[patchGate] を待った後（書き込む前）に失敗させる。 */
+        var failPatch = false
         /** 保存を書き込んだ後、応答を返す前に止める（書き込んだ時点の値を返す）。 */
         var patchAnswerGate: CompletableDeferred<Unit>? = null
         /** 本人のプロフィールの版（`profile_rev`）。null は版を返さない旧サーバー。 */
@@ -56,6 +58,7 @@ class PresenceHubTest {
                         return read
                     }
                     patchGate?.await()
+                    if (failPatch) error("offline")
                     (body as JsonObject).let { patch ->
                         val base = patch["base_rev"]?.jsonPrimitive?.longOrNull
                         val current = rev
@@ -652,11 +655,18 @@ class PresenceHubTest {
         assertTrue(hub.own.value.pauseUnsettled)
         val reads = server.reads().size
         assertTrue(reads >= 2, "結果が分からなければ本人の設定を読み直す")
-        // 読み直しでサーバーの設定（再開は届かず、停止中のまま）を確かめてから保留を解く。
-        server.patchGate = null
+        // 読み直しは停止中の設定を返したが、保存の要求はまだ動いている（後から届くかもしれない）ので保留を続ける。
         server.profileGate!!.complete(Unit)
         server.profileGate = null
         runCurrent()
+        assertTrue(hub.own.value.pauseUnsettled)
+        // 要求が失敗した（HTTP の上限など）。その後に始めた読み込みでサーバーの設定（再開は届かず、停止中のまま）を
+        // 確かめてから保留を解く。
+        server.failPatch = true
+        server.patchGate!!.complete(Unit)
+        server.patchGate = null
+        runCurrent()
+        assertEquals(reads + 1, server.reads().size)
         assertFalse(hub.own.value.pauseUnsettled)
         assertNotNull(hub.own.value.dndUntil)
     }
@@ -740,6 +750,55 @@ class PresenceHubTest {
         rows.value = listOf(obj("id" to "other"))
         runCurrent()
         assertTrue(hub.ownUnlisted)
+    }
+
+    @Test
+    fun aPauseSaveStillRunningAfterFifteenSecondsKeepsTheHoldUntilItsAnswerOrALaterRead() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertFalse(hub.own.value.pauseUnsettled)
+        // 保存の要求が遅い（サーバーはまだ書き込んでいない）。15秒で待つのをやめても、要求は続く。
+        server.patchGate = CompletableDeferred()
+        val until = testScheduler.currentTime + 30 * minute
+        val save = async { runCatching { hub.pauseNotifications(until) } }
+        advanceTimeBy(USER_STATUS_SAVE_TIMEOUT_MS + 1)
+        runCurrent()
+        assertTrue(save.await().isFailure, "画面の待機は15秒で終える")
+        // 待つのをやめた後の読み込みは、保存の前の設定（停止なし）を返した。保存が届く前なので、保留を解かない。
+        assertTrue(server.reads().size >= 2)
+        assertNull(hub.own.value.dndUntil)
+        assertTrue(hub.own.value.pauseUnsettled, "まだ動いている保存の前に読んだ設定で、保留を解かない")
+        // 保存が届いた。その応答を採用し、保留を解く。
+        server.patchGate!!.complete(Unit)
+        server.patchGate = null
+        runCurrent()
+        assertEquals(until, hub.own.value.dndUntil)
+        assertEquals(6L, hub.settingsRev)
+        assertFalse(hub.own.value.pauseUnsettled)
+
+        // 遅れた保存が失敗したら、その後に始めた読み込みで確かめるまで保留する。
+        server.patchGate = CompletableDeferred()
+        val resume = async { runCatching { hub.pauseNotifications(null) } }
+        advanceTimeBy(USER_STATUS_SAVE_TIMEOUT_MS + 1)
+        runCurrent()
+        assertTrue(resume.await().isFailure)
+        assertTrue(hub.own.value.pauseUnsettled)
+        val reads = server.reads().size
+        server.failPatch = true
+        server.profileGate = CompletableDeferred()
+        server.patchGate!!.complete(Unit)
+        server.patchGate = null
+        runCurrent()
+        assertEquals(reads + 1, server.reads().size, "失敗の後に読み直す")
+        assertTrue(hub.own.value.pauseUnsettled, "その読み込みが答えるまで保留する")
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        assertFalse(hub.own.value.pauseUnsettled)
+        assertEquals(until, hub.own.value.dndUntil, "再開は届いていない")
     }
 
     @Test
