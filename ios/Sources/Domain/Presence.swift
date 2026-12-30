@@ -188,9 +188,12 @@ struct HeartbeatSchedule: Equatable, Sendable {
     }
 
     /// 送信の結果。成功の時刻は送った時刻にする（サーバーの期限は受信時から数える）。
+    /// 認証を待ってから送った成功なら、次の定期の送信もその時刻から 30 秒で数える（送信を始めた時刻からではない）。
     mutating func finish(sentAt: Date, ok: Bool) {
         inFlight = false
-        if ok { lastSuccess = max(lastSuccess ?? sentAt, sentAt) }
+        guard ok else { return }
+        lastSuccess = max(lastSuccess ?? sentAt, sentAt)
+        if let lastAttempt, sentAt > lastAttempt { self.lastAttempt = sentAt }
     }
 
     /// 次に `start` を試す時刻。送信中・停止中は `nil`（応答か次の操作で試し直す）。
