@@ -74,6 +74,32 @@ async fn create_user(app: &Router, id: &str) -> String {
 }
 
 #[test]
+fn zeee_rejects_service_token_with_dev_auth() {
+    use backend::{roles::ApiRole, routes::channel_notes::zeee::Client};
+    // Keep process-wide environment changes out of parallel tests.
+    if std::env::var_os("ZEEE_TEST_CHILD").is_some() {
+        let mut config = Config::from_env();
+        config.dev_auth_enabled = true;
+        assert!(
+            Client::from_env(&config, ApiRole::Preview)
+                .unwrap()
+                .is_none()
+        );
+        assert!(Client::from_env(&config, ApiRole::Local).is_err());
+        config.dev_auth_enabled = false;
+        assert!(Client::from_env(&config, ApiRole::Local).unwrap().is_some());
+        return;
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "zeee_rejects_service_token_with_dev_auth"])
+        .env("ZEEE_TEST_CHILD", "1")
+        .env("ZEEE_SYNC_TOKEN", "x".repeat(43))
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
 fn zeee_validates_service_endpoint_and_token() {
     use backend::routes::channel_notes::zeee::Client;
     let build = |endpoint: &str| Client::new(endpoint.into(), "x".repeat(43));
@@ -612,6 +638,17 @@ async fn zeee_sync_survives_member_departure_and_never_overwrites_a_detached_not
     .await;
     assert_eq!(conflicted["data"]["content"], "local");
     assert_eq!(conflicted["data"]["zeee"]["failed"], true);
+    // Force a PostgreSQL integer overflow during the note write, after a successful fetch.
+    toasty::sql::statement("UPDATE channel_notes SET version=2147483647 WHERE id=$1")
+        .bind(new_id)
+        .exec(&mut db.clone())
+        .await?;
+    toasty::sql::statement("UPDATE channel_note_zeee_links SET synced_version=2147483647, failed=false, next_sync_at=now() WHERE note_id=$1")
+        .bind(new_id).exec(&mut db.clone()).await?;
+    client.sync_due(&db).await?;
+    let retry = toasty::sql::query("SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND failed AND next_sync_at BETWEEN now()+interval '1 minute' AND now()+interval '3 minutes'")
+        .bind(new_id).exec(&mut db.clone()).await?;
+    assert_eq!(retry.len(), 1);
     server.verify().await;
     toasty::sql::statement("DELETE FROM channel_note_zeee_links WHERE channel_id=$1")
         .bind(channel.as_str())

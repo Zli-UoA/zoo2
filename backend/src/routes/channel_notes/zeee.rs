@@ -64,7 +64,7 @@ fn configured(client: Option<Extension<Client>>) -> Result<Client, AppError> {
 }
 
 impl Client {
-    pub fn from_env(_config: &Config, role: ApiRole) -> anyhow::Result<Option<Self>> {
+    pub fn from_env(config: &Config, role: ApiRole) -> anyhow::Result<Option<Self>> {
         if role == ApiRole::Preview {
             return Ok(None);
         }
@@ -74,6 +74,10 @@ impl Client {
             Ok(value) if value.is_empty() => return Ok(None),
             Ok(value) => value,
         };
+        anyhow::ensure!(
+            !config.dev_auth_enabled,
+            "ZEEE_SYNC_TOKEN cannot be used with development authentication"
+        );
         Self::new("https://zeee.zli.works/api/zoo".into(), token).map(Some)
     }
 
@@ -401,6 +405,21 @@ impl Client {
                 async move {
                     if self.refresh(&mut db, &job, attempt).await.is_err() {
                         tracing::warn!("Could not persist Zeee sync result");
+                        // The failed transaction cannot record its own retry. Recheck
+                        // channel state and keep the attempt guard on the new write.
+                        let retry: Result<(), AppError> = async {
+                            let mut tx = db.transaction().await?;
+                            if Self::active(&mut tx, &job, attempt).await? {
+                                Self::record_failure(tx, &job, attempt).await?;
+                            } else {
+                                tx.commit().await?;
+                            }
+                            Ok(())
+                        }
+                        .await;
+                        if retry.is_err() {
+                            tracing::warn!("Could not schedule Zeee sync retry");
+                        }
                     }
                 }
             })
