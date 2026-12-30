@@ -691,15 +691,14 @@ class PresenceHub(
             loadOwn()
             if (!ownState.value.loaded) throw OwnProfileUnavailable()
         }
-        var sentZone = 0
-        val profile = profileWrite.withLock {
+        return profileWrite.withLock {
             // 先の保存（ステータスを含む）の応答を待ってから、その版を送る。
             // 表示している在席・通知の設定を読んだ（保存した）ときの版を送る。名簿 Shape で先に知った新しい版は使わない
             // （別の変更が先に保存されていれば、古い画面からの保存は 409 になり、今の値を受け取る）。
             // [baseRev]（メニューを開いたときの版）があればそれを送り、開いた後のほかの端末の変更を 409 で知る。
             val payload = JsonObject(body + listOfNotNull((baseRev ?: ownRev)?.let { "base_rev" to JsonPrimitive(it) }))
-            sentZone = zoneGen
-            try {
+            val sentZone = zoneGen
+            val answer = try {
                 awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false) { request("/api/users/me/profile", "PATCH", payload) }
                     ?: error("Profile save timed out")
             } catch (failure: ApiException) {
@@ -707,11 +706,13 @@ class PresenceHub(
                 if (adoptProfile(current, sentZone = sentZone)) onProfile(current)
                 throw OwnProfileConflict()
             }
-        } as? JsonObject ?: error("Unexpected profile response")
-        // 応答より新しい版を先に受け取っていれば（読み込み・名簿・ほかの保存）、応答を表示にも副作用にも使わない。
-        if (!adoptProfile(profile, sentZone = sentZone)) return false
-        onProfile(profile)
-        return true
+            val profile = answer as? JsonObject ?: error("Unexpected profile response")
+            // 応答は鍵を持ったまま採る（次の保存が、この保存の後の版とタイムゾーンから始まるように）。
+            // 応答より新しい版を先に受け取っていれば（読み込み・名簿・ほかの保存）、応答を表示にも副作用にも使わない。
+            if (!adoptProfile(profile, sentZone = sentZone)) return@withLock false
+            onProfile(profile)
+            true
+        }
     }
 
     /**
@@ -727,34 +728,32 @@ class PresenceHub(
             put("time_zone", name)
             automatic?.let { put("time_zone_automatic", it) }
         }
-        var beats = 0
-        var cleared = 0
-        var sentZone = 0
-        val profile = try {
-            profileWrite.withLock {
-                beats = beatsAccepted
-                cleared = lampsCleared
-                sentZone = zoneGen
+        return profileWrite.withLock {
+            val beats = beatsAccepted
+            val cleared = lampsCleared
+            val sentZone = zoneGen
+            val profile = try {
                 // トークンの更新が遅くても15秒で失敗とする。版を送らない保存なので、期限後には送らない（後の手動の選択を
                 // 上書きしない）。
                 awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = true) { request("/api/users/me/profile", "PATCH", body) }
-                    ?: error("Time zone save timed out")
-            } as? JsonObject ?: error("Unexpected profile response")
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            if (!stopped && !(failure is ApiException && failure.status in 400..499)) refreshOwn(fresh = true)
-            throw failure
+                    as? JsonObject ?: error("Time zone save timed out")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (!stopped && !(failure is ApiException && failure.status in 400..499)) refreshOwn(fresh = true)
+                throw failure
+            }
+            if (stopped) return@withLock null
+            // 応答は鍵を持ったまま採る（次の保存が、この保存の後のタイムゾーンから始まるように）。
+            // 手動の離席・通知の一時停止・ステータスとその版も同じ応答から受け取る。ほかの端末の変更で版が進んでいれば、
+            // その手動の離席も受け取る。保存中に受理された heartbeat の在席と、画面オフ・失効で不明にしたランプは戻さない。
+            val lampCleared = cleared != lampsCleared || !interactive || !online
+            if (adoptProfile(profile, keepPresence = beats != beatsAccepted, lampCleared = lampCleared, zoneOnly = true,
+                    sentZone = sentZone)) {
+                onProfile(profile)
+            }
+            profile.ownZone()
         }
-        if (stopped) return null
-        // 手動の離席・通知の一時停止・ステータスとその版も同じ応答から受け取る。ほかの端末の変更で版が進んでいれば、
-        // その手動の離席も受け取る。保存中に受理された heartbeat の在席と、画面オフ・失効で不明にしたランプは戻さない。
-        val lampCleared = cleared != lampsCleared || !interactive || !online
-        if (adoptProfile(profile, keepPresence = beats != beatsAccepted, lampCleared = lampCleared, zoneOnly = true,
-                sentZone = sentZone)) {
-            onProfile(profile)
-        }
-        return profile.ownZone()
     }
 
     /**
