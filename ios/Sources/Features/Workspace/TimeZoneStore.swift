@@ -70,6 +70,9 @@ final class TimeZoneStore {
     /// 最後の送信の失敗の時刻と、そのときに送った値。同じ値は、そこから `retryDelay` の間は送らない（別の値になれば送る）。
     @ObservationIgnored private var failedAt: Date?
     @ObservationIgnored private var failedZone: String?
+    /// 応答を失った（確定したか分からない）検出値。サーバーには送った値が残っているかもしれないので、端末の値が前回の検出値へ
+    /// 戻っても、次の検出を送る。アカウントのゾーンが自動の間だけ持ち、手動になったら捨てる。
+    @ObservationIgnored private var unsure: String?
     /// サーバーが拒否した（400）端末の値。端末の値が変わるまで送らない（アカウントに値がなくても）。
     @ObservationIgnored private var rejectedZone: String?
     /// タイムゾーンの保存の応答を最後に受け取った時刻。ほかの保存の応答の値が、それより古いかもしれない間の判定に使う。
@@ -114,18 +117,33 @@ final class TimeZoneStore {
     /// 読んだ本人のプロフィールの設定。読み始めた後に保存の応答（ほかの保存を含む）のタイムゾーンを使っていたら、どちらが後に
     /// 確定したかは分からない（タイムゾーンの保存は版を進めない）ので、取得のゾーンは使わずに 1 回読み直してもらう。
     func receiveRead(_ profile: OwnProfile, from read: Int) {
-        guard !stopped, profile.timeZone != nil else { return }
+        guard !stopped else { return }
+        // タイムゾーンを返さない旧サーバーでは、待つものがない。
+        guard profile.timeZone != nil else {
+            endWait()
+            return
+        }
         guard read == generation else {
             requestReread()
             return
         }
-        // 読み直しを待っていたなら、ここで終わる（古い版で使わなくても、表示している値はこの取得以後のもの）。
-        let waited = awaitingRead
-        endWait()
-        guard takesRev(profile) else {
-            if waited { check() }
+        // 保存の応答を待つ間に届いた取得は、その保存と重なる（どちらが後に確定したかは分からない）。値は示すが、
+        // 待っている保存の応答のゾーンは使わず、全部の応答の後に読み直すまで端末の値と比べない。
+        if savesInFlight > 0 {
+            overlapped = true
+            awaitingRead = true
+        } else if awaitingRead {
+            // 読み直しを待っていたなら、ここで終わる（古い版で使わなくても、表示している値はこの取得以後のもの）。
+            endWait()
+            guard takesRev(profile) else {
+                check()
+                return
+            }
+            taken += 1
+            apply(profile.timeZone)
             return
         }
+        guard takesRev(profile) else { return }
         taken += 1
         apply(profile.timeZone)
     }
@@ -156,6 +174,8 @@ final class TimeZoneStore {
         savesInFlight -= 1
         guard savesInFlight == 0, overlapped else { return }
         overlapped = false
+        // タイムゾーンを返さない旧サーバーでは読み直さない。
+        guard setting != nil || awaitingRead else { return }
         requestReread()
     }
 
@@ -191,6 +211,8 @@ final class TimeZoneStore {
         // 待つ間に取得・ほかの保存でタイムゾーンを受け取っていたら、応答のゾーンは使わずに読み直す。
         guard taken == sent else {
             if !isOlderRev(profile) { zoneAnsweredAt = now() }
+            // それより前に読み始めた取得の値でも戻さない。
+            generation += 1
             requestReread()
             return false
         }
@@ -290,7 +312,8 @@ final class TimeZoneStore {
             guard rejectedZone != zone else { return }
             self.rejectedZone = nil
         }
-        switch TimeZoneDetection.action(detected: zone, last: memory.value, zone: setting) {
+        let action: TimeZoneDetection = unsure != nil ? .send : TimeZoneDetection.action(detected: zone, last: memory.value, zone: setting)
+        switch action {
         case .skip: return
         case .keep: memory.value = zone
         case .send:
@@ -335,10 +358,12 @@ final class TimeZoneStore {
                 if case ZooError.rejected(400, _) = error {
                     memory.value = zone
                     rejectedZone = zone
+                    unsure = nil
                 } else if setting?.automatic == true {
                     // 待つ間に手動になっていたら、失敗も送り直しも残さない（手動になるたびに消すのと同じ）。
                     failedAt = now()
                     failedZone = zone
+                    unsure = zone
                     scheduleRetry()
                 }
                 // 送っている間に端末の値が変わっていたら、その値を確かめる（失敗した値は、待つ間隔と 400 の抑止のとおり送らない）。
@@ -351,6 +376,7 @@ final class TimeZoneStore {
         retryTask?.cancel(); retryTask = nil
         failedAt = nil
         failedZone = nil
+        unsure = nil
         retried = false
     }
 
