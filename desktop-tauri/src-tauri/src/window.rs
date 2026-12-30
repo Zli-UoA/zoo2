@@ -297,6 +297,8 @@ pub fn create_main(app: &App, core: &Arc<Core>) -> tauri::Result<()> {
             .on_page_load(move |_window, payload| {
                 if payload.event() == PageLoadEvent::Started {
                     page_core.downloads().cancel_all();
+                    let core = page_core.clone();
+                    tauri::async_runtime::spawn(async move { core.page_reloaded().await });
                 }
             });
         #[cfg(target_os = "windows")]

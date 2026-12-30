@@ -442,12 +442,12 @@ describe("LiveUserStatus", () => {
     state.profile = { ...state.profile, profile_rev: 1 };
     renderSlots();
     // The read own profile, then each save, with the revision of each value.
-    await waitFor(() => expect(state.setDnd).toHaveBeenCalledWith("me", null, 1));
+    await waitFor(() => expect(state.setDnd).toHaveBeenCalledWith("me", null, 1, false));
     await openMenu();
     await userEvent.hover(await screen.findByRole("menuitem", { name: /通知/ }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "30分" }));
     await waitFor(() =>
-      expect(state.setDnd).toHaveBeenLastCalledWith("me", state.profile.dnd_until, 2),
+      expect(state.setDnd).toHaveBeenLastCalledWith("me", state.profile.dnd_until, 2, false),
     );
     expect(typeof state.profile.dnd_until).toBe("string");
     // Each change was sent from the revision this tab showed.
@@ -455,7 +455,7 @@ describe("LiveUserStatus", () => {
     await openMenu();
     await userEvent.hover(await screen.findByRole("menuitem", { name: /通知.*オフ/ }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "通知を再開" }));
-    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 3));
+    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 3, false));
     expect(patchBodies().map((body) => body.base_rev)).toEqual([1, 2]);
     expect(state.setDnd).toHaveBeenCalledTimes(3);
     // Another tab saves a status: the pause is the same, but the app learns the newer revision
@@ -463,7 +463,7 @@ describe("LiveUserStatus", () => {
     const other = new BroadcastChannel("zoo:presence:own:me");
     other.postMessage({ kind: "profile", profile: { ...state.profile, profile_rev: 4 } });
     other.close();
-    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 4));
+    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 4, false));
     expect(state.setDnd).toHaveBeenCalledTimes(4);
   });
 
