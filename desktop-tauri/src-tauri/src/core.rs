@@ -174,6 +174,9 @@ struct Inner {
     /// 前の画面から遅れて届いたものなので使わない（新しい画面は、保存の保留の前に必ず保留なしの
     /// 値を送る）。
     dnd_awaiting_page: bool,
+    /// 読み込み直しで DND を未確認に戻すたびに進める。それより前に始めた定期取得の応答は、
+    /// 保存の前の値かもしれないので、値も確認済みの印も使わない。
+    dnd_epoch: u64,
     /// 出している着信のトースト（招待の ID → トースト）。
     call_toasts: HashMap<String, CallToast>,
     /// 着信のトーストを一度出した（または出さないと決めた）招待。前面と背面を行き来しても出し直さない。
@@ -233,6 +236,7 @@ impl Core {
                 dnd_checked: false,
                 dnd_settling: false,
                 dnd_awaiting_page: false,
+                dnd_epoch: 0,
                 call_toasts: HashMap::new(),
                 call_toast_seen: HashSet::new(),
                 pending_accept: None,
@@ -513,30 +517,19 @@ impl Core {
         let core = self.clone();
         tokio::spawn(async move {
             loop {
-                let seq = core.inner.lock().await.dnd_seq;
+                let (seq, epoch) = {
+                    let inner = core.inner.lock().await;
+                    (inner.dnd_seq, inner.dnd_epoch)
+                };
                 let profile = api.my_profile().await;
                 let mut inner = core.inner.lock().await;
                 if inner.generation != generation {
                     return;
                 }
-                // 取れなかったときは前の値のままにする。初回に取れなかったときは、
-                // 通知を止め続けないよう、DND なしとして通知を出し始める。取得中に WebView から
-                // 保存済みの値を受け取っていたら、この応答はそれより古いかもしれないので使わない。
-                // 厳密に新しい版なら使い、同じ版か版が分からなければ取得中に受け取ったかで決める。
-                if let Ok(profile) = profile
-                    && refresh_applies(inner.dnd_rev, profile.profile_rev, inner.dnd_seq == seq)
-                {
-                    inner.dnd_until = profile
-                        .dnd_until
-                        .as_deref()
-                        .and_then(notify::parse_dnd_until);
-                    inner.dnd_rev = profile.profile_rev.or(inner.dnd_rev);
-                }
-                let first_check = !inner.dnd_checked;
-                inner.dnd_checked = true;
-                // DND を取る前に届いた着信は、まだ判定していない。初めて取れたときに、判定し直す。
-                if first_check {
-                    core.reconcile_call_toasts(&mut inner, false);
+                // 取得中に画面を読み込み直して未確認に戻したなら、この応答は使わない（読み込み直しが
+                // `dnd_refetch` で知らせているので、下の待ちはすぐ終わって取り直す）。
+                if refresh_counts(epoch, inner.dnd_epoch) {
+                    core.apply_dnd_refresh(&mut inner, seq, profile);
                 }
                 drop(inner);
                 tokio::select! {
@@ -545,6 +538,33 @@ impl Core {
                 }
             }
         })
+    }
+
+    /// 定期取得の応答を使う。取れなかったときは前の値のままにする。初回に取れなかったときは、
+    /// 通知を止め続けないよう、DND なしとして通知を出し始める。取得中に WebView から
+    /// 保存済みの値を受け取っていたら、この応答はそれより古いかもしれないので使わない。
+    /// 厳密に新しい版なら使い、同じ版か版が分からなければ取得中に受け取ったかで決める。
+    fn apply_dnd_refresh(
+        &self,
+        inner: &mut Inner,
+        seq: u64,
+        profile: Result<zoo2_client_core::api::MyProfile>,
+    ) {
+        if let Ok(profile) = profile
+            && refresh_applies(inner.dnd_rev, profile.profile_rev, inner.dnd_seq == seq)
+        {
+            inner.dnd_until = profile
+                .dnd_until
+                .as_deref()
+                .and_then(notify::parse_dnd_until);
+            inner.dnd_rev = profile.profile_rev.or(inner.dnd_rev);
+        }
+        let first_check = !inner.dnd_checked;
+        inner.dnd_checked = true;
+        // DND を取る前に届いた着信は、まだ判定していない。初めて取れたときに、判定し直す。
+        if first_check {
+            self.reconcile_call_toasts(inner, false);
+        }
     }
 
     /// Shape のバッチを 1 つ処理する。(b) の `zoo_notifications_observed` もここを通る。
@@ -1253,6 +1273,9 @@ impl Core {
         inner.dnd_settling = false;
         inner.dnd_checked = checked;
         inner.dnd_awaiting_page = true;
+        if refetch {
+            inner.dnd_epoch += 1;
+        }
         drop(inner);
         if refetch {
             // 取得に失敗しても、定期取得は `dnd_checked` を戻すので、通知は止まったままにならない。
@@ -1870,6 +1893,12 @@ fn reload_dnd(settling: bool, checked: bool) -> (bool, bool) {
     }
 }
 
+/// 定期取得の応答を使うか（値と、確認済みの印の両方）。`started` は取得を始めたときの
+/// `dnd_epoch`。その後に読み込み直しで未確認に戻していれば、保存の前の値かもしれない。
+fn refresh_counts(started: u64, epoch: u64) -> bool {
+    started == epoch
+}
+
 /// `zoo_set_dnd` の `settling` を使うか（`(dnd_settling, dnd_awaiting_page)`）。読み込み直したあと、
 /// 新しい画面の最初の値（保留なし）より前に届いた保留は、前の画面のものなので使わない。
 fn settling_from_page(awaiting_page: bool, settling: bool) -> (bool, bool) {
@@ -1931,6 +1960,12 @@ mod tests {
         assert_eq!(super::reload_dnd(true, true), (false, true));
         assert_eq!(super::reload_dnd(false, true), (true, false));
         assert_eq!(super::reload_dnd(false, false), (false, false));
+        // 保存の前に始めた定期取得が、読み込み直しで未確認に戻した後に答えた: その応答では
+        // 確認済みにも、値の更新にも使わない。読み込み直しの後に始めた取得は使う。
+        let started = 0;
+        let reloaded = started + 1;
+        assert!(!super::refresh_counts(started, reloaded));
+        assert!(super::refresh_counts(reloaded, reloaded));
         // 読み込み直したあと、前の画面から遅れて届いた保留は使わない。新しい画面の最初の値の
         // あとは使う。
         assert_eq!(super::settling_from_page(true, true), (false, true));
