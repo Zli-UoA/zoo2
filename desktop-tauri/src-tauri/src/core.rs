@@ -75,6 +75,8 @@ pub struct Core {
     downloads: crate::downloads::Downloads,
     /// 待っている E2EE の再認証。新しく始めたら、前のものは取り消す。
     reauth: std::sync::Mutex<Option<AbortHandle>>,
+    /// DND の定期取得を、次の周期を待たずにすぐ行わせる（画面の読み込み直しで保留を解いたとき）。
+    dnd_refetch: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -168,6 +170,10 @@ struct Inner {
     /// WebView の通知の一時停止・再開の保存の結果がまだ分からない（`DndState::settling`）。
     /// この間は、`dnd_until` が保存の前の値かもしれないので、新着の OS 通知を出さない。
     dnd_settling: bool,
+    /// 画面を読み込み直してから、新しい画面の値をまだ受け取っていない。この間の `settling` は
+    /// 前の画面から遅れて届いたものなので使わない（新しい画面は、保存の保留の前に必ず保留なしの
+    /// 値を送る）。
+    dnd_awaiting_page: bool,
     /// 出している着信のトースト（招待の ID → トースト）。
     call_toasts: HashMap<String, CallToast>,
     /// 着信のトーストを一度出した（または出さないと決めた）招待。前面と背面を行き来しても出し直さない。
@@ -213,6 +219,7 @@ impl Core {
             notifications: std::sync::Mutex::new(load_notification_settings()),
             downloads,
             reauth: std::sync::Mutex::new(None),
+            dnd_refetch: tokio::sync::Notify::new(),
             inner: Mutex::new(Inner {
                 generation: 0,
                 state: SessionState::Starting,
@@ -225,6 +232,7 @@ impl Core {
                 dnd_rev: None,
                 dnd_checked: false,
                 dnd_settling: false,
+                dnd_awaiting_page: false,
                 call_toasts: HashMap::new(),
                 call_toast_seen: HashSet::new(),
                 pending_accept: None,
@@ -531,7 +539,10 @@ impl Core {
                     core.reconcile_call_toasts(&mut inner, false);
                 }
                 drop(inner);
-                tokio::time::sleep(DND_REFRESH).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(DND_REFRESH) => {}
+                    _ = core.dnd_refetch.notified() => {}
+                }
             }
         })
     }
@@ -1218,7 +1229,8 @@ impl Core {
             return;
         };
         // 保存の結果が分かったか（版の比較で値を使わないときも、保留は画面の知らせに従う）。
-        inner.dnd_settling = dnd.settling;
+        (inner.dnd_settling, inner.dnd_awaiting_page) =
+            settling_from_page(inner.dnd_awaiting_page, dnd.settling);
         // 取得の応答や別のタブの値のほうが新しい版なら、遅れて届いたこの値は使わない。
         if newer_rev(inner.dnd_rev, dnd.profile_rev) == Some(false) {
             return;
@@ -1234,8 +1246,18 @@ impl Core {
     }
 
     /// 画面を読み込み直した。前の画面が送った保存中の保留は、知らせる画面がもうないので解く。
+    /// 保留していたなら、手元の値は保存の前のものかもしれないので、取り直すまで通知を出さない。
     pub async fn page_reloaded(&self) {
-        self.inner.lock().await.dnd_settling = false;
+        let mut inner = self.inner.lock().await;
+        let (checked, refetch) = reload_dnd(inner.dnd_settling, inner.dnd_checked);
+        inner.dnd_settling = false;
+        inner.dnd_checked = checked;
+        inner.dnd_awaiting_page = true;
+        drop(inner);
+        if refetch {
+            // 取得に失敗しても、定期取得は `dnd_checked` を戻すので、通知は止まったままにならない。
+            self.dnd_refetch.notify_one();
+        }
     }
 
     pub async fn set_focus(&self, focus: FocusState) {
@@ -1838,6 +1860,22 @@ fn notifications_decidable(checked: bool, settling: bool) -> bool {
     checked && !settling
 }
 
+/// 画面を読み込み直したときの DND の扱い。保存の保留を解くときは、手元の値を未確認に戻して
+/// すぐ取り直す（`(dnd_checked, 取り直すか)`）。保留していなければ、そのまま使う。
+fn reload_dnd(settling: bool, checked: bool) -> (bool, bool) {
+    if settling {
+        (false, true)
+    } else {
+        (checked, false)
+    }
+}
+
+/// `zoo_set_dnd` の `settling` を使うか（`(dnd_settling, dnd_awaiting_page)`）。読み込み直したあと、
+/// 新しい画面の最初の値（保留なし）より前に届いた保留は、前の画面のものなので使わない。
+fn settling_from_page(awaiting_page: bool, settling: bool) -> (bool, bool) {
+    (settling && !awaiting_page, awaiting_page && settling)
+}
+
 /// `zoo_set_dnd` で受け取った値。今のセッションの利用者のものでなければ `None`（使わない）。
 fn saved_dnd(current: Option<&str>, dnd: &DndState) -> Option<Option<DateTime>> {
     if current != Some(dnd.user_id.as_str()) {
@@ -1889,6 +1927,15 @@ mod tests {
         // 待つのをやめた保存の結果が分からない間は、保存の前の値で通知を出さない。
         assert!(!super::notifications_decidable(true, true));
         assert!(!super::notifications_decidable(false, false));
+        // 画面を読み込み直して保留を解くときは、取り直すまで決めない。
+        assert_eq!(super::reload_dnd(true, true), (false, true));
+        assert_eq!(super::reload_dnd(false, true), (true, false));
+        assert_eq!(super::reload_dnd(false, false), (false, false));
+        // 読み込み直したあと、前の画面から遅れて届いた保留は使わない。新しい画面の最初の値の
+        // あとは使う。
+        assert_eq!(super::settling_from_page(true, true), (false, true));
+        assert_eq!(super::settling_from_page(true, false), (false, false));
+        assert_eq!(super::settling_from_page(false, true), (true, false));
         // 旧版の画面は `settling` を送らない。
         let old: DndState = serde_json::from_str(r#"{"user_id":"me","dnd_until":null}"#).unwrap();
         assert!(!old.settling);

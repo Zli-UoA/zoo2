@@ -251,6 +251,16 @@ export class PresenceHub {
   private lampCleared = 0;
   /** When the latest known save of the own profile answered (here or in another tab). */
   private lastSavedAt = 0;
+  /**
+   * When a read here last found a manual setting changed by a newer revision (saved on another
+   * device). Another tab's heartbeat sent before it may answer from the older setting.
+   */
+  private manualReadAt = 0;
+  /**
+   * An immediate heartbeat asked for while one was in flight: when it was asked for. Sent after
+   * the one in flight settles, unless a send that started after it already reported.
+   */
+  private pendingImmediate: number | null = null;
   private lastSent: number | null = null;
   private lastActivityWrite = 0;
   private memoryActivity: number | null = null;
@@ -387,10 +397,14 @@ export class PresenceHub {
           this.forgetOwnPresence(false);
       }
       // A heartbeat sent before a save answered may predate it (manual away saved here while
-      // another tab's heartbeat was in flight): keep the saved setting.
+      // another tab's heartbeat was in flight), and so may one sent before a read here found a
+      // newer manual setting saved elsewhere: keep that setting.
       else if (
         message.presence &&
-        !(message.sentAt !== undefined && message.sentAt <= this.lastSavedAt)
+        !(
+          message.sentAt !== undefined &&
+          message.sentAt <= Math.max(this.lastSavedAt, this.manualReadAt)
+        )
       ) {
         // Another tab's accepted heartbeat is as new as one sent here: a read in flight here
         // does not take back the presence it reported.
@@ -647,17 +661,26 @@ export class PresenceHub {
    * role, after any heartbeat in flight in any tab ("set active"). Resolves whether it was
    * accepted while its lease still ran.
    */
-  private async heartbeat(mode: "periodic" | "immediate" | "force" = "periodic"): Promise<boolean> {
+  private async heartbeat(
+    mode: "periodic" | "immediate" | "force" = "periodic",
+    asked?: number,
+  ): Promise<boolean> {
     const force = mode === "force";
     if (force) {
       // Its answer predates this operation; send a new one after it.
       while (this.inflight) await this.inflight;
     } else if (this.inflight) {
-      if (this.due(mode, Date.now(), Date.now()) === "stop") this.forgetOwnPresence();
+      const now = Date.now();
+      if (this.due(mode, now, now) === "stop") this.forgetOwnPresence();
+      // The one in flight left before this operation (its extension may be the old, short
+      // one): report again once it settles.
+      else if (mode === "immediate") this.pendingImmediate ??= asked ?? now;
       return false;
     }
     const planned = Date.now();
-    const verdict = this.due(mode, planned, planned);
+    // An immediate send counts from when it was asked for (see `pendingImmediate`).
+    const since = asked ?? planned;
+    const verdict = this.due(mode, planned, since);
     if (verdict === "stop") this.forgetOwnPresence();
     if (verdict !== "send") return false;
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -666,8 +689,6 @@ export class PresenceHub {
     }
     const seq = ++this.beatSeq;
     const gen = this.ownGen;
-    // The next periodic send counts from this one.
-    if (this.heartbeatTimer !== undefined) this.armHeartbeat();
     // Pausing the page drops a send still waiting for the lock.
     const wait = new AbortController();
     this.sendWaits.add(wait);
@@ -675,10 +696,13 @@ export class PresenceHub {
     const request = this.withSendLock(anySignal(this.abort.signal, wait.signal), async () => {
       sentAt = Date.now();
       // Decided again as of now, after another tab's request.
-      const again = this.due(mode, sentAt, planned);
+      const again = this.due(mode, sentAt, since);
       if (again !== "send") return { skipped: again };
       if (typeof navigator !== "undefined" && navigator.onLine === false)
         return { skipped: "offline" as const };
+      // The next periodic send counts from when this one leaves, not from when it was planned
+      // (it may have waited for another tab's send).
+      if (this.heartbeatTimer !== undefined) this.armHeartbeat();
       const remaining = remainingSeconds(sentAt, this.lastActivity());
       // Cancelled only before it leaves; a request on the wire finishes under the lock.
       this.sendWaits.delete(wait);
@@ -749,6 +773,11 @@ export class PresenceHub {
     } finally {
       this.sendWaits.delete(wait);
       if (this.inflight === settled) this.inflight = null;
+      const pending = this.pendingImmediate;
+      if (pending !== null && !this.inflight) {
+        this.pendingImmediate = null;
+        if (!this.stopped) void this.heartbeat("immediate", pending);
+      }
     }
   }
 
@@ -865,8 +894,10 @@ export class PresenceHub {
           (before.rev === undefined || rev > before.rev) &&
           before.override !== undefined &&
           this.own.override !== before.override
-        )
+        ) {
           this.ownGen += 1;
+          this.manualReadAt = Date.now();
+        }
       }
     } catch {
       this.readFailed = true;
