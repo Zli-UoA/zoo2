@@ -1114,7 +1114,7 @@ struct UserStatusTests {
         #expect(workspace.statusRow(author).display_name == "あおい")
     }
 
-    @Test("詳細を開いた時点で共有ユーザーにいた人の取得に失敗し、表示中に共有ユーザーから外れたら、ステータスの再読み込みを示し、読み直して補う")
+    @Test("詳細を開いた時点で共有ユーザーにいた人の取得に失敗し、表示中に共有ユーザーから外れたら、名簿にいない相手として読み直し、失敗なら再読み込みを示す")
     func memberLeavingSharedRosterReadsProfile() async throws {
         let client = PreviewChatClient()
         let sakura = "44444444-4444-4444-8444-444444444444"
@@ -1128,17 +1128,35 @@ struct UserStatusTests {
         #expect(workspace.memberStatusLoad(shown) == .known)
         #expect(workspace.memberTimeZoneLoad(shown) == .failed)
         #expect(!workspace.memberNeedsProfile(shown))
-        // 表示中に共有ユーザーから外れた。全件名簿もないので、ステータスも分からず、再読み込みを示す。
+        // 表示中に共有ユーザーから外れた。名簿にいない相手として読み直すが失敗し、ステータスも分からないので再読み込みを示す。
         client.hiddenFromShared = [sakura]
         try await sync(workspace)
         #expect(workspace.people[sakura] == nil)
-        #expect(workspace.memberStatusLoad(shown) == .failed)
+        try await waitUntil { client.requests("memberProfile").count == 2 && workspace.memberStatusLoad(shown) == .failed }
         client.failingKinds = []
         await workspace.retryMemberStatus(shown)
         #expect(!workspace.memberNeedsProfile(shown))
-        #expect(client.requests("memberProfile").count == 2)
+        #expect(client.requests("memberProfile").count == 3)
         #expect(workspace.statusRow(shown).status_text == "昼休み")
         #expect(workspace.memberTimeZone(shown) == "Asia/Tokyo")
+    }
+
+    @Test("名簿にいる間に読んだ相手が表示中に名簿から外れたら、読んだ値を捨てて読み直し、閲覧できなければ失敗と示す")
+    func memberLeavingRosterDropsReadProfile() async throws {
+        let client = PreviewChatClient()
+        let sakura = "44444444-4444-4444-8444-444444444444"
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.people[sakura] != nil }
+        let shown = Person(id: sakura, user_name: "sakura", display_name: "さくら")
+        await workspace.loadMemberProfile(shown)
+        #expect(workspace.memberTimeZone(shown) == "Asia/Tokyo")
+        // 最後の共通チャンネルを離れ、閲覧できなくなった。
+        client.failingKinds = ["memberProfile"]
+        client.hiddenFromShared = [sakura]
+        try await sync(workspace)
+        try await waitUntil { client.requests("memberProfile").count == 2 && workspace.memberStatusLoad(shown) == .failed }
+        #expect(workspace.memberTimeZone(shown) == nil)
     }
 
     @Test("解除がサーバーで確定した後に解除を再試行して 409 になったら、解除済みと示す。別の値が保存されていたら共通の文言にする")

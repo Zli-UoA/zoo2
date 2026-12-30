@@ -461,6 +461,9 @@ final class WorkspaceStore {
     /// 相手のプロフィールを読めなかった人。名簿にいない人のメンバー詳細はステータスの欄に、名簿にいる人は現地時刻の欄に再読み込みを示す。
     private(set) var memberProfileFailed: Set<String> = []
     @ObservationIgnored private var memberProfileTasks: [String: Task<Void, Never>] = [:]
+    /// 名簿にいる間に読み始めた相手のプロフィール。名簿から外れたら（最後の共通チャンネルを離れた。ゲストは閲覧できなくなる）、
+    /// 読んだ値も取得中の応答も捨て、名簿にいない相手として読み直す（閲覧できなければ失敗と示す）。
+    @ObservationIgnored private var memberProfileInRoster: Set<String> = []
 
     /// 共有ユーザーの行（投稿の作者として補った行は含めない）。本人の行は、名簿にいなくても受け取った値を置くので含める。
     func sharedPerson(_ id: String) -> Person? {
@@ -482,10 +485,14 @@ final class WorkspaceStore {
     /// 本人は読まない（タイムゾーンは本人のプロフィールの値を使う）。表示中に名簿から外れたときや、同期が後から終わったときも
     /// 読むよう、詳細の取得のキーにする。読んだ後と失敗の後は、再読み込みまで読まない。
     func memberNeedsProfile(_ row: Person) -> Bool {
+        memberNeedsProfile(id: row.id)
+    }
+
+    private func memberNeedsProfile(id: String) -> Bool {
         // 本人の行は、名簿にいなくても本人のプロフィールから置く（`sharedPerson`）。
-        if row.id == user.id { return false }
-        guard memberProfiles[row.id] == nil, !memberProfileFailed.contains(row.id) else { return false }
-        return sharedPerson(row.id) != nil || directory?[row.id] != nil || peopleSynced
+        if id == user.id { return false }
+        guard memberProfiles[id] == nil, !memberProfileFailed.contains(id) else { return false }
+        return inRoster(id) || peopleSynced
     }
 
     /// メンバー詳細の現地時刻の欄。`known` の `nil` は未設定（欄を出さない）。
@@ -516,11 +523,15 @@ final class WorkspaceStore {
 
     /// 相手のプロフィールを 1 回読む。同じ人の取得が進行中なら共有する。`retry` は失敗の後の再読み込み。
     func loadMemberProfile(_ row: Person, retry: Bool = false) async {
+        await loadMemberProfile(id: row.id, retry: retry)
+    }
+
+    private func loadMemberProfile(id: String, retry: Bool = false) async {
         guard active else { return }
-        if retry { memberProfileFailed.remove(row.id) }
-        guard memberNeedsProfile(row) else { return }
-        let id = row.id
+        if retry { memberProfileFailed.remove(id) }
+        guard memberNeedsProfile(id: id) else { return }
         if memberProfileTasks[id] == nil {
+            if inRoster(id) { memberProfileInRoster.insert(id) } else { memberProfileInRoster.remove(id) }
             let token = sessionToken
             memberProfileTasks[id] = Task { [weak self] in
                 guard let self else { return }
@@ -546,6 +557,24 @@ final class WorkspaceStore {
         memberProfileTasks.removeValue(forKey: id)?.cancel()
         memberProfiles[id] = nil
         memberProfileFailed.remove(id)
+        memberProfileInRoster.remove(id)
+    }
+
+    private func inRoster(_ id: String) -> Bool {
+        sharedPerson(id) != nil || directory?[id] != nil
+    }
+
+    /// 名簿にいる間に読み始めた相手が名簿から外れたら、読んだ値と取得中の応答を捨て、名簿にいない相手として読み直す。
+    private func rereadProfilesOfLeftMembers() {
+        let left = memberProfileInRoster.filter { $0 != user.id && !inRoster($0) }
+        guard active, !left.isEmpty else { return }
+        for id in left {
+            memberProfileInRoster.remove(id)
+            memberProfileTasks.removeValue(forKey: id)?.cancel()
+            memberProfiles[id] = nil
+            memberProfileFailed.remove(id)
+            Task { [weak self] in await self?.loadMemberProfile(id: id) }
+        }
     }
 
     /// 画面が名簿の外から持つ行（メンバー一覧・メンバー詳細）を表示するときの行。画面と期限の監視は、どちらもこれで決める。
@@ -623,6 +652,7 @@ final class WorkspaceStore {
     }
 
     private func peopleChanged() {
+        rereadProfilesOfLeftMembers()
         // 古い基準時刻のまま、届いた行の切れた期限を表示しないようにする。
         statusNow = Date()
         scheduleStatusClock()
@@ -2203,7 +2233,7 @@ final class WorkspaceStore {
         directoryStamp = 0; peopleAppliedStamp = 0
         directoryLastFresh = false; lastSharedPeople = []
         peopleRetryPending = false
-        peopleSynced = false; peopleSyncFailed = false; sharedPeopleIDs = []; memberProfiles = [:]; memberProfileFailed = []
+        peopleSynced = false; peopleSyncFailed = false; sharedPeopleIDs = []; memberProfiles = [:]; memberProfileFailed = []; memberProfileInRoster = []
         for task in memberProfileTasks.values { task.cancel() }
         memberProfileTasks = [:]
         sessionToken = UUID()

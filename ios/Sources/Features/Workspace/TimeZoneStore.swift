@@ -45,6 +45,18 @@ final class TimeZoneStore {
     var error: String?
     /// アカウントに値がなかったところへ、この端末の値を自動で設定した（全員に公開されることを伝える）。
     var notice: String?
+    /// 本人のプロフィールを読めていない間（`setting` が `nil`）に、最後の取得が失敗したか。設定画面は失敗と再試行を示す。
+    private(set) var readFailedBeforeKnown = false
+    /// サーバーがタイムゾーンを返さない（旧サーバー）。設定画面に行を出さない。
+    private(set) var unsupported = false
+
+    /// 設定画面のタイムゾーンの行の状態。読み込み中・失敗（再試行できる）・設定が分かった・旧サーバー（行を出さない）を分ける。
+    enum ReadState: Equatable { case loading, failed, known, unsupported }
+    var readState: ReadState {
+        if setting != nil { return .known }
+        if unsupported { return .unsupported }
+        return readFailedBeforeKnown ? .failed : .loading
+    }
     @ObservationIgnored var onExpiredSession: (() -> Void)?
     /// 保存の応答を待つ間に、取得かほかの保存でタイムゾーンを受け取った。どちらが後に確定したかは応答の順では分からない
     /// （タイムゾーンの保存は版を進めない）ので、応答のゾーンを使わずに本人のプロフィールを読み直してもらう。
@@ -107,6 +119,9 @@ final class TimeZoneStore {
     @ObservationIgnored private var readsInFlight = 0
     /// 手動のゾーンを受け取った回数。送った後に手動になっていたら、今は自動に戻っていても、その送信の失敗を残さない。
     @ObservationIgnored private var manualTurns = 0
+    /// 送った初回の自動反映のゾーン。応答か読み直しで反映を確かめたら、初回の案内を 1 回だけ示す（手動・400 なら捨てる）。
+    /// 応答を採るかとは分ける（ほかの保存と重なった応答や、応答を失った後の読み直しでも確かめる）。
+    @ObservationIgnored private var noticePending: String?
 
     init(client: any TimeZoneClient, server: String, userID: String, defaults: UserDefaults?,
          device: @escaping () -> TimeZone = { TimeZone.autoupdatingCurrent }, now: @escaping () -> Date = { Date() }) {
@@ -123,7 +138,10 @@ final class TimeZoneStore {
 
     /// 本人のプロフィールを読み始める。結果は `receiveRead(_:from:)` に渡す。
     func beginRead() -> Int {
-        if !stopped { readsInFlight += 1 }
+        if !stopped {
+            readsInFlight += 1
+            if readFailedBeforeKnown { readFailedBeforeKnown = false }
+        }
         return generation
     }
 
@@ -134,6 +152,7 @@ final class TimeZoneStore {
         if readsInFlight > 0 { readsInFlight -= 1 }
         // タイムゾーンを返さない旧サーバーでは、待つものがない。
         guard profile.timeZone != nil else {
+            if setting == nil, !unsupported { unsupported = true }
             endWait()
             return
         }
@@ -167,6 +186,7 @@ final class TimeZoneStore {
     func readFailed() {
         guard !stopped else { return }
         if readsInFlight > 0 { readsInFlight -= 1 }
+        if setting == nil, !unsupported { readFailedBeforeKnown = true }
         guard awaitingRead else { return }
         rereadRetryTask?.cancel()
         let delay = retryDelay
@@ -298,10 +318,21 @@ final class TimeZoneStore {
     private func apply(_ zone: OwnTimeZone?) {
         guard let zone else { return }
         if setting != zone { setting = zone }
-        // 手動の間は送らないので、失敗の後の待ちも捨てる。
+        if unsupported { unsupported = false }
+        if readFailedBeforeKnown { readFailedBeforeKnown = false }
+        // 手動の間は送らないので、失敗の後の待ちも捨てる。初回の案内も示さない。
         if !zone.automatic {
             manualTurns += 1
-            clearFailure()
+            noticePending = nil
+            dropPendingDetection()
+        } else if let pending = noticePending, zone.name == pending {
+            // 初回の反映を、応答か読み直しで確かめた。応答を失った送信の再送は要らない。
+            noticePending = nil
+            notice = UserTimeZoneText.applied(pending)
+            if unsure == pending {
+                clearFailure()
+                memory.value = pending
+            }
         }
         // 自動になった（自動のまま受け取った）なら、この端末の値と合っているかを確かめる。
         check()
@@ -381,6 +412,8 @@ final class TimeZoneStore {
         let client = self.client
         let sent = taken
         let turns = manualTurns
+        // 初回の反映の案内は、反映を確かめたときに 1 回だけ示す（応答を失っても、ほかの保存と重なっても待つ）。
+        if first { noticePending = zone }
         saveStarted()
         sendTask = Task { [weak self] in
             let result: Result<OwnProfile, any Error>
@@ -395,9 +428,8 @@ final class TimeZoneStore {
                 clearFailure()
                 memory.value = zone
                 onSaved?(profile)
-                if receiveSaved(profile, sent: sent) {
-                    if first, profile.timeZone?.name == zone { notice = UserTimeZoneText.applied(zone) }
-                } else {
+                // 採った応答は `apply` で初回の案内を示す。採らなかった応答は、読み直しで確かめたときに示す。
+                if !receiveSaved(profile, sent: sent) {
                     // 古い版か、待つ間に別の値を受け取って使わなかったときも、送る間に変わった端末の値を確かめる。
                     check()
                 }
@@ -408,17 +440,32 @@ final class TimeZoneStore {
                     memory.value = zone
                     rejectedZone = zone
                     unsure = nil
+                    noticePending = nil
                 } else if setting?.automatic == true, manualTurns == turns {
-                    // 送った後に手動になっていたら（今は自動に戻っていても）、失敗も送り直しも残さない（手動になるたびに消すのと同じ）。
                     failedAt = now()
                     failedZone = zone
                     unsure = zone
                     scheduleRetry()
+                } else {
+                    // 送った後に手動になっていたら（今は自動に戻っていても）、失敗も送り直しも残さない（手動になるたびに消すのと同じ）。
+                    // 端末の今のゾーンを前回の検出値とし、端末のゾーンが次に変わるまで送らない（後で別の端末が自動へ戻して
+                    // 保存したゾーンを、この端末の古い検出で上書きしない）。
+                    noticePending = nil
+                    memory.value = device().identifier
                 }
                 // 送っている間に端末の値が変わっていたら、その値を確かめる（失敗した値は、待つ間隔と 400 の抑止のとおり送らない）。
                 check()
             }
         }
+    }
+
+    /// 手動になった。失敗の後の待ち（送り直し・応答のない保存の後の再送）があれば捨て、端末の今のゾーンを前回の検出値とする
+    /// （端末のゾーンが次に変わるまで送らない。後で別の端末が自動へ戻して保存したゾーンを、この端末の古い検出で上書きしない）。
+    private func dropPendingDetection() {
+        if failedZone != nil || unsure != nil || retryTask != nil || pendingResend {
+            memory.value = device().identifier
+        }
+        clearFailure()
     }
 
     private func clearFailure() {
@@ -531,6 +578,9 @@ final class TimeZoneStore {
         readsInFlight = 0
         awaitingRead = false
         rereadDue = false
+        noticePending = nil
+        readFailedBeforeKnown = false
+        unsupported = false
         setting = nil
         saving = false
         error = nil

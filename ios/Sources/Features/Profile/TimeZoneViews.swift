@@ -42,12 +42,33 @@ private struct LocalTimeLabel: View {
     }
 }
 
-/// 設定の「アカウントとプロフィール」のタイムゾーン。本人のプロフィールで設定が分かるまで（旧サーバーを含む）は出さない。
+/// 設定の「アカウントとプロフィール」のタイムゾーン。本人のプロフィールを読めていない間は読み込み中を、最後の取得が
+/// 失敗したら失敗と再読み込みを示す（サーバーに値がないのとは分ける）。タイムゾーンを返さない旧サーバーでは出さない。
 struct TimeZoneSettingsSection: View {
     let store: TimeZoneStore
+    /// 本人のプロフィールを読み直す。
+    let retry: () -> Void
 
     var body: some View {
-        if let setting = store.setting {
+        switch store.readState {
+        case .loading:
+            Section("アカウントとプロフィール") {
+                ProgressView("タイムゾーンを読み込み中…").accessibilityIdentifier("time-zone-loading")
+            }
+        case .failed:
+            Section("アカウントとプロフィール") {
+                Text("タイムゾーンを読み込めませんでした。").foregroundStyle(.secondary)
+                Button("再読み込み", action: retry).accessibilityIdentifier("time-zone-retry")
+            }
+        case .unsupported:
+            EmptyView()
+        case .known:
+            if let setting = store.setting { section(setting) }
+        }
+    }
+
+    private func section(_ setting: OwnTimeZone) -> some View {
+        Group {
             Section {
                 automaticToggle(setting)
                 if setting.automatic {
