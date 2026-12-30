@@ -72,7 +72,25 @@ function parseTime(value: unknown): number | null {
  * channel), latest last; the query sends the latest one still registered.
  */
 /** `shown`: how many of the retainers are on screen now (see `PresenceHold.visible`). */
-type Target = { channels: string[]; refs: number; at: number; shown: number };
+type Target = {
+  channels: string[];
+  refs: number;
+  at: number;
+  shown: number;
+  /**
+   * Channels a query asked through that left the user out (no longer shared, such as an old
+   * message of a member who left): the next query asks through another registered channel.
+   */
+  unshared?: Set<string>;
+};
+/** The channel a guest's query asks through: the newest registered one still shared. */
+function via(target: Target) {
+  for (let i = target.channels.length - 1; i >= 0; i--) {
+    const channel = target.channels[i]!;
+    if (!target.unshared?.has(channel)) return channel;
+  }
+  return target.channels.at(-1);
+}
 /**
  * Ends a `retain`. `visible` reports whether this retainer is on screen: with more targets than
  * one query carries, those on screen are asked first.
@@ -264,7 +282,12 @@ export class PresenceHub {
   private applyProfile(profile: OwnProfile, keepPresence = false, unknownLamp = false): boolean {
     const rev = typeof profile.profile_rev === "number" ? profile.profile_rev : undefined;
     if (rev !== undefined && this.own.rev !== undefined && rev < this.own.rev) return false;
-    const presence = isPresence(profile.presence) && !unknownLamp ? profile.presence : undefined;
+    // Closed to the tray, this device does not report: the own lamp stays unknown (manual away
+    // still shows away), also from a read started there before any report.
+    const presence =
+      isPresence(profile.presence) && !unknownLamp && !this.hiddenToTray
+        ? profile.presence
+        : undefined;
     const override = profile.presence_override === "away" ? "away" : "auto";
     // A heartbeat answered after this read also settled the manual setting (its `presence` is
     // away only while away is set by hand, on any device), so both stay as the heartbeat left them.
@@ -336,11 +359,15 @@ export class PresenceHub {
       else if (
         message.presence &&
         !(message.sentAt !== undefined && message.sentAt <= this.lastSavedAt)
-      )
+      ) {
+        // Another tab's accepted heartbeat is as new as one sent here: a read in flight here
+        // does not take back the presence it reported.
+        this.beatsAccepted += 1;
         this.applyHeartbeat(
           message.effective_presence ?? message.presence,
           message.override ?? (message.presence === "away" ? "away" : "auto"),
         );
+      }
     }
   }
   /**
@@ -732,9 +759,15 @@ export class PresenceHub {
    * back online and on opening the own menu. Nothing when they are known or being read.
    */
   retryOwn() {
-    if (this.stopped || this.own.dndKnown || this.ownRead) return;
+    if (this.stopped || this.ownRead) return;
+    if (this.own.dndKnown && !this.readFailed) return;
     void this.loadOwn();
   }
+  /**
+   * The latest read of the own profile failed. A newer revision it was asked for stays unread
+   * (`askedRev` already passed it), so coming back online or opening the menu reads again.
+   */
+  private readFailed = false;
   /** The read of the own profile in flight; a request meanwhile reads once more after it. */
   private ownRead: Promise<void> | null = null;
   private readAgain = false;
@@ -772,10 +805,24 @@ export class PresenceHub {
       // A save that answered meanwhile has a higher revision (or, without revisions, moved the
       // generation). A heartbeat accepted meanwhile is newer than the presence read here.
       const current = profile.profile_rev !== undefined || gen === this.ownGen;
+      this.readFailed = false;
+      const before = { rev: this.own.rev, override: this.own.override };
       // A clear of the own lamp meanwhile is newer too: the read does not light it again.
-      if (!this.stopped && current)
+      if (!this.stopped && current) {
         this.applyProfile(profile, beats !== this.beatsAccepted, cleared !== this.lampCleared);
+        // A newer revision changed the manual setting (saved on another device): a heartbeat
+        // sent before it answers from the older setting, so its answer is not applied.
+        const rev = profile.profile_rev;
+        if (
+          typeof rev === "number" &&
+          (before.rev === undefined || rev > before.rev) &&
+          before.override !== undefined &&
+          this.own.override !== before.override
+        )
+          this.ownGen += 1;
+      }
     } catch {
+      this.readFailed = true;
       // Keep the last known values; a missing own status can be retried.
       if (!this.stopped && !this.own.status) this.setOwn({ profileFailed: true });
     }
@@ -908,10 +955,10 @@ export class PresenceHub {
       target.refs += 1;
       target.at = Date.now();
       if (channelId) {
-        const before = target.channels.at(-1);
+        const before = via(target);
         target.channels.push(channelId);
         // A newly shown shared channel: ask through it soon.
-        if (channelId !== before) this.scheduleQuery(300);
+        if (via(target) !== before) this.scheduleQuery(300);
       }
     } else {
       this.targets.set(userId, {
@@ -936,11 +983,12 @@ export class PresenceHub {
         return;
       }
       if (!channelId) return;
-      const before = current.channels.at(-1);
+      const before = via(current);
       const index = current.channels.lastIndexOf(channelId);
       if (index >= 0) current.channels.splice(index, 1);
+      if (!current.channels.includes(channelId)) current.unshared?.delete(channelId);
       // The query was asking through the channel that left: ask again through the one left.
-      if (current.channels.at(-1) !== before) {
+      if (via(current) !== before) {
         this.others.delete(userId);
         this.emit();
         this.scheduleQuery(300);
@@ -1012,9 +1060,7 @@ export class PresenceHub {
     const sorted = [...this.targets.entries()].sort(
       (a, b) => Number(b[1].shown > 0) - Number(a[1].shown > 0) || b[1].at - a[1].at,
     );
-    const chosen = sorted
-      .slice(0, MAX_TARGETS)
-      .map(([id, target]) => [id, target.channels.at(-1)] as const);
+    const chosen = sorted.slice(0, MAX_TARGETS).map(([id, target]) => [id, via(target)] as const);
     // Targets beyond the limit stay unknown instead of growing the request.
     for (const [id] of sorted.slice(MAX_TARGETS)) this.others.delete(id);
     this.asked = new Set(chosen.map(([id]) => id));
@@ -1025,6 +1071,7 @@ export class PresenceHub {
     this.dirtyWake = false;
     this.lastQuery = Date.now();
     let next = QUERY_MS;
+    let retry = false;
     try {
       const result = await limited(anySignal(this.abort.signal, controller.signal), (signal) =>
         this.client.request<{ users: { user_id: string; presence: string }[] }>(
@@ -1045,6 +1092,12 @@ export class PresenceHub {
       for (const [id, channelId] of chosen) {
         const presence = seen.get(id);
         const target = this.targets.get(id);
+        // Left out when asked through this channel: if another registered channel remains,
+        // ask through it next (soon) instead of keeping the user unknown.
+        if (presence === undefined && channelId !== undefined && target) {
+          (target.unshared ??= new Set()).add(channelId);
+          if (via(target) !== channelId && !target.unshared.has(via(target)!)) retry = true;
+        }
         // Released while the query was in flight, or asked through a channel that has left
         // since (another query asks through the channel left): keep it unknown.
         const current = target && (channelId === undefined || target.channels.includes(channelId));
@@ -1065,7 +1118,7 @@ export class PresenceHub {
       }
     }
     this.emit();
-    const again = this.dirty && (this.backoff === 0 || this.dirtyWake);
+    const again = (this.dirty || retry) && (this.backoff === 0 || this.dirtyWake);
     this.scheduleQuery(again ? 0 : next, this.dirtyWake);
   }
 }
