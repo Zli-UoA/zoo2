@@ -22,6 +22,26 @@ struct PresenceTarget: Hashable, Sendable {
 /// 認証を待つ間に 90 秒の期限が切れたので、heartbeat を送らなかった。
 struct HeartbeatSkipped: Error {}
 
+/// 本人の設定の操作の結果のメッセージ。後から始めた操作があれば、先の操作の結果では書き換えない
+/// （「アクティブに変更」の送信を待つ間に「離席中に変更」を保存したら、先の操作の失敗を出さない）。
+struct OperationMessage: Equatable, Sendable {
+    private(set) var text: String?
+    private var latest = 0
+
+    /// 操作を始める。前のメッセージを消し、この操作の番号を返す。
+    mutating func begin() -> Int {
+        latest += 1
+        text = nil
+        return latest
+    }
+
+    /// 操作 `operation` の結果。より後の操作を始めていたら使わない。
+    mutating func finish(_ operation: Int, _ message: String?) {
+        guard operation == latest else { return }
+        text = message
+    }
+}
+
 /// heartbeat（`POST /api/presence/heartbeat`）の応答。`presence` は手動の離席中だけ away（ほかは active）、
 /// `effective_presence` は書き込んだ時点の実効の在席（#1295）。行ロックを待つ間に短い延長が切れていれば、
 /// `presence` が active のまま `effective_presence` だけが away になる（自動の離席）。
@@ -250,18 +270,18 @@ struct HeartbeatSchedule: Equatable, Sendable {
         return Self.remaining(after: lastInput, at: now)
     }
 
-    /// 送信の結果。成功の時刻は送った時刻にする（サーバーの期限は受信時から数える）。
-    /// 認証を待ってから送った成功なら、次の定期の送信もその時刻から 30 秒で数える（送信を始めた時刻からではない）。
+    /// 送信の結果。`sentAt` は実際に送った時刻（送らなかったら送信を始めた時刻）。成功の時刻は送った時刻にする（サーバーの期限は受信時から数える）。
+    /// 認証を待ってから送ったなら、成功でも失敗でも、次の定期の送信はその時刻から 30 秒で数える（送信を始めた時刻からではない）。
     /// 期限の後の操作で数え直す前に送った成功は使わない。頼んだ即時送信より後に実際に送った成功なら、その即時送信は送らない
     /// （その操作の後に送れているため）。
     mutating func finish(sentAt: Date, ok: Bool) {
         inFlight = false
         let restart = restartedAt
         restartedAt = nil
-        guard ok else { return }
         if let restart, sentAt < restart { return }
-        lastSuccess = max(lastSuccess ?? sentAt, sentAt)
         if lastAttempt.map({ sentAt > $0 }) ?? true { lastAttempt = sentAt }
+        guard ok else { return }
+        lastSuccess = max(lastSuccess ?? sentAt, sentAt)
         if forced, let forcedAt, sentAt >= forcedAt {
             forced = false
             self.forcedAt = nil

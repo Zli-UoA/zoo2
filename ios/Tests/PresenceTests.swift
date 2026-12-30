@@ -222,6 +222,33 @@ struct HeartbeatScheduleTests {
         #expect(schedule.mayStillSend(at: at(121)))
     }
 
+    @Test("認証を待った後に送って失敗した送信も、次の定期の送信を実際に送った時刻から 30 秒で数える")
+    func failedSendCountsIntervalFromSend() {
+        var schedule = HeartbeatSchedule()
+        _ = schedule.input(at: at(0))
+        _ = schedule.start(at: at(0))
+        schedule.finish(sentAt: at(0), ok: true)
+        let periodic = schedule.start(at: at(30))
+        #expect(periodic != nil)
+        // 認証を 10 秒待って 40 秒に送り、失敗した。
+        schedule.finish(sentAt: at(40), ok: false)
+        #expect(schedule.lastSuccess == at(0))
+        #expect(schedule.nextAttempt(after: at(41)) == at(70))
+    }
+
+    @Test("後から始めた操作があれば、先の操作の結果のメッセージを出さない")
+    func olderOperationMessageIgnored() {
+        var message = OperationMessage()
+        let first = message.begin()
+        let second = message.begin()
+        message.finish(first, "先の操作の失敗")
+        #expect(message.text == nil)
+        message.finish(second, "後の操作の失敗")
+        #expect(message.text == "後の操作の失敗")
+        _ = message.begin()
+        #expect(message.text == nil)
+    }
+
     @Test("送信中でないときの数え直しは古い送信の基準を残さず、時計が戻った後に送れた成功も期限に使う")
     func restartWithoutSendKeepsLaterSuccess() {
         var schedule = HeartbeatSchedule()
@@ -1660,6 +1687,34 @@ struct PresenceStoreTests {
         #expect(await change.value == .saved)
         #expect(client.sentHeartbeats == 2)
         #expect(store.presence(of: "me") == .active)
+    }
+
+    @Test("認証を待った後に送って失敗した定期の送信は、次の送信を送った時刻から 30 秒待つ（送信を始めた時刻からではない）")
+    func failedSendAfterAuthWaitDelaysNext() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { client.sentHeartbeats == 1 && store.presence(of: "me") == .active }
+        // 30 秒後の定期の送信が、認証を待つ（回線の復帰で送り始める）。
+        client.holdAuth = true
+        clock = at(30)
+        store.connectionChanged(online: false)
+        store.connectionChanged(online: true)
+        try await until { client.heartbeats.count == 2 }
+        // 認証を 10 秒待って 40 秒に送り、失敗した。
+        clock = at(40)
+        client.heartbeatError = URLError(.networkConnectionLost)
+        client.holdAuth = false
+        try await until { client.sentHeartbeats == 2 && store.presence(of: "me") == nil }
+        client.heartbeatError = nil
+        // 65 秒（送信を始めた 30 秒からは 30 秒を過ぎたが、送った 40 秒からは 30 秒前）に送り直しを試しても送らない。
+        clock = at(65)
+        store.connectionChanged(online: false)
+        store.connectionChanged(online: true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.heartbeats.count == 2)
     }
 
     @Test("送信中に「アクティブに変更」を保存し、保存の後に実際に送れた送信で即時送信を済ませたら、その応答をランプに出す")
