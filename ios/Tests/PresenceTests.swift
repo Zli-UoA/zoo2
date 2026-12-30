@@ -1179,6 +1179,39 @@ struct PresenceStoreTests {
         #expect(client.queries.count == 2)
     }
 
+    @Test("表示中のチャンネルがすべて相手を省いたら追加の照会はせず、次の照会で省かれたのが最も前のチャンネルを試し、答えたチャンネルは省かれた記録から外す")
+    func allChannelsLeftOutRotate() async throws {
+        let client = PresenceStub()
+        client.presences = ["a": .active]
+        client.unshared = ["a": ["c1", "c2"]]
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        store.retain("a", channelID: "c1")
+        store.retain("a", channelID: "c2")
+        try await until { client.queries.count == 1 }
+        #expect(client.queries[0] == [PresenceTarget(userID: "a", channelID: "c2")])
+        // c2 で省かれたので、5 秒後に c1 で試す。
+        try await until(seconds: 8) { client.queries.count == 2 }
+        #expect(client.queries[1] == [PresenceTarget(userID: "a", channelID: "c1")])
+        // どちらも省いたので、追加の照会はしない（次の定期の照会を待つ）。
+        try await Task.sleep(for: .milliseconds(6500))
+        #expect(client.queries.count == 2)
+        #expect(store.presence(of: "a") == nil)
+        // 相手が c2 に参加し直した。次の照会（ここでは前面への復帰）は、省かれたのが最も前の c2 で行う。
+        client.unshared = ["a": ["c1"]]
+        store.sceneChanged(active: false)
+        store.sceneChanged(active: true)
+        try await until { store.presence(of: "a") == .active }
+        #expect(client.queries.last == [PresenceTarget(userID: "a", channelID: "c2")])
+        // 答えた c2 は省かれた記録から外れ、以後も c2 で照会する。
+        store.sceneChanged(active: false)
+        try await Task.sleep(for: .milliseconds(5100))
+        store.sceneChanged(active: true)
+        try await until { client.queries.count == 4 }
+        #expect(client.queries.last == [PresenceTarget(userID: "a", channelID: "c2")])
+    }
+
     @Test("iPad で複数のウィンドウを開いているとき、ほかのウィンドウが背面に移っても、前面のウィンドウがあれば照会を続ける")
     func otherWindowBackgroundKeepsQuery() async throws {
         let client = PresenceStub()

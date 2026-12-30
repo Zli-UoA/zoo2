@@ -33,6 +33,8 @@ final class PresenceStore {
     @ObservationIgnored private var query = PresenceQuerySchedule()
     @ObservationIgnored private var targets: [String: Target] = [:]
     @ObservationIgnored private var targetOrder = 0
+    /// 照会で相手が省かれた回数（省かれた順番に使う）。
+    @ObservationIgnored private var leftOutCount = 0
     @ObservationIgnored private var started = false
     @ObservationIgnored private var stopped = false
     @ObservationIgnored private var foreground = false
@@ -70,14 +72,16 @@ final class PresenceStore {
         /// 登録の世代。表示がすべて外れて登録し直したら変わる（外れる前に始めた照会の応答を、登録し直した表示に使わない）。
         var generation: Int
 
-        /// 照会で相手が省かれたチャンネル（相手が退出したチャンネルの過去の投稿など、もう共有していない）。
-        /// 次の照会は、表示中のほかの共有チャンネルで行う。そのチャンネルの登録がすべて外れたら消す。
-        var unshared: Set<String> = []
+        /// 照会で相手が省かれたチャンネル（相手が退出したチャンネルの過去の投稿など、もう共有していない）と、省かれた順番。
+        /// 次の照会は、表示中のほかの共有チャンネルで行う。そのチャンネルで答えが返るか、その登録がすべて外れたら消す。
+        var unshared: [String: Int] = [:]
 
-        /// 照会に使うチャンネル（最後に登録したもののうち、相手が省かれていないもの。すべて省かれていたら最後のもの）。
+        /// 照会に使うチャンネル（最後に登録したもののうち、相手が省かれていないもの）。すべて省かれていたら、
+        /// 省かれたのが最も前のもの（定期の照会で順に試し、相手が参加し直したチャンネルを見つける）。
         var channelID: String? {
             let channels = registrations.compactMap { $0 }
-            return channels.last { !unshared.contains($0) } ?? channels.last
+            if let shared = channels.last(where: { unshared[$0] == nil }) { return shared }
+            return channels.min { unshared[$0, default: 0] < unshared[$1, default: 0] }
         }
     }
 
@@ -595,7 +599,7 @@ final class PresenceStore {
             query.forget(userID)
             return
         }
-        if let channelID, !target.registrations.contains(channelID) { target.unshared.remove(channelID) }
+        if let channelID, !target.registrations.contains(channelID) { target.unshared[channelID] = nil }
         targets[userID] = target
         if target.channelID != before { channelChanged(userID) }
     }
@@ -648,10 +652,19 @@ final class PresenceStore {
             for target in chosen {
                 // 照会したチャンネルで相手が省かれた（もう共有していない）。表示中のほかの共有チャンネルがあれば、
                 // 次の照会をそのチャンネルで行う（照会済みの組と違うので、前回の開始から 5 秒後に読み直す）。
-                if let result, result[target.userID] == nil, let channelID = target.channelID,
-                   var current = targets[target.userID], current.channelID == channelID,
-                   current.generation == generations[target.userID] {
-                    current.unshared.insert(channelID)
+                if let result, let channelID = target.channelID, var current = targets[target.userID],
+                   current.channelID == channelID, current.generation == generations[target.userID] {
+                    if result[target.userID] == nil {
+                        leftOutCount += 1
+                        current.unshared[channelID] = leftOutCount
+                        // 表示中のチャンネルがすべて相手を省いたら、追加の照会はせず、次の定期の照会で
+                        // 省かれたのが最も前のチャンネルを試す。
+                        if let next = current.channelID, current.unshared[next] != nil {
+                            query.assumeAsked(PresenceTarget(userID: target.userID, channelID: next))
+                        }
+                    } else {
+                        current.unshared[channelID] = nil
+                    }
                     targets[target.userID] = current
                 }
                 if let presence = result?[target.userID], let current = targets[target.userID], current.channelID == target.channelID,

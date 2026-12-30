@@ -792,6 +792,40 @@ struct UserStatusTests {
         #expect(client.requests("ownStatus").count == 1)
     }
 
+    @Test("名簿に本人の行がない間は、設定を読めた後でも、本人メニューを開いたときと回線が戻ったときに読み直す")
+    func ownRowMissingRereadsOnMenuAndReconnect() async throws {
+        let client = PreviewChatClient()
+        client.listsCurrentUser = false
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.ownRowMissing }
+        await workspace.loadOwnProfile()
+        #expect(workspace.presence.own.profileKnown)
+        let reads = client.requests("ownStatus").count
+        // 別の端末が手動の離席にした。名簿に本人の行がないので、版では知れない。
+        client.previewManualAway = true
+        client.previewRev += 1
+        await workspace.reloadOwnProfileIfStale()
+        #expect(client.requests("ownStatus").count == reads + 1)
+        #expect(workspace.presence.own.manualAway == true)
+        client.previewManualAway = false
+        client.previewRev += 1
+        workspace.connectionChanged(online: false)
+        workspace.connectionChanged(online: true)
+        try await waitUntil { workspace.presence.own.manualAway == false }
+        #expect(client.requests("ownStatus").count == reads + 2)
+        // 名簿に本人の行があれば、設定が分かっている間は読み直さない（名簿の版で知る）。
+        let listed = PreviewChatClient()
+        let listedWorkspace = try await loadedWorkspace(listed, text("A"))
+        await listedWorkspace.loadOwnProfile()
+        let listedReads = listed.requests("ownStatus").count
+        await listedWorkspace.reloadOwnProfileIfStale()
+        listedWorkspace.connectionChanged(online: false)
+        listedWorkspace.connectionChanged(online: true)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(listed.requests("ownStatus").count == listedReads)
+    }
+
     @Test("本人のプロフィールを読めなければ、未設定ではなく失敗として編集を開かず、再読み込みで読み直す")
     func ownStatusFailureOffersRetry() async throws {
         let client = PreviewChatClient()

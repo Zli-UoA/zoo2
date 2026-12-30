@@ -254,6 +254,12 @@ struct PresenceQuerySchedule: Equatable, Sendable {
         asked = []
     }
 
+    /// 照会済みとして扱う（追加の照会をせず、次の定期の照会で読む）。表示中のチャンネルがすべて相手を省いたときに、
+    /// 次に試すチャンネルに使う。
+    mutating func assumeAsked(_ target: PresenceTarget) {
+        asked.insert(target)
+    }
+
     /// 表示が外れた相手を照会済みの対象から外す。再び表示したら、追加の照会（前回の開始から 5 秒後）で読み直す。
     mutating func forget(_ userID: String) {
         asked = asked.filter { $0.userID != userID }

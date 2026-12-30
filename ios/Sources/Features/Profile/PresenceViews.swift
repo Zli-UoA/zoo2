@@ -108,8 +108,8 @@ struct OwnPresenceSection: View {
         }
         .disabled(!own.profileKnown || store.saving)
         .accessibilityIdentifier("presence-toggle")
-        // 開いたときに本人の設定を読めていない、または最後の読み直しに失敗していたら、読み直す（取得中なら、その取得を待つ）。
-        .task { await loadIfUnknown() }
+        // 開いたときに本人の設定を読めていない、最後の読み直しに失敗していた、または名簿に本人の行がないなら、読み直す（取得中なら、その取得を待つ）。
+        .task { await loadIfStale() }
     }
 
     /// 通知の一時停止の期間と再開を選ぶメニュー。
@@ -158,8 +158,8 @@ struct OwnPresenceSection: View {
         .contentShape(Rectangle())
     }
 
-    private func loadIfUnknown() async {
-        if !store.own.profileKnown || workspace.ownProfileFailed { await workspace.loadOwnProfile() }
+    private func loadIfStale() async {
+        await workspace.reloadOwnProfileIfStale()
     }
 
     private func reload() {
