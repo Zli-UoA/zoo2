@@ -566,8 +566,12 @@ final class TimeZoneStore {
                     }
                 } else {
                     self.error = UserTimeZoneText.saveFailed
+                    // 応答を失った保存も、サーバーで確定したかもしれない（手動から自動への切り替えなら、表示が手動のまま
+                    // 送らなくなる）。保存より前に読み始めた取得は使わず、保存の後に読み直す（重なっていれば全部の応答の後）。
+                    generation += 1
+                    if overlapped { awaitingRead = true } else { requestReread() }
                 }
-                // 自動のままなら、保存の間に変わった端末の値を確かめる。
+                // 自動のままなら、保存の間に変わった端末の値を確かめる（読み直しを待つ間は、その後に確かめる）。
                 check()
             }
         }

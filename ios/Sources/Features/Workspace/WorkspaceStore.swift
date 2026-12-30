@@ -464,6 +464,14 @@ final class WorkspaceStore {
     /// 名簿にいる間に読み始めた相手のプロフィール。名簿から外れたら（最後の共通チャンネルを離れた。ゲストは閲覧できなくなる）、
     /// 読んだ値も取得中の応答も捨て、名簿にいない相手として読み直す（閲覧できなければ失敗と示す）。
     @ObservationIgnored private var memberProfileInRoster: Set<String> = []
+    /// 詳細を開いている間に共有名簿から外れた相手。全件名簿は取り直すまで古いので、その行で名簿にいるとみなさず、ステータスも
+    /// 現地時刻も読み直したプロフィールだけで示す（閉じるか、共有名簿に戻るまで）。
+    private(set) var memberLeftRoster: Set<String> = []
+
+    /// 全件名簿の行。詳細を開いている間に共有名簿から外れた相手は、古い全件名簿の行を使わない。
+    private func directoryRow(_ id: String) -> Person? {
+        memberLeftRoster.contains(id) ? nil : directory?[id]
+    }
 
     /// 共有ユーザーの行（投稿の作者として補った行は含めない）。本人の行は、名簿にいなくても受け取った値を置くので含める。
     func sharedPerson(_ id: String) -> Person? {
@@ -475,7 +483,7 @@ final class WorkspaceStore {
     /// ステータスを持たないので、名簿（共有ユーザー・全件名簿）か、名簿にいない人のプロフィールで分かるまでは「未設定」と区別する。
     enum MemberStatusLoad: Equatable { case known, loading, failed }
     func memberStatusLoad(_ row: Person) -> MemberStatusLoad {
-        if sharedPerson(row.id) != nil || directory?[row.id] != nil || memberProfiles[row.id] != nil { return .known }
+        if sharedPerson(row.id) != nil || directoryRow(row.id) != nil || memberProfiles[row.id] != nil { return .known }
         if !peopleSynced { return peopleSyncFailed ? .failed : .loading }
         return memberProfileFailed.contains(row.id) ? .failed : .loading
     }
@@ -503,7 +511,7 @@ final class WorkspaceStore {
     func memberTimeZoneLoad(_ row: Person) -> MemberTimeZoneLoad {
         if row.id == user.id { return .known(timeZone.setting?.name) }
         if let profile = memberProfiles[row.id] { return .known(profile.time_zone) }
-        guard sharedPerson(row.id) != nil || directory?[row.id] != nil else { return .known(nil) }
+        guard sharedPerson(row.id) != nil || directoryRow(row.id) != nil else { return .known(nil) }
         return memberProfileFailed.contains(row.id) ? .failed : .loading
     }
 
@@ -537,7 +545,8 @@ final class WorkspaceStore {
     private func startMemberProfileLoad(id: String) {
         guard active, memberNeedsProfile(id: id) else { return }
         if memberProfileTasks[id] == nil {
-            if inRoster(id) { memberProfileInRoster.insert(id) } else { memberProfileInRoster.remove(id) }
+            // 共有名簿にいる間に読み始めた相手だけを覚える（全件名簿は共有名簿から外れても取り直すまで残る）。
+            if sharedPerson(id) != nil { memberProfileInRoster.insert(id) } else { memberProfileInRoster.remove(id) }
             let token = sessionToken
             memberProfileTasks[id] = Task { [weak self] in
                 guard let self else { return }
@@ -563,18 +572,28 @@ final class WorkspaceStore {
         memberProfiles[id] = nil
         memberProfileFailed.remove(id)
         memberProfileInRoster.remove(id)
+        memberLeftRoster.remove(id)
     }
 
     private func inRoster(_ id: String) -> Bool {
-        sharedPerson(id) != nil || directory?[id] != nil
+        sharedPerson(id) != nil || directoryRow(id) != nil
     }
 
     /// 名簿にいる間に読み始めた相手が名簿から外れたら、読んだ値と取得中の応答を捨て、名簿にいない相手として読み直す。
     private func rereadProfilesOfLeftMembers() {
-        let left = memberProfileInRoster.filter { $0 != user.id && !inRoster($0) }
+        // 共有名簿に戻った相手は、全件名簿の行も使う。
+        let back = memberLeftRoster.filter { sharedPerson($0) != nil }
+        if !back.isEmpty {
+            memberLeftRoster.subtract(back)
+            // また外れたら、もう一度読み直す。
+            memberProfileInRoster.formUnion(back)
+        }
+        // 古い全件名簿に残っていても、共有名簿から外れたら読み直す。
+        let left = memberProfileInRoster.filter { $0 != user.id && sharedPerson($0) == nil }
         guard active, !left.isEmpty else { return }
         for id in left {
             memberProfileInRoster.remove(id)
+            memberLeftRoster.insert(id)
             memberProfileTasks.removeValue(forKey: id)?.cancel()
             memberProfiles[id] = nil
             memberProfileFailed.remove(id)
@@ -589,7 +608,7 @@ final class WorkspaceStore {
     /// - どちらにもいなければ、表示中のメンバー詳細が読んだ相手のプロフィールのステータスで補う。それもなければ、持っている行。
     func statusRow(_ row: Person) -> Person {
         if let shared = sharedPerson(row.id) { return shared }
-        if let listed = directory?[row.id] {
+        if let listed = directoryRow(row.id) {
             var person = row
             person.status_text = listed.status_text
             person.status_emoji = listed.status_emoji
@@ -2257,7 +2276,7 @@ final class WorkspaceStore {
         directoryStamp = 0; peopleAppliedStamp = 0
         directoryLastFresh = false; lastSharedPeople = []
         peopleRetryPending = false
-        peopleSynced = false; peopleSyncFailed = false; sharedPeopleIDs = []; memberProfiles = [:]; memberProfileFailed = []; memberProfileInRoster = []
+        peopleSynced = false; peopleSyncFailed = false; sharedPeopleIDs = []; memberProfiles = [:]; memberProfileFailed = []; memberProfileInRoster = []; memberLeftRoster = []
         for task in memberProfileTasks.values { task.cancel() }
         memberProfileTasks = [:]
         sessionToken = UUID()

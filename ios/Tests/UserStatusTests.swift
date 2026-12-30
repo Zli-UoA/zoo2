@@ -1212,6 +1212,30 @@ struct UserStatusTests {
         #expect(workspace.memberTimeZone(shown) == nil)
     }
 
+    @Test("全件名簿を読んだ後でも、詳細の相手が共有名簿から外れたら古い全件名簿の行を使わず読み直し、閲覧できなければステータスも現地時刻も示さない")
+    func memberLeavingRosterIgnoresStaleDirectory() async throws {
+        let client = PreviewChatClient()
+        let sakura = "44444444-4444-4444-8444-444444444444"
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.people[sakura] != nil }
+        // 「新しい DM」で全件名簿を読んだ。
+        await workspace.loadDirectory()
+        let shown = Person(id: sakura, user_name: "sakura", display_name: "さくら")
+        await workspace.loadMemberProfile(shown)
+        #expect(workspace.memberTimeZone(shown) == "Asia/Tokyo")
+        // 最後の共通チャンネルを離れ、閲覧できなくなった。全件名簿は取り直していないので、さくらの行が残っている。
+        client.failingKinds = ["memberProfile"]
+        client.hiddenFromShared = [sakura]
+        try await sync(workspace)
+        try await waitUntil { client.requests("memberProfile").count == 2 && workspace.memberStatusLoad(shown) == .failed }
+        #expect(workspace.memberTimeZone(shown) == nil)
+        #expect(workspace.statusRow(shown).status_text.isEmpty)
+        // 閉じたら、全件名簿の行をまた使う。
+        workspace.forgetMemberProfile(id: sakura)
+        #expect(workspace.memberStatusLoad(shown) == .known)
+    }
+
     @Test("名簿から外れた相手の読み直しは同期的に始め、直後に詳細を閉じたら取り消して値を残さない")
     func closingDetailCancelsLeftMemberReread() async throws {
         let client = PreviewChatClient()
