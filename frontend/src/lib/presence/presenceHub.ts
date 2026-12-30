@@ -382,6 +382,20 @@ export class PresenceHub {
    * on any device), the lamp from `effective_presence` (also away when the lease ran out while
    * the heartbeat waited, which is not manual away).
    */
+  /**
+   * Whether `profile` (just adopted) brought a newer revision with another manual setting than
+   * `before`: saved on another device after the settings shown, so a heartbeat sent before it
+   * answers from the older setting.
+   */
+  private manualMoved(before: { rev?: number; override?: string }, profile: OwnProfile) {
+    const rev = profile.profile_rev;
+    return (
+      typeof rev === "number" &&
+      (before.rev === undefined || rev > before.rev) &&
+      before.override !== undefined &&
+      this.own.override !== before.override
+    );
+  }
   /** The time zone of a saved profile, which is newer than any read in flight. */
   private applyZone(profile: OwnProfile) {
     const zone = ownZone(profile);
@@ -414,15 +428,18 @@ export class PresenceHub {
         message.savedAt !== undefined &&
         (message.savedAt < this.lastSavedAt || message.savedAt <= this.zoneReadFrom);
       const zoneOnly = message.zoneOnly === true;
-      // A zone-only save changed no presence, so heartbeats in flight stay valid. A profile
-      // older than the revision this tab knows changes nothing here, its answer time and zone
-      // included.
+      const before = { rev: this.own.rev, override: this.own.override };
+      // A profile older than the revision this tab knows changes nothing here, its answer time
+      // and zone included.
       if (!this.applyProfile(message.profile, zoneOnly)) return;
+      // A zone-only save changed no presence, so heartbeats in flight stay valid, unless its
+      // answer carried a manual setting saved meanwhile on another device.
+      const presenceMoved = !zoneOnly || this.manualMoved(before, message.profile);
       if (message.savedAt !== undefined) {
         this.lastSavedAt = Math.max(this.lastSavedAt, message.savedAt);
-        if (!zoneOnly) this.presenceSavedAt = Math.max(this.presenceSavedAt, message.savedAt);
+        if (presenceMoved) this.presenceSavedAt = Math.max(this.presenceSavedAt, message.savedAt);
       }
-      if (!zoneOnly) this.ownGen += 1;
+      if (presenceMoved) this.ownGen += 1;
       if (message.savedAt === undefined || !older) this.applyZone(message.profile);
     } else if (message.kind === "reload") {
       void this.loadOwn();
@@ -916,16 +933,12 @@ export class PresenceHub {
         }
         // A newer revision changed the manual setting (saved on another device): a heartbeat
         // sent before it answers from the older setting, so its answer is not applied.
-        const rev = profile.profile_rev;
-        if (
-          typeof rev === "number" &&
-          (before.rev === undefined || rev > before.rev) &&
-          before.override !== undefined &&
-          this.own.override !== before.override
-        )
-          this.ownGen += 1;
+        if (this.manualMoved(before, profile)) this.ownGen += 1;
         // A read older than the revision this tab knows brings back no zone either.
         const zone = ownZone(profile);
+        // A save answered during the read with a zone: which landed last is not known, so read
+        // once more (the zone the read found may be the later one).
+        if (applied && zone && zoneGen !== this.zoneGen && !this.stopped) this.readAgain = true;
         if (applied && zone && zoneGen === this.zoneGen) {
           this.zoneReadFrom = Math.max(this.zoneReadFrom, readFrom);
           // A save waiting for its answer meanwhile then reads again (reads run one at a time).
@@ -981,13 +994,17 @@ export class PresenceHub {
     let sentZoneGen = this.zoneGen;
     const adopt = (profile: OwnProfile) => {
       if (this.stopped) return;
+      const before = { rev: this.own.rev, override: this.own.override };
       // An answer older than the revision this tab already read (another device saved after
       // it) brings back nothing, its zone and answer time included, here or in the other tabs.
       if (!this.applyProfile(profile, zoneOnly)) return;
       const savedAt = this.nextSavedAt();
       this.lastSavedAt = savedAt;
-      if (!zoneOnly) this.presenceSavedAt = savedAt;
-      if (!zoneOnly) this.ownGen += 1;
+      // A zone-only answer can still carry a manual setting saved on another device meanwhile.
+      if (!zoneOnly || this.manualMoved(before, profile)) {
+        this.presenceSavedAt = savedAt;
+        this.ownGen += 1;
+      }
       if (this.zoneGen === sentZoneGen) {
         this.applyZone(profile);
         // Posted before the lock is released, so the next save (in any tab) answers later.
