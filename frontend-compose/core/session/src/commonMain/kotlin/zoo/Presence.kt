@@ -548,6 +548,15 @@ class PresenceHub(
         if (!own.loaded || own.behindRoster || pauseUnknownSince != null) refreshOwn(fresh = true)
     }
 
+    /**
+     * 設定のアカウント（タイムゾーンを含む本人の設定）を開いた。ほかの端末でのタイムゾーンだけの変更は版を進めず、
+     * 名簿からは分からないので 1 回読む。読み込み中（[retryOwn] が同時に始めたものを含む）ならそれを使い、重ねて読まない。
+     */
+    fun openOwnSettings() {
+        if (stopped || ownLoad?.isActive == true) return
+        refreshOwn()
+    }
+
     private fun refreshOwn(fresh: Boolean = false): Job? {
         if (stopped) return null
         ownLoad?.let { running ->

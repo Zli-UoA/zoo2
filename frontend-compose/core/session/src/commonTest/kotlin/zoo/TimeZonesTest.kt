@@ -575,6 +575,46 @@ class TimeZonesTest {
     }
 
     @Test
+    fun openingTheAccountSettingsSharesOneReadWithTheRetry() = runTest {
+        var reads = 0
+        var fail = true
+        val gate = CompletableDeferred<Unit>()
+        val hub = PresenceHub("me", backgroundScope, { path, method, _ ->
+            when {
+                path == "/api/presence/heartbeat" -> obj("presence" to "active")
+                method == "GET" -> {
+                    reads++
+                    if (fail) throw ApiException(503)
+                    gate.await()
+                    obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+                        "time_zone" to "Asia/Tokyo", "time_zone_automatic" to true)
+                }
+                else -> error("no saves")
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(1, reads)
+        assertFalse(hub.own.value.loaded)
+        // 起動時に読めなかった。設定のアカウントを開くと、読み直し（retryOwn）とタイムゾーンの読み込みが同時に動く。
+        fail = false
+        hub.retryOwn()
+        hub.openOwnSettings()
+        runCurrent()
+        assertEquals(2, reads)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(hub.own.value.loaded)
+        assertEquals(2, reads)
+        // 読めた後に開き直すと、タイムゾーンのためだけに 1 回読む（逆の順でも 1 回）。
+        hub.openOwnSettings()
+        hub.retryOwn()
+        runCurrent()
+        assertEquals(3, reads)
+        hub.stop()
+    }
+
+    @Test
     fun aZoneSaveAnswerOlderThanTheKnownRevisionIsNotUsed() = runTest {
         val hub = PresenceHub("me", backgroundScope, { path, method, _ ->
             when {

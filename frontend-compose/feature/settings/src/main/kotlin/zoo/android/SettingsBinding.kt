@@ -141,10 +141,10 @@ fun rememberSettingsBinding(
             LaunchedEffect(own.loaded, env.online, env.visible) {
                 if (env.online && env.visible) session.presence.retryOwn()
             }
-            // ほかの端末でのタイムゾーンだけの変更は版を進めず、名簿からは分からないので、開いたときに 1 回読む
-            // （読み込み中ならそれを待つ）。
+            // ほかの端末でのタイムゾーンだけの変更は版を進めず、名簿からは分からないので、開いたときに 1 回読む。
+            // 上の読み直しと同時なら、どちらかが始めた 1 本の読み込みを使う。
             LaunchedEffect(Unit) {
-                if (own.loaded && env.online) session.presence.loadOwn()
+                if (env.online && env.visible) session.presence.openOwnSettings()
             }
             // 保存の応答を待って編集を開く待機は、この訪問の間だけ続ける。
             DisposableEffect(Unit) { onDispose(state::cancelStatusEditorOpening) }
