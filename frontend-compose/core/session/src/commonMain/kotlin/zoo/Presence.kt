@@ -218,6 +218,8 @@ class PresenceHub(
         savesOverlapped = false
         if (readAfterSaves && !stopped) {
             readAfterSaves = false
+            // 保存の応答より前に読み始めた読み込みのタイムゾーンも採らず、全部の応答の後に読み始めた値を使う。
+            zoneGen++
             refreshOwn(fresh = true)
         }
     }
@@ -398,7 +400,7 @@ class PresenceHub(
             // 名簿に本人の行がなく、ほかの端末の保存を版で知れないときも読み直す。
             // タイムゾーンの読み直しを待っている（切断で読み直しに失敗した）ときも読み直す。
             if (!ownState.value.loaded || ownState.value.behindRoster || pauseUnknownSince != null || ownUnlisted ||
-                zoneSettlingState.value) {
+                zoneSettlingState.value && !readAfterSaves) {
                 refreshOwn(fresh = true)
             }
             scheduleQuery(0, wake = true)
@@ -639,7 +641,9 @@ class PresenceHub(
     fun retryOwn() {
         if (stopped || ownLoad?.isActive == true) return
         val own = ownState.value
-        if (!own.loaded || own.behindRoster || pauseUnknownSince != null || ownUnlisted || zoneSettlingState.value) {
+        // 全部の保存の応答の後に読み直すのを待っている間は、先に読まない（その読み直しが失敗したら読む）。
+        val zoneUnread = zoneSettlingState.value && !readAfterSaves
+        if (!own.loaded || own.behindRoster || pauseUnknownSince != null || ownUnlisted || zoneUnread) {
             refreshOwn(fresh = true)
         }
     }
@@ -686,7 +690,8 @@ class PresenceHub(
             } while (reloadOwn && !stopped)
             // 最後の読み直しが応答したら、示しているタイムゾーンが分かっている最新の値（読み直しの待ちを終える）。
             // 繰り返しの最後の確かめと同じ流れで終えるので、その後の読み直しの依頼は新しい読み込みを始める。
-            if (answered && !stopped) zoneSettlingState.value = false
+            // 全部の保存の応答の後の読み直しを待っている間は終えない。
+            if (answered && !stopped && !readAfterSaves) zoneSettlingState.value = false
         }
         ownLoad = job
         job.start()
@@ -711,7 +716,9 @@ class PresenceHub(
             val rev = profile.profileRev()
             // 知っている版より古い応答のタイムゾーンも使わない（待っている読み直しが新しい値を読む）。
             if (rev == null || !olderThanKnown(rev)) profile.ownZone()?.let {
-                if (zones == zoneGen) {
+                if (readAfterSaves) {
+                    // 重なった保存の応答を待っている。この読み込みのタイムゾーンは採らず、全部の応答の後に読み直す。
+                } else if (zones == zoneGen) {
                     // 応答を待っている保存は、そのタイムゾーンを採らずに読み直す（読み込みは 1 本ずつ）。
                     zoneGen++
                     showZone(it)
@@ -932,9 +939,9 @@ class PresenceHub(
                     throw cancelled
                 } catch (failure: Exception) {
                     if (!stopped && !(failure is ApiException && failure.status in 400..499)) {
-                        // 届いたかが分からない。読み直すまで、示しているタイムゾーンを確かな値として比べない。
-                        zoneSettlingState.value = true
-                        readAfterSaves = true
+                        // 届いたかが分からない。読み直すまで、示しているタイムゾーンを確かな値として比べず、その前に
+                        // 読み始めた読み込みのタイムゾーンも採らない。
+                        rereadZoneAfterSaves()
                     }
                     throw failure
                 }

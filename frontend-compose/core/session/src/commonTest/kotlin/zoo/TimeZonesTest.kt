@@ -623,11 +623,23 @@ class TimeZonesTest {
         assertEquals(OwnZone("Asia/Tokyo", true), hub.zone.value)
         assertTrue(hub.zoneSettling.value)
         assertEquals(readsBefore, reads, "全部の応答が届くまで読まない")
+        // 端末の検出からの再試行でも、まだ読まない。
+        hub.retryOwn()
+        runCurrent()
+        assertEquals(readsBefore, reads)
+        // 設定を開いて読んだ値（タイムゾーンの保存の前かもしれない）でも、待ちを終えず、タイムゾーンも採らない。
+        zone = "Asia/Tokyo"
+        hub.openOwnSettings()
+        runCurrent()
+        assertEquals(readsBefore + 1, reads)
+        assertTrue(hub.zoneSettling.value)
+        assertEquals(OwnZone("Asia/Tokyo", true), hub.zone.value)
+        zone = "Europe/Paris"
         // 重なったタイムゾーンの保存の応答も採らず、全部の応答の後に 1 回読む。
         zoneGate.complete(Unit)
         save.await()
         runCurrent()
-        assertEquals(readsBefore + 1, reads)
+        assertEquals(readsBefore + 2, reads)
         assertEquals(OwnZone("Europe/Paris", true), hub.zone.value)
         assertFalse(hub.zoneSettling.value)
         hub.stop()
@@ -768,6 +780,22 @@ class TimeZonesTest {
         runCurrent()
         assertEquals(1, reads)
         assertEquals(1, account.sent.size)
+    }
+
+    @Test
+    fun aWaitingZoneIsReadAgainEvenWhileTheShownZoneIsManual() = runTest {
+        // 示しているのは手動の値だが、自動への切り替えの保存が結果の分からない失敗で、その後の読み直しも失敗した。
+        val account = Account("Asia/Kolkata", automatic = false)
+        val settling = MutableStateFlow(true)
+        var reads = 0
+        val sync = DeviceZoneSync(account.zone, account::save, { "Europe/Paris" }, Store(), backgroundScope, { true },
+            settling = settling, readAgain = { reads++ })
+        sync.start()
+        runCurrent()
+        sync.check()
+        runCurrent()
+        assertEquals(1, reads)
+        assertTrue(account.sent.isEmpty())
     }
 
     @Test

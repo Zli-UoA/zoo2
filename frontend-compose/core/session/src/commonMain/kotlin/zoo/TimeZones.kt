@@ -175,11 +175,11 @@ class DeviceZoneSync(
             recheck = true
             return
         }
+        // 示しているタイムゾーン（自動・手動を含む）がサーバーより古いかもしれない。読み直しを待つ（失敗していれば、
+        // 送り直しの待ちの間も、示している値が手動でも読み直す）。
+        if (settling?.value == true) return readAgain()
         val current = zone.value ?: return
         if (!current.automatic) return
-        // 示しているタイムゾーンがサーバーより古いかもしれない。読み直しを待つ（失敗していれば、送り直しの待ちの間も
-        // 読み直す）。
-        if (settling?.value == true) return readAgain()
         if (cooling) return
         // 端末が値を返さなければ、最後の有効な値を保つ。
         val detected = device()?.takeIf { it.isNotBlank() } ?: return
