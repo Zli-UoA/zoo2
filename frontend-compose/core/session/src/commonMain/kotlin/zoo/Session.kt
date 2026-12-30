@@ -232,6 +232,8 @@ class Session(
             val before = (users.connectionRows.value ?: users.displayRows.value)
                 .firstOrNull { it.text("id") == config.userId }?.userStatus()
             val body = JsonObject(status.payload() + listOfNotNull(baseRev?.let { "base_rev" to JsonPrimitive(it) }))
+            // 保存の間に受理した heartbeat の在席を、応答の在席で戻さない。
+            val beats = presence.saveMark()
             val response = try {
                 // トークンの更新が遅くても、認証の準備から応答を読み終えるまでを15秒だけ待つ（保存は最後まで送る）。
                 awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false) {
@@ -240,14 +242,14 @@ class Session(
             } catch (failure: ApiException) {
                 val current = failure.profileConflict() ?: throw failure
                 userStatusClock.saved(current, before)
-                failure.conflictProfile()?.let(presence::adoptProfile)
+                failure.conflictProfile()?.let { presence.adoptProfile(it, beats) }
                 // 応答より先に、より新しい版の行（別の端末の保存）や保存の応答を受け取っていれば、そちらを今の値として示す。
                 val row = (users.connectionRows.value ?: users.displayRows.value)
                     .firstOrNull { it.text("id") == config.userId }?.ownUserStatus()
                 throw UserStatusConflict(userStatusClock.newestKnown(current, row))
             }
             // 手動の離席・通知の一時停止とその版も、同じ応答から受け取る。
-            presence.adoptProfile(response)
+            presence.adoptProfile(response, beats)
             response.ownUserStatus().also { userStatusClock.saved(it, before) }
         }
     }

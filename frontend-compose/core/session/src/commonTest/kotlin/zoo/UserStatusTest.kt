@@ -103,6 +103,24 @@ class UserStatusTest {
     }
 
     @Test
+    fun aSharedReadAfterAFailedFetchClearsTheFailure() = runTest {
+        // 名簿に本人がいない（所属 0 件など）。自分の GET は失敗した。
+        val rows = MutableStateFlow(emptyList<Row>())
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, synced = rows, now = { 0L }) {
+            error("offline")
+        }
+        backgroundScope.launch { clock.statuses.collect {} }
+        runCurrent()
+        assertTrue(clock.own.value.loadFailed)
+        // アカウントの画面を開いて、在席の処理の読み込み（同じ API）が成功した。失敗を示し続けず、その値から編集を開ける。
+        clock.read(OwnUserStatus(UserStatus("", "読み込み"), 5))
+        runCurrent()
+        assertFalse(clock.own.value.loadFailed)
+        assertEquals(OwnUserStatus(UserStatus("", "読み込み"), 5), clock.own.value.current)
+        assertTrue(clock.own.value.editable)
+    }
+
+    @Test
     fun anOlderReadDoesNotReplaceTheNewestRowAfterTheOwnRowLeavesTheRoster() = runTest {
         // 名簿に本人がいない間に読んだ版 5 の後、名簿で版 7 を受け取った。
         val rows = MutableStateFlow(emptyList<Row>())

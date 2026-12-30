@@ -640,13 +640,20 @@ class PresenceHub(
 
     private fun olderThanKnown(rev: Long): Boolean = latestRev()?.let { rev < it } ?: false
 
-    /** 保存の応答（本人のプロフィール）を採用する。ステータスの保存の応答と 409 の現在値もここに渡す。 */
-    fun adoptProfile(profile: JsonObject): Boolean {
+    /** 保存を送る前に呼び、その応答を [adoptProfile] に渡すときの [since] にする（受理した heartbeat の数）。 */
+    fun saveMark(): Int = beatsAccepted
+
+    /**
+     * 保存の応答（本人のプロフィール）を採用する。ステータスの保存の応答と 409 の現在値もここに渡す。[since]（送る前の
+     * [saveMark]）の後に heartbeat を受理していれば、在席はそちらが新しいので応答の在席で戻さない（手動の設定が新しい版で
+     * 変わったときは応答を使う）。手動の離席を変える保存（[setManualAway]）は渡さない。
+     */
+    fun adoptProfile(profile: JsonObject, since: Int? = null): Boolean {
         if (stopped) return false
         val rev = profile.profileRev()
         if (rev != null && olderThanKnown(rev)) return false
         ownGen++
-        applyProfile(profile, keepPresence = false)
+        applyProfile(profile, keepPresence = since != null && since != beatsAccepted)
         return true
     }
 
@@ -719,7 +726,7 @@ class PresenceHub(
      * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
      */
     private suspend fun patchOwn(
-        body: JsonObject, baseRev: Long? = null, onLate: (() -> (Result<JsonElement>) -> Unit)? = null,
+        body: JsonObject, baseRev: Long? = null, since: Int? = null, onLate: (() -> (Result<JsonElement>) -> Unit)? = null,
     ): Boolean {
         // 最初の保存の前に本人の設定を読み、その版を base_rev に送る。読めなければ保存しない。
         if (!ownState.value.loaded) {
@@ -739,12 +746,12 @@ class PresenceHub(
                     ?: error("Profile save timed out")
             } catch (failure: ApiException) {
                 val current = failure.conflictProfile() ?: throw failure
-                if (adoptProfile(current)) onProfile(current)
+                if (adoptProfile(current, since)) onProfile(current)
                 throw OwnProfileConflict()
             }
         } as? JsonObject ?: error("Unexpected profile response")
         // 応答より新しい版を先に受け取っていれば（読み込み・名簿・ほかの保存）、応答を表示にも副作用にも使わない。
-        if (!adoptProfile(profile)) return false
+        if (!adoptProfile(profile, since)) return false
         onProfile(profile)
         return true
     }
@@ -771,16 +778,18 @@ class PresenceHub(
         pauseSaves++
         markPauseUnsettled()
         var unknown = false
+        // 保存の間に受理した heartbeat の在席を、応答（409・待つのをやめた後の応答を含む）の在席で戻さない。
+        val beats = saveMark()
         try {
             patchOwn(buildJsonObject {
                 put("dnd_until", until?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString() })
-            }, baseRev) {
+            }, baseRev, since = beats) {
                 // 15秒で待つのをやめても、要求は最後まで送る。その結果が分かるまで保留を続ける（その前に読んだ設定は、まだ
                 // 届いていない保存の前の値かもしれない）。
                 latePauses++
                 val mark = readStarts
                 markPauseUnsettled()
-                ({ result -> settleLatePause(result, mark) })
+                ({ result -> settleLatePause(result, mark, beats) })
             }
         } catch (cancelled: CancellationException) {
             unknown = true
@@ -811,13 +820,13 @@ class PresenceHub(
      * 待つのをやめた保存の結果が届いた。応答（409 の現在値を含む）が分かれば採用して保留を解き、失敗なら、その後に始めた
      * 読み込みで設定を確かめるまで保留する。[mark] は待つのをやめたときに保留の起点にした読み込みの通し番号。
      */
-    private fun settleLatePause(result: Result<JsonElement>, mark: Int) {
+    private fun settleLatePause(result: Result<JsonElement>, mark: Int, beats: Int) {
         latePauses--
         if (stopped) return
         val answer = result.getOrNull() as? JsonObject
             ?: (result.exceptionOrNull() as? ApiException)?.conflictProfile()
         if (answer != null) {
-            if (adoptProfile(answer)) onProfile(answer)
+            if (adoptProfile(answer, beats)) onProfile(answer)
             if (pauseUnknownSince == mark) pauseUnknownSince = null
         } else {
             pauseUnknownSince = readStarts

@@ -302,7 +302,8 @@ class UserStatusClock(
         // 保存の応答、今の接続で受け取った行、API で読んだ値だけを、編集の初期値にできる。
         val synced = settled?.latest != null || network != null || newer != null
         Resolved(list, OwnUserStatusState(current, saving > 0, synced,
-            loadFailed = network != null && listed == null && settled?.latest == null && read.failed))
+            // 自分の GET が失敗しても、その後に在席の処理が読んだ値（版付き）を採用していれば失敗として示さない。
+            loadFailed = network != null && listed == null && settled?.latest == null && newer == null && read.failed))
     }.stateIn(scope, SharingStarted.Eagerly, Resolved(emptyList(), OwnUserStatusState()))
 
     /** 本人のステータスの編集の可否と初期値。 */
