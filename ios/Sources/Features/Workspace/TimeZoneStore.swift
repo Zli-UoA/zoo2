@@ -118,6 +118,8 @@ final class TimeZoneStore {
         guard !stopped, let zone = profile.timeZone else { return false }
         // 待つ間に取得・ほかの保存でタイムゾーンを受け取っていたら、応答のゾーンは使わずに読み直す。
         guard taken == sent else {
+            // 応答の時刻は記録する。その前にサーバーが書いた、ほかの保存の遅れた応答で、読み直した値を戻さない。
+            if !isOlderRev(profile) { zoneAnsweredAt = now() }
             onSuperseded?()
             return false
         }
@@ -127,6 +129,12 @@ final class TimeZoneStore {
         zoneAnsweredAt = now()
         apply(zone)
         return true
+    }
+
+    /// 知っている版より古いか（版のない応答は古くない）。
+    private func isOlderRev(_ profile: OwnProfile) -> Bool {
+        guard let rev = profile.rev, let knownRev else { return false }
+        return rev < knownRev
     }
 
     /// 知っている版より古くなければ、その版を覚えて真を返す。版のない応答（旧サーバー）は使う。

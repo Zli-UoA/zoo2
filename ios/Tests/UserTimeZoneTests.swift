@@ -435,6 +435,28 @@ struct UserTimeZoneTests {
         #expect(harness.client.sent.count == 2)
     }
 
+    @Test("待つ間に別の値を受け取って使わなかった保存の応答でも、その後 15 秒はほかの保存の遅れた応答でゾーンを戻さない")
+    func supersededSaveStillGuardsOtherSaves() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        let clock = ZoneClock()
+        let store = harness.store(now: { clock.now })
+        store.receiveRead(harness.profile, from: store.beginRead())
+        harness.client.hold = true
+        store.setAutomatic(false)
+        try await waitUntil { harness.client.waiting }
+        // 待つ間に取得が届き、保存の応答は使わない（読み直す）。
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)), from: store.beginRead())
+        harness.client.hold = false
+        try await waitUntil { !harness.client.waiting }
+        try await settle()
+        // 読み直した手動の値を受け取った後に、保存の前にサーバーが書いた、ほかの保存の遅れた応答が届いた。
+        let manual = OwnTimeZone(name: "Asia/Tokyo", automatic: false)
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: manual), from: store.beginRead())
+        clock.now += 10
+        store.receiveOtherSave(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)))
+        #expect(store.setting == manual)
+    }
+
     @Test("読んでいる間に保存の応答のタイムゾーンを使ったら、取得のゾーンは使わずに 1 回読み直す")
     func rereadsReadOverlappingSave() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
@@ -523,6 +545,7 @@ struct UserTimeZoneTests {
         #expect(workspace.presence.own.manualAway == false)
         // ほかの端末が手動の離席にした（版が進む）。名簿の同期より先に、タイムゾーンの保存の応答がそれを運んだ。
         client.previewManualAway = true
+        client.previewRev += 1
         workspace.timeZone.setAutomatic(false)
         try await waitUntil { workspace.timeZone.setting?.automatic == false }
         #expect(workspace.presence.own.manualAway == true)
