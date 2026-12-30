@@ -82,7 +82,20 @@ async fn queue_status_isolates_a_locked_queue() -> anyhow::Result<()> {
     .bind(DEFAULT_DEV_USER_ID)
     .exec(&mut db)
     .await?;
-    let app = create_router(AppState::new(db.clone(), config));
+    // Each queue read waits at most 150 ms for a pooled connection, so nothing else may compete
+    // for this pool of 3. Opening a connection includes the SCRAM handshake, which a debug build on
+    // a shared runner may not finish within that time, so the pool is filled first. The state
+    // starts no call sweepers either: `AppState::new` runs two at once on startup, and they would
+    // take connections from the first read.
+    let mut warm: Vec<toasty::Db> = (0..3).map(|_| db.clone()).collect();
+    let mut held = Vec::new();
+    for db in &mut warm {
+        held.push(db.transaction().await?);
+    }
+    for tx in held {
+        tx.rollback().await?;
+    }
+    let app = create_router(AppState::new_for_worker(db.clone(), config));
     let read = || async {
         let response = app
             .clone()
