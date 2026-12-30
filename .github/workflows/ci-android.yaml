@@ -67,6 +67,7 @@ on:
       - "crates/zoo-crypto-ffi/**"
       - "rust-toolchain.toml"
       - ".cargo/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/ci-android.yaml"
       - ".github/scripts/android-release-paths.mjs"
       - ".github/scripts/android-test-selection*.mjs"
@@ -143,6 +144,7 @@ on:
       - "crates/zoo-crypto-ffi/**"
       - "rust-toolchain.toml"
       - ".cargo/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/ci-android.yaml"
       - ".github/scripts/android-release-paths.mjs"
       - ".github/scripts/android-test-selection*.mjs"
@@ -219,6 +221,9 @@ jobs:
           components: clippy, rustfmt
           # frontend-compose/core/crypto/build.gradle.kts の cryptoAbis と同じ ABI。
           targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - name: Setup mold linker
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
+        uses: ./.github/actions/setup-mold
       - name: Restore Rust cache
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -226,9 +231,43 @@ jobs:
           # キャッシュの保存は main だけにする。PR ごとに数百 MB ずつ保存すると、容量の上限（10GB）を超えて、main のキャッシュも追い出される。
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: crates/zoo-crypto-ffi
+          shared-key: android-crypto-ffi
+      # 公式リリースの事前ビルドバイナリを SHA-256 検証付きで取得し、毎回の cargo install（約 21〜24 秒）を省く。
       - name: Install cargo-ndk
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
-        run: cargo install --locked cargo-ndk@4.1.2
+        run: |
+          set -euo pipefail
+          version=4.1.2
+          asset=""
+          sha256=""
+          if [ "$version" = "4.1.2" ]; then
+            case "${{ runner.arch }}" in
+              X64)
+                asset="cargo-ndk-x86_64-unknown-linux-gnu-v${version}.tgz"
+                sha256="9451622c4567e8abb2c8005001855e32901c0b716ccdd3a173a4375fd03426e1"
+                ;;
+              ARM64)
+                asset="cargo-ndk-aarch64-unknown-linux-gnu-v${version}.tgz"
+                sha256="87ff3bf1fa9dfe630b4037f3ce90b3ab9af90477b8dfc772208e466cbcaa4e57"
+                ;;
+            esac
+          fi
+          if [ -z "$asset" ]; then
+            cargo install --locked "cargo-ndk@${version}"
+            exit 0
+          fi
+          mkdir -p "$HOME/.cargo-tools/bin"
+          archive="$RUNNER_TEMP/$asset"
+          curl -fsSL --retry 3 "https://github.com/bbqsrc/cargo-ndk/releases/download/v${version}/${asset}" -o "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          extract_dir="$RUNNER_TEMP/cargo-ndk-extract"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          tar -xzf "$archive" -C "$extract_dir" --strip-components=1
+          cp -f "$extract_dir/cargo-ndk" "$HOME/.cargo-tools/bin/cargo-ndk"
+          chmod +x "$HOME/.cargo-tools/bin/cargo-ndk"
+          rm -rf "$archive" "$extract_dir"
+          echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
       - name: Restore Gradle wrapper distribution
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         id: gradle-wrapper
@@ -257,6 +296,12 @@ jobs:
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          # transforms はコミットごとに約 500 MiB の新エントリを量産して 10 GiB 上限を圧迫し、
+          # Rust・Docker・Playwright のキャッシュを追い出すため除外する。wrapper も上の手動キャッシュと重複するため除外する。
+          gradle-home-cache-excludes: |
+            caches/*/transforms
+            caches/transforms-*
+            wrapper/dists
       - name: Test update manifest generation
         run: python3 .github/scripts/android-update-manifest.test.py
       - name: Check zoo-crypto-ffi (fmt, clippy, test)
@@ -275,7 +320,7 @@ jobs:
         run: |
           read -r -a tasks <<< "$ANDROID_TASKS"
           test "${#tasks[@]}" -gt 0
-          ./gradlew --no-daemon --parallel -Pzoo.android=true -Pzoo.uiPreview=true "${tasks[@]}"
+          ./gradlew --no-daemon --parallel --no-watch-fs -Pzoo.android=true -Pzoo.uiPreview=true "${tasks[@]}"
       - name: Collect Android UI captures
         if: always() && (steps.gradle.outcome == 'success' || steps.gradle.outcome == 'failure')
         working-directory: frontend-compose
@@ -310,7 +355,7 @@ jobs:
         if: fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly
         working-directory: frontend-compose
         run: |
-          ./gradlew --no-daemon -Pzoo.android=true :androidApp:testDebugUnitTest --tests zoo.android.TranslationKeysTest :androidApp:assembleDebug
+          ./gradlew --no-daemon --no-watch-fs -Pzoo.android=true :androidApp:testDebugUnitTest --tests zoo.android.TranslationKeysTest :androidApp:assembleDebug
       - name: Verify packaged libraries, phone assets and UI captures
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         working-directory: frontend-compose
@@ -338,7 +383,14 @@ jobs:
             echo "Unexpected native WebRTC library" >&2
             exit 1
           fi
+      - name: Restore Playwright Chromium cache
+        if: fromJSON(needs.test-selection.outputs.plan).androidPhone || needs.test-selection.outputs.androidMedia == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/pnpm-lock.yaml') }}
       - name: Install Chromium for WebView and media tests
+        if: fromJSON(needs.test-selection.outputs.plan).androidPhone || needs.test-selection.outputs.androidMedia == 'true'
         run: pnpm --dir frontend exec playwright install --with-deps chromium
       - name: Test WebView phone transport
         if: fromJSON(needs.test-selection.outputs.plan).androidPhone
@@ -429,16 +481,53 @@ jobs:
           components: clippy, rustfmt
           # frontend-compose/core/crypto/build.gradle.kts の cryptoAbis と同じ ABI。
           targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - name: Setup mold linker
+        if: steps.release-eligibility.outputs.eligible == 'true'
+        uses: ./.github/actions/setup-mold
       - name: Restore Rust cache
         if: steps.release-eligibility.outputs.eligible == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          # キャッシュの保存は main だけにする。PR ごとに数百 MB ずつ保存すると、容量の上限（10GB）を超えて、main のキャッシュも追い出される。
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # android ジョブと同じ shared-key を読み取り専用で再利用し、重複保存を避ける。
+          save-if: false
           workspaces: crates/zoo-crypto-ffi
+          shared-key: android-crypto-ffi
+      # 公式リリースの事前ビルドバイナリを SHA-256 検証付きで取得し、毎回の cargo install（約 21〜24 秒）を省く。
       - name: Install cargo-ndk
         if: steps.release-eligibility.outputs.eligible == 'true'
-        run: cargo install --locked cargo-ndk@4.1.2
+        run: |
+          set -euo pipefail
+          version=4.1.2
+          asset=""
+          sha256=""
+          if [ "$version" = "4.1.2" ]; then
+            case "${{ runner.arch }}" in
+              X64)
+                asset="cargo-ndk-x86_64-unknown-linux-gnu-v${version}.tgz"
+                sha256="9451622c4567e8abb2c8005001855e32901c0b716ccdd3a173a4375fd03426e1"
+                ;;
+              ARM64)
+                asset="cargo-ndk-aarch64-unknown-linux-gnu-v${version}.tgz"
+                sha256="87ff3bf1fa9dfe630b4037f3ce90b3ab9af90477b8dfc772208e466cbcaa4e57"
+                ;;
+            esac
+          fi
+          if [ -z "$asset" ]; then
+            cargo install --locked "cargo-ndk@${version}"
+            exit 0
+          fi
+          mkdir -p "$HOME/.cargo-tools/bin"
+          archive="$RUNNER_TEMP/$asset"
+          curl -fsSL --retry 3 "https://github.com/bbqsrc/cargo-ndk/releases/download/v${version}/${asset}" -o "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          extract_dir="$RUNNER_TEMP/cargo-ndk-extract"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          tar -xzf "$archive" -C "$extract_dir" --strip-components=1
+          cp -f "$extract_dir/cargo-ndk" "$HOME/.cargo-tools/bin/cargo-ndk"
+          chmod +x "$HOME/.cargo-tools/bin/cargo-ndk"
+          rm -rf "$archive" "$extract_dir"
+          echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
       - name: Restore Gradle wrapper distribution
         if: steps.release-eligibility.outputs.eligible == 'true'
         id: gradle-wrapper
@@ -466,7 +555,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
         if: steps.release-eligibility.outputs.eligible == 'true'
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          # publish-main は android が保存した main の依存キャッシュを読むだけにし、1.1 GiB 超の重複保存による 10 GiB 上限圧迫を防ぐ。
+          cache-read-only: true
       - name: Build with the persistent Android signing key
         if: steps.release-eligibility.outputs.eligible == 'true'
         working-directory: frontend-compose
@@ -494,7 +584,7 @@ jobs:
           PY
           version_code=$(git rev-list --first-parent --count HEAD)
           version_name="main.${version_code}-${GITHUB_SHA:0:7}"
-          ./gradlew --no-daemon -Pzoo.android=true -Pzoo.android.abiSplits=true -Pzoo.android.versionCode="$version_code" -Pzoo.android.versionName="$version_name" :androidApp:assembleRelease testReleaseUnitTest jvmTest lintRelease
+          ./gradlew --no-daemon --parallel --no-watch-fs -Pzoo.android=true -Pzoo.android.abiSplits=true -Pzoo.android.versionCode="$version_code" -Pzoo.android.versionName="$version_name" :androidApp:assembleRelease testReleaseUnitTest jvmTest lintRelease
           release_tag=$(printf 'android-main-v%010d' "$version_code")
           abis=(arm64-v8a armeabi-v7a x86_64)
           for abi in universal "${abis[@]}"; do

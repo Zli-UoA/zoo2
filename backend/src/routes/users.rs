@@ -202,9 +202,6 @@ struct ViewerResponse {
     #[serde(flatten)]
     me: MeResponse,
     zeee_enabled: bool,
-    zeee_connected: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    zeee_revision: Option<String>,
 }
 
 async fn get_me(
@@ -243,10 +240,8 @@ async fn load_viewer(
     };
     let is_admin =
         is_workspace_admin(&mut tx, &auth_user.id, state.config.dev_auth_enabled).await?;
-    let zeee_revision = match zeee {
-        Some(client) => client.connected_revision(&mut tx, &auth_user.id).await?,
-        None => None,
-    };
+    let zeee_enabled =
+        zeee.is_some() && !crate::apps::events::guest(&mut tx, &auth_user.id).await?;
     tx.commit().await?;
 
     Ok(ViewerResponse {
@@ -254,9 +249,7 @@ async fn load_viewer(
             user: UserResponse::from(user),
             is_admin,
         },
-        zeee_enabled: zeee.is_some(),
-        zeee_connected: zeee_revision.is_some(),
-        zeee_revision,
+        zeee_enabled,
     })
 }
 

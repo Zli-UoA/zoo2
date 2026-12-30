@@ -184,6 +184,7 @@
       "states": [
         "Default",
         "ImportFromZeee",
+        "ArchivedZeee",
         "EditConflict",
         "DeleteNote",
         "Reorder",

@@ -542,12 +542,16 @@ describe("LiveUserStatus", () => {
     await userEvent.type(await openEditor(), "A");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    // Another tab saves a newer status; the shared own state reaches this tab.
+    // Another tab saves a newer status; the shared own state reaches this tab. The server has
+    // it too: without an own roster row, opening the menu reads the own profile again.
+    state.profile = {
+      ...state.profile,
+      status_text: "B",
+      status_emoji: "",
+      status_expires_at: null,
+    };
     const other = new BroadcastChannel("zoo:presence:own:me");
-    other.postMessage({
-      kind: "profile",
-      profile: { ...state.profile, status_text: "B", status_emoji: "", status_expires_at: null },
-    });
+    other.postMessage({ kind: "profile", profile: state.profile });
     other.close();
     await waitFor(async () => {
       const input = await openEditor();

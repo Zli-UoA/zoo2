@@ -1,7 +1,5 @@
-import { getAuthSessionGeneration } from "../auth";
-import type { CurrentUserStore } from "../currentUser";
 import { parseUtcTimestamp } from "../timestamps";
-import { ApiError, type ApiClient } from "./client";
+import type { ApiClient } from "./client";
 import { apiPath } from "./path";
 
 export const NOTE_TITLE_MAX_CHARS = 200;
@@ -78,17 +76,7 @@ export interface ZeeeCatalogue {
   cursor: string | null;
 }
 
-interface ZeeeDisconnectResult {
-  revocation_confirmed: boolean;
-  already_disconnected?: boolean;
-  showRevocationWarning?: boolean;
-  reconnected?: boolean;
-  statusUnknown?: boolean;
-}
-
 export interface ChannelNotesApi {
-  startZeeeOAuth(channelId: string, signal: AbortSignal): Promise<{ authorize_url: string }>;
-  disconnectZeee(): Promise<ZeeeDisconnectResult>;
   listZeee(
     channelId: string,
     query: string,
@@ -207,99 +195,8 @@ function expectObject<T>(value: unknown): T {
   return value as T;
 }
 
-export function createChannelNotesApi(
-  client: ApiClient,
-  store?: Pick<
-    CurrentUserStore,
-    "getState" | "recheckZeeeConnection" | "beginZeeeDisconnect" | "markZeeeDisconnected"
-  >,
-): ChannelNotesApi {
+export function createChannelNotesApi(client: ApiClient): ChannelNotesApi {
   return {
-    startZeeeOAuth: (channelId, signal) =>
-      client.request<{ authorize_url: string }>(apiPath`/api/channels/${channelId}/zeee-oauth`, {
-        method: "POST",
-        signal,
-      }),
-    disconnectZeee: async () => {
-      const generation = getAuthSessionGeneration();
-      const initialRevision = store?.getState().me?.zeee_revision;
-      // Another tab may have reauthorized since this screen loaded.
-      const viewer = await client.get<{
-        id: string;
-        zeee_connected?: boolean;
-        zeee_revision?: string;
-      }>("/api/users/me", {
-        signal: AbortSignal.timeout(8_000),
-      });
-      if (
-        generation !== getAuthSessionGeneration() ||
-        (store && (!viewer?.id || viewer.id !== store.getState().me?.id))
-      ) {
-        throw new Error("Zeee disconnect session changed");
-      }
-      // A new grant can appear between this read and an unconditional DELETE.
-      if (viewer.zeee_connected === false) {
-        const displayed = store?.getState().me;
-        if (store && displayed?.zeee_connected && displayed.zeee_revision !== initialRevision) {
-          // A focus refresh may have already observed a newer authorization.
-          const outcome = await store.recheckZeeeConnection();
-          if (outcome === "connected" || outcome === "unknown") {
-            return {
-              already_disconnected: true,
-              revocation_confirmed: false,
-              reconnected: outcome === "connected",
-              statusUnknown: outcome === "unknown",
-              showRevocationWarning: !!store.getState().me?.zeeeRevocationUnknown,
-            };
-          }
-        }
-        return {
-          already_disconnected: true,
-          revocation_confirmed: false,
-          showRevocationWarning: store?.markZeeeDisconnected(undefined) ?? true,
-        };
-      }
-      const revision = viewer.zeee_revision;
-      const attempt = store?.beginZeeeDisconnect(revision ?? "");
-      const path = revision
-        ? "/api/zeee/oauth?expected_revision=" + encodeURIComponent(revision)
-        : "/api/zeee/oauth";
-      // Navigation may destroy this document before the fetch promise settles.
-      const interrupted = () => attempt?.failed(false);
-      if (attempt) window.addEventListener("pagehide", interrupted, { once: true });
-      let result: ZeeeDisconnectResult;
-      try {
-        result = await client.request<ZeeeDisconnectResult>(path, {
-          method: "DELETE",
-        });
-      } catch (error) {
-        if (generation === getAuthSessionGeneration()) {
-          attempt?.failed(
-            error instanceof ApiError &&
-              error.status >= 400 &&
-              error.status < 500 &&
-              error.status !== 408,
-          );
-        }
-        throw error;
-      } finally {
-        if (attempt) window.removeEventListener("pagehide", interrupted);
-      }
-      const confirmed = result.already_disconnected
-        ? undefined
-        : result.revocation_confirmed === true;
-      const outcome =
-        generation === getAuthSessionGeneration() && attempt
-          ? await attempt.complete(confirmed)
-          : confirmed !== true;
-      return {
-        ...result,
-        showRevocationWarning:
-          outcome === "unknown" ? !!store?.getState().me?.zeeeRevocationUnknown : outcome === true,
-        statusUnknown: outcome === "unknown",
-        reconnected: outcome === "connected",
-      };
-    },
     listZeee: async (channelId, query, cursor, signal) => {
       const params = new URLSearchParams({ query });
       if (cursor) params.set("cursor", cursor);

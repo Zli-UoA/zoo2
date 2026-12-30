@@ -33,6 +33,7 @@ on:
       - ".github/scripts/backend-test-selection.py"
       - ".github/scripts/backend-e2e-selection.mjs"
       - ".github/scripts/rust-test-selection/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/select-tests.yaml"
       - ".github/scripts/ci-changes.mjs"
       - ".github/workflows/ci-backend.yaml"
@@ -72,6 +73,9 @@ jobs:
     needs: [runner, test-selection]
     # Rust builds and linking can exceed kubecamp's 2GiB budget and starve the runner.
     runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event_name == 'merge_group') && 'ubuntu-latest' || fromJSON(needs.runner.outputs.large-runs-on || '"ubuntu-latest"') }}
+    env:
+      # 9 クレートの単体テストバイナリのデバッグ情報を行番号だけにし、リンク時間とキャッシュ容量を抑える。
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     defaults:
       run:
         working-directory: ./backend
@@ -90,6 +94,8 @@ jobs:
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: clippy, rustfmt
+      - name: Setup mold linker
+        uses: ./.github/actions/setup-mold
       - name: Restore Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -144,24 +150,25 @@ jobs:
           driver-opts: default-load=true
 
       # 保存するのは main だけにする（PR で保存すると、キャッシュの容量の上限を超えて、main のキャッシュも追い出される）。
+      # cd-images.yaml・ci-zoobot.yaml と同一のキーにして、約 1.2 GiB の重複キャッシュを防ぐ。
       - name: Restore Rust cache mounts
         id: rust-cache-main
         if: github.ref == 'refs/heads/main'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .buildkit-cache
-          key: ci-rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-${{ hashFiles('backend/Cargo.lock') }}
+          key: rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-${{ hashFiles('backend/Cargo.lock') }}
           restore-keys: |
-            ci-rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-
+            rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-
       - name: Restore Rust cache mounts
         id: rust-cache-pr
         if: github.ref != 'refs/heads/main'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .buildkit-cache
-          key: ci-rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-${{ hashFiles('backend/Cargo.lock') }}
+          key: rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-${{ hashFiles('backend/Cargo.lock') }}
           restore-keys: |
-            ci-rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-
+            rust-image-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('infra/Dockerfile-backend-deploy') }}-
 
       - name: Inject Rust cache mounts
         uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723 # v3
@@ -266,94 +273,37 @@ jobs:
         if: always()
         run: docker compose --project-directory . -f infra/compose.stack.yaml down -v --remove-orphans
 
-  e2e:
-    name: e2e (${{ matrix.leg }})
-    strategy:
-      fail-fast: false
-      matrix:
-        # バイナリー間の共有行を守るため、各枠の DB は分離し、枠内は直列で実行する。
-        leg: ${{ fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.legs }}
-    env:
-      COMPOSE_PROJECT_NAME: zoo-ci-backend-${{ matrix.leg }}-${{ github.run_id }}-${{ github.run_attempt }}
-      POSTGRES_PORT: "0"
-      ELECTRIC_PORT: "0"
-      S3_PORT: "0"
-      S3_CONSOLE_PORT: "0"
-      ACTIVITYPUB_BASE_URL: https://zoo.example.com
-      # テストバイナリーをそれぞれリンクするので、デバッグ情報を行番号だけにしてリンクを軽くする。
-      # panic のバックトレースの行番号は残る。
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  # マイグレーションの整合性・base からのアップグレード経路・DM 統合マイグレーションは 1 回だけ検証する。
+  # e2e 各枠での 5 重実行をなくし、Rust ビルドを待たずに並列で完了させる。
+  validate-migrations:
     if: >-
       !cancelled() && needs.runner.result == 'success' &&
       (inputs.test-plan != '' || needs.test-selection.result == 'success') &&
-      (fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.run)
+      (fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.migrations ||
+       (fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.migrations == null &&
+        fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.run))
     needs: [runner, test-selection]
     runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event_name == 'merge_group') && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
-    defaults:
-      run:
-        working-directory: ./backend
+    env:
+      COMPOSE_PROJECT_NAME: zoo-ci-migrations-${{ github.run_id }}-${{ github.run_attempt }}
+      POSTGRES_PORT: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Setup Node
-        if: matrix.leg != 'slack-budget'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: 24
-      - name: Read Rust toolchain
-        if: matrix.leg != 'slack-budget'
-        id: rust-toolchain
-        working-directory: .
-        # Install only the toolchain pinned in rust-toolchain.toml, not stable as well.
-        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
-      - name: Setup Rust
-        if: matrix.leg != 'slack-budget'
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
 
-      - name: Restore Cache
-        if: matrix.leg != 'slack-budget'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          # キャッシュの保存は main だけにする。PR ごとに数百 MB ずつ保存すると、容量の上限（10GB）を超えて、main のキャッシュも追い出される。
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          workspaces: backend
-
-      - name: Start isolated test services
-        env:
-          LEG: ${{ matrix.leg }}
-        working-directory: .
+      - name: Start isolated PostgreSQL
         run: |
-          compose=(docker compose -f infra/db/compose.yml)
-          case "$LEG" in
-            slack-budget|roles) services=(postgres) ;;
-            slack-replay) services=(postgres rustfs) ;;
-            *) services=(postgres electric rustfs) ;;
-          esac
-          "${compose[@]}" up -d --wait "${services[@]}"
+          compose=(docker compose -f infra/db/compose.yml -f infra/db/compose.ci-e2e.yml)
+          "${compose[@]}" up -d --wait postgres
           postgres_port=$("${compose[@]}" port postgres 5432)
           echo "DATABASE_URL=postgres://root:password@${postgres_port}/zoo?sslmode=disable" >> "$GITHUB_ENV"
-          for service in "${services[@]}"; do
-            case "$service" in
-              electric)
-                port=$("${compose[@]}" port electric 3000)
-                echo "ELECTRIC_URL=http://$port" >> "$GITHUB_ENV" ;;
-              rustfs)
-                port=$("${compose[@]}" port rustfs 9000)
-                echo "S3_ENDPOINT=http://$port" >> "$GITHUB_ENV" ;;
-            esac
-          done
 
       - name: Setup Atlas
-        if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
         uses: ariga/setup-atlas@28f0b75814c08b1a265b75713c120cfad46433ae # v0
 
       - name: Validate migrations and upgrade path from base branch
-        if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
-        working-directory: .
         env:
           BASE_REF: ${{ github.event_name == 'pull_request' && github.base_ref || github.event.merge_group.base_ref || '' }}
         run: |
@@ -414,6 +364,122 @@ jobs:
           fi
 
       - name: Apply migrations
+        working-directory: ./infra
+        run: atlas migrate apply --config file://db/atlas.hcl --env local
+
+      - name: Verify split-DM unification migration
+        if: contains(fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.legs || fromJSON('[]'), 'roles')
+        run: |
+          db=(docker compose -f infra/db/compose.yml exec -T postgres psql -qX -U root -v ON_ERROR_STOP=1)
+          "${db[@]}" -d postgres -c "DROP DATABASE IF EXISTS zoo_dm_merge_migration" -c "CREATE DATABASE zoo_dm_merge_migration"
+          DM_MERGE_MIGRATION_TEST_DATABASE_URL="${DATABASE_URL/\/zoo\?/\/zoo_dm_merge_migration?}" \
+            python3 infra/db/tests/dm_merge_migration.py
+          "${db[@]}" -d postgres -c "DROP DATABASE IF EXISTS zoo_dm_merge_migration"
+
+      - name: Show container logs
+        if: failure()
+        run: docker compose -f infra/db/compose.yml logs
+
+      - name: Stop containers
+        if: always()
+        run: docker compose -f infra/db/compose.yml down -v
+
+  e2e:
+    name: e2e (${{ matrix.leg }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # バイナリー間の共有行を守るため、各枠の DB は分離し、枠内は直列で実行する。
+        leg: ${{ fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.legs }}
+    env:
+      COMPOSE_PROJECT_NAME: zoo-ci-backend-${{ matrix.leg }}-${{ github.run_id }}-${{ github.run_attempt }}
+      POSTGRES_PORT: "0"
+      ELECTRIC_PORT: "0"
+      S3_PORT: "0"
+      S3_CONSOLE_PORT: "0"
+      ACTIVITYPUB_BASE_URL: https://zoo.example.com
+      # テストバイナリーをそれぞれリンクするので、デバッグ情報を行番号だけにしてリンクを軽くする。
+      # panic のバックトレースの行番号は残る。
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    if: >-
+      !cancelled() && needs.runner.result == 'success' &&
+      (inputs.test-plan != '' || needs.test-selection.result == 'success') &&
+      (fromJSON(inputs.test-plan || needs.test-selection.outputs.plan || '{}').backend.run)
+    needs: [runner, test-selection]
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event_name == 'merge_group') && 'ubuntu-latest' || fromJSON(needs.runner.outputs.docker-runs-on || '"ubuntu-latest"') }}
+    defaults:
+      run:
+        working-directory: ./backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        if: matrix.leg != 'slack-budget'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+      - name: Read Rust toolchain
+        if: matrix.leg != 'slack-budget'
+        id: rust-toolchain
+        working-directory: .
+        # Install only the toolchain pinned in rust-toolchain.toml, not stable as well.
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Setup Rust
+        if: matrix.leg != 'slack-budget'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      - name: Setup mold linker
+        if: matrix.leg != 'slack-budget'
+        uses: ./.github/actions/setup-mold
+
+      - name: Restore Cache
+        if: matrix.leg != 'slack-budget'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # キャッシュの保存は main だけにする。PR ごとに数百 MB ずつ保存すると、容量の上限（10GB）を超えて、main のキャッシュも追い出される。
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: backend
+
+      - name: Start isolated test services
+        env:
+          LEG: ${{ matrix.leg }}
+        working-directory: .
+        run: |
+          # slack-budget と roles（integration / federation queue 負荷検証）は SQL 負荷計測のため既定の PostgreSQL 設定を維持する。
+          if [[ "$LEG" == slack-budget || "$LEG" == roles ]]; then
+            compose=(docker compose -f infra/db/compose.yml)
+          else
+            compose=(docker compose -f infra/db/compose.yml -f infra/db/compose.ci-e2e.yml)
+          fi
+          case "$LEG" in
+            slack-budget|roles) services=(postgres) ;;
+            slack-replay) services=(postgres rustfs) ;;
+            *) services=(postgres electric rustfs) ;;
+          esac
+          "${compose[@]}" up -d --wait "${services[@]}"
+          postgres_port=$("${compose[@]}" port postgres 5432)
+          echo "DATABASE_URL=postgres://root:password@${postgres_port}/zoo?sslmode=disable" >> "$GITHUB_ENV"
+          for service in "${services[@]}"; do
+            case "$service" in
+              electric)
+                port=$("${compose[@]}" port electric 3000)
+                echo "ELECTRIC_URL=http://$port" >> "$GITHUB_ENV" ;;
+              rustfs)
+                port=$("${compose[@]}" port rustfs 9000)
+                echo "S3_ENDPOINT=http://$port" >> "$GITHUB_ENV" ;;
+            esac
+          done
+
+      # マイグレーションの整合性・base からのアップグレード検証は validate-migrations ジョブで 1 回だけ行う。
+      # 各 e2e 枠では初期シード（role_admin 等）と REPLICA IDENTITY を本番と一致させるため atlas migrate apply を実行する。
+      - name: Setup Atlas
+        if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
+        uses: ariga/setup-atlas@28f0b75814c08b1a265b75713c120cfad46433ae # v0
+
+      - name: Apply migrations
         if: matrix.leg != 'slack-budget' && matrix.leg != 'slack-replay'
         working-directory: ./infra
         run: atlas migrate apply --config file://db/atlas.hcl --env local
@@ -440,16 +506,6 @@ jobs:
           "${db[@]}" -d postgres -c "CREATE DATABASE federation_queue_budget"
           "${db[@]}" -d federation_queue_budget -1 < infra/db/schema.sql
           python3 backend/sql/test-federation-queue-budget.py --compose federation_queue_budget
-
-      - name: Verify split-DM unification migration
-        if: matrix.leg == 'roles'
-        working-directory: .
-        run: |
-          db=(docker compose -f infra/db/compose.yml exec -T postgres psql -qX -U root -v ON_ERROR_STOP=1)
-          "${db[@]}" -d postgres -c "DROP DATABASE IF EXISTS zoo_dm_merge_migration" -c "CREATE DATABASE zoo_dm_merge_migration"
-          DM_MERGE_MIGRATION_TEST_DATABASE_URL="${DATABASE_URL/\/zoo\?/\/zoo_dm_merge_migration?}" \
-            python3 infra/db/tests/dm_merge_migration.py
-          "${db[@]}" -d postgres -c "DROP DATABASE IF EXISTS zoo_dm_merge_migration"
 
       - name: Prepare Slack worker grants and run budget or replay
         env:
@@ -583,6 +639,7 @@ jobs:
     timeout-minutes: 45
     env:
       EMOJI_TEST_DATABASE_URL: postgres://root:emoji-local-test@127.0.0.1:5432/emoji_projection_test
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -593,6 +650,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      - name: Setup mold linker
+        uses: ./.github/actions/setup-mold
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # キャッシュの保存は main だけにする。PR ごとに数百 MB ずつ保存すると、容量の上限（10GB）を超えて、main のキャッシュも追い出される。
