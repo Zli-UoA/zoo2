@@ -538,17 +538,19 @@ async fn presence_query(
             "Apps query presence through the App Socket".into(),
         ));
     }
-    if b.users.len() > PRESENCE_QUERY_LIMIT {
-        return Err(AppError::BadRequest(format!(
-            "users must contain at most {PRESENCE_QUERY_LIMIT} entries"
-        )));
-    }
+    // The limit counts distinct users (a repeated user is asked once). The body size limit
+    // bounds the list before deduplication.
     let mut seen = std::collections::HashSet::new();
     let targets: Vec<_> = b
         .users
         .into_iter()
         .filter(|t| seen.insert(t.user_id.clone()))
         .collect();
+    if targets.len() > PRESENCE_QUERY_LIMIT {
+        return Err(AppError::BadRequest(format!(
+            "users must contain at most {PRESENCE_QUERY_LIMIT} distinct users"
+        )));
+    }
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     // Unknown and invisible users are both omitted so the answer does not reveal which is which.
