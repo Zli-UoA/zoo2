@@ -492,6 +492,28 @@ struct UserTimeZoneTests {
         #expect(rereads == 2)
     }
 
+    @Test("ほかの保存の間に来た送り直しは、保存が終わってから送り直しとして 1 回だけ送る")
+    func retryDuringOtherSaveStaysSingle() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        harness.device = TimeZone(identifier: "Europe/London")!
+        harness.client.failures = [URLError(.timedOut), URLError(.timedOut)]
+        let store = harness.store()
+        store.retryDelay = .milliseconds(300)
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.sent.count == 1 && !harness.client.waiting }
+        try await Task.sleep(for: .milliseconds(50))
+        // 送り直しを待つ間に、ステータスの保存を送った。
+        store.saveStarted()
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(harness.client.sent.count == 1)
+        store.saveEnded()
+        try await waitUntil { harness.client.sent.count == 2 && !harness.client.waiting }
+        // 送り直しも失敗した。失敗ごとに 1 回だけなので、もう送らない。
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(harness.client.sent.count == 2)
+    }
+
     @Test("タイムゾーンを返さない旧サーバーでは、保存が重なっても読み直さず、待ちも残さない")
     func oldServerOverlapDoesNotReread() {
         let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
