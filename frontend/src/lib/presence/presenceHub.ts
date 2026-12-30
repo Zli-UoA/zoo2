@@ -674,7 +674,9 @@ export class PresenceHub {
       if (this.due(mode, now, now) === "stop") this.forgetOwnPresence();
       // The one in flight left before this operation (its extension may be the old, short
       // one): report again once it settles.
-      else if (mode === "immediate") this.pendingImmediate ??= asked ?? now;
+      // The latest request counts: one made after the send in flight left still reports.
+      else if (mode === "immediate")
+        this.pendingImmediate = Math.max(this.pendingImmediate ?? 0, asked ?? now);
       return false;
     }
     const planned = Date.now();

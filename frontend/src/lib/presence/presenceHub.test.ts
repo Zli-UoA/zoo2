@@ -1465,6 +1465,34 @@ describe("PresenceHub", () => {
     expect(hub.getOwn().presence).toBe("active");
   });
 
+  it("reports again for an immediate send asked for after the send in flight left", async () => {
+    const locks = new FakeLocks();
+    env = setup({ locks });
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    // The tick at 30 s waits for another tab's send; shown from the tray meanwhile (31 s).
+    const releaseSend = locks.occupy("zoo:presence:send:me");
+    await vi.advanceTimersByTimeAsync(31_000);
+    hub.setHiddenToTray(true);
+    hub.setHiddenToTray(false);
+    // It leaves at 35 s and is in flight when the window is shown again at 36 s.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(4_000);
+    releaseSend();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    hub.setHiddenToTray(true);
+    hub.setHiddenToTray(false);
+    env.server.beatDelay = Promise.resolve();
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    // The request at 36 s came after that send left: it is reported once more.
+    expect(env.count("/api/presence/heartbeat")).toBe(3);
+  });
+
   it("does not let another tab's heartbeat sent before a read found a newer manual away undo it", async () => {
     const channels = fakeChannels();
     env = setup({ channels });

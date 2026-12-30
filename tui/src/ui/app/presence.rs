@@ -118,6 +118,9 @@ pub(in crate::ui) struct Heartbeat {
     halted: bool,
     /// 間隔を待たずに送る（「アクティブに変更」の直後）。送信中なら、その完了後に送る。
     forced: bool,
+    /// 送信中のものが `forced` で始めた送信か。本人の操作から送るので、前の成功からの 90 秒では
+    /// 止めない（スリープをまたいだ古い成功や、期限の直前の「アクティブに変更」）。
+    sending_forced: bool,
 }
 
 impl Heartbeat {
@@ -132,6 +135,7 @@ impl Heartbeat {
             answered_in_time: false,
             halted: false,
             forced: false,
+            sending_forced: false,
         }
     }
 
@@ -190,6 +194,7 @@ impl Heartbeat {
             }
         }
         let remaining = remaining_at(self.last_input, now);
+        self.sending_forced = self.forced;
         self.forced = false;
         self.in_flight = Some(now);
         self.extension = Duration::from_secs(u64::from(remaining)).min(LEASE);
@@ -202,9 +207,14 @@ impl Heartbeat {
         self.last_input
     }
 
-    /// 最後に受理された送信の時刻（実際に送る時刻にリースを確かめ直すため）。
-    pub(in crate::ui) fn last_success(&self) -> Option<SystemTime> {
-        self.last_success
+    /// 実際に送る時刻にリースを確かめ直す起点（最後に受理された送信の時刻）。本人の操作から
+    /// 始めた送信（`forced`）は、前の成功からの 90 秒では止めないので None。
+    pub(in crate::ui) fn lease_for_send(&self) -> Option<SystemTime> {
+        if self.sending_forced {
+            None
+        } else {
+            self.last_success
+        }
     }
 
     /// 認証を待つ間に期限が切れ、送らなかった。送信中を終え、切れていれば次の操作まで止める。
@@ -693,7 +703,7 @@ impl App {
         // 残り秒数と期限は、認証の準備（トークンの更新）を待った後に実際に送る時刻で数える。
         // 待つ間にリースが切れていたら送らない。
         let last_input = self.own.heartbeat.last_input();
-        let last_success = self.own.heartbeat.last_success();
+        let last_success = self.own.heartbeat.lease_for_send();
         tokio::spawn(async move {
             let (sent, result) = api
                 .presence_heartbeat(move |at| send_now(last_input, last_success, at))
@@ -720,6 +730,10 @@ impl App {
         self.own.heartbeat.skip(SystemTime::now());
         if self.own.heartbeat.halted() {
             self.forget_own_presence();
+        }
+        // 「アクティブに変更」の送信は期限では止めないが、待っている知らせは残さない。
+        if self.own.confirm_auto.take().is_some() {
+            self.notify("自動判定に戻しましたが、在席を更新できませんでした".to_owned());
         }
         self.poll_heartbeat();
     }
@@ -1249,6 +1263,36 @@ mod tests {
         assert!(beat.halted());
         beat.wake(at(t0, 300));
         assert_eq!(beat.start(at(t0, 300)), Some(3600));
+    }
+
+    #[test]
+    fn a_send_started_by_an_operation_is_not_stopped_by_an_older_success() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        // スリープをまたいで送信中のまま 200 秒後に操作し、その後にスリープ前の送信の成功が
+        // 届いた。続けて送る送信は、その古い成功から 90 秒を過ぎていても送る。
+        let mut beat = Heartbeat::new(t0);
+        assert!(beat.start(t0).is_some());
+        assert!(beat.lease_for_send().is_none());
+        assert!(beat.finish(at(t0, 1), None, true));
+        assert!(beat.start(at(t0, 30)).is_some());
+        assert_eq!(beat.lease_for_send(), Some(t0));
+        assert!(beat.input(at(t0, 200)));
+        beat.finish(at(t0, 201), None, true);
+        assert!(beat.start(at(t0, 201)).is_some());
+        assert_eq!(beat.lease_for_send(), None);
+        assert_eq!(
+            send_now(at(t0, 200), beat.lease_for_send(), at(t0, 205)),
+            Some(3595)
+        );
+        beat.finish(at(t0, 206), Some((at(t0, 205), 3595)), true);
+        // 定期の送信は、最後の成功から数える。
+        assert!(beat.start(at(t0, 235)).is_some());
+        assert_eq!(beat.lease_for_send(), Some(at(t0, 205)));
+        beat.finish(at(t0, 236), Some((at(t0, 235), 3565)), true);
+        // 期限の直前の「アクティブに変更」も、認証を待つ間に 90 秒を過ぎても送る。
+        beat.wake(at(t0, 320));
+        assert!(beat.start(at(t0, 320)).is_some());
+        assert_eq!(beat.lease_for_send(), None);
     }
 
     #[tokio::test]
