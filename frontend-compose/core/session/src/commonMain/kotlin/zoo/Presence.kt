@@ -441,6 +441,8 @@ class PresenceHub(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: HeartbeatSkipped) {
+            // 送る直前に止めた。リースが切れていれば自分のランプを不明にする。
+            forgetIfLapsed(now())
             false
         } catch (_: Exception) {
             // サーバーのリースは自然に切れる。次の30秒で送り直す。
@@ -478,6 +480,8 @@ class PresenceHub(
             val body = buildJsonObject { put("remaining_seconds", sending) }
             val check: suspend () -> Unit = {
                 if (stopped || !started || !interactive || !online || pause != pauseGen) throw HeartbeatSkipped()
+                // 認証を待つ間にリースが切れていたら、その後の本人の操作がない限り送らない（画面オンだけでは再開しない）。
+                if (!presenceShouldSend(now(), lastActivity, lastSent)) throw HeartbeatSkipped()
                 val left = presenceRemainingSeconds(now(), lastActivity)
                 if (left <= 0) throw HeartbeatSkipped()
                 if (left < sending) {
@@ -678,7 +682,8 @@ class PresenceHub(
             )
         }
         // 新しい版が手動の設定を変えた（ほかの端末での保存）。その前に送った heartbeat は古い設定で答えるので、応答を使わない。
-        if (before.loaded && newer && before.manualAway != manualAway) ownGen++
+        // 最初の読み込みでも、表示していた手動の設定と違えば同じ（起動時に送った heartbeat の応答が、読み込みの設定を戻さない）。
+        if (newer && before.manualAway != manualAway) ownGen++
         markBehind()
         expireDnd()
     }

@@ -35,6 +35,14 @@ internal class PausedArrivals {
     /** 判断を保留している新着があるか。 */
     val holding: Boolean get() = held.isNotEmpty()
 
+    /**
+     * 保留している行のうち、もう OS 通知の対象でない行（ほかの端末で既読にした、消えた）を捨てる。上限で古い行を捨てる前に
+     * 呼び、既読の行が保留の枠を占めて未読の行を押し出さないようにする。
+     */
+    fun prune(live: Set<String>) {
+        held.keys.retainAll(live)
+    }
+
     fun admit(
         arrivals: List<Row>, loaded: Boolean, paused: Boolean, pauseEnd: Long?, now: Long,
         unconfirmedUntil: Long? = null,

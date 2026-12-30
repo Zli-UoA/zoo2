@@ -279,6 +279,8 @@ class AndroidNotifications(
         trackPause(own)
         // OS 通知の対象の新着だけを保留・判断する（対象外の行で保留の枠を使わない）。
         val targets = inbox.update(rows).filter { unread[it.text("id")]?.notifiesDevice() == true }
+        // 既読になった（消えた）保留中の行を、上限を判断する前に外す。
+        arrivals.prune(unread.filterValues { it.notifiesDevice() }.keys)
         val admitted = arrivals.admit(targets, own.loaded && !own.pauseUnsettled && !own.behindRoster, own.notificationsPaused(now), pauseEnd, now,
             unconfirmedUntil = own.unconfirmedEnd(now))
         readPauseIfBehind()

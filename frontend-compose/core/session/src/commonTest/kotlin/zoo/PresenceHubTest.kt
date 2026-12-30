@@ -1718,6 +1718,58 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aLeaseThatLapsesDuringTheAuthWaitStopsTheSendUntilAnOperation() = runTest {
+        val server = Server(this)
+        var authWait = 0L
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                val wait = authWait
+                authWait = 0
+                delay(wait)
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = false, interactive = true)
+        hub.recordActivity()
+        runCurrent()
+        assertEquals(1, server.beats().size)
+        // 画面を消し、85 秒で点けた（画面オンだけでは操作に数えない）。認証を10秒待つ間に、リース（90秒）が切れた。
+        hub.update(online = true, visible = false, interactive = false)
+        advanceTimeBy(85 * second)
+        authWait = 10 * second
+        hub.update(online = true, visible = false, interactive = true)
+        advanceTimeBy(10 * second + 1)
+        runCurrent()
+        assertEquals(1, server.beats().size, "リースが切れた後は、本人の操作まで送らない")
+        assertNull(hub.own.value.presence)
+        // 操作したら送る。
+        hub.recordActivity()
+        runCurrent()
+        assertEquals(2, server.beats().size)
+    }
+
+    @Test
+    fun aFirstReadWithADifferentManualSettingDropsTheStartupHeartbeatAnswer() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        // 起動時の heartbeat はサーバーで自動の設定のまま処理されたが、応答が遅い。その間にほかの端末が手動の離席にし、
+        // 最初の読み込みがそれを返した。
+        server.override = "away"
+        server.beatGate = CompletableDeferred()
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.own.value.loaded)
+        assertTrue(hub.own.value.manualAway)
+        server.override = "auto"
+        server.beatGate!!.complete(Unit)
+        server.beatGate = null
+        runCurrent()
+        assertTrue(hub.own.value.manualAway, "読み込みの前に送った heartbeat の応答で、読み込んだ手動の離席を戻さない")
+        assertEquals(Presence.Away, hub.own.value.presence)
+    }
+
+    @Test
     fun theLeaseIsCountedFromTheSendAfterTheAuthWait() = runTest {
         val server = Server(this)
         // 最初の認証の準備（トークンの更新）に10秒かかる。リースはサーバーが受け取った時刻（要求を始める直前）から数える。
