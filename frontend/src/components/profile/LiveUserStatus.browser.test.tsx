@@ -1157,6 +1157,22 @@ describe("LiveUserStatus", () => {
     );
   });
 
+  it("keeps by hand the zone shown while automatic when turning automatic off", async () => {
+    const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const other = device === "Asia/Kathmandu" ? "Australia/Eucla" : "Asia/Kathmandu";
+    // Another device's zone is saved; this device has not moved since it last detected its own.
+    localStorage.setItem("zoo:time-zone:detected:me", device);
+    state.profile = { ...state.profile, time_zone: other, time_zone_automatic: true };
+    state.settings = true;
+    renderSlots();
+    const toggle = await screen.findByRole("switch", { name: "自動で設定する" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await userEvent.click(toggle);
+    await waitFor(() =>
+      expect(patchBodies().at(-1)).toEqual({ time_zone: device, time_zone_automatic: false }),
+    );
+  });
+
   it("reads the own profile when the settings open, for a zone changed on another device", async () => {
     let reads = 0;
     state.get.mockImplementation(async (path: string) => {

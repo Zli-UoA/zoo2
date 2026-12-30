@@ -555,8 +555,13 @@ impl App {
                 }
                 // 名簿にいる相手は、時刻の行に失敗と再試行を示す（名簿にいない相手はステータスの行が示す）。
                 // 読み始めた後に名簿に加わった相手も、今は名簿のステータスを示すので時刻の行に示す。
+                // 読み込み中の時刻の行も（読み始めた後に名簿から外れた相手）、失敗と再試行に変える。
                 Err(_) => {
-                    if self.store.user(user_id).is_some() {
+                    let loading = matches!(
+                        &self.outside.zone,
+                        Some((id, ZoneRead::Loading)) if id == user_id
+                    );
+                    if loading || self.store.user(user_id).is_some() {
                         self.outside.zone = Some((user_id.clone(), ZoneRead::Failed));
                     }
                 }
@@ -1665,6 +1670,57 @@ mod tests {
         app.own.profile_in_flight = true;
         app.load_outside("u1");
         assert!(app.own.profile_due.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_of_someone_who_left_the_roster_meanwhile_can_be_retried() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        feed_me(&mut app, json!({"id":"u1","user_name":"alice"}));
+        let row = |id: &str| {
+            json!({"id":id,"user_name":"judy"})
+                .as_object()
+                .unwrap()
+                .clone()
+        };
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![Change::Upsert {
+                    key: "u7".into(),
+                    row: row("u7"),
+                }],
+                up_to_date: true,
+            },
+        ));
+        Mock::given(method("GET"))
+            .and(path("/api/users/u7/profile"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        app.user_detail = Scroll::default();
+        app.load_outside("u7");
+        app.mode = Mode::UserDetail {
+            user_id: "u7".into(),
+        };
+        assert_eq!(app.outside.zone, Some(("u7".into(), ZoneRead::Loading)));
+        // The last shared channel is left before the read fails.
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![Change::Delete { key: "u7".into() }],
+                up_to_date: true,
+            },
+        ));
+        next_outside(&mut app, &mut events).await;
+        assert_eq!(app.outside.zone, Some(("u7".into(), ZoneRead::Failed)));
+        app.on_user_detail_key(
+            KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+            "u7".into(),
+        );
+        assert!(!matches!(app.outside.zone, Some((_, ZoneRead::Failed))));
     }
 
     #[tokio::test]
