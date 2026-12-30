@@ -509,9 +509,9 @@ impl Core {
                 // 取れなかったときは前の値のままにする。初回に取れなかったときは、
                 // 通知を止め続けないよう、DND なしとして通知を出し始める。取得中に WebView から
                 // 保存済みの値を受け取っていたら、この応答はそれより古いかもしれないので使わない。
-                // 版が分かれば版で、分からなければ取得中に受け取ったかで決める。
+                // 厳密に新しい版なら使い、同じ版か版が分からなければ取得中に受け取ったかで決める。
                 if let Ok(profile) = profile
-                    && newer_rev(inner.dnd_rev, profile.profile_rev).unwrap_or(inner.dnd_seq == seq)
+                    && refresh_applies(inner.dnd_rev, profile.profile_rev, inner.dnd_seq == seq)
                 {
                     inner.dnd_until = profile
                         .dnd_until
@@ -1807,6 +1807,16 @@ fn newer_rev(known: Option<i64>, incoming: Option<i64>) -> Option<bool> {
     Some(incoming? >= known?)
 }
 
+/// 定期取得の応答を使うか。`untouched` は取得中に WebView から値を受け取っていないこと。
+/// 同じ版の応答は、取得中に受け取った値より古いかもしれない（旧サーバーは通知の停止だけの保存で
+/// 版を上げない）ので、受け取っていないときだけ使う。
+fn refresh_applies(known: Option<i64>, incoming: Option<i64>, untouched: bool) -> bool {
+    match (known, incoming) {
+        (Some(known), Some(incoming)) => incoming > known || (incoming == known && untouched),
+        _ => untouched,
+    }
+}
+
 /// `zoo_set_dnd` で受け取った値。今のセッションの利用者のものでなければ `None`（使わない）。
 fn saved_dnd(current: Option<&str>, dnd: &DndState) -> Option<Option<DateTime>> {
     if current != Some(dnd.user_id.as_str()) {
@@ -1850,6 +1860,20 @@ mod tests {
         // 別の利用者の値と、ログインしていないときの値は捨てる。
         assert_eq!(super::saved_dnd(Some("me"), &dnd("other", None)), None);
         assert_eq!(super::saved_dnd(None, &dnd("me", None)), None);
+    }
+
+    #[test]
+    fn a_refresh_of_the_same_revision_keeps_a_value_saved_while_it_was_read() {
+        // 新しい版の応答は、取得中に保存した値があっても使う。
+        assert!(super::refresh_applies(Some(3), Some(4), false));
+        // 同じ版の応答は、取得中に保存した値がなければ使い、あれば使わない
+        // （旧サーバーは通知の停止だけの保存で版を上げない）。
+        assert!(super::refresh_applies(Some(3), Some(3), true));
+        assert!(!super::refresh_applies(Some(3), Some(3), false));
+        // 古い版は使わない。版が分からなければ、取得中に受け取ったかで決める。
+        assert!(!super::refresh_applies(Some(3), Some(2), true));
+        assert!(super::refresh_applies(None, Some(2), true));
+        assert!(!super::refresh_applies(Some(3), None, false));
     }
 
     #[test]

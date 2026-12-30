@@ -8,7 +8,7 @@ PR #1150 のステータスの保存（`profile_rev` の加算と `base_rev` の
 | --- | --- |
 | DB | PostgreSQL 16.15（Docker、`shared_buffers=128MB`、`work_mem=4MB`、`jit=off`）。`pg_stat_statements.track_planning=on` |
 | マシン | Xeon Gold 5220R（96 スレッド）、メモリ 31GB、ローカル SSD。DB、バックエンド、負荷生成は同じマシンで動かした。計測中は別の作業の負荷があり、load average は 3〜12 だった |
-| スキーマ | このブランチの `infra/db/migrations` を全件適用（`20261229050000_user_profile_rev.sql` を含む） |
+| スキーマ | このブランチの `infra/db/migrations` を全件適用（`20261229150000_user_profile_rev.sql` を含む。計測時の名前は `20261229050000_user_profile_rev.sql` で、内容は同じ） |
 | N（users） | 300,006 / 1,000,006（[load.sql](load.sql)。1M は 300k に追加して作る） |
 | 偏り | `channel_user` は 1.0M / 3.1M 行。`c0` は 10 万人。利用者 1 は全チャンネル（3,000 / 10,000）に参加。30% がステータスあり |
 | App | 5 件をインストールし、全 `user.*` を購読。`app_deliveries` は過去分 N/2 行。今の 1 時間の配信数 H は inst-0 が上限の 30,000、ほか 4 件が 1,000 |

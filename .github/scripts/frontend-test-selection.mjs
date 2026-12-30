@@ -60,7 +60,7 @@ export function testArguments(project, selection) {
   for (const file of selection.fullFiles ?? []) args.push('--exclude', file);
   if (selection.patterns) args.push('--testNamePattern', selection.patterns.join('|') || '(?!)');
   else if (selection.titles?.length) args.push('--testNamePattern', selection.titles.map(title => `(?:^| )${escapePattern(title)}$`).join('|'));
-  if (project === 'storybook') args.push('--maxWorkers=1', '--fileParallelism=false');
+  if (project === 'storybook') args.push('--maxWorkers=2');
   return args;
 }
 

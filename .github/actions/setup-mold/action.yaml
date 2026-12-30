@@ -1,0 +1,67 @@
+name: Setup mold linker
+description: Install pinned glibc-compatible mold on Linux and configure Rust to use it for the host GNU target when supported by cc.
+runs:
+  using: composite
+  steps:
+    - name: Install mold and enable for Rust Linux GNU target
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        set -euo pipefail
+        # flake.nix（nixpkgs）の mold 版とそろえる。
+        version=2.42.1
+        case "${{ runner.arch }}" in
+          X64)
+            asset="mold-${version}-x86_64-linux.tar.gz"
+            sha256="6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855"
+            rustflags_var="CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"
+            ;;
+          ARM64)
+            asset="mold-${version}-aarch64-linux.tar.gz"
+            sha256="16b025652d3d7456689e6025a77e1903bb2a15e7630877c26cc133f5df95b9c6"
+            rustflags_var="CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS"
+            ;;
+          *)
+            echo "::notice::Skipping mold setup on unsupported architecture: ${{ runner.arch }}"
+            exit 0
+            ;;
+        esac
+
+        tools_bin="$HOME/.cargo-tools/bin"
+        if [ ! -x "$tools_bin/mold" ] || [ ! -x "$tools_bin/ld.mold" ]; then
+          mkdir -p "$tools_bin"
+          archive="$RUNNER_TEMP/$asset"
+          curl -fsSL --retry 3 "https://github.com/rui314/mold/releases/download/v${version}/${asset}" -o "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          extract_dir="$RUNNER_TEMP/mold-extract"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          tar -xzf "$archive" -C "$extract_dir" --strip-components=1
+          cp -f "$extract_dir/bin/mold" "$tools_bin/mold"
+          ln -sf mold "$tools_bin/ld.mold"
+          chmod +x "$tools_bin/mold"
+          rm -rf "$archive" "$extract_dir"
+        fi
+
+        export PATH="$tools_bin:$PATH"
+        echo "$tools_bin" >> "$GITHUB_PATH"
+
+        probe_bin="$RUNNER_TEMP/mold-probe"
+        if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld=mold -o "$probe_bin" 2>/dev/null; then
+          rm -f "$probe_bin"
+          existing="${!rustflags_var:-}"
+          case " $existing " in
+            *"link-arg=-fuse-ld=mold "*|*" -fuse-ld=mold "*) ;;
+            *)
+              if [ -n "$existing" ]; then
+                echo "${rustflags_var}=${existing} -C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+              else
+                echo "${rustflags_var}=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+              fi
+              ;;
+          esac
+          "$tools_bin/mold" --version
+        else
+          rm -f "$probe_bin"
+          echo "::notice::cc does not support -fuse-ld=mold on this runner; falling back to default linker"
+        fi

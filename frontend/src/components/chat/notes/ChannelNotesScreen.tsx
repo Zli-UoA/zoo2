@@ -11,7 +11,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { toast } from "sonner";
 import { cn } from "cn";
 
 import {
@@ -61,7 +60,6 @@ import {
 import { acquireNotesStore, type NotesStoreError } from "./notesStore";
 import { deriveSupportedChannelNotesCapabilities } from "./noteAccess";
 import { useNotesNavigationGuard } from "./useNotesNavigationGuard";
-import { isDesktopSession } from "../../../lib/desktop";
 import { ZeeeImportButton, ZeeeLink } from "./ZeeeNotes";
 
 export interface ChannelNotesScreenProps {
@@ -624,24 +622,6 @@ export function ChannelNotesScreen({
     isMember,
     isArchived,
   });
-  const web = !isDesktopSession();
-  useEffect(() => {
-    if (!web) return;
-    const reason = window.location.hash;
-    if (!["#zeee-account", "#zeee-expired", "#zeee-unavailable"].includes(reason)) return;
-    window.history.replaceState(
-      window.history.state,
-      "",
-      window.location.pathname + window.location.search,
-    );
-    toast.error(
-      reason === "#zeee-expired"
-        ? t("notes.zeeeExpired")
-        : reason === "#zeee-account"
-          ? t("notes.zeeeAccount")
-          : t("notes.zeeeUnavailable"),
-    );
-  }, [web, t]);
   const effectiveCanWrite = canWrite && !snapshot.accessRevoked;
   const canSubmitWrite = effectiveCanWrite && !isEncryptionChecking;
   const saving = isNotesDraftSaving(draft) || isNotesReorderSaving(reorder);
@@ -790,13 +770,13 @@ export function ChannelNotesScreen({
       ? viewedActiveNoteId
       : undefined;
   useEffect(() => {
-    if (!isPublicChannel || !linkedNoteId) return;
+    if (!isPublicChannel || isArchived || !linkedNoteId) return;
     // Zeee のバックグラウンド更新には Shape 通知がない。詳細表示中だけ既存の共有リクエストを使う。
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") void store.loadActiveDetail(linkedNoteId);
     }, 60_000);
     return () => window.clearInterval(timer);
-  }, [store, linkedNoteId, isPublicChannel]);
+  }, [store, linkedNoteId, isPublicChannel, isArchived]);
 
   useEffect(() => {
     return store.attachVisibilityRefresh({
@@ -1347,7 +1327,7 @@ export function ChannelNotesScreen({
           <ZeeeLink
             key={JSON.stringify([serializeNotesScopeKey(scope), activeDetail.id])}
             note={activeDetail}
-            paused={!isPublicChannel}
+            paused={!isPublicChannel ? "private" : isArchived ? "archived" : null}
             canWrite={effectiveCanWrite}
             disabled={detailActionDisabled || isMembershipSyncing}
             onUnlink={async (version) => {
@@ -1387,7 +1367,7 @@ export function ChannelNotesScreen({
             <Button onClick={startCreate} disabled={createBlocked || isEncryptionChecking}>
               {t("notes.newNote")}
             </Button>
-            {web && zeeeEnabled && isPublicChannel ? (
+            {zeeeEnabled && isPublicChannel ? (
               <ZeeeImportButton
                 api={api}
                 channelId={channelId}

@@ -610,6 +610,41 @@ describe("PresenceHub", () => {
       expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
   });
 
+  it("does not light the own lamp from another tab's heartbeat delivered past the lease", async () => {
+    const locks = new FakeLocks();
+    const releaseOther = locks.occupy();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    env.server.profile = { presence: "away", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const otherTab = new channels.FakeChannel("zoo:presence:own:me");
+    const cleared: unknown[] = [];
+    const listener = new channels.FakeChannel("zoo:presence:own:me");
+    listener.onmessage = (event) => {
+      if (event.data?.presence === null) cleared.push(event.data);
+    };
+    // Accepted in time but delivered late (this tab was frozen): the user may have left since.
+    otherTab.postMessage({
+      kind: "presence",
+      presence: "active",
+      sentAt: Date.now() - LEASE_MS - 1,
+    });
+    channels.flush();
+    expect(hub.getOwn().presence).toBeUndefined();
+    // Only this tab's lamp goes unknown: the other tabs are not told.
+    expect(cleared).toEqual([]);
+    // A heartbeat delivered in time lights it.
+    otherTab.postMessage({ kind: "presence", presence: "active", sentAt: Date.now() });
+    channels.flush();
+    expect(hub.getOwn().presence).toBe("active");
+    // A late one after it, while a send within the lease is known, changes nothing.
+    otherTab.postMessage({ kind: "presence", presence: "away", sentAt: Date.now() - LEASE_MS - 1 });
+    channels.flush();
+    expect(hub.getOwn().presence).toBe("active");
+    releaseOther();
+  });
+
   it("reads the lamp and the manual setting from a tab that sends the effective presence", async () => {
     const locks = new FakeLocks();
     const releaseOther = locks.occupy();
@@ -1042,6 +1077,28 @@ describe("PresenceHub", () => {
     expect(hub.presenceOf("guest")).toBe("active");
   });
 
+  it("does not show an answer from before the display closed on the display reopened meanwhile", async () => {
+    env = setup();
+    env.server.others.guest = "active";
+    const hub = env.open();
+    let answer!: () => void;
+    env.server.queryDelay = new Promise<void>((resolve) => (answer = resolve));
+    const release = hub.retain("guest", "dm");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "dm" }]);
+    // The conversation closes and opens again on the same channel while the query waits.
+    release();
+    hub.retain("guest", "dm");
+    env.server.others.guest = "away";
+    env.server.queryDelay = Promise.resolve();
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.presenceOf("guest")).toBeUndefined();
+    // The next query, started after it reopened, shows it.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(hub.presenceOf("guest")).toBe("away");
+  });
+
   it("asks through another shown channel when the newest one no longer shares the user", async () => {
     env = setup();
     env.server.others.guest = "active";
@@ -1062,6 +1119,33 @@ describe("PresenceHub", () => {
     // And keeps asking through it.
     await vi.advanceTimersByTimeAsync(30_000);
     expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "dm" }]);
+    expect(hub.presenceOf("guest")).toBe("active");
+  });
+
+  it("finds a channel shared again after every shown channel left the guest out", async () => {
+    env = setup();
+    env.server.others.guest = "active";
+    const hub = env.open();
+    hub.retain("guest", "a");
+    hub.retain("guest", "b");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(hub.presenceOf("guest")).toBe("active");
+    // The guest leaves both channels; their DMs stay registered.
+    env.server.leftChannels.push("a", "b");
+    for (let i = 0; i < 4; i++) await vi.advanceTimersByTimeAsync(30_000);
+    expect(hub.presenceOf("guest")).toBeUndefined();
+    // The guest rejoins the older one: the regular queries go round both and find it.
+    env.server.leftChannels.splice(env.server.leftChannels.indexOf("a"), 1);
+    const asked: (string | undefined)[] = [];
+    for (let i = 0; i < 2; i++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      asked.push(...env.queried().map((u) => u.channel_id));
+    }
+    expect(asked).toContain("a");
+    expect(hub.presenceOf("guest")).toBe("active");
+    // And keeps asking through it.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "a" }]);
     expect(hub.presenceOf("guest")).toBe("active");
   });
 
@@ -1131,6 +1215,34 @@ describe("PresenceHub", () => {
     hub.retryOwn();
     await vi.advanceTimersByTimeAsync(0);
     expect(reads()).toBe(before + 2);
+  });
+
+  it("reads the own settings again on opening the menu or coming online while the Shape has no own row", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ rev: 1, dndKnown: true });
+    const reads = () => env.client.get.mock.calls.length;
+    const before = reads();
+    // A user without channels has no own row in the users Shape, so no revision reaches the
+    // hub when another device pauses notifications (revision 2).
+    const until = new Date(Date.now() + 3600_000).toISOString();
+    env.server.profile = { ...env.server.profile, dnd_until: until, profile_rev: 2 };
+    hub.retryOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toBe(before + 1);
+    expect(hub.getOwn()).toMatchObject({ rev: 2, dndUntil: Date.parse(until) });
+    env.server.profile = { ...env.server.profile, dnd_until: null, profile_rev: 3 };
+    env.fire(env.win, "online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ rev: 3, dndUntil: null });
+    // Once the Shape carries the own row, its revisions start the reads instead.
+    hub.noteRevision(3);
+    const after = reads();
+    hub.retryOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toBe(after);
   });
 
   it("does not let a heartbeat sent before a newer manual away undo it", async () => {
@@ -1282,6 +1394,27 @@ describe("PresenceHub", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(env.count("/api/presence/heartbeat")).toBe(1);
   });
+  it("keeps the own lamp unknown for a save answered after going offline", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().presence).toBe("active");
+    let answer!: () => void;
+    env.server.patchDelay = new Promise<void>((resolve) => (answer = resolve));
+    const until = Date.now() + 30 * 60_000;
+    const saving = hub.pauseNotifications(until);
+    await vi.advanceTimersByTimeAsync(0);
+    // The connection drops before the save answers; the answer still arrives.
+    (navigator as { onLine: boolean }).onLine = false;
+    env.fire(env.win, "offline");
+    env.server.profile = { ...env.server.profile, profile_rev: 2 };
+    answer();
+    await saving;
+    // The pause and the revision are taken; the automatic lamp is not lit again.
+    expect(hub.getOwn()).toMatchObject({ presence: undefined, dndUntil: until, rev: 2 });
+  });
+
   it("saves the own profile one tab at a time, so every tab ends on the last save", async () => {
     const locks = new FakeLocks();
     const channels = fakeChannels();

@@ -117,8 +117,6 @@ const ACTIVE_NOTES: Record<string, NoteDetail> = {
 
 function createMockApi(overrides: Partial<ChannelNotesApi> = {}): ChannelNotesApi {
   return {
-    startZeeeOAuth: async () => ({ authorize_url: "https://auth.example.test/oauth2/authorize" }),
-    disconnectZeee: async () => ({ revocation_confirmed: true }),
     listZeee: async () => ({
       pages: [
         {
@@ -326,6 +324,25 @@ export const ImportFromZeee: Story = {
     );
     await expect(canvas.getByText(/ステージングで動作を確認する/)).toBeVisible();
     await expect(canvas.queryByRole("button", { name: "編集" })).not.toBeInTheDocument();
+  }),
+};
+
+export const ArchivedZeee: Story = {
+  args: {
+    isArchived: true,
+    api: createMockApi({
+      getNote: async (_channelId, id) =>
+        detail(id, {
+          title: DEPLOY_TITLE,
+          content: DEPLOY_CONTENT,
+          zeee: { page_id: "12345678-abcd-4000-8000-000000000001", failed: false },
+        }),
+    }),
+  },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(await canvas.findByRole("button", { name: DEPLOY_TITLE }));
+    await expect(await canvas.findByText(/アーカイブ済みのチャンネルでは同期を停止/)).toBeVisible();
   }),
 };
 
