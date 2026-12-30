@@ -2442,7 +2442,8 @@ fn draw_user_detail(frame: &mut Frame, app: &App, user_id: &str) {
     if let Some(own) = own_zone {
         lines.push(Line::styled(
             if own.automatic {
-                "タイムゾーン: 自動（この端末の OS の設定）"
+                // 自動の値は、最後に端末の設定が変わったどの端末のものでもありうる。
+                "タイムゾーン: 自動"
             } else {
                 "タイムゾーン: 手動"
             },
@@ -7505,6 +7506,21 @@ mod tests {
         assert!(!screen.contains("通知: オン"), "{screen}");
         app.own.profile = Some(serde_json::from_value(json!({"id":"u1"})).unwrap());
         assert!(render(&mut app).contains("通知: オン"));
+    }
+
+    #[tokio::test]
+    async fn the_own_detail_says_automatic_without_naming_a_device() {
+        let mut app = app();
+        let me = app.me.id.clone();
+        app.own.zone.zone = Some(crate::ui::app::zone::OwnZone {
+            name: Some("Europe/Paris".into()),
+            automatic: true,
+        });
+        app.mode = Mode::UserDetail { user_id: me };
+        let screen = render(&mut app);
+        assert!(screen.contains("タイムゾーン: 自動"), "{screen}");
+        // The saved zone may be another device's, so this device's OS is not named.
+        assert!(!screen.contains("OS の設定"), "{screen}");
     }
 
     #[tokio::test]

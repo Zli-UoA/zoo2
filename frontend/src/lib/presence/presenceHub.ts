@@ -149,7 +149,17 @@ function ownZone(profile: OwnProfile): OwnZone | undefined {
 type OwnMessage =
   /** `savedAt`: when the save answered; an older save does not overwrite a newer one. */
   /** `zoneOnly`: a save of the time zone alone, which leaves presence and heartbeats alone. */
-  | { kind: "profile"; profile: OwnProfile; savedAt?: number; zoneOnly?: boolean }
+  /**
+   * `zoneSentAt`: when the save was sent. A tab whose read applied a zone after that cannot tell
+   * which landed last, so it reads again instead of taking the message's zone.
+   */
+  | {
+      kind: "profile";
+      profile: OwnProfile;
+      savedAt?: number;
+      zoneOnly?: boolean;
+      zoneSentAt?: number;
+    }
   /**
    * `presence` null is unknown, absent keeps it. `sentAt` is when a heartbeat the server
    * accepted was sent; its answer predates any save that answered before that.
@@ -285,6 +295,8 @@ export class PresenceHub {
    * was applied started: that read already has those saves.
    */
   private zoneReadFrom = 0;
+  /** When a read here last applied a time zone (see `zoneSentAt` of the messages). */
+  private zoneReadAt = 0;
   /**
    * When a read here last found a manual setting changed by a newer revision (saved on another
    * device). Another tab's heartbeat sent before it may answer from the older setting.
@@ -397,14 +409,16 @@ export class PresenceHub {
    * `before`: saved on another device after the settings shown, so a heartbeat sent before it
    * answers from the older setting.
    */
-  private manualMoved(before: { rev?: number; override?: string }, profile: OwnProfile) {
+  private manualMoved(
+    before: { rev?: number; override?: string },
+    profile: OwnProfile,
+    /** A save's answer: before the first read, adopting manual away also counts as a change. */
+    fromUnknown = false,
+  ) {
     const rev = profile.profile_rev;
-    return (
-      typeof rev === "number" &&
-      (before.rev === undefined || rev > before.rev) &&
-      before.override !== undefined &&
-      this.own.override !== before.override
-    );
+    if (typeof rev !== "number" || !(before.rev === undefined || rev > before.rev)) return false;
+    if (before.override === undefined) return fromUnknown && this.own.override === "away";
+    return this.own.override !== before.override;
   }
   /** The time zone of a saved profile, which is newer than any read in flight. */
   private applyZone(profile: OwnProfile) {
@@ -444,13 +458,23 @@ export class PresenceHub {
       if (!this.applyProfile(message.profile, zoneOnly)) return;
       // A zone-only save changed no presence, so heartbeats in flight stay valid, unless its
       // answer carried a manual setting saved meanwhile on another device.
-      const presenceMoved = !zoneOnly || this.manualMoved(before, message.profile);
+      const presenceMoved = !zoneOnly || this.manualMoved(before, message.profile, true);
       if (message.savedAt !== undefined) {
         this.lastSavedAt = Math.max(this.lastSavedAt, message.savedAt);
         if (presenceMoved) this.presenceSavedAt = Math.max(this.presenceSavedAt, message.savedAt);
       }
       if (presenceMoved) this.ownGen += 1;
-      if (message.savedAt === undefined || !older) this.applyZone(message.profile);
+      if (message.savedAt === undefined || !older) {
+        // A read here applied a zone after that save was sent: which landed last is not known
+        // from the times, so read again rather than take either.
+        if (
+          message.zoneSentAt !== undefined &&
+          this.zoneReadAt > message.zoneSentAt &&
+          ownZone(message.profile)
+        )
+          void this.loadOwn();
+        else this.applyZone(message.profile);
+      }
     } else if (message.kind === "reload") {
       void this.loadOwn();
     } else {
@@ -979,6 +1003,7 @@ export class PresenceHub {
         if (applied && zone && zoneGen !== this.zoneGen && !this.stopped) this.readAgain = true;
         if (applied && zone && zoneGen === this.zoneGen) {
           this.zoneReadFrom = Math.max(this.zoneReadFrom, readFrom);
+          this.zoneReadAt = Date.now();
           // A save waiting for its answer meanwhile then reads again (reads run one at a time).
           this.zoneGen += 1;
           this.setOwn({ zone });
@@ -1030,6 +1055,7 @@ export class PresenceHub {
     // The zone this save started from. A zone read or adopted while it waited may be newer
     // than its answer (zone saves keep the revision), so then the server decides.
     let sentZoneGen = this.zoneGen;
+    let zoneSentAt = Date.now();
     const adopt = (profile: OwnProfile) => {
       if (this.stopped) return;
       const before = { rev: this.own.rev, override: this.own.override };
@@ -1039,14 +1065,14 @@ export class PresenceHub {
       const savedAt = this.nextSavedAt();
       this.lastSavedAt = savedAt;
       // A zone-only answer can still carry a manual setting saved on another device meanwhile.
-      if (!zoneOnly || this.manualMoved(before, profile)) {
+      if (!zoneOnly || this.manualMoved(before, profile, true)) {
         this.presenceSavedAt = savedAt;
         this.ownGen += 1;
       }
       if (this.zoneGen === sentZoneGen) {
         this.applyZone(profile);
         // Posted before the lock is released, so the next save (in any tab) answers later.
-        this.post({ kind: "profile", profile, savedAt, ...(zoneOnly && { zoneOnly }) });
+        this.post({ kind: "profile", profile, savedAt, zoneSentAt, ...(zoneOnly && { zoneOnly }) });
         return;
       }
       // Which zone landed last is not known from the order of answers: the other tabs get the
@@ -1066,6 +1092,7 @@ export class PresenceHub {
     const save = async () => {
       // A save that does not answer within the limit releases the lock for the other tabs.
       sentZoneGen = this.zoneGen;
+      zoneSentAt = Date.now();
       try {
         if (!pause) {
           saved = await limited(abort, (limit) =>
