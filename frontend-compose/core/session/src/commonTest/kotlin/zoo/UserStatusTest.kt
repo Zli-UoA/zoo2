@@ -88,6 +88,29 @@ class UserStatusTest {
     }
 
     @Test
+    fun aSavedResponseIsKeptWhileTheOwnRowIsMissingAndAnOlderReadArrivesLate() = runTest {
+        // 名簿に本人の行（版 1）があるときに B（版 2）を保存した。その後、最後のチャンネルを抜けて名簿から本人の行が消えた。
+        val rows = MutableStateFlow(listOf(userAt(1, "A")))
+        val synced = MutableStateFlow<List<Row>?>(listOf(userAt(1, "A")))
+        val answers = kotlinx.coroutines.channels.Channel<OwnUserStatus>()
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, synced, now = { 0L }) { answers.receive() }
+        backgroundScope.launch { clock.statuses.collect {} }
+        runCurrent()
+        clock.saved(OwnUserStatus(UserStatus("", "B"), 2), UserStatus("", "A"))
+        runCurrent()
+        rows.value = emptyList()
+        synced.value = emptyList()
+        runCurrent()
+        // 本人の行がない間（GET の応答待ち）も、版付きの保存の応答を捨てない。
+        assertEquals(OwnUserStatus(UserStatus("", "B"), 2), clock.own.value.current)
+        // 保存より前に読み始めた GET の古い値（版 1）が遅れて届いても、保存の応答で上書きしない。
+        answers.send(OwnUserStatus(UserStatus("", "A"), 1))
+        runCurrent()
+        assertEquals(OwnUserStatus(UserStatus("", "B"), 2), clock.own.value.current)
+        assertTrue(clock.own.value.editable)
+    }
+
+    @Test
     fun aRowWithALaterRevSettlesEveryEarlierSave() {
         val b = OwnUserStatus(UserStatus("", "B"), 2)
         val c = OwnUserStatus(UserStatus("", "C"), 3)
