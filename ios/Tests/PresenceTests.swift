@@ -65,6 +65,18 @@ struct HeartbeatScheduleTests {
         #expect(r53 == 3600)
     }
 
+    @Test("認証を待ってから送った成功では、次の定期の送信を実際に送った時刻から 30 秒で数える")
+    func intervalCountsFromActualSend() {
+        var schedule = HeartbeatSchedule()
+        _ = schedule.input(at: at(0))
+        #expect(schedule.start(at: at(0)) != nil)
+        // アクセストークンの更新を 20 秒待ってから送り、成功した。
+        schedule.finish(sentAt: at(20), ok: true)
+        #expect(schedule.nextAttempt(after: at(21)) == at(50))
+        #expect(schedule.start(at: at(40)) == nil)
+        #expect(schedule.start(at: at(50)) != nil)
+    }
+
     @Test("送信の失敗が最後の成功から 90 秒を超えたら止める")
     func failuresLapse() {
         var schedule = HeartbeatSchedule()
