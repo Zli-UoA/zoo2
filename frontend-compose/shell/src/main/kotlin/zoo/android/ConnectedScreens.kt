@@ -619,6 +619,8 @@ fun ConnectedScreens(
                     LocalMentionUsernames provides mentionUsernames,
                     LocalUserStatusDisplay provides statusDisplay,
                     LocalPresenceDisplay provides presenceDisplay,
+                    // 会話の発言者・メンバー一覧のランプは、表示しているチャンネルをゲストの照会の候補にする。
+                    LocalPresenceChannel provides channelId,
                 ) {
                     ForwardRoute(session, state, env, channel, catalog.channels, linkLists, catalog.members,
                         conversation.rowsById, conversation::canForward)

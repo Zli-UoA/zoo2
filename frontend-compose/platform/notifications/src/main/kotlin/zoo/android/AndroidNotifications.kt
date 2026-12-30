@@ -115,7 +115,8 @@ class AndroidNotifications(
      */
     private fun trackPause(own: OwnPresence) {
         if (!own.loaded) return
-        val next = own.dndUntil ?: own.dndResumedAt ?: return
+        // 端末の時計で期限を過ぎて届いた停止（まだサーバーで終わりを確かめていない）も、その期限を記録する。
+        val next = own.dndUntil ?: own.expiredUnconfirmed ?: own.dndResumedAt ?: return
         if (next == pauseEnd) return
         pauseEnd = next
         pausePrefs.edit().putLong(pauseKey, next).apply()

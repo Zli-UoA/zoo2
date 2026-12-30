@@ -52,12 +52,12 @@ internal class PausedArrivals {
         while (iterator.hasNext()) {
             val item = iterator.next()
             when {
+                // 停止の終わりをサーバーで確かめるまで残す（終わりの記録がなくても）。
+                unconfirmedUntil != null && item.at < unconfirmedUntil -> Unit
                 pauseEnd == null || item.at >= pauseEnd -> {
                     admitted += item.row
                     iterator.remove()
                 }
-                // 停止の終わりをサーバーで確かめるまで残す。
-                unconfirmedUntil != null && item.at < unconfirmedUntil -> Unit
                 else -> iterator.remove()
             }
         }

@@ -125,6 +125,20 @@ class PresenceSamplesTest {
     }
 
     @Test
+    fun aLampWithoutItsOwnChannelRegistersTheShownChannel() {
+        val channels = mutableMapOf<String, String?>()
+        val registering = PresenceDisplay(retain = { id, channel -> channels[id] = channel; ({}) })
+        ui.setContent {
+            // 会話の発言者・メンバー一覧のランプは、表示しているチャンネルを登録する。表示箇所が渡したチャンネルは優先する。
+            CompositionLocalProvider(LocalPresenceDisplay provides registering, LocalPresenceChannel provides "shown") {
+                PresenceLamp("mizuki", AndroidColors(false), 40.dp)
+                PresenceLamp("nagi", AndroidColors(false), 40.dp, channelId = "dm")
+            }
+        }
+        ui.runOnIdle { assertEquals(mapOf("mizuki" to "shown", "nagi" to "dm"), channels) }
+    }
+
+    @Test
     fun aLampReportsWhetherItIsOnScreenEvenWhileItsPresenceIsUnknown() {
         val shown = mutableMapOf<String, Boolean>()
         val tracking = PresenceDisplay(mapOf("mizuki" to Presence.Active), { _, _ -> {} }) { id, _, visible -> shown[id] = visible }

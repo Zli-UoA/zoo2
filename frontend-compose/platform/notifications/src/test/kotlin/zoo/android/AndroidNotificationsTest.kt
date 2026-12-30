@@ -169,6 +169,26 @@ class AndroidNotificationsTest {
     }
 
     @Test @Config(sdk = [35])
+    fun aPauseThatArrivesAlreadyExpiredHoldsTheRowsBeforeItsDeadlineUntilConfirmed() = runTest {
+        // 端末に停止の終わりの記録がない。最初に受け取った停止が、端末の時計ではすでに期限を過ぎていた。
+        val f = Fixture(backgroundScope, profileLoaded = false)
+        val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0)
+        try {
+            val deadline = System.currentTimeMillis() - 60_000
+            f.notifications.update(listOf(row("during")))
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "dnd_until" to instant(deadline)))
+            assertEquals(deadline, f.app.presence.own.value.expiredUnconfirmed)
+            val after = rowAt("after", deadline + 1_000)
+            f.notifications.update(listOf(row("during"), after))
+            assertEquals(deadline, prefs.getLong("https://zoo.test|me", -1), "確かめていない期限も記録する")
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f),
+                "停止中（期限の前）に作られた行は、サーバーで終わりを確かめるまで出さない")
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
     fun theServerTimeOfAnEarlyResumeEndsTheKnownPauseAndAnExpiryKeepsItsDeadline() = runTest {
         val f = Fixture(backgroundScope)
         val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0)
