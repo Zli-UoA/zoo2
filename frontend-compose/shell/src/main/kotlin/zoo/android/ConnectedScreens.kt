@@ -482,8 +482,11 @@ fun ConnectedScreens(
         }
     }
     val statusEmoji = remember(shownStatusEmoji, emojiIndex) { needsStatusEmojiCatalog(shownStatusEmoji, emojiIndex) }
+    val resourcesActive = env.visible && !documentCovering && !zapCovering && state.previews.mediaPreview == null && !showFullCall
+    // 一覧が新しくても、表示中のステータスの未知の名前は再検証する（サーバーで追加された絵文字）。
+    RevalidateStatusEmoji(session, shownStatusEmoji, emojiIndex, resourcesActive)
     val retryEmoji = rememberScreenResources(session, state, screen,
-        env.visible && !documentCovering && !zapCovering && state.previews.mediaPreview == null && !showFullCall, env.online,
+        resourcesActive, env.online,
         pickerOpen, allowAccountEmoji, feed.resources, statusEmoji, needsStatusAccountProfiles(shownStatusEmoji))
     val loadImage = rememberScreenImageLoader(session, platform, screen is AndroidScreen.Home, restoredHomeImages)
     val previewRequest = rememberPagePreviewRequest(session, screen, previewService.takeIf {

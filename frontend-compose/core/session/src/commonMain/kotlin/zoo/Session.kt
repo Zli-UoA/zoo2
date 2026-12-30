@@ -225,7 +225,10 @@ class Session(
                 .firstOrNull { it.text("id") == config.userId }?.userStatus()
             val body = JsonObject(status.payload() + listOfNotNull(baseRev?.let { "base_rev" to JsonPrimitive(it) }))
             val response = try {
-                api.request("/api/users/me/profile", "PATCH", body, timeoutMillis = USER_STATUS_SAVE_TIMEOUT_MS) as JsonObject
+                // トークンの更新が遅くても、認証の準備から応答を読み終えるまでを15秒だけ待つ（保存は最後まで送る）。
+                awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false) {
+                    api.request("/api/users/me/profile", "PATCH", body)
+                } as? JsonObject ?: error("Profile save timed out")
             } catch (failure: ApiException) {
                 val current = failure.profileConflict() ?: throw failure
                 userStatusClock.saved(current, before)
