@@ -722,6 +722,98 @@ class PresenceHubTest {
     }
 
     @Test
+    fun theOwnListingFollowsTheRosterRowsAfterTheFirstSync() = runTest {
+        val hub = hub(Server(this))
+        val rows = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(null)
+        hub.followOwnListing(backgroundScope, rows)
+        runCurrent()
+        assertFalse(hub.ownUnlisted, "同期前は本人の行がないとみなさない")
+        // 最初の同期に本人の行がない（参加チャンネルがない）。
+        rows.value = listOf(obj("id" to "other"))
+        runCurrent()
+        assertTrue(hub.ownUnlisted)
+        // 本人の行が届いた。
+        rows.value = listOf(obj("id" to "other"), obj("id" to "me"))
+        runCurrent()
+        assertFalse(hub.ownUnlisted)
+        // 本人の行が再びなくなった。
+        rows.value = listOf(obj("id" to "other"))
+        runCurrent()
+        assertTrue(hub.ownUnlisted)
+    }
+
+    @Test
+    fun aGuestLeftOutEverywhereIsAskedRegularlyThroughTheChannelLeftOutLongestAgo() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        server.omitVia += listOf("c1", "c2", "c3")
+        val hub = hub(server) { _, candidates -> candidates.firstOrNull() }
+        hub.start(online = true, visible = true, interactive = true)
+        hub.retain("a", "c1")
+        hub.retain("a", "c2")
+        hub.retain("a", "c3")
+        advanceTimeBy(300)
+        runCurrent()
+        // 新しい表示箇所から順に、5秒あけて読み直す。
+        advanceTimeBy(5 * second)
+        runCurrent()
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(listOf("c3", "c2", "c1"), (0..2).map { server.queried(it)["a"] })
+        // すべてで外れた。追加の要求はせず、次の定期の照会を待つ。相手は c1 に再び参加した。
+        server.omitVia -= "c1"
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(3, server.queries().size, "すべてで外れたら追加の要求はしない")
+        // 定期の照会は、外れたのが最も前のチャンネルから順に読む。
+        advanceTimeBy(25 * second)
+        runCurrent()
+        assertEquals(4, server.queries().size)
+        assertEquals("c3", server.queried(3)["a"])
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals("c2", server.queried(4)["a"])
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals("c1", server.queried(5)["a"])
+        assertEquals(Presence.Active, hub.others.value["a"])
+        // 答えたチャンネルは外れた一覧から消え、以後はそれで読む。
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals("c1", server.queried(6)["a"])
+        assertEquals(7, server.queries().size)
+    }
+
+    @Test
+    fun anAnswerFromAQueryStartedBeforeTheTargetWasReopenedIsNotUsed() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        var close = hub.retain("a")
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(Presence.Active, hub.others.value["a"])
+        // 30 秒の照会の応答が遅い。その間に表示をすべて閉じ、同じ相手を開き直した。
+        server.queryGate = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(2, server.queries().size)
+        close()
+        close = hub.retain("a")
+        server.queryGate!!.complete(Unit)
+        server.queryGate = null
+        runCurrent()
+        assertNull(hub.others.value["a"], "閉じる前に始めた照会の答えを、開き直した登録に使わない")
+        // 次の照会（5秒あけて）で読む。
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(3, server.queries().size)
+        assertEquals(Presence.Active, hub.others.value["a"])
+        close()
+    }
+
+    @Test
     fun aClosedPlaceWhoseChannelWasInUseIsReplacedAndTheAnswerForItIsDropped() = runTest {
         val server = Server(this)
         server.active += "a"
@@ -1678,6 +1770,44 @@ class PresenceHubTest {
             server.override = "auto"
             hub.stop()
         }
+    }
+
+    @Test
+    fun aSaveOrConflictAnswerArrivingOfflineLeavesTheLampUnknownButAppliesTheSettings() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(Presence.Active, hub.own.value.presence)
+        // 通知の一時停止を保存したが、応答の前に切断した。応答（アクティブ）は切断の後に届いた。
+        server.patchAnswerGate = CompletableDeferred()
+        val until = testScheduler.currentTime + 30 * minute
+        val save = async { hub.pauseNotifications(until) }
+        runCurrent()
+        hub.update(online = false, visible = true, interactive = true)
+        server.patchAnswerGate!!.complete(Unit)
+        server.patchAnswerGate = null
+        save.await()
+        assertNull(hub.own.value.presence, "オフラインの間は保存の応答の在席で点けない")
+        assertEquals(until, hub.own.value.dndUntil, "通知の一時停止は反映する")
+        assertEquals(6L, hub.settingsRev)
+        // 409 の現在値（ほかの端末で手動の離席・版 8）も、手動の設定と版は反映し、自動のアクティブでは点けない。
+        server.rev = 7
+        assertFailsWith<OwnProfileConflict> { hub.setManualAway(true) }
+        assertEquals(7L, hub.settingsRev)
+        server.rev = 8
+        server.override = "auto"
+        assertFailsWith<OwnProfileConflict> { hub.setManualAway(true) }
+        assertEquals(8L, hub.settingsRev)
+        assertFalse(hub.own.value.manualAway)
+        assertNull(hub.own.value.presence)
+        // 手動の離席は、オフラインでも離席を示す。
+        server.rev = 9
+        server.override = "away"
+        assertFailsWith<OwnProfileConflict> { hub.setManualAway(false) }
+        assertTrue(hub.own.value.manualAway)
+        assertEquals(Presence.Away, hub.own.value.presence)
     }
 
     @Test

@@ -312,6 +312,22 @@ impl Presences {
         self.next = Some(now + self.delay);
     }
 
+    /// 今の対象（`batch` 済み）にいない相手を忘れる。表示を閉じた相手は不明に戻し、閉じる前に
+    /// 始めた照会の応答も使わない（同じ相手を開き直したら、その後に始めた照会で読む）。
+    pub(in crate::ui) fn retarget(&mut self, targets: &[PresenceTarget]) {
+        let shown: HashSet<&str> = targets.iter().map(|t| t.user_id.as_str()).collect();
+        self.states.retain(|user, _| shown.contains(user.as_str()));
+        self.asked.retain(|t| shown.contains(t.user_id.as_str()));
+    }
+
+    /// 前面から外れた。照会中の応答は使わない（復帰後に始めた照会の応答だけを使う）。
+    pub(in crate::ui) fn pause(&mut self) {
+        if self.in_flight {
+            self.in_flight = false;
+            self.seq += 1;
+        }
+    }
+
     /// 前面に戻ったら、待たずに読み直す（失敗で延ばした間隔は保つ）。
     pub(in crate::ui) fn wake(&mut self) {
         if self.delay == QUERY_INTERVAL {
@@ -525,7 +541,9 @@ impl Own {
         } else if !keep_presence
             && let Some(presence) = profile.presence.as_deref().and_then(Presence::parse)
         {
-            self.presence = Some(presence);
+            // 接続が切れている（heartbeat が届かない）間は、保存・409・取得の応答でも自動の点を
+            // 戻さない（不明のまま）。手動の設定・通知の一時停止・版は使う。
+            self.presence = (!self.presences.offline).then_some(presence);
         }
         self.dnd_until = profile
             .dnd_until
@@ -826,6 +844,7 @@ impl App {
 
     fn poll_presence_query(&mut self) {
         let targets = self.presence_targets();
+        self.own.presences.retarget(&targets);
         let Some((seq, targets)) = self.own.presences.start(Instant::now(), targets) else {
             return;
         };
@@ -852,7 +871,9 @@ impl App {
         self.own.menu.choice = self.own.actions(Timestamp::now()).first().copied();
         self.own.menu.rev = self.own.rev;
         // 保存は読んだ本人の設定の版（`base_rev`）から送る。まだ読めていなければ読む。
-        if self.own.profile.is_none() {
+        // 名簿 Shape に自分の行がない（参加チャンネルがない）ときは、別の端末の保存を版で
+        // 知れないので、開くたびに読む。
+        if self.own.profile.is_none() || self.store.user(&self.me.id).is_none() {
             self.load_own_profile();
         }
         // 前の保存が続いていれば、保存中のまま開く（応答が来るまで次の保存は送らない）。
@@ -1327,7 +1348,13 @@ mod tests {
         app.forget_own_presence();
         app.finish_own_profile(0, Ok(active()));
         assert_eq!(app.own.presence, None);
-        // 不明にする前に始めていない取得は、そのまま使う。
+        // 不明にする前に始めていない取得は、接続が戻っていれば（heartbeat が届いた）そのまま使う。
+        // 切断の間に届いた取得は、自動の点を付けない。
+        app.own.profile_in_flight = true;
+        app.own.mark_read_start();
+        app.finish_own_profile(0, Ok(active()));
+        assert_eq!(app.own.presence, None);
+        app.own.presences.reconnected();
         app.own.profile_in_flight = true;
         app.own.mark_read_start();
         app.finish_own_profile(0, Ok(active()));
@@ -1671,6 +1698,19 @@ mod tests {
         .unwrap();
     }
 
+    async fn read_settled(
+        app: &mut App,
+        events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+    ) {
+        timeout(Duration::from_secs(5), async {
+            while app.own.profile_in_flight {
+                app.on_app_event(events.recv().await.unwrap());
+            }
+        })
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn own_menu_sends_away_auto_and_dnd_and_keeps_state_on_failure() {
         let server = MockServer::start().await;
@@ -1891,6 +1931,49 @@ mod tests {
         app.finish_heartbeat(generation, Ok(beat("active", None)));
         assert_eq!(app.own.manual_away, Some(true));
         assert_eq!(app.own.presence, Some(Presence::Away));
+    }
+
+    #[tokio::test]
+    async fn a_save_or_conflict_answered_while_offline_keeps_the_own_lamp_unknown() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        app.own.presence = Some(Presence::Active);
+        app.own.rev = Some(1);
+        // heartbeat が届かなくなった（接続が切れた）。
+        app.on_app_event(AppEvent::HeartbeatDone {
+            generation: app.own.generation,
+            result: Err(()),
+        });
+        app.own.presence = None;
+        let until = (Timestamp::now() + 1.hour())
+            .round(jiff::Unit::Second)
+            .unwrap();
+        let profile = |rev: i64, dnd: Option<String>| -> MyProfile {
+            serde_json::from_value(json!({
+                "id":"u1","presence":"active","presence_override":"auto",
+                "dnd_until":dnd,"profile_rev":rev
+            }))
+            .unwrap()
+        };
+        // 切断の前に送った通知の停止の保存が、切断の後に届いた。
+        app.own.menu.seq = 1;
+        app.on_app_event(AppEvent::OwnSaved {
+            seq: 1,
+            action: OwnAction::Pause(60),
+            result: Ok(profile(2, Some(until.to_string()))),
+        });
+        assert_eq!(app.own.presence, None);
+        assert_eq!(app.own.dnd_at(Timestamp::now()), Some(until));
+        assert_eq!(app.own.rev, Some(2));
+        // 409 の応答も同じ（設定と版は使い、自動の点は戻さない）。
+        app.own.menu.seq = 2;
+        app.on_app_event(AppEvent::OwnSaved {
+            seq: 2,
+            action: OwnAction::Resume,
+            result: Err(SaveError::Conflict(profile(3, None))),
+        });
+        assert_eq!(app.own.presence, None);
+        assert_eq!(app.own.dnd_at(Timestamp::now()), None);
+        assert_eq!(app.own.rev, Some(3));
     }
 
     #[tokio::test]
@@ -2127,6 +2210,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_own_menu_reads_the_settings_again_while_the_shape_has_no_own_row() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        Mock::given(method("GET"))
+            .and(path("/api/users/me/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u1","presence_override":"auto","dnd_until":null,"profile_rev":1
+            })))
+            .mount(&server)
+            .await;
+        let read = |app: &mut App| {
+            app.open_own_menu();
+            app.own.profile_in_flight
+        };
+        app.load_own_profile();
+        read_settled(&mut app, &mut events).await;
+        assert!(app.own.profile.is_some());
+        // 参加チャンネルがない利用者は、名簿 Shape に自分の行がない。別の端末で通知を止めても
+        // 版が届かないので、本人メニューを開くたびに読む。
+        assert!(read(&mut app));
+        read_settled(&mut app, &mut events).await;
+        // 自分の行が届いたら、新しい版が読み直しを決める（開いただけでは読まない）。
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![Change::Upsert {
+                    key: "u1".into(),
+                    row: json!({"id":"u1","user_name":"alice","profile_rev":"1"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                }],
+                up_to_date: true,
+            },
+        ));
+        assert!(!read(&mut app));
+    }
+
+    #[tokio::test]
     async fn a_newer_own_row_in_the_shape_reads_the_private_settings_once() {
         let server = MockServer::start().await;
         let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
@@ -2185,6 +2308,67 @@ mod tests {
             .filter(|r| r.method.as_str() == "GET" && r.url.path() == "/api/users/me/profile")
             .count();
         assert_eq!(reads, 1);
+    }
+
+    #[tokio::test]
+    async fn a_reopened_user_does_not_take_the_answer_of_a_query_from_before_closing() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let detail = |app: &mut App| {
+            app.mode = Mode::UserDetail {
+                user_id: "u3".into(),
+            };
+        };
+        detail(&mut app);
+        let (seq, _) = app
+            .own
+            .presences
+            .start(Instant::now(), app.presence_targets())
+            .unwrap();
+        // 照会中に u3 の詳細を閉じて、開き直した（tick ごとに対象を見直す）。
+        app.mode = Mode::Normal;
+        app.poll_presence_query();
+        detail(&mut app);
+        app.poll_presence_query();
+        app.on_app_event(AppEvent::PresenceQueried {
+            seq,
+            result: Ok(vec![PresenceRow {
+                user_id: "u3".into(),
+                presence: "active".into(),
+            }]),
+        });
+        // 閉じる前に始めた照会の応答は使わず、開き直した後の照会で読む。
+        assert_eq!(app.own.presences.get("u3"), None);
+        let later = Instant::now() + Duration::from_secs(5);
+        assert!(
+            app.own
+                .presences
+                .start(later, app.presence_targets())
+                .is_some()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_query_started_before_the_terminal_lost_focus_is_not_used_after_it_returns() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let asked = vec![target("u2", None)];
+        let (seq, _) = app
+            .own
+            .presences
+            .start(Instant::now(), asked.clone())
+            .unwrap();
+        app.on_terminal_event(Event::FocusLost);
+        app.on_terminal_event(Event::FocusGained);
+        // 前面から外れる前に始めた照会の応答（その後に相手が離席したかもしれない）。
+        app.on_app_event(AppEvent::PresenceQueried {
+            seq,
+            result: Ok(vec![PresenceRow {
+                user_id: "u2".into(),
+                presence: "active".into(),
+            }]),
+        });
+        assert_eq!(app.own.presences.get("u2"), None);
+        // 前面に戻ったら、古い応答から 30 秒待たずに、新しい照会をすぐ始める。
+        assert!(app.own.presences.start(Instant::now(), asked).is_some());
     }
 
     #[tokio::test]

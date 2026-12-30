@@ -1,5 +1,4 @@
 //! Zeee owns the contents of linked notes. Only Zoo authenticates channel writes.
-pub mod oauth;
 use std::{sync::Arc, time::Duration};
 
 use axum::{
@@ -26,9 +25,7 @@ use crate::{
 pub struct Client {
     http: reqwest::Client,
     endpoint: Arc<str>,
-    issuer: Arc<str>,
-    client_id: Arc<str>,
-    key: [u8; 32],
+    token: Arc<str>,
 }
 
 #[derive(Deserialize)]
@@ -55,26 +52,6 @@ pub(super) struct Unlink {
     version: i32,
 }
 
-#[derive(Clone, Deserialize, PartialEq)]
-struct Identity {
-    id: String,
-    sub: String,
-    revision: Option<String>,
-}
-
-fn account_required() -> AppError {
-    account_error(false)
-}
-
-fn account_error(connected: bool) -> AppError {
-    AppError::Coded {
-        status: StatusCode::FORBIDDEN,
-        code: "ZEEE_ACCOUNT_REQUIRED",
-        message: "Sign in to Zeee with the same AuthZ account".into(),
-        extra: serde_json::Map::from_iter([("connected".into(), connected.into())]),
-    }
-}
-
 fn configured(client: Option<Extension<Client>>) -> Result<Client, AppError> {
     client
         .map(|Extension(client)| client)
@@ -86,80 +63,33 @@ fn configured(client: Option<Extension<Client>>) -> Result<Client, AppError> {
         })
 }
 
-async fn identity(
-    tx: &mut toasty::Transaction<'_>,
-    actor: &str,
-    issuer: &str,
-) -> Result<Identity, AppError> {
-    let mut rows = query(
-        tx,
-        "SELECT json_build_object('id', id, 'sub', sub, 'revision', (SELECT revision FROM zeee_oauth_accounts WHERE identity_id=user_identities.id FOR NO KEY UPDATE))::text FROM user_identities \
-         WHERE user_id = $1 AND iss = $2 LIMIT 2 FOR SHARE",
-        &[actor, issuer],
-    )
-    .await?;
-    if rows.len() != 1 {
-        return Err(account_required());
-    }
-    serde_json::from_value(rows.remove(0)).map_err(|e| AppError::Internal(e.into()))
-}
-
 impl Client {
-    pub(crate) async fn connected_revision(
-        &self,
-        tx: &mut toasty::Transaction<'_>,
-        actor: &str,
-    ) -> Result<Option<String>, AppError> {
-        let rows = query(
-            tx,
-            "SELECT json_build_object('revision', a.revision)::text
-             FROM user_identities i LEFT JOIN zeee_oauth_accounts a ON a.identity_id=i.id
-             AND (a.credentials IS NOT NULL OR a.refreshing_until>now())
-             WHERE i.user_id=$1 AND i.iss=$2 LIMIT 2",
-            &[actor, &self.issuer],
-        )
-        .await?;
-        Ok(match rows.as_slice() {
-            [row] => row["revision"].as_str().map(str::to_owned),
-            _ => None,
-        })
-    }
-
     pub fn from_env(config: &Config, role: ApiRole) -> anyhow::Result<Option<Self>> {
-        use base64::{Engine, engine::general_purpose::STANDARD};
-        let id = std::env::var("ZEEE_OAUTH_CLIENT_ID").unwrap_or_default();
-        let raw = std::env::var("ZEEE_TOKEN_ENCRYPTION_KEY").unwrap_or_default();
-        if (id.is_empty() && raw.is_empty()) || role == ApiRole::Preview {
+        if role == ApiRole::Preview {
             return Ok(None);
         }
-        anyhow::ensure!(!id.trim().is_empty(), "ZEEE_OAUTH_CLIENT_ID is required");
-        let key = STANDARD.decode(raw)?.try_into().map_err(|_| {
-            anyhow::anyhow!("ZEEE_TOKEN_ENCRYPTION_KEY must be 32 base64-encoded bytes")
-        })?;
+        let token = match std::env::var("ZEEE_SYNC_TOKEN") {
+            Err(std::env::VarError::NotPresent) => return Ok(None),
+            Err(_) => anyhow::bail!("Invalid ZEEE_SYNC_TOKEN"),
+            Ok(value) if value.is_empty() => return Ok(None),
+            Ok(value) => value,
+        };
         anyhow::ensure!(
             !config.dev_auth_enabled,
-            "Zeee sync requires OIDC without development authentication"
+            "ZEEE_SYNC_TOKEN cannot be used with development authentication"
         );
-        let oidc = config
-            .oidc
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Zeee sync requires OIDC"))?;
-        Self::new(
-            "https://zeee.zli.works/api/zoo".into(),
-            oidc.issuer.clone(),
-            id,
-            key,
-        )
-        .map(Some)
+        Self::new("https://zeee.zli.works/api/zoo".into(), token).map(Some)
     }
 
-    pub fn new(
-        endpoint: String,
-        issuer: String,
-        client_id: String,
-        key: [u8; 32],
-    ) -> anyhow::Result<Self> {
-        let url = reqwest::Url::parse(&issuer)?;
+    pub fn new(endpoint: String, token: String) -> anyhow::Result<Self> {
+        anyhow::ensure!(
+            (43..=128).contains(&token.len())
+                && token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+            "Invalid ZEEE_SYNC_TOKEN"
+        );
+        let url = reqwest::Url::parse(&endpoint)?;
         let loopback = url.host_str().is_some_and(|host| {
             host == "localhost"
                 || host
@@ -169,11 +99,13 @@ impl Client {
         });
         anyhow::ensure!(
             (url.scheme() == "https" || (url.scheme() == "http" && loopback))
+                && url.has_host()
+                && !endpoint.contains('@')
                 && url.username().is_empty()
                 && url.password().is_none()
                 && url.query().is_none()
                 && url.fragment().is_none(),
-            "Zeee requires an HTTPS OIDC_ISSUER (HTTP only on loopback)"
+            "Zeee requires an HTTPS endpoint (HTTP only on loopback)"
         );
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -182,32 +114,33 @@ impl Client {
         Ok(Self {
             http,
             endpoint: endpoint.into(),
-            issuer: issuer.into(),
-            client_id: client_id.into(),
-            key,
+            token: token.into(),
         })
     }
 
     async fn request<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
-        owner: &Identity,
         body: serde_json::Value,
-        db: &mut toasty::Db,
     ) -> Result<T, AppError> {
-        let token = self.access(db, owner).await?;
         let unavailable = || AppError::BadGateway("Could not read the Zeee page".into());
         let mut response = self
             .http
             .post(format!("{}/{path}", self.endpoint))
-            .bearer_auth(token)
+            .bearer_auth(&*self.token)
             .json(&body)
             .send()
             .await
             .map_err(|_| unavailable())?;
         match response.status() {
             StatusCode::OK => {}
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(account_error(true)),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                tracing::warn!(
+                    status = response.status().as_u16(),
+                    "Zeee rejected service credentials"
+                );
+                return Err(unavailable());
+            }
             StatusCode::BAD_REQUEST if path == "pages" => {
                 return Err(AppError::BadRequest("Invalid Zeee search or cursor".into()));
             }
@@ -224,14 +157,9 @@ impl Client {
         serde_json::from_slice(&bytes).map_err(|_| unavailable())
     }
 
-    async fn read(
-        &self,
-        db: &mut toasty::Db,
-        owner: &Identity,
-        page_id: Uuid,
-    ) -> Result<NoteInput, AppError> {
+    async fn read(&self, page_id: Uuid) -> Result<NoteInput, AppError> {
         let page: Page = self
-            .request("page", owner, serde_json::json!({"page_id":page_id}), db)
+            .request("page", serde_json::json!({"page_id":page_id}))
             .await?;
         if page.id != page_id {
             return Err(AppError::BadGateway("Unexpected Zeee page".into()));
@@ -249,15 +177,14 @@ async fn authorize_link(
     tx: &mut toasty::Transaction<'_>,
     user: &str,
     channel: &str,
-    issuer: &str,
-) -> Result<Identity, AppError> {
-    let target = authorize(tx, user, channel, true).await?;
-    if target.is_dm || target.is_private {
+) -> Result<(), AppError> {
+    let (target, guest) = authorize(tx, user, channel, true).await?;
+    if target.is_dm || target.is_private || guest {
         return Err(AppError::Forbidden(
             "Zeee sync requires a public channel".into(),
         ));
     }
-    identity(tx, user, issuer).await
+    Ok(())
 }
 
 fn already_linked() -> AppError {
@@ -273,17 +200,13 @@ async fn ensure_not_linked(
     tx: &mut toasty::Transaction<'_>,
     channel: &str,
     page_id: Uuid,
-    owner: &Identity,
 ) -> Result<(), AppError> {
-    // Pending or disconnected accounts still follow the normal OAuth error path.
     let linked = query(
         tx,
         "SELECT 'true'::text FROM channel_note_zeee_links l
          JOIN channel_notes n ON n.id=l.note_id AND n.channel_id=l.channel_id
-         WHERE l.channel_id=$1 AND l.page_id=$2::text::uuid AND n.deleted_at IS NULL
-           AND EXISTS (SELECT FROM zeee_oauth_accounts WHERE identity_id=$3
-                       AND (credentials IS NOT NULL OR refreshing_until>now()))",
-        &[channel, &page_id.to_string(), &owner.id],
+         WHERE l.channel_id=$1 AND l.page_id=$2::text::uuid AND n.deleted_at IS NULL",
+        &[channel, &page_id.to_string()],
     )
     .await?;
     if !linked.is_empty() {
@@ -302,34 +225,29 @@ pub(super) async fn import(
     let client = configured(client)?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let owner = authorize_link(&mut tx, &actor.id, &channel, &client.issuer).await?;
+    authorize_link(&mut tx, &actor.id, &channel).await?;
     // Preserve the conflict even if the source page is no longer available.
-    ensure_not_linked(&mut tx, &channel, page_id, &owner).await?;
+    ensure_not_linked(&mut tx, &channel, page_id).await?;
     tx.commit().await?;
-    let input = client
-        .read(&mut db, &owner, page_id)
-        .await
-        .map_err(|error| match error {
-            AppError::BadGateway(message) => AppError::Coded {
-                status: StatusCode::BAD_GATEWAY,
-                code: "ZEEE_READ_FAILED",
-                message,
-                extra: Default::default(),
-            },
-            other => other,
-        })?;
+    let input = client.read(page_id).await.map_err(|error| match error {
+        AppError::BadGateway(message) => AppError::Coded {
+            status: StatusCode::BAD_GATEWAY,
+            code: "ZEEE_READ_FAILED",
+            message,
+            extra: Default::default(),
+        },
+        other => other,
+    })?;
 
     // Never hold an authorization or note lock across the remote read.
     let mut tx = db.transaction().await?;
-    if authorize_link(&mut tx, &actor.id, &channel, &client.issuer).await? != owner {
-        return Err(account_required());
-    }
+    authorize_link(&mut tx, &actor.id, &channel).await?;
     let mut note = match insert(&mut tx, &actor.id, &channel, input).await {
         Ok(note) => NoteResponse::from(note),
         Err(capacity @ AppError::Conflict(_)) => {
             // A concurrent import of this page may have taken the last slot
             // while we were reading Zeee. The channel write lock is held again.
-            ensure_not_linked(&mut tx, &channel, page_id, &owner).await?;
+            ensure_not_linked(&mut tx, &channel, page_id).await?;
             return Err(capacity);
         }
         Err(error) => return Err(error),
@@ -340,7 +258,7 @@ pub(super) async fn import(
         &mut tx,
         "INSERT INTO channel_note_zeee_links AS link
             (note_id, channel_id, page_id, identity_id, synced_version, next_sync_at)
-         VALUES ($1, $2, $3::text::uuid, $4, 1, now() + interval '1 minute')
+         VALUES ($1, $2, $3::text::uuid, NULL, 1, now() + interval '1 minute')
          ON CONFLICT (channel_id, page_id) DO UPDATE
          SET note_id=excluded.note_id, identity_id=excluded.identity_id,
              synced_version=excluded.synced_version, next_sync_at=excluded.next_sync_at,
@@ -351,7 +269,7 @@ pub(super) async fn import(
                AND n.deleted_at IS NOT NULL FOR NO KEY UPDATE
          )
          RETURNING 'true'::text",
-        &[&note.id, &channel, &page_id.to_string(), &owner.id],
+        &[&note.id, &channel, &page_id.to_string()],
     )
     .await?;
     if rows.is_empty() {
@@ -421,8 +339,6 @@ struct Job {
     note_id: String,
     channel_id: String,
     page_id: Uuid,
-    identity_id: String,
-    created_user_id: String,
     synced_version: i32,
 }
 
@@ -435,23 +351,24 @@ const CLAIM: &str = "
         SELECT note_id FROM channel_note_zeee_links
         WHERE next_sync_at <= statement_timestamp() ORDER BY next_sync_at, note_id LIMIT 8
     ), locked AS MATERIALIZED (
-        SELECT l.note_id, ch.deleted_at IS NOT NULL AS deleted, ch.is_private
+        SELECT l.note_id, ch.deleted_at IS NOT NULL AS deleted,
+               ch.is_private OR ch.archive_at IS NOT NULL OR ch.is_dm OR ch.encrypted AS paused
         FROM due JOIN channel_note_zeee_links l USING (note_id)
         JOIN channels ch ON ch.id=l.channel_id
         WHERE l.next_sync_at <= statement_timestamp() FOR UPDATE OF l SKIP LOCKED
     ), claimed AS (
         UPDATE channel_note_zeee_links l
-        SET attempt=CASE WHEN NOT (locked.deleted OR locked.is_private) THEN $1::text::uuid END,
-            failed=l.failed OR locked.deleted OR locked.is_private,
+        SET attempt=CASE WHEN NOT (locked.deleted OR locked.paused) THEN $1::text::uuid END,
+            failed=l.failed OR locked.deleted,
             next_sync_at=CASE
                 WHEN locked.deleted THEN 'infinity'::timestamptz
-                WHEN locked.is_private THEN statement_timestamp() + interval '15 minutes'
+                WHEN locked.paused THEN statement_timestamp() + interval '15 minutes'
                 ELSE statement_timestamp() + interval '1 minute' END
         FROM locked WHERE l.note_id=locked.note_id
-        RETURNING l.note_id, l.channel_id, l.page_id, l.identity_id, l.synced_version, l.attempt
+        RETURNING l.note_id, l.channel_id, l.page_id, l.synced_version, l.attempt
     )
     SELECT CASE WHEN n.id IS NULL THEN 'null'
-        ELSE (to_jsonb(c) || jsonb_build_object('created_user_id', n.created_user_id))::text END
+        ELSE to_jsonb(c)::text END
     FROM claimed c LEFT JOIN channel_notes n ON n.id=c.note_id AND n.channel_id=c.channel_id
         AND c.attempt IS NOT NULL AND n.deleted_at IS NULL";
 
@@ -487,20 +404,21 @@ impl Client {
                 let mut db = db.clone();
                 async move {
                     if self.refresh(&mut db, &job, attempt).await.is_err() {
-                        // Keep the last good copy; the next claim retries the same page.
-                        if toasty::sql::statement(
-                            "UPDATE channel_note_zeee_links SET failed=true,
-                             next_sync_at=statement_timestamp() + CASE WHEN failed
-                                 THEN interval '15 minutes' ELSE interval '2 minutes' END
-                             WHERE note_id=$1 AND attempt=$2::text::uuid",
-                        )
-                        .bind(job.note_id.as_str())
-                        .bind(attempt)
-                        .exec(&mut db)
-                        .await
-                        .is_err()
-                        {
-                            tracing::warn!("Could not record Zeee sync failure");
+                        tracing::warn!("Could not persist Zeee sync result");
+                        // The failed transaction cannot record its own retry. Recheck
+                        // channel state and keep the attempt guard on the new write.
+                        let retry: Result<(), AppError> = async {
+                            let mut tx = db.transaction().await?;
+                            if Self::active(&mut tx, &job, attempt).await? {
+                                Self::record_failure(tx, &job, attempt).await?;
+                            } else {
+                                tx.commit().await?;
+                            }
+                            Ok(())
+                        }
+                        .await;
+                        if retry.is_err() {
+                            tracing::warn!("Could not schedule Zeee sync retry");
                         }
                     }
                 }
@@ -509,21 +427,77 @@ impl Client {
         Ok(count)
     }
 
+    // Lock the channel before the link. Never hold either lock during HTTP.
+    async fn active(
+        tx: &mut toasty::Transaction<'_>,
+        job: &Job,
+        attempt: &str,
+    ) -> Result<bool, AppError> {
+        let rows = query(
+            tx,
+            "SELECT json_build_object('deleted',deleted_at IS NOT NULL,
+                'paused',is_private OR archive_at IS NOT NULL OR is_dm OR encrypted)::text
+             FROM channels WHERE id=$1 FOR SHARE",
+            &[&job.channel_id],
+        )
+        .await?;
+        let sql = match rows.first() {
+            Some(row) if row["deleted"] == false && row["paused"] == false => return Ok(true),
+            Some(row) if row["deleted"] == false => {
+                "UPDATE channel_note_zeee_links SET attempt=NULL,
+                next_sync_at=statement_timestamp() + interval '15 minutes'
+                WHERE note_id=$1 AND attempt=$2::text::uuid"
+            }
+            _ => {
+                "UPDATE channel_note_zeee_links SET attempt=NULL, failed=true,
+                next_sync_at='infinity' WHERE note_id=$1 AND attempt=$2::text::uuid"
+            }
+        };
+        toasty::sql::statement(sql)
+            .bind(job.note_id.as_str())
+            .bind(attempt)
+            .exec(&mut *tx)
+            .await?;
+        Ok(false)
+    }
+
+    async fn record_failure(
+        mut tx: toasty::Transaction<'_>,
+        job: &Job,
+        attempt: &str,
+    ) -> Result<(), AppError> {
+        toasty::sql::statement(
+            "UPDATE channel_note_zeee_links SET failed=true,
+                next_sync_at=statement_timestamp() + CASE WHEN failed
+                THEN interval '15 minutes' ELSE interval '2 minutes' END
+                WHERE note_id=$1 AND attempt=$2::text::uuid",
+        )
+        .bind(job.note_id.as_str())
+        .bind(attempt)
+        .exec(&mut tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     async fn refresh(&self, db: &mut toasty::Db, job: &Job, attempt: &str) -> Result<(), AppError> {
         let mut tx = db.transaction().await?;
-        let owner =
-            authorize_link(&mut tx, &job.created_user_id, &job.channel_id, &self.issuer).await?;
-        if job.identity_id != owner.id {
-            return Err(account_required());
-        }
+        let active = Self::active(&mut tx, job, attempt).await?;
         tx.commit().await?;
-        let input = self.read(db, &owner, job.page_id).await?;
-        let mut tx = db.transaction().await?;
-        if authorize_link(&mut tx, &job.created_user_id, &job.channel_id, &self.issuer).await?
-            != owner
-        {
-            return Err(account_required());
+        if !active {
+            return Ok(());
         }
+
+        let fetched = self.read(job.page_id).await;
+        let mut tx = db.transaction().await?;
+        if !Self::active(&mut tx, job, attempt).await? {
+            tx.commit().await?;
+            return Ok(());
+        }
+        let Ok(input) = fetched else {
+            return Self::record_failure(tx, job, attempt).await;
+        };
+        super::lock_notes(&mut tx, &job.channel_id).await?;
         let current = query(
             &mut tx,
             "SELECT 'true'::text FROM channel_note_zeee_links \
@@ -537,7 +511,7 @@ impl Client {
         let note = find(&mut tx, &job.channel_id, &job.note_id).await?;
         if note.version != job.synced_version {
             // Older Zoo versions can still edit notes during a rolling deployment.
-            return Err(AppError::Conflict("Local note changed".into()));
+            return Self::record_failure(tx, job, attempt).await;
         }
         let title = input.title.trim();
         if note.title != title || note.content != input.content {
@@ -555,7 +529,7 @@ impl Client {
             )
             .await?;
             if changed.is_empty() {
-                return Err(AppError::Conflict("Local note changed".into()));
+                return Self::record_failure(tx, job, attempt).await;
             }
             toasty::sql::statement("UPDATE channel_note_zeee_links SET synced_version=synced_version+1, failed=false WHERE note_id=$1")
                 .bind(job.note_id.as_str()).exec(&mut tx).await?;
@@ -607,23 +581,19 @@ pub(super) async fn pages(
     }
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let owner = authorize_link(&mut tx, &actor.id, &channel, &client.issuer).await?;
+    authorize_link(&mut tx, &actor.id, &channel).await?;
     tx.commit().await?;
     let mut catalogue: Catalogue = client
         .request(
             "pages",
-            &owner,
             serde_json::json!({"query":input.query,"cursor":input.cursor}),
-            &mut db,
         )
         .await?;
     if catalogue.pages.len() > 25 {
         return Err(AppError::BadGateway("Invalid Zeee page count".into()));
     }
     let mut tx = db.transaction().await?;
-    if authorize_link(&mut tx, &actor.id, &channel, &client.issuer).await? != owner {
-        return Err(account_required());
-    }
+    authorize_link(&mut tx, &actor.id, &channel).await?;
     // Only validated UUIDs enter this bound PostgreSQL array, at most 25 per request.
     let ids = catalogue
         .pages

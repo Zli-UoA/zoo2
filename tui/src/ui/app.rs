@@ -2569,6 +2569,7 @@ impl App {
                 self.typing_poll.wake();
                 self.wake_presence();
             } else {
+                self.own.presences.pause();
                 self.forwards.clear();
                 self.stop_typing();
                 self.typing.clear();

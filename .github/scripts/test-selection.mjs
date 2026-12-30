@@ -312,6 +312,7 @@ export function selectWorkflowPlan(eventName, workflow, changes, base, { keyOwne
   }
   selection.backend.check ??= true;
   selection.backend.deploy ??= selection.backend.full;
+  selection.backend.migrations ??= selection.backend.run;
   if (workflow === 'ci-backend' && selection.backend.check) {
     selection.backend.graph = workspaceGraph();
     const packages = usesSelectiveTests(eventName) && backendPackages(changes, selection.backend.graph, routeTestTargets);
@@ -334,7 +335,7 @@ export function selectPrPlans(changes, base, keyOwner) {
     if (changes?.length && !workflowChanges(workflow, changes, 'pull_request').length) continue;
     const selection = selectWorkflowPlan('pull_request', workflow, changes, base, { keyOwner });
     const { backend, frontend, frontendBuild, clients, bots } = selection;
-    if (workflow === 'ci-backend' && (backend.check || backend.deploy || backend.run || backend.emoji)) plans[workflow] = { backend };
+    if (workflow === 'ci-backend' && (backend.check || backend.deploy || backend.run || backend.migrations || backend.emoji)) plans[workflow] = { backend };
     if (workflow === 'ci-frontend' && (
       Object.values(frontendBuild).some(Boolean) ||
       Object.entries(frontend).some(([key, enabled]) => !['auth', 'e2ee'].includes(key) && enabled)

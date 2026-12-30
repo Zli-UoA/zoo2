@@ -71,7 +71,7 @@ Electric の Shape は、WebView 側（React。既存の TanStack DB / Electric�
 
 - 初回の同期が終わってから届いた未読だけを出す。初回の同期と `reset` のバッチは出さない（起動や再接続のたびに過去の通知が大量に出ないようにする）。
 - 自分が起こしたもの、ウィンドウが前面にあって表示中のチャンネルのものは出さない。
-- DND（`GET /api/users/me/profile` の `dnd_until` が今より後）の間は出さない。止めた分を後でまとめて出すこともしない。backend の Web Push（`backend/domains/notify/src/push.rs`）と同じ扱い。`dnd_until` は起動時と 5 分ごとに取り直す。本人メニューで一時停止を保存・再開したときは、React が保存した値（または同じ利用者の他のタブから受け取った値・取り直した値）を `zoo_set_dnd`（`{ user_id, dnd_until }`）ですぐに渡し、OS の通知の抑止をメニューの表示とそろえる。今のセッションの利用者と違う値は捨てる。受け取ると、それより前に始めた 5 分ごとの取得の応答では戻さない。WebView 側は前の呼び出しの完了を待ってから最後の値だけ送り、古い版のアプリにこのコマンドがなくても何もしない（`PROTOCOL_VERSION` は上げない）。
+- DND（`GET /api/users/me/profile` の `dnd_until` が今より後）の間は出さない。止めた分を後でまとめて出すこともしない。backend の Web Push（`backend/domains/notify/src/push.rs`）と同じ扱い。`dnd_until` は起動時と 5 分ごとに取り直す。本人メニューで一時停止を保存・再開したときは、React が保存した値（または同じ利用者の他のタブから受け取った値・取り直した値）を `zoo_set_dnd`（`{ user_id, dnd_until }`）ですぐに渡し、OS の通知の抑止をメニューの表示とそろえる。今のセッションの利用者と違う値は捨てる。受け取ると、それより前に始めた 5 分ごとの取得の応答では戻さない（`profile_rev` が受け取った値より厳密に新しい応答だけは使う。同じ版は使わない。旧サーバーは通知の停止だけの保存で版を上げないため）。WebView 側は前の呼び出しの完了を待ってから最後の値だけ送り、古い版のアプリにこのコマンドがなくても何もしない（`PROTOCOL_VERSION` は上げない）。
 - 届くのは、アプリが動いている間（トレイに常駐している間を含む）だけ。アプリを終了している間の通知（APNs や UnifiedPush）は範囲外とする。
 - 表示は Linux・macOS では `notify-rust`、Windows では WinRT の `ToastNotificationManager`（`toast.rs`）で行う。`tauri-plugin-notification` はデスクトップでクリックを受け取れないため使わない。Windows では起動時に HKCU 配下へ AUMID（`chat.zli.desktop`）と通知用アイコンを登録し、通常通知のクリックと通話着信のボタン操作（「応答」「拒否」）を受け取る。
 - Linux では通知に action を付け、専用のスレッドで `wait_for_action` を待つ。クリックされたら、ウィンドウを前に出して `zoo://open` を送る。

@@ -6,7 +6,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -253,9 +256,10 @@ class PresenceHub(
         val shownBy = mutableSetOf<Any>()
         /**
          * 照会に添えたのに相手が答えから外れたチャンネル（サーバーでは共有していない。退出したメンバーの古い発言など）。
-         * 次の照会は、表示箇所のほかのチャンネルで読む。そのチャンネルの登録がすべて外れたら忘れる。
+         * 次の照会は、表示箇所のほかのチャンネルで読む。すべてで外れたら、外れたのが最も前のチャンネルで次の定期の照会を
+         * 行う（外れた順に並べる）。答えたチャンネルと、登録がすべて外れたチャンネルは忘れる。
          */
-        val unshared = mutableSetOf<String>()
+        val unshared = LinkedHashSet<String>()
     }
     /** 直前の照会に入れた相手。 */
     private var lastQueried: Set<String> = emptySet()
@@ -333,7 +337,10 @@ class PresenceHub(
             // 起動時に読めなかった本人の設定（通知の一時停止など）を読み直す。
             // 名簿で見た版の設定を読めていない（切断で読み直しに失敗した）ときも読み直す。同じ名簿の版は再び知らされない。
             // 結果の分からない通知の一時停止の保存を、まだ読み込みで確かめていないときも読み直す。
-            if (!ownState.value.loaded || ownState.value.behindRoster || pauseUnknownSince != null) refreshOwn(fresh = true)
+            // 名簿に本人の行がなく、ほかの端末の保存を版で知れないときも読み直す。
+            if (!ownState.value.loaded || ownState.value.behindRoster || pauseUnknownSince != null || ownUnlisted) {
+                refreshOwn(fresh = true)
+            }
             scheduleQuery(0, wake = true)
         }
         if (visible && !wasVisible) {
@@ -545,7 +552,22 @@ class PresenceHub(
     fun retryOwn() {
         if (stopped || ownLoad?.isActive == true) return
         val own = ownState.value
-        if (!own.loaded || own.behindRoster || pauseUnknownSince != null) refreshOwn(fresh = true)
+        if (!own.loaded || own.behindRoster || pauseUnknownSince != null || ownUnlisted) refreshOwn(fresh = true)
+    }
+
+    /**
+     * 名簿 Shape に本人の行がない（参加チャンネルがない）。ほかの端末の保存を版で知れないので、設定を読めた後もメニューを
+     * 開いたとき・オンラインに戻ったときに読み直す。
+     */
+    var ownUnlisted = false
+
+    /**
+     * 名簿 Shape の今の接続で同期した行（[rows]。同期前は null）を見て、本人の行がないかを [ownUnlisted] に知らせ続ける。
+     * 同期前は「ない」とみなさない。
+     */
+    fun followOwnListing(scope: CoroutineScope, rows: Flow<List<Row>?>): Job = scope.launch {
+        rows.map { current -> current != null && current.none { it.text("id") == selfId } }
+            .distinctUntilChanged().collect { ownUnlisted = it }
     }
 
     /**
@@ -667,9 +689,10 @@ class PresenceHub(
         // 表示している設定より新しい版で手動の設定が違えば（ほかの端末での手動の離席・解除）、読む間の heartbeat の応答より
         // 読み込みの手動の設定を使う。手動の設定が同じなら、heartbeat の自動の在席を守る。
         val newer = rev != null && (shownRev == null || rev > shownRev)
-        // この端末が在席を送っていない（背面だけで動き、操作から60分を過ぎた・まだ操作がない、画面オフ）なら、本人のランプは
-        // 読み込みの在席で点けず不明のままにする（手動の離席は離席を示す）。
-        val reporting = interactive && presenceShouldSend(now(), lastActivity, lastSent)
+        // この端末が在席を送っていない（背面だけで動き、操作から60分を過ぎた・まだ操作がない、画面オフ、オフライン）なら、
+        // 本人のランプは読み込み・保存の応答・409 の現在値の在席で点けず不明にする（手動の離席は離席を示す。手動の設定・
+        // 通知の一時停止・版は反映する）。
+        val reporting = online && interactive && presenceShouldSend(now(), lastActivity, lastSent)
         val before = ownState.value
         ownState.update {
             val keep = keepPresence && !(newer && it.manualAway != manualAway)
@@ -952,7 +975,10 @@ class PresenceHub(
 
     private fun nextChannel(userId: String, target: Target): String? {
         val candidates = (listOfNotNull(target.pinned) + target.channels.filterNotNull().asReversed()).distinct()
-        return channelFor(userId, candidates.filter { it !in target.unshared }.ifEmpty { candidates })
+        // すべてで外れたら、外れたのが最も前のチャンネルから（相手が再び参加したチャンネルを見つける）。
+        val usable = candidates.filter { it !in target.unshared }
+            .ifEmpty { target.unshared.filter { it in candidates } }
+        return channelFor(userId, usable.ifEmpty { candidates })
     }
 
     private suspend fun query() {
@@ -963,6 +989,8 @@ class PresenceHub(
         val sorted = targets.entries.sortedWith(
             compareByDescending<Map.Entry<String, Target>> { it.value.shownBy.isNotEmpty() }.thenByDescending { it.value.at })
         val chosen = sorted.take(PRESENCE_MAX_TARGETS).map { it.key to channelOf(it.key, it.value) }
+        // 照会した登録。照会中に表示をすべて閉じて開き直した相手（新しい登録）には、この答えを使わない。
+        val asked = sorted.take(PRESENCE_MAX_TARGETS).associate { it.key to it.value }
         // 上限を超えた相手は、要求を大きくせず不明にする。
         val extra = sorted.drop(PRESENCE_MAX_TARGETS).map { it.key }.toSet()
         if (extra.isNotEmpty()) othersState.update { it - extra }
@@ -999,6 +1027,12 @@ class PresenceHub(
                 val updated = current.toMutableMap()
                 for ((id, channel) in chosen) {
                     val target = targets[id]
+                    if (target != null && target !== asked[id]) {
+                        // 照会の前に始めた答えは、開き直した登録には古い。次の照会（5秒あけて）まで不明にする。
+                        updated.remove(id)
+                        dirty = true
+                        continue
+                    }
                     if (id in moved) {
                         updated.remove(id)
                         continue
@@ -1010,7 +1044,10 @@ class PresenceHub(
                     }
                     val presence = seen[id]
                     // 添えたチャンネルで答えから外れた。表示箇所のほかのチャンネル（DM など）があれば、次はそれで早めに読む。
+                    if (id in seen && channel != null && target != null) target.unshared.remove(channel)
                     if (id !in seen && channel != null && target != null) {
+                        // 外れた順に並べ直す。
+                        target.unshared.remove(channel)
                         target.unshared += channel
                         target.pinned = null
                         val next = nextChannel(id, target)

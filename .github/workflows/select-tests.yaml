@@ -66,4 +66,4 @@ jobs:
         run: node --test .github/scripts/automerge-gate.test.mjs
       - name: Test Selection regression tests
         if: steps.select.outputs.verify == 'true'
-        run: node --test .github/scripts/android-test-selection.test.mjs .github/scripts/frontend-test-selection.test.mjs .github/scripts/test-selection.test.mjs .github/scripts/select-runner.test.mjs .github/scripts/workflow-test-selection.test.mjs .github/scripts/storybook-preview.test.mjs .github/scripts/concurrency.test.mjs
+        run: node --test .github/scripts/android-test-selection.test.mjs .github/scripts/frontend-test-selection.test.mjs .github/scripts/test-selection.test.mjs .github/scripts/select-runner.test.mjs .github/scripts/workflow-test-selection.test.mjs .github/scripts/storybook-preview.test.mjs .github/scripts/concurrency.test.mjs .github/scripts/crypto-wasm-cache.test.mjs

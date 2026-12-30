@@ -353,7 +353,7 @@ async fn bootstrap_requires_bearer_and_matches_rest_profile() -> anyhow::Result<
             "id": user.id, "user_name": user.user_name, "display_name": user.display_name,
             "is_bot": user.is_bot, "is_admin": user.is_admin, "created_at": user.created_at,
             "updated_at": user.updated_at,
-            "zeee_enabled": false, "zeee_connected": false,
+            "zeee_enabled": false,
         })
     );
     let mut tx = db.transaction().await?;
