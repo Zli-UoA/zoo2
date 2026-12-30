@@ -1646,6 +1646,41 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aStaleSameRevisionReadKeepsBothTheManualSettingAndTheLampOfAHeartbeatEndingManualAway() = runTest {
+        // 版 5 と、版を返さない旧サーバーのどちらでも。
+        for (startRev in listOf<Long?>(5, null)) {
+            val server = Server(this)
+            server.rev = startRev
+            server.override = "away"
+            val hub = hub(server)
+            hub.start(online = true, visible = true, interactive = true)
+            runCurrent()
+            assertTrue(hub.own.value.manualAway)
+            assertEquals(Presence.Away, hub.own.value.presence)
+            advanceTimeBy(25 * second)
+            // 読み込みは手動の離席（同じ版）を読んだ。応答の前に、ほかの端末が自動に戻し、heartbeat がアクティブを返した。
+            server.profileGate = CompletableDeferred()
+            val read = async { hub.loadOwn(fresh = true) }
+            runCurrent()
+            server.override = "auto"
+            advanceTimeBy(5 * second)
+            runCurrent()
+            assertFalse(hub.own.value.manualAway)
+            assertEquals(Presence.Active, hub.own.value.presence)
+            server.override = "away"
+            server.profileGate!!.complete(Unit)
+            server.profileGate = null
+            runCurrent()
+            read.await()
+            assertEquals(startRev, hub.settingsRev)
+            assertFalse(hub.own.value.manualAway, "古い読み込みで手動の離席に戻さない（メニューは自動のまま）: rev=$startRev")
+            assertEquals(Presence.Active, hub.own.value.presence, "点も heartbeat のまま: rev=$startRev")
+            server.override = "auto"
+            hub.stop()
+        }
+    }
+
+    @Test
     fun aReadWhileOnlyInTheBackgroundDoesNotLightTheOwnLampButShowsManualAway() = runTest {
         val server = Server(this)
         // 背面だけで始まり、まだ操作がない（この端末は在席を送らない）。サーバーはほかの端末のアクティブを返す。
