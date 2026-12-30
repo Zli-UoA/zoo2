@@ -179,6 +179,17 @@ class PresenceHub(
      */
     val zone: StateFlow<OwnZone?> = zoneState.asStateFlow()
     /**
+     * 本人のタイムゾーンが手動になった回数（自動・未取得から手動に変わるたびに進める）。[zone] の収集は続けて変わった
+     * 値をまとめることがあるので、端末の検出はこれで手動になったことを漏らさず知る（[DeviceZoneSync]）。
+     */
+    var manualZoneTurns = 0
+        private set
+
+    private fun showZone(value: OwnZone) {
+        if (!value.automatic && zoneState.value?.automatic != false) manualZoneTurns++
+        zoneState.value = value
+    }
+    /**
      * 保存の応答・読み込みからタイムゾーンを採るたびに進める。それより前に読み始めた読み込みの値で戻さず、それより前に
      * 送った保存の応答のタイムゾーンも採らずに読み直す（タイムゾーンの保存は版を進めないので、応答の届く順では後に
      * 確定した値が分からない）。
@@ -636,7 +647,7 @@ class PresenceHub(
                 if (zones == zoneGen) {
                     // 応答を待っている保存は、そのタイムゾーンを採らずに読み直す（読み込みは 1 本ずつ）。
                     zoneGen++
-                    zoneState.value = it
+                    showZone(it)
                 } else if (!stopped) {
                     // 読む間に保存の応答のタイムゾーンを反映した。この応答が保存の前後どちらの値かは分からないので、
                     // タイムゾーンを採らずに、この読み込みの後にもう 1 回読む。
@@ -684,7 +695,7 @@ class PresenceHub(
                 refreshOwn(fresh = true)
             } else {
                 zoneGen++
-                zoneState.value = it
+                showZone(it)
             }
         }
         // タイムゾーンだけの保存は在席を変えないので、送信中の heartbeat の応答を無効にしない（新しい版が手動の設定を

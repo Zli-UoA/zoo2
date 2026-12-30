@@ -348,6 +348,94 @@ class TimeZonesTest {
     }
 
     @Test
+    fun aSaveThatFailsAfterTheAccountTurnedManualMeanwhileSetsNoRetry() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        var device = "Europe/Paris"
+        val sync = sync(account, store, { device })
+        account.gate = CompletableDeferred()
+        sync.start()
+        runCurrent()
+        assertEquals(listOf<Pair<String, Boolean?>>("Europe/Paris" to null), account.sent)
+        // 応答を待つ間に、別の端末がアカウントを手動にし、その後に自分の値で自動へ戻した。
+        account.zone.value = OwnZone("Asia/Kolkata", false)
+        runCurrent()
+        account.zone.value = OwnZone("Europe/Berlin", true)
+        runCurrent()
+        // 待っていた保存が、結果の分からない失敗で終わった。端末は前回の値に戻っている。
+        device = "Asia/Tokyo"
+        account.fail = IllegalStateException("offline")
+        account.gate!!.complete(Unit)
+        runCurrent()
+        account.fail = null
+        account.gate = null
+        // 送り直しも、結果の分からない検出も残さない（別の端末の値を古い検出で上書きしない）。
+        advanceTimeBy(5 * minute)
+        runCurrent()
+        sync.check()
+        runCurrent()
+        assertEquals(1, account.sent.size)
+        assertEquals(OwnZone("Europe/Berlin", true), account.zone.value)
+    }
+
+    @Test
+    fun aManualTurnBetweenTwoCollectedValuesStillDropsTheUnsureDetection() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        var device = "Europe/Paris"
+        var turns = 0
+        val sync = DeviceZoneSync(account.zone, account::save, { device }, store, backgroundScope, { true },
+            manualTurns = { turns })
+        account.fail = IllegalStateException("offline")
+        sync.start()
+        runCurrent()
+        account.fail = null
+        assertEquals(1, account.sent.size)
+        // 別の端末が手動にし、すぐに自分の値で自動へ戻した。収集は手動の値を見ずにまとめるが、在席の処理が数えている。
+        device = "Asia/Tokyo"
+        account.zone.value = OwnZone("Asia/Kolkata", false)
+        turns++
+        account.zone.value = OwnZone("Europe/Berlin", true)
+        runCurrent()
+        advanceTimeBy(5 * minute)
+        runCurrent()
+        sync.check()
+        runCurrent()
+        // 結果の分からない古い検出で、別の端末の値を上書きしない。
+        assertEquals(1, account.sent.size)
+        assertEquals(OwnZone("Europe/Berlin", true), account.zone.value)
+    }
+
+    @Test
+    fun theHubCountsEachTurnToManual() = runTest {
+        var answer = obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+            "time_zone" to "Asia/Tokyo", "time_zone_automatic" to true)
+        val hub = PresenceHub("me", backgroundScope, { path, _, _ ->
+            if (path == "/api/presence/heartbeat") obj("presence" to "active") else answer
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(0, hub.manualZoneTurns)
+        answer = obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+            "time_zone" to "Asia/Kolkata", "time_zone_automatic" to false)
+        hub.saveZone("Asia/Kolkata", automatic = false)
+        assertEquals(1, hub.manualZoneTurns)
+        // 手動のまま値を変えても数えない。自動に戻して再び手動にしたら数える。
+        answer = obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+            "time_zone" to "Europe/Paris", "time_zone_automatic" to false)
+        hub.saveZone("Europe/Paris", automatic = false)
+        assertEquals(1, hub.manualZoneTurns)
+        answer = obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+            "time_zone" to "Europe/Paris", "time_zone_automatic" to true)
+        hub.saveZone("Europe/Paris", automatic = true)
+        answer = obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+            "time_zone" to "Europe/Paris", "time_zone_automatic" to false)
+        hub.saveZone("Europe/Paris", automatic = false)
+        assertEquals(2, hub.manualZoneTurns)
+        hub.stop()
+    }
+
+    @Test
     fun eachAccountKeepsItsOwnDetectionAndAStoppedAccountSendsNothing() = runTest {
         val first = Account("Asia/Tokyo")
         val second = Account("Asia/Tokyo")

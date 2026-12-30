@@ -93,6 +93,11 @@ class DeviceZoneSync(
     private val online: () -> Boolean = { true },
     /** アカウントに値がなく、この端末の値を初めて自動で設定したとき（全員に公開されることを伝える）。 */
     private val onFirst: (zone: String) -> Unit = {},
+    /**
+     * アカウントが手動になった回数（[PresenceHub.manualZoneTurns]）。[zone] の収集が手動の値を飛ばしても、手動になった
+     * ことを知る。null なら [zone] の収集で数える。
+     */
+    private val manualTurns: (() -> Int)? = null,
 ) {
     private var started = false
     private var stopped = false
@@ -103,6 +108,24 @@ class DeviceZoneSync(
     private var unsure = false
     /** 送る間に確かめ直しを頼まれた。送り終えたら確かめる。 */
     private var recheck = false
+    /** [manualTurns] がないときに [zone] の収集で数える、手動になった回数。 */
+    private var seenManual = 0
+    /** 最後に確かめた、手動になった回数。 */
+    private var knownTurns = 0
+    private fun turns() = manualTurns?.invoke() ?: seenManual
+
+    /**
+     * 前に確かめてから一度でも手動になっていれば、送り直しの待ちと、結果の分からない検出を捨てる（手動の間に別の端末が
+     * 決めた値を、後で自動に戻ったときに古い検出で上書きしない）。
+     */
+    private fun forgetIfTurnedManual() {
+        val now = turns()
+        if (now == knownTurns) return
+        knownTurns = now
+        retry?.cancel()
+        cooling = false
+        unsure = false
+    }
     private var retry: Job? = null
     private var watch: Job? = null
 
@@ -114,13 +137,10 @@ class DeviceZoneSync(
         started = true
         watch = scope.launch {
             zone.collect {
+                if (it?.automatic == false) seenManual++
+                // 手動になったら、待っている送り直しもやめる。
+                forgetIfTurnedManual()
                 if (it?.automatic == true) check()
-                else {
-                    // 手動になったら、待っている送り直しもやめる。
-                    retry?.cancel()
-                    cooling = false
-                    unsure = false
-                }
             }
         }
     }
@@ -133,7 +153,9 @@ class DeviceZoneSync(
 
     /** 端末のタイムゾーンを読み直し、必要なら送る。 */
     fun check() {
-        if (stopped || cooling || !online()) return
+        if (stopped) return
+        forgetIfTurnedManual()
+        if (cooling || !online()) return
         if (sending) {
             recheck = true
             return
@@ -149,6 +171,7 @@ class DeviceZoneSync(
         }
         sending = true
         val first = current.name == null
+        val turns = knownTurns
         scope.launch {
             try {
                 val saved = save(detected, null)
@@ -164,7 +187,8 @@ class DeviceZoneSync(
                     // サーバーが知らない名前。端末の設定が変わるまで送らない。
                     unsure = false
                     store.write(detected)
-                } else if (zone.value?.automatic == true) {
+                } else if (zone.value?.automatic == true && turns == turns()) {
+                    // 送る間に一度でも手動になっていれば（その後に自動へ戻っていても）、送り直さない。
                     unsure = true
                     // 送る間に手動になっていれば、送り直さない。
                     cooling = true
