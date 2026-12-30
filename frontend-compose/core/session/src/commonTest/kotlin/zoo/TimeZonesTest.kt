@@ -611,6 +611,16 @@ class TimeZonesTest {
         hub.retryOwn()
         runCurrent()
         assertEquals(3, reads)
+        // 名簿に本人がいない間は retryOwn も読み直すが、同時に開いても 1 回だけ読む（どちらの順でも）。
+        hub.ownUnlisted = true
+        hub.retryOwn()
+        hub.openOwnSettings()
+        runCurrent()
+        assertEquals(4, reads)
+        hub.openOwnSettings()
+        hub.retryOwn()
+        runCurrent()
+        assertEquals(5, reads)
         hub.stop()
     }
 
