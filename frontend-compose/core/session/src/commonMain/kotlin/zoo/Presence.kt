@@ -185,6 +185,14 @@ class PresenceHub(
     var manualZoneTurns = 0
         private set
 
+    private val zoneSettlingState = MutableStateFlow(false)
+    /**
+     * 応答のタイムゾーンを採らずに（どちらが後に確定したか分からない）、本人のプロフィールを読み直す間。[zone] はサーバーより
+     * 古いかもしれないので、端末の検出はこの間、端末の値と比べず、検出値として残さない（docs/user-status.md）。最後の読み直しが
+     * 応答したとき、または重なりのない保存の応答がタイムゾーンを示したときに終わる。読み直しが失敗したら [retryOwn] で読む。
+     */
+    val zoneSettling: StateFlow<Boolean> = zoneSettlingState.asStateFlow()
+
     private fun showZone(value: OwnZone) {
         if (!value.automatic && zoneState.value?.automatic != false) manualZoneTurns++
         zoneState.value = value
@@ -579,7 +587,9 @@ class PresenceHub(
     fun retryOwn() {
         if (stopped || ownLoad?.isActive == true) return
         val own = ownState.value
-        if (!own.loaded || own.behindRoster || pauseUnknownSince != null || ownUnlisted) refreshOwn(fresh = true)
+        if (!own.loaded || own.behindRoster || pauseUnknownSince != null || ownUnlisted || zoneSettlingState.value) {
+            refreshOwn(fresh = true)
+        }
     }
 
     /**
@@ -617,17 +627,22 @@ class PresenceHub(
         reloadOwn = false
         // Main.immediate では launch の中身がすぐに動くので、記録してから始める。
         val job = scope.launch(start = CoroutineStart.LAZY) {
+            var answered: Boolean
             do {
                 reloadOwn = false
-                readOwn()
+                answered = readOwn()
             } while (reloadOwn && !stopped)
+            // 最後の読み直しが応答したら、示しているタイムゾーンが分かっている最新の値（読み直しの待ちを終える）。
+            // 繰り返しの最後の確かめと同じ流れで終えるので、その後の読み直しの依頼は新しい読み込みを始める。
+            if (answered && !stopped) zoneSettlingState.value = false
         }
         ownLoad = job
         job.start()
         return job
     }
 
-    private suspend fun readOwn() {
+    /** サーバーが答えたか（失敗・期限切れなら false）。 */
+    private suspend fun readOwn(): Boolean {
         val gen = ownGen
         val beats = beatsAccepted
         val cleared = lampsCleared
@@ -637,8 +652,8 @@ class PresenceHub(
             // 応答のない読み込みで、待っている読み直しや保存の前の読み込みを止めない（期限を過ぎたら失敗とし、
             // 待っている読み直しへ進む）。
             val profile = awaitWithin(scope, PRESENCE_PROFILE_READ_TIMEOUT_MS) { request("/api/users/me/profile", "GET", null) }
-                as? JsonObject ?: return
-            if (stopped) return
+                as? JsonObject ?: return false
+            if (stopped) return false
             // 読む間にタイムゾーンを保存していれば、その応答のほうが新しい（タイムゾーンの保存では版が進まない）。
             // 版が分かれば版で、分からなければ読む間に保存がなかったかで、古い読み込みが新しい値を戻さないようにする。
             val rev = profile.profileRev()
@@ -651,6 +666,7 @@ class PresenceHub(
                 } else if (!stopped) {
                     // 読む間に保存の応答のタイムゾーンを反映した。この応答が保存の前後どちらの値かは分からないので、
                     // タイムゾーンを採らずに、この読み込みの後にもう 1 回読む。
+                    zoneSettlingState.value = true
                     reloadOwn = true
                 }
             }
@@ -665,10 +681,12 @@ class PresenceHub(
             val confirmed = adopted || rev != null && ownRev.let { it != null && rev <= it }
             pauseUnknownSince?.let { since -> if (started > since && confirmed) pauseUnknownSince = null }
             markPauseUnsettled()
+            return true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // 最後に分かった値を使い続ける。次に前面へ戻したときに読み直す。
+            return false
         }
     }
 
@@ -692,10 +710,13 @@ class PresenceHub(
         profile.ownZone()?.let {
             if (sentZone != null && sentZone != zoneGen) {
                 // 送る間にほかの読み込み・保存でタイムゾーンが変わった。どちらが後に確定したかは分からないので読み直す。
+                zoneSettlingState.value = true
                 refreshOwn(fresh = true)
             } else {
                 zoneGen++
                 showZone(it)
+                // 重なりのない保存の応答が示したタイムゾーンは、分かっている最新の値。
+                if (sentZone != null) zoneSettlingState.value = false
             }
         }
         // タイムゾーンだけの保存は在席を変えないので、送信中の heartbeat の応答を無効にしない（新しい版が手動の設定を
@@ -838,7 +859,11 @@ class PresenceHub(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                if (!stopped && !(failure is ApiException && failure.status in 400..499)) refreshOwn(fresh = true)
+                if (!stopped && !(failure is ApiException && failure.status in 400..499)) {
+                    // 届いたかが分からない。読み直すまで、示しているタイムゾーンを確かな値として比べない。
+                    zoneSettlingState.value = true
+                    refreshOwn(fresh = true)
+                }
                 throw failure
             }
             if (stopped) return@withLock null

@@ -98,6 +98,13 @@ class DeviceZoneSync(
      * ことを知る。null なら [zone] の収集で数える。
      */
     private val manualTurns: (() -> Int)? = null,
+    /**
+     * 本人のプロフィールを読み直していて、[zone] がサーバーより古いかもしれない間（[PresenceHub.zoneSettling]）。この間は
+     * 端末の値と比べず、検出値として残さない（比べると、送っていない検出を確定済みとして残しうる）。終わったら確かめる。
+     */
+    private val settling: StateFlow<Boolean>? = null,
+    /** 読み直しが失敗して待ちが残っているときに、もう一度読む（[PresenceHub.retryOwn]）。 */
+    private val readAgain: () -> Unit = {},
 ) {
     private var started = false
     private var stopped = false
@@ -128,6 +135,7 @@ class DeviceZoneSync(
     }
     private var retry: Job? = null
     private var watch: Job? = null
+    private var settle: Job? = null
 
     val isStopped: Boolean get() = stopped
 
@@ -143,11 +151,18 @@ class DeviceZoneSync(
                 if (it?.automatic == true) check()
             }
         }
+        settling?.let { flow ->
+            settle = scope.launch {
+                // 読み直しの待ちが終わったら、端末の値を確かめる。
+                flow.collect { if (!it) check() }
+            }
+        }
     }
 
     fun stop() {
         stopped = true
         watch?.cancel()
+        settle?.cancel()
         retry?.cancel()
     }
 
@@ -162,6 +177,8 @@ class DeviceZoneSync(
         }
         val current = zone.value ?: return
         if (!current.automatic) return
+        // 示しているタイムゾーンがサーバーより古いかもしれない。読み直しを待つ（失敗していれば読み直す）。
+        if (settling?.value == true) return readAgain()
         // 端末が値を返さなければ、最後の有効な値を保つ。
         val detected = device()?.takeIf { it.isNotBlank() } ?: return
         when (if (unsure) ZoneAction.Send else zoneAction(detected, store.read(), current)) {

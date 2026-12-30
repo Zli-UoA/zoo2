@@ -436,6 +436,137 @@ class TimeZonesTest {
     }
 
     @Test
+    fun whileTheZoneIsReadAgainTheDeviceIsNeitherComparedNorRecorded() = runTest {
+        // 示しているのは採らなかった保存の前の値（Europe/Paris）かもしれない。端末は前回の Asia/Tokyo から Europe/Paris へ動いた。
+        val account = Account("Europe/Paris")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        val settling = MutableStateFlow(true)
+        var reads = 0
+        val sync = DeviceZoneSync(account.zone, account::save, { "Europe/Paris" }, store, backgroundScope, { true },
+            settling = settling, readAgain = { reads++ })
+        sync.start()
+        runCurrent()
+        // 比べず（同じ値として残さず）、送らず、読み直しを頼む。
+        assertEquals("Asia/Tokyo", store.value)
+        assertTrue(account.sent.isEmpty())
+        assertEquals(1, reads)
+        // 読み直しで、サーバーの値は別の端末の Asia/Kolkata だった。待ちが終わったら、動いたこの端末の値を送る。
+        account.zone.value = OwnZone("Asia/Kolkata", true)
+        runCurrent()
+        assertTrue(account.sent.isEmpty())
+        settling.value = false
+        runCurrent()
+        assertEquals(listOf<Pair<String, Boolean?>>("Europe/Paris" to null), account.sent)
+        assertEquals("Europe/Paris", store.value)
+    }
+
+    @Test
+    fun theHubSettlesTheZoneOnlyWhenTheLastReadAnswersAndRetriesAFailedOne() = runTest {
+        var reads = 0
+        var failReads = false
+        var readGate: CompletableDeferred<Unit>? = null
+        val patchGate = CompletableDeferred<Unit>()
+        var server = obj("time_zone" to "Asia/Tokyo", "time_zone_automatic" to true)
+        val hub = PresenceHub("me", backgroundScope, { path, method, _ ->
+            when {
+                path == "/api/presence/heartbeat" -> obj("presence" to "active")
+                method == "GET" -> {
+                    reads++
+                    readGate?.await()
+                    if (failReads) throw ApiException(503)
+                    obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3) + server
+                }
+                else -> {
+                    val answer = obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+                        "time_zone" to "Europe/Paris", "time_zone_automatic" to true)
+                    patchGate.await()
+                    answer
+                }
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertFalse(hub.zoneSettling.value)
+        val save = async { hub.saveZone("Europe/Paris") }
+        runCurrent()
+        // 保存の応答を待つ間に、別の端末の値を読んだ。
+        server = obj("time_zone" to "Asia/Kolkata", "time_zone_automatic" to false)
+        hub.openOwnSettings()
+        runCurrent()
+        assertEquals(2, reads)
+        // 重なった保存の応答のゾーンは採らず、読み直す。その読み直しが失敗したら、待ちを残す。
+        failReads = true
+        patchGate.complete(Unit)
+        save.await()
+        runCurrent()
+        assertEquals(3, reads)
+        assertTrue(hub.zoneSettling.value)
+        assertEquals(OwnZone("Asia/Kolkata", false), hub.zone.value)
+        // 端末の検出からの再試行で読み直す。応答したら待ちを終える。
+        failReads = false
+        readGate = CompletableDeferred()
+        hub.retryOwn()
+        runCurrent()
+        assertEquals(4, reads)
+        assertTrue(hub.zoneSettling.value, "読み直しの応答までは待つ")
+        readGate!!.complete(Unit)
+        runCurrent()
+        assertFalse(hub.zoneSettling.value)
+        // 落ち着いた後は、再試行で読まない。
+        readGate = null
+        hub.retryOwn()
+        runCurrent()
+        assertEquals(4, reads)
+        hub.stop()
+    }
+
+    @Test
+    fun aReadWhoseZoneWasOvertakenWaitsUntilTheNextReadOrANonOverlappingSave() = runTest {
+        var reads = 0
+        val readGates = ArrayDeque<CompletableDeferred<Unit>>()
+        var zone = "Asia/Tokyo"
+        val hub = PresenceHub("me", backgroundScope, { path, method, body ->
+            when {
+                path == "/api/presence/heartbeat" -> obj("presence" to "active")
+                method == "GET" -> {
+                    reads++
+                    val answer = obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+                        "time_zone" to zone, "time_zone_automatic" to true)
+                    readGates.removeFirstOrNull()?.await()
+                    answer
+                }
+                else -> {
+                    zone = (body as JsonObject)["time_zone"]!!.jsonPrimitive.content
+                    obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+                        "time_zone" to zone, "time_zone_automatic" to true)
+                }
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // 読み込みの応答を待つ間に保存が応答した。読み込みのゾーンは採らず、もう 1 回読むまで待つ。
+        val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        readGates += first
+        readGates += second
+        hub.openOwnSettings()
+        runCurrent()
+        hub.saveZone("Europe/Paris")
+        assertFalse(hub.zoneSettling.value, "重なりのない保存の応答")
+        first.complete(Unit)
+        runCurrent()
+        assertTrue(hub.zoneSettling.value)
+        assertEquals(reads, 3)
+        // 読み直しの応答を待つ間に、重なりのない保存の応答がゾーンを示した。その値で待ちを終える。
+        hub.saveZone("Asia/Kolkata")
+        assertFalse(hub.zoneSettling.value)
+        second.complete(Unit)
+        runCurrent()
+        assertEquals("Asia/Kolkata", hub.zone.value?.name)
+        hub.stop()
+    }
+
+    @Test
     fun eachAccountKeepsItsOwnDetectionAndAStoppedAccountSendsNothing() = runTest {
         val first = Account("Asia/Tokyo")
         val second = Account("Asia/Tokyo")
