@@ -744,8 +744,15 @@ final class WorkspaceStore {
         startOwnStatus()
     }
 
-    /// 本人のプロフィールをもう 1 回読む。タイムゾーンだけの変更は版を進めず、名簿の版では分からないため、設定の
-    /// 「アカウントとプロフィール」を開いたときと、タイムゾーンの保存の応答を使わなかったときに呼ぶ。読んでいる間なら、その後に 1 回読む。
+    /// 設定の「アカウントとプロフィール」を開いたとき。タイムゾーンだけの変更は版を進めず、名簿の版では分からないので、本人の
+    /// プロフィールを 1 回読む。読んでいる間（本人メニューを開いたときの `reloadOwnProfileIfStale` を含む）なら、その取得を共有する。
+    func reloadOwnProfileForSettings() {
+        guard active, !ownProfileReading else { return }
+        startOwnStatus()
+    }
+
+    /// 本人のプロフィールをもう 1 回読む。タイムゾーンの保存の応答を使わなかったときに呼ぶ。読んでいる間なら、その取得は
+    /// 保存の応答より前に読み始めたかもしれないので、その後に 1 回読む。
     func rereadOwnProfile() {
         guard active else { return }
         if ownProfileReading {

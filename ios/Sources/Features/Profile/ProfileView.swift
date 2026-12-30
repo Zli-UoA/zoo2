@@ -357,7 +357,7 @@ private struct ProfileSettingsView: View {
     private func rereadOwnProfileOnce() {
         guard !ownProfileReread, let workspace = session.workspace else { return }
         ownProfileReread = true
-        workspace.rereadOwnProfile()
+        workspace.reloadOwnProfileForSettings()
     }
 }
 

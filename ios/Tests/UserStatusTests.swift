@@ -637,7 +637,7 @@ struct UserStatusTests {
         #expect(workspace.presence.own.manualAway == true)
     }
 
-    @Test("設定を開いたときの読み直しは版によらず読み、読んでいる間に求めたらその後に 1 回だけ読む")
+    @Test("設定を開いたら版によらず本人のプロフィールを読む。保存の応答を使わなかったときの読み直しは、読んでいる間ならその後に 1 回だけ読む")
     func rereadsOwnProfileForSettings() async throws {
         let client = PreviewChatClient()
         let workspace = try await loadedWorkspace(client, text("A"))
@@ -645,25 +645,60 @@ struct UserStatusTests {
         let reads = client.requests("ownStatus").count
         // 別の端末がタイムゾーンだけを変えた（版は進まない）。
         client.previewTimeZone = OwnTimeZone(name: "Europe/London", automatic: false)
-        workspace.rereadOwnProfile()
+        workspace.reloadOwnProfileForSettings()
         try await waitUntil { workspace.timeZone.setting == OwnTimeZone(name: "Europe/London", automatic: false) }
         #expect(client.requests("ownStatus").count == reads + 1)
         // 読んでいる間に 2 回求めても、読み終えた後の 1 回にまとめる。
         client.heldKinds = ["ownStatus"]
-        workspace.rereadOwnProfile()
+        workspace.timeZone.onSuperseded?()
         try await waitUntil { client.requests("ownStatus").count == reads + 2 }
         client.previewTimeZone = OwnTimeZone(name: "Asia/Kathmandu", automatic: false)
-        workspace.rereadOwnProfile()
-        workspace.rereadOwnProfile()
+        workspace.timeZone.onSuperseded?()
+        workspace.timeZone.onSuperseded?()
         #expect(client.requests("ownStatus").count == reads + 2)
         client.heldKinds = []
         client.heldRequests.removeAll()
         try await waitUntil { workspace.timeZone.setting?.name == "Asia/Kathmandu" }
         try await Task.sleep(for: .milliseconds(200))
         #expect(client.requests("ownStatus").count == reads + 3)
-        // タイムゾーンの保存の応答を使わなかったときも、同じ読み直しを求める。
-        workspace.timeZone.onSuperseded?()
-        try await waitUntil { client.requests("ownStatus").count == reads + 4 }
+    }
+
+    @Test("本人メニューを開いたときの読み直しと設定を開いたときの読み直しは、どちらが先でも 1 件の取得を共有する")
+    func settingsAndMenuShareOwnProfileRead() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        // 最初の取得に失敗し、本人メニューを開くと読み直す状態にする。
+        client.failingKinds.insert("ownStatus")
+        await workspace.loadOwnProfile()
+        #expect(workspace.ownProfileFailed)
+        client.failingKinds.remove("ownStatus")
+        let reads = client.requests("ownStatus").count
+        // 本人メニューを開いて読んでいる間に、設定を開いた。
+        client.heldKinds = ["ownStatus"]
+        let menu = Task { await workspace.reloadOwnProfileIfStale() }
+        try await waitUntil { client.requests("ownStatus").count == reads + 1 }
+        workspace.reloadOwnProfileForSettings()
+        client.heldKinds = []
+        client.heldRequests.removeAll()
+        await menu.value
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.requests("ownStatus").count == reads + 1)
+        #expect(workspace.timeZone.setting != nil)
+        // 逆に、設定を開いて読んでいる間に本人メニューを開いても、取得を増やさない。
+        client.failingKinds.insert("ownStatus")
+        workspace.reloadOwnProfileForSettings()
+        try await waitUntil { workspace.ownProfileFailed }
+        client.failingKinds.remove("ownStatus")
+        let before = client.requests("ownStatus").count
+        client.heldKinds = ["ownStatus"]
+        workspace.reloadOwnProfileForSettings()
+        try await waitUntil { client.requests("ownStatus").count == before + 1 }
+        let opened = Task { await workspace.reloadOwnProfileIfStale() }
+        client.heldKinds = []
+        client.heldRequests.removeAll()
+        await opened.value
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.requests("ownStatus").count == before + 1)
     }
 
     @Test("この端末でステータスを保存した後も、通知の一時停止は保存の応答の版から保存でき、409 にならない")
