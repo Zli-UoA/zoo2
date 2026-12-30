@@ -46,10 +46,11 @@ function fakeHub(zone: OwnPresence["zone"]) {
       if (current.automatic) own = { ...own, zone: { name, automatic: true } };
       return { time_zone: own.zone!.name, time_zone_automatic: own.zone!.automatic };
     }),
-    set(next: OwnPresence["zone"]) {
-      own = { ...own, zone: next };
+    set(next: OwnPresence["zone"], more: Partial<OwnPresence> = {}) {
+      own = { ...own, ...more, zone: next };
       for (const listener of listeners) listener();
     },
+    retryOwn: vi.fn(),
   };
   return { hub, saves };
 }
@@ -220,6 +221,63 @@ describe("syncDeviceZone", () => {
     expect(saves).toEqual(["Europe/Paris", "Asia/Tokyo"]);
     stop();
   });
+  it("does not keep a save that failed after the zone turned manual to send again", async () => {
+    vi.useFakeTimers();
+    deviceZone("Asia/Tokyo");
+    const { hub, saves } = fakeHub({ name: "Asia/Tokyo", automatic: true });
+    const stop = syncDeviceZone(hub as unknown as PresenceHub);
+    await vi.advanceTimersByTimeAsync(0);
+    // The device moves; its save fails 10 s in, after the account turned manual meanwhile.
+    vi.restoreAllMocks();
+    deviceZone("Europe/Paris");
+    hub.saveZone.mockImplementationOnce(async (name: string) => {
+      saves.push(name);
+      await new Promise((resolve) => setTimeout(resolve, 10_000));
+      throw new Error("no answer");
+    });
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS);
+    expect(saves).toEqual(["Europe/Paris"]);
+    hub.set({ name: "Europe/Berlin", automatic: false });
+    await vi.advanceTimersByTimeAsync(10_100);
+    // The device is back on its last zone; another device turns automatic with its own zone.
+    vi.restoreAllMocks();
+    deviceZone("Asia/Tokyo");
+    hub.set({ name: "America/Chicago", automatic: true });
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS * 2);
+    expect(saves).toEqual(["Europe/Paris"]);
+    expect(hub.getOwn().zone).toEqual({ name: "America/Chicago", automatic: true });
+    stop();
+  });
+
+  it("does not settle a detection against a zone shown while the hub reads it again", async () => {
+    vi.useFakeTimers();
+    deviceZone("Asia/Tokyo");
+    const { hub, saves } = fakeHub({ name: "Asia/Tokyo", automatic: true });
+    const stop = syncDeviceZone(hub as unknown as PresenceHub);
+    await vi.advanceTimersByTimeAsync(0);
+    vi.restoreAllMocks();
+    deviceZone("Europe/Paris");
+    // The save lands, but its answer overlapped another: the hub keeps the old zone and reads.
+    hub.saveZone.mockImplementationOnce(async (name: string) => {
+      saves.push(name);
+      hub.set({ name: "Asia/Tokyo", automatic: true }, { zoneSettling: true });
+      return { time_zone: name, time_zone_automatic: true };
+    });
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS);
+    expect(saves).toEqual(["Europe/Paris"]);
+    // The device is back on the zone still shown before the read answers.
+    vi.restoreAllMocks();
+    deviceZone("Asia/Tokyo");
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS * 2);
+    expect(saves).toEqual(["Europe/Paris"]);
+    expect(hub.retryOwn).toHaveBeenCalled();
+    // The read shows the zone that landed: this device's current one is sent.
+    hub.set({ name: "Europe/Paris", automatic: true }, { zoneSettling: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves).toEqual(["Europe/Paris", "Asia/Tokyo"]);
+    stop();
+  });
+
   it("reads the detection another tab stored when this page can write too", async () => {
     vi.useFakeTimers();
     deviceZone("Europe/Paris");

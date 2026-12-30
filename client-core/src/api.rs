@@ -841,12 +841,16 @@ impl ApiClient {
 
     /// `POST /api/presence/heartbeat`。サーバーの期限は要求を受けた時から数えるので、送る時刻は
     /// 認証の準備（トークンの更新）を待った後に決める。`remaining` はその時刻を受け取り、無操作
-    /// 60 分までの残り（1..=3600）を返す。送った時刻と残り秒数（送る前に失敗したら None）と、
+    /// 60 分までの残り（1..=3600）を返す。待つ間にリースや無操作の期限が切れていたら None を返し、
+    /// 送らない（`Ok(None)`）。送った時刻と残り秒数（送らなかったか、送る前に失敗したら None）と、
     /// 応答を返す。期限は [`presence_post`](Self::presence_post) と同じく全体で 1 つ。
     pub async fn presence_heartbeat(
         &self,
-        remaining: impl FnOnce(std::time::SystemTime) -> u32 + Send,
-    ) -> (Option<(std::time::SystemTime, u32)>, Result<HeartbeatReply>) {
+        remaining: impl FnOnce(std::time::SystemTime) -> Option<u32> + Send,
+    ) -> (
+        Option<(std::time::SystemTime, u32)>,
+        Result<Option<HeartbeatReply>>,
+    ) {
         const PATH: &str = "/api/presence/heartbeat";
         let mut sent = None;
         let result = tokio::time::timeout(PRESENCE_TIMEOUT, async {
@@ -856,13 +860,17 @@ impl ApiClient {
                 .header(reqwest::header::ACCEPT, "application/json");
             let request = self.credentials.apply(request).await?;
             let at = std::time::SystemTime::now();
-            let seconds = remaining(at);
+            let Some(seconds) = remaining(at) else {
+                return Ok(None);
+            };
             sent = Some((at, seconds));
             let request = request.json(&json!({ "remaining_seconds": seconds }));
-            Ok(error_for_status(request.send().await?)
-                .await?
-                .json()
-                .await?)
+            Ok(Some(
+                error_for_status(request.send().await?)
+                    .await?
+                    .json()
+                    .await?,
+            ))
         })
         .await
         .map_err(|_| anyhow::anyhow!("{PATH} did not answer within {PRESENCE_TIMEOUT:?}"))
@@ -1459,13 +1467,33 @@ mod tests {
                 assert!(
                     at.duration_since(started).unwrap() >= std::time::Duration::from_millis(300)
                 );
-                42
+                Some(42)
             })
             .await;
-        assert_eq!(reply.unwrap().presence.as_deref(), Some("active"));
+        assert_eq!(reply.unwrap().unwrap().presence.as_deref(), Some("active"));
         let (at, seconds) = sent.unwrap();
         assert_eq!(seconds, 42);
         assert!(at.duration_since(started).unwrap() >= std::time::Duration::from_millis(300));
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_whose_lease_ran_out_while_waiting_for_credentials_is_not_sent() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"presence": "active"})))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let api = ApiClient::new(
+            reqwest::Client::new(),
+            &server.uri(),
+            Credentials::Bearer(std::sync::Arc::new(DelayedBearer(
+                std::time::Duration::from_millis(50),
+            ))),
+        );
+        let (sent, reply) = api.presence_heartbeat(|_| None).await;
+        assert!(sent.is_none());
+        assert!(reply.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -1630,8 +1658,8 @@ mod tests {
             .mount(&server)
             .await;
         let api = client(&server);
-        let (_, reply) = api.presence_heartbeat(|_| 3570).await;
-        let reply = reply.unwrap();
+        let (_, reply) = api.presence_heartbeat(|_| Some(3570)).await;
+        let reply = reply.unwrap().unwrap();
         assert_eq!(reply.presence.as_deref(), Some("away"));
         let rows = api
             .query_presence(&[
