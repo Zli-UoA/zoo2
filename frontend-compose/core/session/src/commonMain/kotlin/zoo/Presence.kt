@@ -6,7 +6,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -539,6 +542,15 @@ class PresenceHub(
      * 開いたとき・オンラインに戻ったときに読み直す。
      */
     var ownUnlisted = false
+
+    /**
+     * 名簿 Shape の今の接続で同期した行（[rows]。同期前は null）を見て、本人の行がないかを [ownUnlisted] に知らせ続ける。
+     * 同期前は「ない」とみなさない。
+     */
+    fun followOwnListing(scope: CoroutineScope, rows: Flow<List<Row>?>): Job = scope.launch {
+        rows.map { current -> current != null && current.none { it.text("id") == selfId } }
+            .distinctUntilChanged().collect { ownUnlisted = it }
+    }
 
     private fun refreshOwn(fresh: Boolean = false): Job? {
         if (stopped) return null

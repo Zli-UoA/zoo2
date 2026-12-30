@@ -722,6 +722,27 @@ class PresenceHubTest {
     }
 
     @Test
+    fun theOwnListingFollowsTheRosterRowsAfterTheFirstSync() = runTest {
+        val hub = hub(Server(this))
+        val rows = kotlinx.coroutines.flow.MutableStateFlow<List<Row>?>(null)
+        hub.followOwnListing(backgroundScope, rows)
+        runCurrent()
+        assertFalse(hub.ownUnlisted, "同期前は本人の行がないとみなさない")
+        // 最初の同期に本人の行がない（参加チャンネルがない）。
+        rows.value = listOf(obj("id" to "other"))
+        runCurrent()
+        assertTrue(hub.ownUnlisted)
+        // 本人の行が届いた。
+        rows.value = listOf(obj("id" to "other"), obj("id" to "me"))
+        runCurrent()
+        assertFalse(hub.ownUnlisted)
+        // 本人の行が再びなくなった。
+        rows.value = listOf(obj("id" to "other"))
+        runCurrent()
+        assertTrue(hub.ownUnlisted)
+    }
+
+    @Test
     fun aGuestLeftOutEverywhereIsAskedRegularlyThroughTheChannelLeftOutLongestAgo() = runTest {
         val server = Server(this)
         server.active += "a"

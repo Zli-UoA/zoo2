@@ -1066,10 +1066,7 @@ class Session(
                 .distinctUntilChanged().collect { presence.noticeRev(it) }
         }
         // 名簿に本人の行がない間は、メニューを開いたとき・オンラインに戻ったときに本人の設定を読み直す。
-        scope.launch {
-            repo.users.connectionRows.map { rows -> rows != null && rows.none { it.text("id") == config.userId } }
-                .distinctUntilChanged().collect { presence.ownUnlisted = it }
-        }
+        presence.followOwnListing(scope, repo.users.connectionRows)
         scope.launch {
             snapshotFlow { Triple(env.online, env.visible, env.interactive) }
                 .collect { (online, visible, interactive) -> presence.update(online, visible, interactive) }
