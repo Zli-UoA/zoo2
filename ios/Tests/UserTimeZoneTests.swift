@@ -317,6 +317,28 @@ struct UserTimeZoneTests {
         #expect(!store.saving)
     }
 
+    @Test("送信を待つ間に手動になったら、その後に失敗しても送り直しの待ちを残さず、自動に戻ったらすぐに送る")
+    func failureAfterTurningManualLeavesNoRetry() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
+        let store = harness.store()
+        store.sceneChanged(active: true)
+        harness.client.hold = true
+        harness.client.failures = [URLError(.timedOut)]
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.waiting }
+        // ほかの端末で手動にした。送っている検出はまだ応答していない。
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Europe/London", automatic: false)),
+                          from: store.beginRead())
+        harness.client.hold = false
+        try await waitUntil { !harness.client.waiting }
+        try await settle()
+        // ほかの端末で自動に戻した。手動の間の失敗で待たず、この端末の値をすぐに送る。
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Europe/London", automatic: true)),
+                          from: store.beginRead())
+        try await waitUntil { harness.client.sent.count == 2 }
+        #expect(harness.client.sent.last == ["time_zone": .string("Asia/Tokyo")])
+    }
+
     @Test("未設定のアカウントで端末の値が拒否されたら送り直さず、手動にすると UTC から選べる")
     func rejectedFirstZone() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: nil, automatic: true))

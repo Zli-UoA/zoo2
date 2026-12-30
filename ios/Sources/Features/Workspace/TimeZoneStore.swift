@@ -248,7 +248,8 @@ final class TimeZoneStore {
                 if case ZooError.rejected(400, _) = error {
                     memory.value = zone
                     rejectedZone = zone
-                } else {
+                } else if setting?.automatic == true {
+                    // 待つ間に手動になっていたら、失敗も送り直しも残さない（手動になるたびに消すのと同じ）。
                     failedAt = now()
                     failedZone = zone
                     scheduleRetry()
