@@ -1020,6 +1020,118 @@ describe("PresenceHub", () => {
     expect(hub.presenceOf("guest")).toBe("active");
   });
 
+  it("asks through another shown channel when the newest one no longer shares the user", async () => {
+    env = setup();
+    env.server.others.guest = "active";
+    const hub = env.open();
+    hub.retain("guest", "dm");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(hub.presenceOf("guest")).toBe("active");
+    // An old message of the user in a channel they left is shown after the DM.
+    env.server.leftChannels.push("old");
+    hub.retain("guest", "old");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "old" }]);
+    expect(hub.presenceOf("guest")).toBeUndefined();
+    // The next query (after the 5-second gap) asks through the DM still shared.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "dm" }]);
+    expect(hub.presenceOf("guest")).toBe("active");
+    // And keeps asking through it.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.queried()).toEqual([{ user_id: "guest", channel_id: "dm" }]);
+    expect(hub.presenceOf("guest")).toBe("active");
+  });
+
+  it("does not show the own lamp from a read answered while closed to the tray", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", dnd_until: null };
+    const hub = new PresenceHub(env.client as never, "me");
+    env.hubs.push(hub);
+    // The desktop app opens in the tray: the state is set before the hub starts.
+    hub.setHiddenToTray(true);
+    hub.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(0);
+    expect(hub.getOwn()).toMatchObject({ presence: undefined, dndKnown: true });
+    // Manual away still shows away.
+    env.server.profile = { presence: "away", presence_override: "away" };
+    await hub.loadOwn();
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
+  });
+
+  it("counts another tab's heartbeat as newer than a read in flight here", async () => {
+    const locks = new FakeLocks();
+    const releaseOther = locks.occupy();
+    const channels = fakeChannels();
+    env = setup({ locks, channels });
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(0);
+    // A read finds the automatic away (the lease ran out); its answer waits.
+    let finishRead!: () => void;
+    env.server.profile = { presence: "away", presence_override: "auto" };
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    const read = hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    // Meanwhile the sending tab's heartbeat is accepted and reported here.
+    const other = new channels.FakeChannel("zoo:presence:own:me");
+    other.postMessage({ kind: "presence", presence: "active", sentAt: Date.now() });
+    channels.flush();
+    expect(hub.getOwn().presence).toBe("active");
+    finishRead();
+    await read;
+    expect(hub.getOwn().presence).toBe("active");
+    releaseOther();
+  });
+
+  it("reads a newer revision again after its read failed, on coming back online or opening the menu", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ rev: 1, dndKnown: true });
+    const reads = () => env.client.get.mock.calls.length;
+    const before = reads();
+    // Another device pauses notifications (revision 2); its read fails.
+    env.client.get.mockRejectedValueOnce(new Error("offline"));
+    hub.noteRevision(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toBe(before + 1);
+    expect(hub.getOwn().rev).toBe(1);
+    const until = new Date(Date.now() + 3600_000).toISOString();
+    env.server.profile = { ...env.server.profile, dnd_until: until, profile_rev: 2 };
+    hub.retryOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toBe(before + 2);
+    expect(hub.getOwn()).toMatchObject({ rev: 2, dndUntil: Date.parse(until) });
+    // Known and read: nothing more to retry.
+    hub.retryOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toBe(before + 2);
+  });
+
+  it("does not let a heartbeat sent before a newer manual away undo it", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    // A heartbeat (automatic, active) is in flight when another device sets manual away
+    // (revision 2) and a read here shows it.
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    env.server.profile = { presence: "away", presence_override: "away", profile_rev: 2 };
+    await hub.loadOwn();
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away", rev: 2 });
+    // The heartbeat answered from before the change (its answer was computed then).
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 2 };
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
+  });
+
   it("gives up a query on going offline or hidden and reads again when back", async () => {
     env = setup();
     env.server.others.peer = "active";
