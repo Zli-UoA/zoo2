@@ -193,6 +193,43 @@ class PresenceHub(
      */
     val zoneSettling: StateFlow<Boolean> = zoneSettlingState.asStateFlow()
 
+    /** 応答を待っている本人のプロフィールの保存の数（待つのをやめた後に応答を採る保存は、その応答まで数える）。 */
+    private var savesInFlight = 0
+    /** 応答を待つ保存が重なった。全部の応答が届くまで、どの応答のタイムゾーンも採らない。 */
+    private var savesOverlapped = false
+    /** 全部の保存の応答が届いたら、本人のプロフィールを読み直す。 */
+    private var readAfterSaves = false
+
+    /**
+     * 本人のプロフィールの保存を送る直前に呼び、送る直前の [zoneMark] を返す。応答（届かなければ待つのをやめたとき）の後に
+     * [saveFinished] を呼ぶ。ほかの保存が応答を待っている間に送った保存は重なりとし、全部の応答の後に読み直す。
+     */
+    fun saveStarted(): Int {
+        if (savesInFlight > 0) savesOverlapped = true
+        savesInFlight++
+        return zoneGen
+    }
+
+    fun saveFinished() {
+        savesInFlight = maxOf(0, savesInFlight - 1)
+        if (savesInFlight > 0) return
+        savesOverlapped = false
+        if (readAfterSaves && !stopped) {
+            readAfterSaves = false
+            refreshOwn(fresh = true)
+        }
+    }
+
+    /** 採らなかったタイムゾーンを、全部の保存の応答の後に読み直す。それまでは端末の値と比べない（[zoneSettling]）。 */
+    private fun rereadZoneAfterSaves() {
+        if (stopped) return
+        // 応答を待っている保存が、自分の送った後のタイムゾーンとして採らないようにする。
+        zoneGen++
+        zoneSettlingState.value = true
+        readAfterSaves = true
+        if (savesInFlight == 0) saveFinished()
+    }
+
     private fun showZone(value: OwnZone) {
         if (!value.automatic && zoneState.value?.automatic != false) manualZoneTurns++
         zoneState.value = value
@@ -357,7 +394,9 @@ class PresenceHub(
             // 名簿で見た版の設定を読めていない（切断で読み直しに失敗した）ときも読み直す。同じ名簿の版は再び知らされない。
             // 結果の分からない通知の一時停止の保存を、まだ読み込みで確かめていないときも読み直す。
             // 名簿に本人の行がなく、ほかの端末の保存を版で知れないときも読み直す。
-            if (!ownState.value.loaded || ownState.value.behindRoster || pauseUnknownSince != null || ownUnlisted) {
+            // タイムゾーンの読み直しを待っている（切断で読み直しに失敗した）ときも読み直す。
+            if (!ownState.value.loaded || ownState.value.behindRoster || pauseUnknownSince != null || ownUnlisted ||
+                zoneSettlingState.value) {
                 refreshOwn(fresh = true)
             }
             scheduleQuery(0, wake = true)
@@ -665,7 +704,9 @@ class PresenceHub(
                     showZone(it)
                 } else if (!stopped) {
                     // 読む間に保存の応答のタイムゾーンを反映した。この応答が保存の前後どちらの値かは分からないので、
-                    // タイムゾーンを採らずに、この読み込みの後にもう 1 回読む。
+                    // タイムゾーンを採らずに、この読み込みの後にもう 1 回読む。応答を待っている保存も、この読み込みと
+                    // 重なったので、その応答のタイムゾーンを採らない。
+                    zoneGen++
                     zoneSettlingState.value = true
                     reloadOwn = true
                 }
@@ -681,7 +722,8 @@ class PresenceHub(
             val confirmed = adopted || rev != null && ownRev.let { it != null && rev <= it }
             pauseUnknownSince?.let { since -> if (started > since && confirmed) pauseUnknownSince = null }
             markPauseUnsettled()
-            return true
+            // 知っている版より古い応答は、示しているタイムゾーンを確かめていない（読み直しの待ちを終えない）。
+            return rev == null || !olderThanKnown(rev)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -708,10 +750,10 @@ class PresenceHub(
         val rev = profile.profileRev()
         if (rev != null && olderThanKnown(rev)) return false
         profile.ownZone()?.let {
-            if (sentZone != null && sentZone != zoneGen) {
-                // 送る間にほかの読み込み・保存でタイムゾーンが変わった。どちらが後に確定したかは分からないので読み直す。
-                zoneSettlingState.value = true
-                refreshOwn(fresh = true)
+            if (sentZone != null && (sentZone != zoneGen || savesOverlapped)) {
+                // 送る間にほかの読み込み・保存でタイムゾーンが変わったか、ほかの保存と重なった。どちらが後に確定したかは
+                // 分からないので、採らずに全部の応答の後に読み直す。
+                rereadZoneAfterSaves()
             } else {
                 zoneGen++
                 showZone(it)
@@ -814,23 +856,38 @@ class PresenceHub(
             // （別の変更が先に保存されていれば、古い画面からの保存は 409 になり、今の値を受け取る）。
             // [baseRev]（メニューを開いたときの版）があればそれを送り、開いた後のほかの端末の変更を 409 で知る。
             val payload = JsonObject(body + listOfNotNull((baseRev ?: ownRev)?.let { "base_rev" to JsonPrimitive(it) }))
-            val sentZone = zoneGen
-            val answer = try {
-                awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false, onLate?.let { late -> { late(sentZone) } }) {
-                    request("/api/users/me/profile", "PATCH", payload)
+            val sentZone = saveStarted()
+            // 待つのをやめた後も応答を採る保存は、その応答まで数える。
+            var late = false
+            try {
+                val answer = try {
+                    awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false, onLate?.let { take ->
+                        {
+                            late = true
+                            val finished = take(sentZone)
+                            ({ result: Result<JsonElement> ->
+                                finished(result)
+                                saveFinished()
+                            })
+                        }
+                    }) {
+                        request("/api/users/me/profile", "PATCH", payload)
+                    }
+                        ?: error("Profile save timed out")
+                } catch (failure: ApiException) {
+                    val current = failure.conflictProfile() ?: throw failure
+                    if (adoptProfile(current, sentZone = sentZone)) onProfile(current)
+                    throw OwnProfileConflict()
                 }
-                    ?: error("Profile save timed out")
-            } catch (failure: ApiException) {
-                val current = failure.conflictProfile() ?: throw failure
-                if (adoptProfile(current, sentZone = sentZone)) onProfile(current)
-                throw OwnProfileConflict()
+                val profile = answer as? JsonObject ?: error("Unexpected profile response")
+                // 応答は鍵を持ったまま採る（次の保存が、この保存の後の版とタイムゾーンから始まるように）。
+                // 応答より新しい版を先に受け取っていれば（読み込み・名簿・ほかの保存）、応答を表示にも副作用にも使わない。
+                if (!adoptProfile(profile, sentZone = sentZone)) return@withLock false
+                onProfile(profile)
+                true
+            } finally {
+                if (!late) saveFinished()
             }
-            val profile = answer as? JsonObject ?: error("Unexpected profile response")
-            // 応答は鍵を持ったまま採る（次の保存が、この保存の後の版とタイムゾーンから始まるように）。
-            // 応答より新しい版を先に受け取っていれば（読み込み・名簿・ほかの保存）、応答を表示にも副作用にも使わない。
-            if (!adoptProfile(profile, sentZone = sentZone)) return@withLock false
-            onProfile(profile)
-            true
         }
     }
 
@@ -850,32 +907,37 @@ class PresenceHub(
         return profileWrite.withLock {
             val beats = beatsAccepted
             val cleared = lampsCleared
-            val sentZone = zoneGen
-            val profile = try {
-                // トークンの更新が遅くても15秒で失敗とする。版を送らない保存なので、期限後には送らない（後の手動の選択を
-                // 上書きしない）。
-                awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = true) { request("/api/users/me/profile", "PATCH", body) }
-                    as? JsonObject ?: error("Time zone save timed out")
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                if (!stopped && !(failure is ApiException && failure.status in 400..499)) {
-                    // 届いたかが分からない。読み直すまで、示しているタイムゾーンを確かな値として比べない。
-                    zoneSettlingState.value = true
-                    refreshOwn(fresh = true)
+            val sentZone = saveStarted()
+            try {
+                val profile = try {
+                    // トークンの更新が遅くても15秒で失敗とする。版を送らない保存なので、期限後には送らない（後の手動の選択を
+                    // 上書きしない）。
+                    awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = true) { request("/api/users/me/profile", "PATCH", body) }
+                        as? JsonObject ?: error("Time zone save timed out")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    if (!stopped && !(failure is ApiException && failure.status in 400..499)) {
+                        // 届いたかが分からない。読み直すまで、示しているタイムゾーンを確かな値として比べない。
+                        zoneSettlingState.value = true
+                        readAfterSaves = true
+                    }
+                    throw failure
                 }
-                throw failure
+                if (stopped) return@withLock null
+                // 応答は鍵を持ったまま採る（次の保存が、この保存の後のタイムゾーンから始まるように）。
+                // 手動の離席・通知の一時停止・ステータスとその版も同じ応答から受け取る。ほかの端末の変更で版が進んでいれば、
+                // その手動の離席も受け取る。保存中に受理された heartbeat の在席と、画面オフ・失効で不明にしたランプは戻さない。
+                val lampCleared = cleared != lampsCleared || !interactive || !online
+                if (adoptProfile(profile, keepPresence = beats != beatsAccepted, lampCleared = lampCleared, zoneOnly = true,
+                        sentZone = sentZone)) {
+                    onProfile(profile)
+                }
+                profile.ownZone()
+            } finally {
+                // 待つのをやめた保存は取り消したので、応答を採らない。
+                saveFinished()
             }
-            if (stopped) return@withLock null
-            // 応答は鍵を持ったまま採る（次の保存が、この保存の後のタイムゾーンから始まるように）。
-            // 手動の離席・通知の一時停止・ステータスとその版も同じ応答から受け取る。ほかの端末の変更で版が進んでいれば、
-            // その手動の離席も受け取る。保存中に受理された heartbeat の在席と、画面オフ・失効で不明にしたランプは戻さない。
-            val lampCleared = cleared != lampsCleared || !interactive || !online
-            if (adoptProfile(profile, keepPresence = beats != beatsAccepted, lampCleared = lampCleared, zoneOnly = true,
-                    sentZone = sentZone)) {
-                onProfile(profile)
-            }
-            profile.ownZone()
         }
     }
 
