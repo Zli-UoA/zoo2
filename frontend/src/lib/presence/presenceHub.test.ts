@@ -2059,8 +2059,8 @@ describe("PresenceHub", () => {
     await vi.advanceTimersByTimeAsync(0);
     answerSave();
     await saving;
-    expect(a.getOwn()).toMatchObject({ zone: { name: "Asia/Tokyo" } });
-    expect(a.getOwn().zoneSettling).not.toBe(true);
+    // Taken during the read, the save's zone is not compared with the device's until it answers.
+    expect(a.getOwn()).toMatchObject({ zone: { name: "Asia/Tokyo" }, zoneSettling: true });
     // The read answers after the save: its zone is not taken, and the next read is held.
     let answerAgain!: () => void;
     env.server.profileDelay = new Promise<void>((resolve) => (answerAgain = resolve));
@@ -2162,6 +2162,42 @@ describe("PresenceHub", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(env.client.get.mock.calls.length).toBe(before + 1);
     expect(a.getOwn().zoneSettling).toBe(false);
+  });
+
+  it("marks another tab's save as settling while a read here is under way", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    // Tab b reads; another device has saved Chicago by then.
+    env.server.profile = { ...env.server.profile, time_zone: "America/Chicago" };
+    let answerRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (answerRead = resolve));
+    void b.loadOwn();
+    await vi.advanceTimersByTimeAsync(10);
+    env.server.profileDelay = Promise.resolve();
+    // Tab a's save answers Tokyo (before Chicago landed) while that read is under way.
+    env.client.request.mockImplementationOnce(async () => ({
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Asia/Tokyo",
+      time_zone_automatic: true,
+    }));
+    await a.saveZone("Asia/Tokyo");
+    channels.flush();
+    expect(a.getOwn().zoneSettling).not.toBe(true);
+    expect(b.getOwn()).toMatchObject({ zone: { name: "Asia/Tokyo" }, zoneSettling: true });
+    answerRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(b.getOwn()).toMatchObject({ zone: { name: "America/Chicago" }, zoneSettling: false });
   });
 
   it("drops a heartbeat in flight for another tab's zone save with manual away before the first read", async () => {
