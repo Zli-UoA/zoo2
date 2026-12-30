@@ -99,8 +99,9 @@ final class TimeZoneStore {
     @ObservationIgnored private var rereadRetryTask: Task<Void, Never>?
     /// 保存の応答を待つ間に端末の値を確かめようとした。全部の保存が終わったら確かめる（新しい送信を終わる前の保存と重ねない）。
     @ObservationIgnored private var checkAfterSaves = false
-    /// その確認が、失敗の後の時間をおいた送り直しだった（全部の保存が終わったら、送り直しとして確かめる）。
-    @ObservationIgnored private var resendAfterSaves = false
+    /// 失敗の後の時間をおいた送り直しの時が来たが、まだ送るかを判定していない（保存・読み直しを待つ間、バックグラウンドの間）。
+    /// 判定できるようになったら、送り直しとして確かめる（失敗ごとに 1 回だけ）。
+    @ObservationIgnored private var pendingResend = false
 
     init(client: any TimeZoneClient, server: String, userID: String, defaults: UserDefaults?,
          device: @escaping () -> TimeZone = { TimeZone.autoupdatingCurrent }, now: @escaping () -> Date = { Date() }) {
@@ -178,9 +179,7 @@ final class TimeZoneStore {
         savesInFlight -= 1
         guard savesInFlight == 0 else { return }
         let pendingCheck = checkAfterSaves
-        let pendingResend = resendAfterSaves
         checkAfterSaves = false
-        resendAfterSaves = false
         if overlapped {
             overlapped = false
             // タイムゾーンを返さない旧サーバーでは読み直さない。
@@ -190,7 +189,7 @@ final class TimeZoneStore {
             requestReread()
             return
         }
-        if pendingCheck { check(resend: pendingResend) }
+        if pendingCheck { check() }
     }
 
     /// 本人のプロフィールを読み直してもらい、応答まで端末の値と比べない。
@@ -315,7 +314,9 @@ final class TimeZoneStore {
     private func check(resend: Bool = false) {
         let zone = device().identifier
         if detected != zone { detected = zone }
-        guard !stopped, foreground else { return }
+        guard !stopped else { return }
+        if resend { pendingResend = true }
+        guard foreground else { return }
         // 読み直しを待つ間は、表示しているゾーンと比べない（送っていない検出を確定済みとして残しうる）。
         if awaitingRead {
             if rereadDue { requestReread() }
@@ -324,10 +325,11 @@ final class TimeZoneStore {
         // 保存の応答を待つ間は送らず、全部の保存が終わったら確かめる。
         guard savesInFlight == 0 else {
             checkAfterSaves = true
-            if resend { resendAfterSaves = true }
             return
         }
         guard let setting, setting.automatic, !sending, !saving else { return }
+        let resending = pendingResend
+        pendingResend = false
         if let rejectedZone {
             guard rejectedZone != zone else { return }
             self.rejectedZone = nil
@@ -338,12 +340,12 @@ final class TimeZoneStore {
         case .keep: memory.value = zone
         case .send:
             // 時計が戻った（経過が負）ときは待たない。
-            if !resend, failedZone == zone, let failedAt {
+            if !resending, failedZone == zone, let failedAt {
                 let elapsed = now().timeIntervalSince(failedAt)
                 if elapsed >= 0, elapsed < retryDelay.seconds { return }
             }
             // 送り直しは、失敗した値をもう一度送るときだけ（待つ間に端末の値が変わったら、新しい送信として数え直す）。
-            send(zone, first: setting.name == nil, resend: resend && failedZone == zone)
+            send(zone, first: setting.name == nil, resend: resending && failedZone == zone)
         }
     }
 
@@ -399,7 +401,7 @@ final class TimeZoneStore {
         failedZone = nil
         unsure = nil
         retried = false
-        resendAfterSaves = false
+        pendingResend = false
     }
 
     /// 失敗の後、`retryDelay` の後に 1 回だけ送り直す。バックグラウンドの間は送らず、前面に戻ったときの確認に任せる。
@@ -498,7 +500,7 @@ final class TimeZoneStore {
         savesInFlight = 0
         overlapped = false
         checkAfterSaves = false
-        resendAfterSaves = false
+        pendingResend = false
         awaitingRead = false
         rereadDue = false
         setting = nil
