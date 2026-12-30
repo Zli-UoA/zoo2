@@ -150,6 +150,22 @@ class UserStatusTest {
         // 応答の方が新しければ、応答を使う。
         val newest = OwnUserStatus(UserStatus("", "最新"), 7)
         assertEquals(newest, clock.newestKnown(newest, row))
+        // 同じ版なら、保存の応答や受け取った値より、今の本人の行を使う。
+        val sameRev = OwnUserStatus(UserStatus("", "行（版 6）"), 6)
+        assertEquals(sameRev, clock.newestKnown(OwnUserStatus(UserStatus("", "応答（版 6）"), 6), sameRev))
+        // 版のない（移行前のキャッシュの）行は、版の分かった値を上書きしない。
+        assertEquals(OwnUserStatus(UserStatus("", "保存"), 6), clock.newestKnown(late, legacy(UserStatus("", "キャッシュ"))))
+    }
+
+    @Test
+    fun withoutRevisionsTheNewestKnownValueIsTheAnswerItself() = runTest {
+        // profile_rev を返さない旧サーバーでは比べられないので、受け取った応答をそのまま使う。
+        val rows = MutableStateFlow(listOf(user("me", "", "行", null)))
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, now = { 0L })
+        backgroundScope.launch { clock.statuses.collect {} }
+        runCurrent()
+        val answer = legacy(UserStatus("", "応答"))
+        assertEquals(answer, clock.newestKnown(answer, legacy(UserStatus("", "行"))))
     }
 
     @Test
