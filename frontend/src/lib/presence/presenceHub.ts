@@ -705,16 +705,39 @@ export class PresenceHub {
       // The next periodic send counts from when this one leaves, not from when it was planned
       // (it may have waited for another tab's send).
       if (this.heartbeatTimer !== undefined) this.armHeartbeat();
-      const remaining = remainingSeconds(sentAt, this.lastActivity());
+      let remaining = remainingSeconds(sentAt, this.lastActivity());
+      const body = { remaining_seconds: remaining };
       // Cancelled only before it leaves; a request on the wire finishes under the lock.
       this.sendWaits.delete(wait);
-      const result = await limited(this.abort.signal, (signal) =>
-        this.client.request<HeartbeatAnswer>("/api/presence/heartbeat", {
-          method: "POST",
-          body: { remaining_seconds: remaining },
-          signal,
-        }),
-      );
+      let late: "stop" | "skip" | undefined;
+      let result: HeartbeatAnswer;
+      try {
+        result = await limited(this.abort.signal, (signal) =>
+          this.client.request<HeartbeatAnswer>("/api/presence/heartbeat", {
+            method: "POST",
+            body,
+            signal,
+            // Decided once more after waiting for the token (a refresh): the lease and the time
+            // left count from when it actually leaves, and one whose time ran out meanwhile is
+            // not sent (it would extend an idle user with a stale value).
+            beforeSend: () => {
+              const at = Date.now();
+              const now = this.due(mode, at, since);
+              const left = remainingSeconds(at, this.lastActivity());
+              if (now !== "send" || left <= 0) {
+                late = now === "skip" ? "skip" : "stop";
+                throw new DOMException("not due", "AbortError");
+              }
+              sentAt = at;
+              remaining = left;
+              body.remaining_seconds = left;
+            },
+          }),
+        );
+      } catch (error) {
+        if (late) return { skipped: late };
+        throw error;
+      }
       // Recorded before the lock is released: the next tab decides from it under the lock,
       // even before this tab's message reaches it.
       this.writeSent(sentAt);
