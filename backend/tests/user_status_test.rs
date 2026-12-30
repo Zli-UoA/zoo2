@@ -278,6 +278,93 @@ async fn app_tokens_keep_the_patch_contract_and_read_expired_statuses_as_empty()
 }
 
 #[tokio::test]
+async fn the_app_route_keeps_the_app_rules_for_a_persons_own_sign_in() -> anyhow::Result<()> {
+    let (_, app, me, _) = setup().await?;
+    let path = "/api/apps/v1/users/me/profile";
+    let private = [
+        "preferences",
+        "presence_override",
+        "dnd_until",
+        "dnd_resumed_at",
+    ];
+
+    // GET: no private settings, which need `preferences:read` on the App API.
+    let (s, v) = request(&app, "GET", path, &me, Value::Null).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    for key in private {
+        assert!(v.get(key).is_none(), "{key}: {v}");
+    }
+
+    // PATCH: the App contract (a past expiry is accepted, the answer is the short one).
+    let (s, v) = request(
+        &app,
+        "PATCH",
+        path,
+        &me,
+        json!({"status_text":"Old","status_emoji":"","status_expires_at":"2000-01-01T00:00:00Z"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+    keys.sort();
+    assert_eq!(keys, ["fields", "id", "status_emoji", "status_text"], "{v}");
+
+    // Saving manual away and a notification pause there also answers the short App form,
+    // without the private settings it just saved.
+    let (s, v) = request(
+        &app,
+        "PATCH",
+        path,
+        &me,
+        json!({"presence":"away","dnd_until":"2099-01-01T00:00:00Z"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    for key in private {
+        assert!(v.get(key).is_none(), "{key}: {v}");
+    }
+    let (s, v) = request(&app, "GET", path, &me, Value::Null).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    for key in private {
+        assert!(v.get(key).is_none(), "{key}: {v}");
+    }
+
+    // 409: the current profile without the private settings.
+    let (s, v) = request(
+        &app,
+        "PATCH",
+        path,
+        &me,
+        json!({"status_text":"New","status_emoji":"","status_expires_at":null,"base_rev":0}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert!(v["profile"].is_object(), "{v}");
+    for key in private {
+        assert!(v["profile"].get(key).is_none(), "{key}: {v}");
+    }
+
+    // The route for people keeps its own rules for the same sign-in, and shows what was saved.
+    let (s, v) = request(&app, "GET", "/api/users/me/profile", &me, Value::Null).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    for key in private {
+        assert!(v.get(key).is_some(), "{key}: {v}");
+    }
+    assert_eq!(v["presence_override"], "away", "{v}");
+    assert!(v["dnd_until"].is_string(), "{v}");
+    let (s, v) = request(
+        &app,
+        "PATCH",
+        "/api/users/me/profile",
+        &me,
+        json!({"status_text":"Old","status_emoji":"","status_expires_at":"2000-01-01T00:00:00Z"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_conflict_answers_apps_only_what_their_read_scopes_allow() -> anyhow::Result<()> {
     let (state, app, owner, _) = setup().await?;
     let path = "/api/apps/v1/users/me/profile";
