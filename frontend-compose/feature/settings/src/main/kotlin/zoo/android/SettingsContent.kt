@@ -27,8 +27,9 @@ interface SettingsContent : SettingsWindow {
     /** 通知の一時停止のシートを開く。 */
     fun openNotificationPause()
     /**
-     * タイムゾーンの「自動で設定する」。オンにすると端末の今の値をすぐに送り、オフにすると今の値を手動の値として
-     * 保存してから、その値を選択中にした一覧を開く（docs/user-status.md）。
+     * タイムゾーンの「自動で設定する」。オンにすると端末の今の値をすぐに送り、オフにすると自動のあいだに示していた値
+     * （端末の値、なければ保存されている値、なければ UTC）を手動の値として保存してから、その値を選択中にした一覧を開く
+     * （docs/android-design.md）。
      */
     fun setZoneAutomatic(automatic: Boolean)
     /** 手動のタイムゾーンを選ぶ一覧を開く。 */

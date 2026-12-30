@@ -687,9 +687,15 @@ class PresenceHub(
                 zoneState.value = it
             }
         }
-        // タイムゾーンだけの保存は在席を変えないので、送信中の heartbeat の応答を無効にしない。
+        // タイムゾーンだけの保存は在席を変えないので、送信中の heartbeat の応答を無効にしない（新しい版が手動の設定を
+        // 変えていれば applyProfile が無効にする）。
         if (!zoneOnly) ownGen++
+        val unknown = !ownState.value.loaded
+        val shownRev = ownRev
         applyProfile(profile, keepPresence = keepPresence, lampCleared = lampCleared)
+        // 最初の読み込みの前（手動の設定がまだ分からない）に、保存の応答の新しい版で手動の離席を知った。その前に送った
+        // heartbeat は手動の離席を知らずに答えるので、応答を使わない（Web と同じ）。
+        if (zoneOnly && unknown && ownState.value.manualAway && rev != null && (shownRev == null || rev > shownRev)) ownGen++
         return true
     }
 

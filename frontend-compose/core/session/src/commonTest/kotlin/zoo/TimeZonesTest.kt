@@ -448,6 +448,35 @@ class TimeZonesTest {
     }
 
     @Test
+    fun aZoneSaveAnswerWithManualAwayBeforeTheFirstReadDropsTheHeartbeatAnswersInFlight() = runTest {
+        val beat = CompletableDeferred<Unit>()
+        val hub = PresenceHub("me", backgroundScope, { path, method, _ ->
+            when {
+                path == "/api/presence/heartbeat" -> {
+                    beat.await()
+                    // 手動の離席を知らずに答える。
+                    obj("presence" to "active", "effective_presence" to "active")
+                }
+                // 最初の読み込みはまだ答えない。
+                method == "GET" -> awaitCancellation()
+                else -> error("no saves")
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertFalse(hub.own.value.loaded)
+        // タイムゾーンだけの保存の応答が、別の端末で手動の離席にした版を返した（設定を読む前）。
+        assertTrue(hub.adoptProfile(obj("presence" to "away", "presence_override" to "away", "profile_rev" to 4,
+            "time_zone" to "Europe/Paris", "time_zone_automatic" to true), zoneOnly = true, sentZone = hub.zoneMark()))
+        assertEquals(true, hub.own.value.manualAway)
+        beat.complete(Unit)
+        runCurrent()
+        assertEquals(true, hub.own.value.manualAway)
+        assertEquals(Presence.Away, hub.own.value.presence)
+        hub.stop()
+    }
+
+    @Test
     fun aZoneSaveAnswerWithANewerManualSettingDropsTheHeartbeatAnswersInFlight() = runTest {
         val beat = CompletableDeferred<Unit>()
         val hub = PresenceHub("me", backgroundScope, { path, method, _ ->

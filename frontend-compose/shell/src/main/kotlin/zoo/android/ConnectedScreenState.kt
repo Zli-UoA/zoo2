@@ -168,17 +168,14 @@ class ConnectedScreenState(
         val zone = app.presence.zone.value ?: return
         if (zone.automatic == automatic) return
         if (automatic) return saveZone(null)
-        val current = zone.name
-        // アカウントに値がない（端末の値をサーバーが受け付けなかったなど）ときは、送らずに一覧を開き、選んだ値を手動で
-        // 保存する。端末の値を手動の値として送り直して、同じ 400 で手動にできなくなることを避ける。
-        if (current == null) {
-            zonePicker = app.repo.platform.deviceTimeZone() ?: "UTC"
-            return
-        }
-        // 今の値をそのまま手動の値にし、保存できたら、その値を選択中にした一覧を開く。応答の前にアカウントの設定から
+        // 自動のあいだに示していた値（端末の値、なければアカウントの値、なければ UTC）を手動の値にし、保存できたら、その値を
+        // 選択中にした一覧を開く。端末の値をサーバーが知らなければ（400）、それを示してアカウントの値（なければ UTC）を
+        // 手動で保存する（同じ 400 で手動にできなくなることを避ける。Web と同じ）。応答の前にアカウントの設定から
         // 離れていたら開かない（次に開いたときに古い一覧を出さない）。
+        val shown = app.repo.platform.deviceTimeZone()?.takeIf { it.isNotBlank() } ?: zone.name ?: "UTC"
+        val fallback = (zone.name ?: "UTC").takeIf { it != shown }
         val visit = SettingsVisit(this)
-        saveZone(current) { saved -> if (visit.current(this)) zonePicker = saved?.name ?: current }
+        saveZone(shown, fallback) { saved, sent -> if (visit.current(this)) zonePicker = saved?.name ?: sent }
     }
     override fun openZonePicker() {
         val zone = app.presence.zone.value ?: return
@@ -192,19 +189,31 @@ class ConnectedScreenState(
         if (!zone.automatic && zone.name == name) return
         saveZone(name)
     }
-    /** [name] が null なら自動に戻す（端末の値を送る）。止めた後（ログアウト・アカウントの切り替え）の失敗は示さない。 */
-    private fun saveZone(name: String?, saved: (OwnZone?) -> Unit = {}) {
+    /**
+     * [name] が null なら自動に戻す（端末の値を送る）。[fallback] があれば、[name] が 400 のときに、それを示してから [fallback] を
+     * 手動で保存する。[saved] には保存の結果と送った値を渡す。止めた後（ログアウト・アカウントの切り替え）の失敗は示さない。
+     */
+    private fun saveZone(name: String?, fallback: String? = null, saved: (OwnZone?, String?) -> Unit = { _, _ -> }) {
         if (savingZone) return
         savingZone = true
+        fun invalid(failure: Exception) = failure is ApiException && failure.status == 400
         app.scope.launch {
             try {
-                val zone = app.timeZones.choose(name)
-                if (!app.timeZones.isStopped) saved(zone)
+                var sent = name
+                val zone = try {
+                    app.timeZones.choose(name)
+                } catch (failure: ApiException) {
+                    if (fallback == null || !invalid(failure) || app.timeZones.isStopped || app.presence.isStopped) throw failure
+                    app.toast = app.t("userStatus.zoneInvalid")
+                    sent = fallback
+                    app.timeZones.choose(fallback)
+                }
+                if (!app.timeZones.isStopped) saved(zone, sent)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 if (app.timeZones.isStopped || app.presence.isStopped) return@launch
-                app.toast = app.t(if (failure is ApiException && failure.status == 400) "userStatus.zoneInvalid" else "userStatus.zoneSaveFailed")
+                app.toast = app.t(if (invalid(failure)) "userStatus.zoneInvalid" else "userStatus.zoneSaveFailed")
             } finally {
                 savingZone = false
             }
