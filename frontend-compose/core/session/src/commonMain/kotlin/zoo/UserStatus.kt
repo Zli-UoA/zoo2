@@ -300,6 +300,17 @@ class UserStatusClock(
         pending.update { it?.appending(status) ?: PendingStatuses(before, listOf(status)) }
     }
 
+    /**
+     * [status]（409 で受け取った現在値など）、[row]（今の本人の行）、すでに受け取った本人の行（GET を含む）、まだ名簿に
+     * 届いていない保存の応答のうち、最も新しい版の値。同じ版なら行を優先する。非同期に更新される [own] を待たずに、
+     * 呼び出した時点で選ぶ（遅れて届いた応答より先に新しい行を受け取っていても、古い応答を今の値にしない）。
+     */
+    fun newestKnown(status: OwnUserStatus, row: OwnUserStatus?): OwnUserStatus =
+        listOfNotNull(row, newestRow, pending.value?.latest).fold(status) { best, candidate ->
+            val rev = candidate.rev ?: return@fold best
+            if (best.rev == null || rev >= best.rev) candidate else best
+        }
+
     /** [block] の間（順番待ちを含む）を保存中とし、応答を待ってから編集を開けるようにする。 */
     suspend fun <T> saving(block: suspend () -> T): T {
         writes.update { it + 1 }

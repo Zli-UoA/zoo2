@@ -232,7 +232,10 @@ class Session(
             } catch (failure: ApiException) {
                 val current = failure.profileConflict() ?: throw failure
                 userStatusClock.saved(current, before)
-                throw UserStatusConflict(current)
+                // 応答より先に、より新しい版の行（別の端末の保存）や保存の応答を受け取っていれば、そちらを今の値として示す。
+                val row = (users.connectionRows.value ?: users.displayRows.value)
+                    .firstOrNull { it.text("id") == config.userId }?.ownUserStatus()
+                throw UserStatusConflict(userStatusClock.newestKnown(current, row))
             }
             response.ownUserStatus().also { userStatusClock.saved(it, before) }
         }

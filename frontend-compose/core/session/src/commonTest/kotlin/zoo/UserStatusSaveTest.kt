@@ -97,6 +97,32 @@ class UserStatusSaveTest {
     }
 
     @Test
+    fun aLateConflictCarriesTheNewestKnownRevisionInsteadOfTheOlderAnswer() = runTest {
+        // 版 3 で解除を送った。サーバーは版 4（未設定）で 409 を作ったが、その応答より先に、別の端末が保存した版 5 の
+        // 「外出中」の行を受け取っていた。
+        val answer = """{"status_text":"","status_emoji":"","status_expires_at":null,"profile_rev":4}"""
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/users/me/profile") awaitCancellation()
+                    respond("""{"error":"profile_conflict","profile":$answer}""", HttpStatusCode.Conflict,
+                        headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+            }
+        }
+        val newer = obj("id" to "me", "status_emoji" to "🚃", "status_text" to "外出中", "status_expires_at" to null, "profile_rev" to "5")
+        val session = Session(
+            Repository(Config("https://zoo.test", "/shapes", "me", false, txidMode = "none"), Browser(), http, backgroundScope,
+                initialUsers = listOf(newer)),
+            backgroundScope, Environment(),
+        )
+        val conflict = assertFailsWith<UserStatusConflict> { session.saveUserStatus(UserStatus.Empty, 3) }
+        // 遅れて届いた版 4 ではなく、すでに受け取った版 5 を競合の現在値にする（表示と次の base_rev に使う）。
+        assertEquals(OwnUserStatus(UserStatus("🚃", "外出中"), 5), conflict.current)
+    }
+
+    @Test
     fun aSaveWithoutAResponseFailsAfterFifteenSeconds() = runTest {
         val http = HttpClient(MockEngine) {
             // 既定の上限（Android の 120 秒）より、保存の上限を優先する。
