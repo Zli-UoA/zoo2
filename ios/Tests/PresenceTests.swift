@@ -363,6 +363,8 @@ private final class PresenceStub: PresenceClient {
     var releasedHeartbeats = 0
     var holdQuery = false
     var queryError: (any Error)?
+    /// 相手ごとの、もう共有していないチャンネル。そのチャンネルで照会すると、相手を省いて返す。
+    var unshared: [String: Set<String>] = [:]
     var holdPatch = false
     /// 真の間は、確定した保存（または 409）の応答を返さない。
     var holdResponse = false
@@ -390,7 +392,10 @@ private final class PresenceStub: PresenceClient {
         queries.append(targets)
         while holdQuery { try await Task.sleep(for: .milliseconds(10)) }
         if let queryError { throw queryError }
-        let ids = Set(targets.map(\.userID))
+        // もう共有していないチャンネルで照会された相手は省く（サーバーと同じ）。
+        let ids = Set(targets.filter { target in
+            target.channelID.map { !(unshared[target.userID] ?? []).contains($0) } ?? true
+        }.map(\.userID))
         return presences.filter { ids.contains($0.key) }
     }
 
@@ -1047,6 +1052,65 @@ struct PresenceStoreTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(store.own.presence == nil)
         #expect(store.own.manualAway == false)
+    }
+
+    @Test("照会したチャンネルで相手が省かれたら、表示中のほかの共有チャンネルで読み直し、ほかになければ残ったチャンネルで照会する")
+    func unsharedChannelAsksThroughAnother() async throws {
+        let client = PresenceStub()
+        client.presences = ["a": .active]
+        // c2 は相手が退出したチャンネル（過去の投稿の表示）。
+        client.unshared = ["a": ["c2"]]
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        store.retain("a", channelID: "c1")
+        store.retain("a", channelID: "c2")
+        try await until { client.queries.count == 1 && store.presence(of: "a") == nil }
+        #expect(client.queries[0] == [PresenceTarget(userID: "a", channelID: "c2")])
+        // 次の定期照会（30 秒）を待たず、前回から 5 秒後に c1 で読み直す。
+        try await until(seconds: 8) { store.presence(of: "a") == .active }
+        #expect(client.queries.last == [PresenceTarget(userID: "a", channelID: "c1")])
+        // c1 の表示が外れたら、ほかにないので残った c2 で照会する。
+        store.release("a", channelID: "c1")
+        #expect(store.presence(of: "a") == nil)
+        try await until(seconds: 8) { client.queries.last == [PresenceTarget(userID: "a", channelID: "c2")] }
+    }
+
+    @Test("新しい版が手動の設定を変えたら、それより前に送った heartbeat の応答（古い設定からの答え）を使わない")
+    func heartbeatBeforeNewerManualIsIgnored() async throws {
+        // 手動の離席を、別の端末が終えた。
+        do {
+            let client = PresenceStub()
+            client.manualAway = true
+            client.effectivePresence = .away
+            client.holdHeartbeat = true
+            let store = PresenceStore(client: client, userID: "me")
+            defer { store.shutdown() }
+            store.receive(OwnProfile(status: .empty, rev: 3, presence: .away, manualAway: true), from: store.beginProfileRead())
+            store.sceneChanged(active: true)
+            try await until { client.heartbeats.count == 1 }
+            store.receive(OwnProfile(status: .empty, rev: 4, presence: .active, manualAway: false), from: store.beginProfileRead())
+            client.releasedHeartbeats = 1
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(store.own.manualAway == false)
+            #expect(store.presence(of: "me") == .active)
+        }
+        // 別の端末が手動の離席にした。
+        do {
+            let client = PresenceStub()
+            client.effectivePresence = .active
+            client.holdHeartbeat = true
+            let store = PresenceStore(client: client, userID: "me")
+            defer { store.shutdown() }
+            store.receive(OwnProfile(status: .empty, rev: 3, presence: .active, manualAway: false), from: store.beginProfileRead())
+            store.sceneChanged(active: true)
+            try await until { client.heartbeats.count == 1 }
+            store.receive(OwnProfile(status: .empty, rev: 4, presence: .away, manualAway: true), from: store.beginProfileRead())
+            client.releasedHeartbeats = 1
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(store.own.manualAway == true)
+            #expect(store.presence(of: "me") == .away)
+        }
     }
 
     @Test("読み始めた後に heartbeat を表示に使っていても、新しい版の手動の離席は使う")
