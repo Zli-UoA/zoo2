@@ -711,7 +711,7 @@ impl App {
             let result = match result {
                 Ok(Some(reply)) => Ok(reply),
                 Ok(None) => {
-                    let _ = tx.send(AppEvent::HeartbeatSkipped);
+                    let _ = tx.send(AppEvent::HeartbeatSkipped { generation });
                     return;
                 }
                 Err(_) => Err(()),
@@ -726,13 +726,15 @@ impl App {
 
     /// 認証を待つ間に期限が切れて送らなかった。止めたなら自分の点を不明にする（手動の離席は
     /// 維持する）。送信中に頼まれた「アクティブに変更」は続けて送る。
-    pub(super) fn skip_heartbeat(&mut self) {
+    pub(super) fn skip_heartbeat(&mut self, generation: u64) {
         self.own.heartbeat.skip(SystemTime::now());
         if self.own.heartbeat.halted() {
             self.forget_own_presence();
         }
-        // 「アクティブに変更」の送信は期限では止めないが、待っている知らせは残さない。
-        if self.own.confirm_auto.take().is_some() {
+        // 「アクティブに変更」の送信は期限では止めないが、待っている知らせは残さない。送らな
+        // かったのが変更より前に始めた送信なら、変更の後の送信の結果を待つ。
+        if self.own.confirm_auto == Some(generation) {
+            self.own.confirm_auto = None;
             self.notify("自動判定に戻しましたが、在席を更新できませんでした".to_owned());
         }
         self.poll_heartbeat();
@@ -1263,6 +1265,30 @@ mod tests {
         assert!(beat.halted());
         beat.wake(at(t0, 300));
         assert_eq!(beat.start(at(t0, 300)), Some(3600));
+    }
+
+    #[tokio::test]
+    async fn a_skipped_send_from_before_set_active_leaves_its_confirmation_to_the_next_send() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        let now = SystemTime::now();
+        // 定期の送信が認証を待つ間に「アクティブに変更」を保存した（世代 1 の知らせを待つ）。
+        app.own.heartbeat = Heartbeat::new(now);
+        assert!(app.own.heartbeat.start(now).is_some());
+        app.own.generation = 1;
+        app.own.confirm_auto = Some(1);
+        app.own.heartbeat.wake(now);
+        // 前の送信（世代 0）が期限切れで送られなかった。知らせは、続けて送る送信の結果で出す。
+        app.on_app_event(AppEvent::HeartbeatSkipped { generation: 0 });
+        assert_eq!(app.own.confirm_auto, Some(1));
+        assert!(app.notice.is_none());
+        // 変更の後の送信が送られなかったら、待たずに知らせる。
+        app.on_app_event(AppEvent::HeartbeatSkipped { generation: 1 });
+        assert_eq!(app.own.confirm_auto, None);
+        assert!(
+            app.notice
+                .as_ref()
+                .is_some_and(|(text, _)| text.contains("更新できませんでした"))
+        );
     }
 
     #[test]
