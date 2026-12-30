@@ -141,25 +141,23 @@ internal fun rememberMemberStatus(
     val inSynced = remember(synced, id) { id != null && synced?.any { it.text("id") == id } == true }
     val listed = id != null && (inSynced || usersById[id] != null)
     val source = memberStatusSource(listed, synced != null, failure != null)
-    var result by remember(detail) { mutableStateOf<ProfileRead?>(null) }
-    var requested by remember(detail) { mutableIntStateOf(0) }
-    var started by remember(detail) { mutableIntStateOf(-1) }
-    // 名簿に入ったら、それまでに読んだ結果を捨てる。また名簿から外れたときは、古い値を示さず読み直す。
-    LaunchedEffect(detail, listed) {
-        if (!listed) return@LaunchedEffect
-        result = null
-        started = -1
-    }
+    // 読み込みの結果と状態は、詳細の対象と「名簿にいるか」ごとに持つ。名簿に入ったら捨て、また外れたときは名簿に入る前の
+    // 値を示さず読み直す（構成の中で切り替わるので、外れた最初の描画から読み込み中になる）。名簿の再接続では名簿にいない
+    // ままなので保つ。
+    var result by remember(detail, listed) { mutableStateOf<ProfileRead?>(null) }
+    var requested by remember(detail, listed) { mutableIntStateOf(0) }
+    var started by remember(detail, listed) { mutableIntStateOf(-1) }
     val wanted = detail != null && !listed && (source == MemberStatusSource.Profile || result != null)
-    LaunchedEffect(detail, requested, wanted) {
+    LaunchedEffect(detail, listed, requested, wanted) {
         if (detail == null || !wanted || started == requested) return@LaunchedEffect
         started = requested
-        result = ProfileRead.Loading
+        val loading = ProfileRead.Loading()
+        result = loading
         result = try {
             ProfileRead.Done(read(detail.userId))
         } catch (cancelled: CancellationException) {
-            // 読み終わる前に対象が名簿に入ったなどで止めた。次に必要になったら読み直す。
-            if (result == ProfileRead.Loading) {
+            // 読み終わる前に止めた（詳細を閉じた、名簿に入ったなど）。この読み込みのままなら、次に必要になったら読み直す。
+            if (result === loading) {
                 result = null
                 started = -1
             }
@@ -173,7 +171,7 @@ internal fun rememberMemberStatus(
     return when {
         detail == null || listed -> MemberStatusView(detail?.let { display.statuses[it.userId] }, MemberStatusLoad.Known) {}
         kept != null -> MemberStatusView(profileStatus, when (kept) {
-            ProfileRead.Loading -> MemberStatusLoad.Loading
+            is ProfileRead.Loading -> MemberStatusLoad.Loading
             ProfileRead.Failed -> MemberStatusLoad.Failed
             is ProfileRead.Done -> MemberStatusLoad.Known
         }) { requested += 1 }
@@ -183,7 +181,8 @@ internal fun rememberMemberStatus(
 }
 
 private sealed interface ProfileRead {
-    data object Loading : ProfileRead
+    /** 読み込みごとに別のインスタンスにし、止めた読み込みが後の読み込みの状態を消さないようにする。 */
+    class Loading : ProfileRead
     data object Failed : ProfileRead
     data class Done(val status: UserStatus) : ProfileRead
 }
