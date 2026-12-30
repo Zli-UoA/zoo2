@@ -229,6 +229,9 @@ pub(in crate::ui) struct Presences {
     seq: u64,
     /// 接続が切れている（heartbeat が届かなかった）間。
     offline: bool,
+    /// 照会中の要求。前面から外れたときと切断で中止する（応答を使わないだけでなく、通信も
+    /// 止め、復帰後の照会と並べない）。
+    task: Option<tokio::task::AbortHandle>,
 }
 
 impl Default for Presences {
@@ -242,6 +245,7 @@ impl Default for Presences {
             last_start: None,
             seq: 0,
             offline: false,
+            task: None,
         }
     }
 }
@@ -289,6 +293,7 @@ impl Presences {
             return;
         }
         self.in_flight = false;
+        self.task = None;
         // 今の対象にない相手の値は捨てる（次に出したときに古い値を見せない）。
         let asked: HashSet<&str> = self.asked.iter().map(|t| t.user_id.as_str()).collect();
         self.states.clear();
@@ -320,12 +325,25 @@ impl Presences {
         self.asked.retain(|t| shown.contains(t.user_id.as_str()));
     }
 
-    /// 前面から外れた。照会中の応答は使わない（復帰後に始めた照会の応答だけを使う）。
-    pub(in crate::ui) fn pause(&mut self) {
+    /// 照会の要求を始めた。
+    pub(in crate::ui) fn track(&mut self, task: tokio::task::AbortHandle) {
+        self.task = Some(task);
+    }
+
+    /// 照会中の要求を中止し、その応答を使わない。
+    fn cancel(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
         if self.in_flight {
             self.in_flight = false;
             self.seq += 1;
         }
+    }
+
+    /// 前面から外れた。照会中の要求を中止する（復帰後に始めた照会の応答だけを使う）。
+    pub(in crate::ui) fn pause(&mut self) {
+        self.cancel();
     }
 
     /// 前面に戻ったら、待たずに読み直す（失敗で延ばした間隔は保つ）。
@@ -339,10 +357,7 @@ impl Presences {
     /// 残さないよう相手を全員不明にする。照会中の応答は使わない。
     pub(in crate::ui) fn disconnected(&mut self) {
         self.states.clear();
-        if self.in_flight {
-            self.in_flight = false;
-            self.seq += 1;
-        }
+        self.cancel();
         self.offline = true;
     }
 
@@ -841,10 +856,11 @@ impl App {
         };
         let api = self.api.clone();
         let tx = self.app_tx.clone();
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let result = api.query_presence(&targets).await.map_err(|_| ());
             let _ = tx.send(AppEvent::PresenceQueried { seq, result });
         });
+        self.own.presences.track(task.abort_handle());
     }
 
     /// 表示する在席。自分は heartbeat と本人の設定、相手は照会の結果。
@@ -2328,6 +2344,46 @@ mod tests {
                 .start(later, app.presence_targets())
                 .is_some()
         );
+    }
+
+    #[tokio::test]
+    async fn losing_focus_or_the_connection_stops_the_query_in_flight() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        Mock::given(method("POST"))
+            .and(path("/api/presence/query"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"users":[{"user_id":"u3","presence":"active"}]}))
+                    .set_delay(Duration::from_millis(300)),
+            )
+            .mount(&server)
+            .await;
+        app.mode = Mode::UserDetail {
+            user_id: "u3".into(),
+        };
+        let answered = async |events: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>| {
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            let mut answers = 0;
+            while let Ok(event) = events.try_recv() {
+                if matches!(event, AppEvent::PresenceQueried { .. }) {
+                    answers += 1;
+                }
+            }
+            answers
+        };
+        // 前面から外れたら、照会中の要求を中止する（復帰後の照会と並べない）。
+        app.poll_presence_query();
+        app.on_terminal_event(Event::FocusLost);
+        assert_eq!(answered(&mut events).await, 0);
+        // 接続が切れた（heartbeat が届かなかった）ときも同じ。
+        app.own.presences.wake();
+        app.poll_presence_query();
+        app.on_app_event(AppEvent::HeartbeatDone {
+            generation: app.own.generation,
+            result: Err(()),
+        });
+        assert_eq!(answered(&mut events).await, 0);
     }
 
     #[tokio::test]
