@@ -322,6 +322,32 @@ class TimeZonesTest {
     }
 
     @Test
+    fun anUnsureDetectionIsDroppedWhenAnotherDeviceTurnsTheAccountManual() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        var device = "Europe/Paris"
+        val sync = sync(account, store, { device })
+        // 送った検出の結果が分からない（届いたかもしれない）。
+        account.fail = IllegalStateException("offline")
+        sync.start()
+        runCurrent()
+        account.fail = null
+        assertEquals(listOf<Pair<String, Boolean?>>("Europe/Paris" to null), account.sent)
+        // 端末が前回の値に戻った。別の端末がアカウントを手動にし（この端末は読み込みで知る）、送り直しの待ちを捨てる。
+        device = "Asia/Tokyo"
+        account.zone.value = OwnZone("Asia/Kolkata", false)
+        runCurrent()
+        advanceTimeBy(5 * minute)
+        runCurrent()
+        assertEquals(1, account.sent.size)
+        // 別の端末が自分の値で自動に戻した。動いていないこの端末の古い検出で、その値を上書きしない。
+        account.zone.value = OwnZone("Europe/Berlin", true)
+        runCurrent()
+        assertEquals(1, account.sent.size)
+        assertEquals(OwnZone("Europe/Berlin", true), account.zone.value)
+    }
+
+    @Test
     fun eachAccountKeepsItsOwnDetectionAndAStoppedAccountSendsNothing() = runTest {
         val first = Account("Asia/Tokyo")
         val second = Account("Asia/Tokyo")
