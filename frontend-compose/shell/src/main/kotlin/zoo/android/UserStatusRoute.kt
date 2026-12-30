@@ -74,7 +74,26 @@ internal fun statusEmojiScreens(screen: AndroidScreen, sidebar: AndroidScreen.Ch
 
 /** 出しているステータスの絵文字に、一覧で引けていないカスタム絵文字があるか。ないときは一覧を取得しない。 */
 internal fun needsStatusEmojiCatalog(shown: List<String>, emojiIndex: Map<String, String>): Boolean =
-    shown.any { isWorkspaceEmojiCandidate(it) && it !in emojiIndex }
+    unknownStatusEmoji(shown, emojiIndex).isNotEmpty()
+
+/** 出しているステータスの絵文字のうち、取得済みの一覧で引けないカスタム絵文字（`:name:`）。 */
+internal fun unknownStatusEmoji(shown: List<String>, emojiIndex: Map<String, String>): List<String> =
+    shown.filter { isWorkspaceEmojiCandidate(it) && it !in emojiIndex }.distinct()
+
+/**
+ * 出しているステータスに取得済みの一覧にない絵文字があれば、本文と同じ再検証（`noteUnknownEmojis`。同じ ETag の同じ名前は
+ * 繰り返さず、全体で最短 5 分間隔）に渡す。一覧が 24 時間以内でも、サーバーで追加された絵文字を画像にできる。
+ * 一覧の取得中や未取得の間は再検証しないので、取得が終わったら（[Session.workspaceEmojiLoading]）調べ直す。
+ */
+@Composable
+internal fun RevalidateStatusEmoji(session: Session, shown: List<String>, emojiIndex: Map<String, String>, active: Boolean) {
+    val unknown = remember(shown, emojiIndex) { unknownStatusEmoji(shown, emojiIndex) }
+    val loading = session.workspaceEmojiLoading
+    val online = session.env.online
+    LaunchedEffect(unknown, active, loading, online) {
+        if (active && !loading && unknown.isNotEmpty()) session.noteUnknownEmojis(unknown)
+    }
+}
 
 /** 出しているステータスの絵文字にアカウント絵文字（`:@username:`）があり、共有のアカウント一覧が要るか。 */
 internal fun needsStatusAccountProfiles(shown: List<String>): Boolean = shown.any { accountEmojiName(it) != null }
