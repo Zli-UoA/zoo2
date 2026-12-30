@@ -722,6 +722,35 @@ class PresenceHubTest {
     }
 
     @Test
+    fun anAnswerFromAQueryStartedBeforeTheTargetWasReopenedIsNotUsed() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        var close = hub.retain("a")
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(Presence.Active, hub.others.value["a"])
+        // 30 秒の照会の応答が遅い。その間に表示をすべて閉じ、同じ相手を開き直した。
+        server.queryGate = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(2, server.queries().size)
+        close()
+        close = hub.retain("a")
+        server.queryGate!!.complete(Unit)
+        server.queryGate = null
+        runCurrent()
+        assertNull(hub.others.value["a"], "閉じる前に始めた照会の答えを、開き直した登録に使わない")
+        // 次の照会（5秒あけて）で読む。
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(3, server.queries().size)
+        assertEquals(Presence.Active, hub.others.value["a"])
+        close()
+    }
+
+    @Test
     fun aClosedPlaceWhoseChannelWasInUseIsReplacedAndTheAnswerForItIsDropped() = runTest {
         val server = Server(this)
         server.active += "a"
@@ -1678,6 +1707,44 @@ class PresenceHubTest {
             server.override = "auto"
             hub.stop()
         }
+    }
+
+    @Test
+    fun aSaveOrConflictAnswerArrivingOfflineLeavesTheLampUnknownButAppliesTheSettings() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(Presence.Active, hub.own.value.presence)
+        // 通知の一時停止を保存したが、応答の前に切断した。応答（アクティブ）は切断の後に届いた。
+        server.patchAnswerGate = CompletableDeferred()
+        val until = testScheduler.currentTime + 30 * minute
+        val save = async { hub.pauseNotifications(until) }
+        runCurrent()
+        hub.update(online = false, visible = true, interactive = true)
+        server.patchAnswerGate!!.complete(Unit)
+        server.patchAnswerGate = null
+        save.await()
+        assertNull(hub.own.value.presence, "オフラインの間は保存の応答の在席で点けない")
+        assertEquals(until, hub.own.value.dndUntil, "通知の一時停止は反映する")
+        assertEquals(6L, hub.settingsRev)
+        // 409 の現在値（ほかの端末で手動の離席・版 8）も、手動の設定と版は反映し、自動のアクティブでは点けない。
+        server.rev = 7
+        assertFailsWith<OwnProfileConflict> { hub.setManualAway(true) }
+        assertEquals(7L, hub.settingsRev)
+        server.rev = 8
+        server.override = "auto"
+        assertFailsWith<OwnProfileConflict> { hub.setManualAway(true) }
+        assertEquals(8L, hub.settingsRev)
+        assertFalse(hub.own.value.manualAway)
+        assertNull(hub.own.value.presence)
+        // 手動の離席は、オフラインでも離席を示す。
+        server.rev = 9
+        server.override = "away"
+        assertFailsWith<OwnProfileConflict> { hub.setManualAway(false) }
+        assertTrue(hub.own.value.manualAway)
+        assertEquals(Presence.Away, hub.own.value.presence)
     }
 
     @Test

@@ -615,9 +615,10 @@ class PresenceHub(
         // 表示している設定より新しい版で手動の設定が違えば（ほかの端末での手動の離席・解除）、読む間の heartbeat の応答より
         // 読み込みの手動の設定を使う。手動の設定が同じなら、heartbeat の自動の在席を守る。
         val newer = rev != null && (shownRev == null || rev > shownRev)
-        // この端末が在席を送っていない（背面だけで動き、操作から60分を過ぎた・まだ操作がない、画面オフ）なら、本人のランプは
-        // 読み込みの在席で点けず不明のままにする（手動の離席は離席を示す）。
-        val reporting = interactive && presenceShouldSend(now(), lastActivity, lastSent)
+        // この端末が在席を送っていない（背面だけで動き、操作から60分を過ぎた・まだ操作がない、画面オフ、オフライン）なら、
+        // 本人のランプは読み込み・保存の応答・409 の現在値の在席で点けず不明にする（手動の離席は離席を示す。手動の設定・
+        // 通知の一時停止・版は反映する）。
+        val reporting = online && interactive && presenceShouldSend(now(), lastActivity, lastSent)
         val before = ownState.value
         ownState.update {
             val keep = keepPresence && !(newer && it.manualAway != manualAway)
@@ -867,6 +868,8 @@ class PresenceHub(
         val sorted = targets.entries.sortedWith(
             compareByDescending<Map.Entry<String, Target>> { it.value.shownBy.isNotEmpty() }.thenByDescending { it.value.at })
         val chosen = sorted.take(PRESENCE_MAX_TARGETS).map { it.key to channelOf(it.key, it.value) }
+        // 照会した登録。照会中に表示をすべて閉じて開き直した相手（新しい登録）には、この答えを使わない。
+        val asked = sorted.take(PRESENCE_MAX_TARGETS).associate { it.key to it.value }
         // 上限を超えた相手は、要求を大きくせず不明にする。
         val extra = sorted.drop(PRESENCE_MAX_TARGETS).map { it.key }.toSet()
         if (extra.isNotEmpty()) othersState.update { it - extra }
@@ -903,6 +906,12 @@ class PresenceHub(
                 val updated = current.toMutableMap()
                 for ((id, channel) in chosen) {
                     val target = targets[id]
+                    if (target != null && target !== asked[id]) {
+                        // 照会の前に始めた答えは、開き直した登録には古い。次の照会（5秒あけて）まで不明にする。
+                        updated.remove(id)
+                        dirty = true
+                        continue
+                    }
                     if (id in moved) {
                         updated.remove(id)
                         continue
