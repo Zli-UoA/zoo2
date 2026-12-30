@@ -77,8 +77,6 @@ function createDeferred<T>() {
 
 function makeMockApi(overrides: Partial<ChannelNotesApi> = {}): ChannelNotesApi {
   return {
-    startZeeeOAuth: async () => ({ authorize_url: "https://auth.example.test/oauth2/authorize" }),
-    disconnectZeee: async () => ({ revocation_confirmed: true }),
     listZeee: async () => ({
       pages: [
         {
