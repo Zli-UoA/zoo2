@@ -621,6 +621,10 @@ class PresenceHub(
                     // 応答を待っている保存は、そのタイムゾーンを採らずに読み直す（読み込みは 1 本ずつ）。
                     zoneGen++
                     zoneState.value = it
+                } else if (!stopped) {
+                    // 読む間に保存の応答のタイムゾーンを反映した。この応答が保存の前後どちらの値かは分からないので、
+                    // タイムゾーンを採らずに、この読み込みの後にもう 1 回読む。
+                    reloadOwn = true
                 }
             }
             val adopted = if (rev != null) !olderThanKnown(rev) else gen == ownGen

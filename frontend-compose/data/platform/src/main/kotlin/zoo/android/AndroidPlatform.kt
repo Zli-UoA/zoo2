@@ -49,10 +49,10 @@ private const val DefaultAttachmentCacheMiB = 512
 fun accountCacheDirectory(context: android.content.Context, base: String, user: String) =
     context.cacheDir.resolve("accounts/${AttachmentImageDiskCache.digest("$base:$user")}")
 
-/** アカウント単位の、端末だけに置く入力の状態（会話の下書き、最近使った絵文字）の保存先。 */
 /** この端末でこのアカウントが前回検出したタイムゾーンの、アカウントの保存先での名前。 */
 private const val DetectedTimeZoneKey = "time-zone:detected"
 
+/** アカウント単位の、端末だけに置く入力の状態（会話の下書き、最近使った絵文字）の保存先。 */
 fun accountInputPreferences(context: android.content.Context, cacheDirectory: java.io.File) =
     context.getSharedPreferences("account-input-${cacheDirectory.name}", 0)
 

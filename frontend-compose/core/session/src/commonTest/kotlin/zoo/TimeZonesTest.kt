@@ -438,11 +438,42 @@ class TimeZonesTest {
         assertEquals(OwnZone("Asia/Kolkata", false), hub.saveZone("Asia/Kolkata", automatic = false))
         val patch = calls.last { it.first == "PATCH" }.second!!
         assertEquals(setOf("time_zone", "time_zone_automatic"), patch.keys, "版の対象ではないので base_rev を送らない")
-        zone = JsonPrimitive("Asia/Tokyo")
-        automatic = true
+        val readsBefore = calls.count { it.first == "GET" }
         readGate!!.complete(Unit)
         runCurrent()
         assertEquals(OwnZone("Asia/Kolkata", false), hub.zone.value)
+        // 保存の応答を反映する前に読み始めた応答は、保存の前後どちらの値かが分からないので、もう 1 回だけ読む。
+        assertEquals(readsBefore + 1, calls.count { it.first == "GET" })
+        hub.stop()
+    }
+
+    @Test
+    fun aZoneSaveAnswerWithANewerManualSettingDropsTheHeartbeatAnswersInFlight() = runTest {
+        val beat = CompletableDeferred<Unit>()
+        val hub = PresenceHub("me", backgroundScope, { path, method, _ ->
+            when {
+                path == "/api/presence/heartbeat" -> {
+                    beat.await()
+                    // 手動の離席の前に送った heartbeat は、自動の在席（アクティブ）で答える。
+                    obj("presence" to "active", "presence_override" to "auto", "effective_presence" to "active")
+                }
+                method == "GET" -> obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+                    "time_zone" to "Asia/Tokyo", "time_zone_automatic" to true)
+                // ほかの端末が手動の離席にした後（版 4）の、タイムゾーンだけの保存の応答。
+                else -> obj("presence" to "away", "presence_override" to "away", "profile_rev" to 4,
+                    "time_zone" to "Europe/Paris", "time_zone_automatic" to true)
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(false, hub.own.value.manualAway)
+        hub.saveZone("Europe/Paris")
+        assertEquals(true, hub.own.value.manualAway)
+        // 保存の前に送った heartbeat の応答は古い手動の設定で答えるので、使わない。
+        beat.complete(Unit)
+        runCurrent()
+        assertEquals(true, hub.own.value.manualAway)
+        assertEquals(Presence.Away, hub.own.value.presence)
         hub.stop()
     }
 
