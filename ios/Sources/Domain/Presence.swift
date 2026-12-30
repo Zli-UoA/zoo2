@@ -134,6 +134,9 @@ struct HeartbeatSchedule: Equatable, Sendable {
     private(set) var forcedAt: Date?
     /// 送信中のものが即時送信（本人の操作から頼んだ送信）か。認証を待つ間に前の成功から 90 秒を過ぎても送る。
     private(set) var sendingForced = false
+    /// 期限の後の操作で数え直した時刻。それより前に送った送信の成功は、期限と間隔に使わない
+    /// （数え直す前から送信中だった古い送信の成功で、その操作から始めた送信を止めない）。
+    private(set) var restartedAt: Date?
 
     private static func elapsed(_ since: Date, _ now: Date) -> TimeInterval { max(0, now.timeIntervalSince(since)) }
 
@@ -171,6 +174,10 @@ struct HeartbeatSchedule: Equatable, Sendable {
             lastAttempt = nil
             lastSuccess = nil
             firstAttempt = nil
+            restartedAt = now
+            // この操作から始める送信は、本人の操作から頼んだ送信として扱う（前の成功からの 90 秒では止めない）。
+            forced = true
+            forcedAt = now
         }
         // その場で起きた操作なので、時計が戻った後でも今の時刻で記録する（無操作 60 分をそこから数える）。
         lastInput = now
@@ -181,8 +188,9 @@ struct HeartbeatSchedule: Equatable, Sendable {
     /// 間隔を待たずに送る予約だけをする。期限はこの要求の時刻で判定し（送信中なら、その完了後に送る時刻ではない）、
     /// 止まっていた（保存を待つ間に期限が切れていた）ら予約せず `false` を返す。予約が重なったら、最も新しい要求の時刻を使う。
     /// 送信中の要求を待った後に頼む場合（`now` はその前の時刻）、待つ間に期限で止めていても、要求の時点で切れていなければ予約する。
-    mutating func forceIfRunning(at now: Date) -> Bool {
-        guard lastInput != nil, !expired(at: now) else { return false }
+    /// `overridingHalt` は、送信中の要求を待った後に頼む場合だけ真にする（頼んだ時点では止まっていなかった）。
+    mutating func forceIfRunning(at now: Date, overridingHalt: Bool = false) -> Bool {
+        guard lastInput != nil, overridingHalt || !halted, !expired(at: now) else { return false }
         halted = false
         forced = true
         forcedAt = max(forcedAt ?? now, now)
@@ -229,11 +237,18 @@ struct HeartbeatSchedule: Equatable, Sendable {
 
     /// 送信の結果。成功の時刻は送った時刻にする（サーバーの期限は受信時から数える）。
     /// 認証を待ってから送った成功なら、次の定期の送信もその時刻から 30 秒で数える（送信を始めた時刻からではない）。
+    /// 期限の後の操作で数え直す前に送った成功は使わない。頼んだ即時送信より後に実際に送った成功なら、その即時送信は送らない
+    /// （その操作の後に送れているため）。
     mutating func finish(sentAt: Date, ok: Bool) {
         inFlight = false
         guard ok else { return }
+        if let restartedAt, sentAt < restartedAt { return }
         lastSuccess = max(lastSuccess ?? sentAt, sentAt)
-        if let lastAttempt, sentAt > lastAttempt { self.lastAttempt = sentAt }
+        if lastAttempt.map({ sentAt > $0 }) ?? true { lastAttempt = sentAt }
+        if forced, let forcedAt, sentAt >= forcedAt {
+            forced = false
+            self.forcedAt = nil
+        }
     }
 
     /// 次に `start` を試す時刻。送信中・停止中は `nil`（応答か次の操作で試し直す）。

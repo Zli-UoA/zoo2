@@ -202,6 +202,58 @@ struct HeartbeatScheduleTests {
         #expect(!schedule.mayStillSend(at: at(5000 + 3600)))
     }
 
+    @Test("期限の後の操作から始める送信は、数え直す前から送信中だった古い送信の成功で止めず、認証を待つ間に 90 秒を過ぎても送る")
+    func restartIgnoresOlderInFlightSuccess() {
+        var schedule = HeartbeatSchedule()
+        _ = schedule.input(at: at(0))
+        _ = schedule.start(at: at(0))
+        schedule.finish(sentAt: at(0), ok: true)
+        let periodic = schedule.start(at: at(30))
+        #expect(periodic != nil)
+        // 最後の成功から 90 秒を過ぎて操作した（30 秒の送信はまだ送信中）。
+        let restarted = schedule.input(at: at(95))
+        #expect(restarted)
+        // 30 秒に送った送信の成功が遅れて届いても、その操作から始める送信を止めない。
+        schedule.finish(sentAt: at(30), ok: true)
+        let resumed = schedule.start(at: at(100))
+        #expect(resumed != nil)
+        #expect(!schedule.halted)
+        #expect(schedule.mayStillSend(at: at(121)))
+    }
+
+    @Test("期限の後の操作の後に実際に送れた成功は、次の定期の送信をその時刻から 30 秒で数え、その操作のための即時送信を重ねない")
+    func restartSatisfiedByLaterSend() {
+        var schedule = HeartbeatSchedule()
+        _ = schedule.input(at: at(0))
+        _ = schedule.start(at: at(0))
+        schedule.finish(sentAt: at(0), ok: true)
+        let periodic = schedule.start(at: at(30))
+        #expect(periodic != nil)
+        let restarted = schedule.input(at: at(95))
+        #expect(restarted)
+        // 30 秒の送信は認証を待っていて、操作の後の 96 秒に実際に送って成功した。
+        schedule.finish(sentAt: at(96), ok: true)
+        #expect(!schedule.forced)
+        #expect(schedule.nextAttempt(after: at(96)) == at(126))
+        let again = schedule.start(at: at(96))
+        #expect(again == nil)
+    }
+
+    @Test("止めた後に頼んだ即時送信は、時計が戻って要求の時刻が期限の前に見えても予約しない")
+    func haltedForceNotOverriddenByClock() {
+        var schedule = HeartbeatSchedule()
+        _ = schedule.input(at: at(0))
+        _ = schedule.start(at: at(0))
+        schedule.finish(sentAt: at(0), ok: true)
+        _ = schedule.input(at: at(80))
+        let stopped = schedule.start(at: at(91))
+        #expect(stopped == nil)
+        #expect(schedule.halted)
+        let forced = schedule.forceIfRunning(at: at(85))
+        #expect(!forced)
+        #expect(schedule.halted)
+    }
+
     @Test("止まった後は、即時送信を予約しない")
     func noForceWhenHalted() {
         var schedule = HeartbeatSchedule()
@@ -1517,49 +1569,62 @@ struct PresenceStoreTests {
         try await until { client.heartbeats.count == 2 && store.presence(of: "me") == .active }
     }
 
-    @Test("認証を待つ間に 90 秒の期限が切れたら送らず、ランプを不明にし、次の操作まで送らない")
+    @Test("定期の送信は、認証を待つ間に 90 秒の期限が切れたら送らず、点いていたランプを不明にし、次の操作まで送らない")
     func leaseLapsedDuringAuthWaitSkipsSend() async throws {
         let client = PresenceStub()
-        client.holdAuth = true
         var clock = at(0)
         let store = PresenceStore(client: client, userID: "me", now: { clock })
         defer { store.shutdown() }
         store.sceneChanged(active: true)
-        try await until { client.heartbeats.count == 1 }
-        // 認証を 95 秒待った（OS の停止など）。その間に本人の操作はない。
+        try await until { client.sentHeartbeats == 1 && store.presence(of: "me") == .active }
+        // 30 秒後の定期の送信が、認証を待つ（回線の復帰で送り始める）。
+        client.holdAuth = true
+        clock = at(30)
+        store.connectionChanged(online: false)
+        store.connectionChanged(online: true)
+        try await until { client.heartbeats.count == 2 }
+        store.receive(OwnProfile(status: .empty, rev: 1, presence: .active), from: store.beginProfileRead())
+        #expect(store.presence(of: "me") == .active)
+        // 認証を待つ間に、最後の成功から 90 秒を過ぎた。その間に本人の操作はない。
         clock = at(95)
-        client.heartbeatSentAt = at(95)
         client.holdAuth = false
         try await Task.sleep(for: .milliseconds(300))
-        #expect(client.sentHeartbeats == 0)
+        #expect(client.sentHeartbeats == 1)
         #expect(store.presence(of: "me") == nil)
-        #expect(client.heartbeats.count == 1)
+        #expect(client.heartbeats.count == 2)
         // 次の操作で、その操作から数え直して送る。
         store.recordActivity()
-        try await until { client.sentHeartbeats == 1 && store.presence(of: "me") == .active }
+        try await until { client.sentHeartbeats == 2 && store.presence(of: "me") == .active }
     }
 
     @Test("認証を待つ間に期限が切れて送らなかった定期の送信は、「アクティブに変更」の結果に使わず、その後の即時送信の結果を待つ")
     func skippedPeriodicSendLeavesSetActiveResult() async throws {
         let client = PresenceStub()
-        client.holdAuth = true
         var clock = at(0)
         let store = PresenceStore(client: client, userID: "me", now: { clock })
         defer { store.shutdown() }
         store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         store.sceneChanged(active: true)
-        try await until { client.heartbeats.count == 1 }
-        // 最初の送信が認証を待つ間に、「アクティブに変更」を保存した（期限の前）。
+        try await until { client.sentHeartbeats == 1 }
+        // 30 秒後の定期の送信が、認証を待つ（回線の復帰で送り始める）。
+        client.holdAuth = true
+        clock = at(30)
+        store.connectionChanged(online: false)
+        store.connectionChanged(online: true)
+        try await until { client.heartbeats.count == 2 }
+        // 期限内の操作（送信を再開しない）の後、定期の送信が認証を待つ間に「アクティブに変更」を保存した（期限の前）。
+        clock = at(31)
+        store.recordActivity()
         clock = at(35)
         let change = Task { await store.setManualAway(false) }
         try await until { !client.patches.isEmpty }
         try await Task.sleep(for: .milliseconds(50))
-        // 認証の待ちが 90 秒を過ぎて終わった。最初の送信は送らず、「アクティブに変更」の送信は送る。
+        // 認証の待ちが、最後の成功から 90 秒を過ぎて終わった。定期の送信は送らず、「アクティブに変更」の送信は送る。
         clock = at(95)
         client.heartbeatSentAt = at(95)
         client.holdAuth = false
         #expect(await change.value == .saved)
-        #expect(client.sentHeartbeats == 1)
+        #expect(client.sentHeartbeats == 2)
         #expect(store.presence(of: "me") == .active)
     }
 
@@ -1626,6 +1691,9 @@ struct PresenceStoreTests {
         store.receive(OwnProfile(status: .empty), from: store.beginProfileRead())
         store.sceneChanged(active: true)
         try await until { client.heartbeats.count == 1 }
+        // 期限内の操作（送信を再開しない）。「アクティブに変更」は、送信中の要求の後に送る予約になる。
+        clock = at(1)
+        store.recordActivity()
         clock = at(35)
         let change = Task { await store.setManualAway(false) }
         try await until { !client.patches.isEmpty }

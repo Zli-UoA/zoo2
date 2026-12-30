@@ -360,6 +360,8 @@ final class PresenceStore {
                 // 表示に使わなかった応答は `beatsAccepted` に数えない（読み始めた取得の在席と手動の離席を、使わなかった応答のために捨てない）。
             }
             waiters.forEach { $0.resume(returning: accepted) }
+            // 「アクティブに変更」の後に実際に送れた成功なら、予約した即時送信は送らず、その結果を待っている操作へ返す。
+            if !heartbeat.forced, !forcedWaiters.isEmpty { resumeForcedWaiters(accepted) }
             pumpHeartbeat()
         }
     }
@@ -394,13 +396,13 @@ final class PresenceStore {
     /// 操作は押したとき（保存の前）に 1 回だけ記録済みなので、ここでは数え直さない。今の期限で送れるかを判定し、
     /// 保存を待つ間に送信が止まっていたら（最後の成功から 90 秒）、次の操作まで送らない。
     /// `requestedAt` は即時送信を頼んだ時刻（保存の応答の後。送信中の要求を待つ前）。期限はこの時刻で判定する。
-    private func reportNow(requestedAt: Date? = nil) async -> Bool {
+    private func reportNow(requestedAt: Date? = nil, overridingHalt: Bool = false) async -> Bool {
         guard started, !stopped else { return false }
         // 保存の応答が回線の切断後に届いたら、即時送信は予約しない（回線が戻ったら、通常の間隔と期限で送る）。
         guard online else { return false }
         // 止まっていない間に限り予約する。期限はこの要求の時刻で判定し、送信中の要求を待つ間に切れても送る。
         // 期限が切れていたら予約せず、送信を止める（自分の点も不明にする）。
-        guard heartbeat.forceIfRunning(at: requestedAt ?? now()) else {
+        guard heartbeat.forceIfRunning(at: requestedAt ?? now(), overridingHalt: overridingHalt) else {
             pumpHeartbeat()
             return false
         }
@@ -548,9 +550,12 @@ final class PresenceStore {
     private func reportAfterResume(since began: Date, baseline: Int?) async -> Bool {
         // 即時送信を頼んだ時刻。送信中の要求の結果を待つ間に期限が切れても、この時刻で判定して送る。
         let requested = now()
+        let epoch = heartbeatEpoch
+        let haltedAtRequest = heartbeat.halted
         guard let attempt = heartbeat.lastAttempt, attempt >= began else { return await reportNow(requestedAt: requested) }
         if heartbeat.inFlight, let task = heartbeatTask { await task.value }
-        guard started, !stopped, online else { return false }
+        // 待つ間に回線が切れた・シーンが切れた（送信を取り消した）なら、切断前の要求で送らない。
+        guard started, !stopped, online, epoch == heartbeatEpoch else { return false }
         if let success = heartbeat.lastSuccess, success >= began, !heartbeat.lapsed(at: now()) {
             // 保存の応答を採用できなかった（より新しい設定を先に取り込んでいた）か、待つ間に新しい本人の設定
             // （ほかの端末の手動の離席など）を取り込んでいたら、この操作から表示を書き戻さない。
@@ -560,7 +565,8 @@ final class PresenceStore {
             applyHeartbeat(HeartbeatReply(presence: .active))
             return true
         }
-        return await reportNow(requestedAt: requested)
+        // 頼んだ時点で止まっていなければ、待つ間に期限で止めていても、頼んだ時刻で判定して送る。
+        return await reportNow(requestedAt: requested, overridingHalt: !haltedAtRequest)
     }
 
     /// 通知を `pause` の長さだけ止める。`nil` なら再開する。在席とステータスは変えない。
