@@ -423,7 +423,8 @@ class PresenceHub(
             } }
                 ?: error("Presence heartbeat timed out")
             if (stopped) return false
-            lastSent = maxOf(lastSent ?: at, at)
+            // リースはサーバーが受け取った時刻から数える。認証を待った時間を引かず、要求を始める直前の時刻にする。
+            lastSent = maxOf(lastSent ?: sentAt, sentAt)
             if (linkDown) {
                 // 接続が戻った。待たずに相手を照会し直す。
                 linkDown = false

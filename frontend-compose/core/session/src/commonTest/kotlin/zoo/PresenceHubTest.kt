@@ -1642,6 +1642,70 @@ class PresenceHubTest {
     }
 
     @Test
+    fun theLeaseIsCountedFromTheSendAfterTheAuthWait() = runTest {
+        val server = Server(this)
+        // 最初の認証の準備（トークンの更新）に10秒かかる。リースはサーバーが受け取った時刻（要求を始める直前）から数える。
+        var authWait = true
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                if (authWait) delay(10 * second)
+                authWait = false
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = true, interactive = true)
+        advanceTimeBy(10 * second + 1)
+        runCurrent()
+        assertEquals(listOf(10 * second), server.beats().map { it.at })
+        hub.update(online = true, visible = false, interactive = false)
+        // 実際の送信から85秒（認証を待ち始めてから95秒）で画面を点けた。リースは残っているので、操作を待たずに送る。
+        advanceTimeBy(85 * second - 1)
+        hub.update(online = true, visible = false, interactive = true)
+        runCurrent()
+        assertEquals(2, server.beats().size, "認証を待った時間だけリースを早く切らさない")
+    }
+
+    @Test
+    fun hidingGoingOfflineOrAFailedHeartbeatCancelsTheQueryRequestItself() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        var cancelled = 0
+        val hub = PresenceHub("me", backgroundScope, { path, method, body ->
+            try {
+                server.handle(path, method, body)
+            } catch (stop: CancellationException) {
+                if (path == "/api/presence/query") cancelled++
+                throw stop
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        hub.retain("a")
+        // 照会の応答が遅い間に、非表示・切断・heartbeat の失敗が起きたら、要求そのものを取り消す（応答を無視するだけでなく）。
+        server.queryGate = CompletableDeferred()
+        advanceTimeBy(300)
+        runCurrent()
+        hub.update(online = true, visible = false, interactive = true)
+        runCurrent()
+        assertEquals(1, cancelled, "非表示")
+        hub.update(online = true, visible = true, interactive = true)
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(2, server.queries().size)
+        hub.update(online = false, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(2, cancelled, "切断")
+        hub.update(online = true, visible = true, interactive = true)
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(3, server.queries().size)
+        server.failBeats = true
+        hub.recordActivity()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(3, cancelled, "heartbeat の失敗")
+    }
+
+    @Test
     fun aSlowTokenRefreshDoesNotKeepHeartbeatsQueriesOrReadsPastTheirDeadline() = runTest {
         val server = Server(this)
         server.active += "a"

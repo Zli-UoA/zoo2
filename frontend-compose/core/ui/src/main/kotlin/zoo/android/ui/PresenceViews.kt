@@ -41,12 +41,20 @@ class PresenceDisplay(
 val LocalPresenceDisplay = compositionLocalOf { PresenceDisplay() }
 
 /**
+ * いま表示しているチャンネル（会話・スレッド・メンバー一覧）。ランプに表示箇所のチャンネルが渡されなければ、これを照会の
+ * 候補として登録する（ゲストの照会は、相手と今も共有している表示中のチャンネルを優先する）。
+ */
+val LocalPresenceChannel = compositionLocalOf<String?> { null }
+
+/**
  * アバターの右下に重ねる在席のランプ。アクティブは緑の丸、離席は灰色の輪。未取得・通信失敗は何も出さない。
  * 文字は出さず、読み上げに状態名を渡す。[LocalHomeRowVisible] が false の行では出さず、照会の対象にも加えない。
  */
 @Composable
 fun PresenceLamp(userId: String, colors: AndroidColors, avatar: Dp, modifier: Modifier = Modifier, channelId: String? = null) {
     if (userId.isEmpty()) return
+    // 表示箇所が渡さなければ、いま表示しているチャンネル（会話の発言者、メンバー一覧）を登録する。
+    @Suppress("NAME_SHADOWING") val channelId = channelId ?: LocalPresenceChannel.current
     // 表示していない行（1ペインで会話の背後に残した DM 一覧、画面外に先読みした行）は照会の対象から外す。
     if (LocalHomeRowVisible.current == false) return
     val display = LocalPresenceDisplay.current
