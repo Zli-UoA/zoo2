@@ -554,9 +554,10 @@ impl App {
                         Some((user_id.clone(), ZoneRead::Loaded(profile.time_zone.clone())));
                 }
                 // 名簿にいる相手は、時刻の行に失敗と再試行を示す（名簿にいない相手はステータスの行が示す）。
+                // 読み始めた後に名簿に加わった相手も、今は名簿のステータスを示すので時刻の行に示す。
                 Err(_) => {
-                    if let Some((_, state @ ZoneRead::Loading)) = &mut self.outside.zone {
-                        *state = ZoneRead::Failed;
+                    if self.store.user(user_id).is_some() {
+                        self.outside.zone = Some((user_id.clone(), ZoneRead::Failed));
                     }
                 }
             }
@@ -1664,6 +1665,48 @@ mod tests {
         app.own.profile_in_flight = true;
         app.load_outside("u1");
         assert!(app.own.profile_due.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_of_someone_who_joined_the_roster_meanwhile_can_be_retried() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        feed_me(&mut app, json!({"id":"u1","user_name":"alice"}));
+        Mock::given(method("GET"))
+            .and(path("/api/users/u9/profile"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+        app.user_detail = Scroll::default();
+        // Outside the roster when opened: the whole profile is read.
+        app.load_outside("u9");
+        app.mode = Mode::UserDetail {
+            user_id: "u9".into(),
+        };
+        assert!(app.outside.zone.is_none());
+        // They share a channel now, before the read fails.
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![Change::Upsert {
+                    key: "u9".into(),
+                    row: json!({"id":"u9","user_name":"ivan"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                }],
+                up_to_date: true,
+            },
+        ));
+        next_outside(&mut app, &mut events).await;
+        // The roster's status is shown; the time zone line tells the failure and `r` reads again.
+        assert_eq!(app.outside.zone, Some(("u9".into(), ZoneRead::Failed)));
+        app.on_user_detail_key(
+            KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+            "u9".into(),
+        );
+        assert_eq!(app.outside.zone, Some(("u9".into(), ZoneRead::Loading)));
     }
 
     #[tokio::test]

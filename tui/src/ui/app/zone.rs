@@ -122,18 +122,25 @@ fn read_table(path: &PathBuf) -> BTreeMap<String, String> {
 }
 
 impl App {
+    /// 前回の検出値を記録する鍵。設定のディレクトリは接続先で分かれないので、接続先と利用者の組
+    /// にする（別のサーバーの同じ ID の記録で、初めての保存を省かない）。
+    fn zone_store_key(&self) -> String {
+        format!("{} {}", self.api_base_url.trim_end_matches('/'), self.me.id)
+    }
+
     /// 前回の検出値を設定のディレクトリから読む。
     pub fn restore_zone_store(&mut self, path: PathBuf) {
-        self.own.zone.last = read_table(&path).remove(&self.me.id);
+        self.own.zone.last = read_table(&path).remove(&self.zone_store_key());
         self.own.zone.path = Some(path);
     }
 
     fn remember_detected(&mut self, detected: &str) {
+        let key = self.zone_store_key();
         let sync = &mut self.own.zone;
         sync.last = Some(detected.to_owned());
         if let Some(path) = &sync.path {
             let mut table = read_table(path);
-            table.insert(self.me.id.clone(), detected.to_owned());
+            table.insert(key, detected.to_owned());
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
@@ -444,6 +451,28 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_last_detection_is_kept_per_server_and_account() {
+        let dir = std::env::temp_dir().join(format!("zoo2-tz-{}", uuid::Uuid::new_v4().simple()));
+        let path = dir.join("time-zone.json");
+        let (mut a, _a) = crate::ui::app::tests::api_test_app("http://server-a.test");
+        a.restore_zone_store(path.clone());
+        a.remember_detected("Asia/Tokyo");
+        // The same account on the same server finds it again.
+        let (mut again, _again) = crate::ui::app::tests::api_test_app("http://server-a.test/");
+        again.restore_zone_store(path.clone());
+        assert_eq!(again.own.zone.last.as_deref(), Some("Asia/Tokyo"));
+        // Another server with the same user ID starts without it, so its first zone is sent.
+        let (mut b, _b) = crate::ui::app::tests::api_test_app("http://server-b.test");
+        b.restore_zone_store(path.clone());
+        assert_eq!(b.own.zone.last, None);
+        assert_eq!(
+            action("Asia/Tokyo", b.own.zone.last.as_deref(), &auto(None)),
+            Action::Send
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
