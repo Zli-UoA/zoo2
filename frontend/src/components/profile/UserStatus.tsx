@@ -847,6 +847,8 @@ function ZoneSettings({ zone }: { zone: ZoneSetting }) {
   useEffect(() => onOpen.current?.(), []);
   // Automatic shows what this device detects; manual starts the list at the current value.
   const current = zone.value ?? detected ?? "UTC";
+  // Turning automatic off keeps by hand the zone shown while automatic.
+  const shown = detected ?? zone.value ?? "UTC";
   return (
     <SettingRow icon={<Globe2 />} label={t("userStatus.zone")} description={t("userStatus.public")}>
       <div className="flex flex-col items-end gap-2 text-sm">
@@ -856,7 +858,7 @@ function ZoneSettings({ zone }: { zone: ZoneSetting }) {
             aria-label={t("userStatus.auto")}
             checked={!zone.manual}
             disabled={zone.saving}
-            onCheckedChange={(checked) => zone.onChange(checked ? null : current)}
+            onCheckedChange={(checked) => zone.onChange(checked ? null : shown)}
           />
         </label>
         {zone.manual ? (

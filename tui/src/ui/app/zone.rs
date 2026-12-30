@@ -7,8 +7,7 @@
 //! 画面がない。手動のあいだは何も送らず、送ってもサーバーは手動の値を変えない。
 
 use std::{
-    collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -92,7 +91,7 @@ pub(in crate::ui) struct ZoneSync {
     pub(in crate::ui) zone: Option<OwnZone>,
     /// この端末で前回検出し、サーバーと合わせた値。
     last: Option<String>,
-    /// 前回の検出値を残すファイル（アカウントごとの表）。テストでは None。
+    /// 前回の検出値を残すファイル（接続先と利用者の組ごとに1つ。`record_file`）。テストでは None。
     path: Option<PathBuf>,
     in_flight: bool,
     /// 保存の応答で設定を受け取った回数と、取得中の本人のプロフィールを読み始めた時点の回数。
@@ -114,11 +113,20 @@ pub(in crate::ui) struct ZoneSync {
     overlapped: bool,
 }
 
-fn read_table(path: &PathBuf) -> BTreeMap<String, String> {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+/// 1件の記録。ファイル名はハッシュなので、鍵も持って取り違えを防ぐ。
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ZoneRecord {
+    key: String,
+    zone: String,
+}
+
+/// 鍵ごとのファイル名（FNV-1a）。接続先と利用者の組ごとにファイルを分け、別のアカウントの TUI と
+/// 同じ表を読み書きして相手の記録を消さない。
+fn record_file(dir: &Path, key: &str) -> PathBuf {
+    let hash = key.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    });
+    dir.join(format!("{hash:016x}.json"))
 }
 
 impl App {
@@ -128,9 +136,15 @@ impl App {
         format!("{} {}", self.api_base_url.trim_end_matches('/'), self.me.id)
     }
 
-    /// 前回の検出値を設定のディレクトリから読む。
-    pub fn restore_zone_store(&mut self, path: PathBuf) {
-        self.own.zone.last = read_table(&path).remove(&self.zone_store_key());
+    /// 前回の検出値を設定のディレクトリ（`dir`、記録ごとに1ファイル）から読む。
+    pub fn restore_zone_store(&mut self, dir: PathBuf) {
+        let key = self.zone_store_key();
+        let path = record_file(&dir, &key);
+        self.own.zone.last = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<ZoneRecord>(&bytes).ok())
+            .filter(|record| record.key == key)
+            .map(|record| record.zone);
         self.own.zone.path = Some(path);
     }
 
@@ -138,15 +152,21 @@ impl App {
         let key = self.zone_store_key();
         let sync = &mut self.own.zone;
         sync.last = Some(detected.to_owned());
-        if let Some(path) = &sync.path {
-            let mut table = read_table(path);
-            table.insert(key, detected.to_owned());
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Ok(json) = serde_json::to_vec(&table) {
-                let _ = std::fs::write(path, json);
-            }
+        let Some(path) = &sync.path else {
+            return;
+        };
+        let record = ZoneRecord {
+            key,
+            zone: detected.to_owned(),
+        };
+        let (Some(dir), Ok(json)) = (path.parent(), serde_json::to_vec(&record)) else {
+            return;
+        };
+        let _ = std::fs::create_dir_all(dir);
+        // 書きかけのファイルを読ませない（同じ記録を書くのは同じアカウントの TUI だけ）。
+        let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+        if std::fs::write(&temp, json).is_ok() && std::fs::rename(&temp, path).is_err() {
+            let _ = std::fs::remove_file(&temp);
         }
     }
 
@@ -461,20 +481,34 @@ mod tests {
     #[tokio::test]
     async fn the_last_detection_is_kept_per_server_and_account() {
         let dir = std::env::temp_dir().join(format!("zoo2-tz-{}", uuid::Uuid::new_v4().simple()));
-        let path = dir.join("time-zone.json");
         let (mut a, _a) = crate::ui::app::tests::api_test_app("http://server-a.test");
-        a.restore_zone_store(path.clone());
-        a.remember_detected("Asia/Tokyo");
-        // The same account on the same server finds it again.
-        let (mut again, _again) = crate::ui::app::tests::api_test_app("http://server-a.test/");
-        again.restore_zone_store(path.clone());
-        assert_eq!(again.own.zone.last.as_deref(), Some("Asia/Tokyo"));
-        // Another server with the same user ID starts without it, so its first zone is sent.
+        a.restore_zone_store(dir.clone());
+        // Another account's TUI (another server) starts at the same time, before a writes.
         let (mut b, _b) = crate::ui::app::tests::api_test_app("http://server-b.test");
-        b.restore_zone_store(path.clone());
+        b.restore_zone_store(dir.clone());
         assert_eq!(b.own.zone.last, None);
+        a.remember_detected("Asia/Tokyo");
+        let a_file = std::fs::read(a.own.zone.path.clone().unwrap()).unwrap();
+        b.remember_detected("Europe/Paris");
+        // Each record has its own file: b's write leaves a's record as it was.
+        assert_ne!(a.own.zone.path, b.own.zone.path);
         assert_eq!(
-            action("Asia/Tokyo", b.own.zone.last.as_deref(), &auto(None)),
+            std::fs::read(a.own.zone.path.clone().unwrap()).unwrap(),
+            a_file
+        );
+        // The same account on the same server finds its own again.
+        let (mut again, _again) = crate::ui::app::tests::api_test_app("http://server-a.test/");
+        again.restore_zone_store(dir.clone());
+        assert_eq!(again.own.zone.last.as_deref(), Some("Asia/Tokyo"));
+        let (mut again_b, _again_b) = crate::ui::app::tests::api_test_app("http://server-b.test");
+        again_b.restore_zone_store(dir.clone());
+        assert_eq!(again_b.own.zone.last.as_deref(), Some("Europe/Paris"));
+        // A server with no record starts without one, so its first zone is sent.
+        let (mut c, _c) = crate::ui::app::tests::api_test_app("http://server-c.test");
+        c.restore_zone_store(dir.clone());
+        assert_eq!(c.own.zone.last, None);
+        assert_eq!(
+            action("Asia/Tokyo", c.own.zone.last.as_deref(), &auto(None)),
             Action::Send
         );
         let _ = std::fs::remove_dir_all(dir);

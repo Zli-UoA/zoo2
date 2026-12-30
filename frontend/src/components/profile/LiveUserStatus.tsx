@@ -316,9 +316,19 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
             const detected = name === null ? readDeviceZone() : null;
             const value = name ?? detected ?? own.zone?.name;
             if (!value) return;
+            const invalid = (error: unknown) => error instanceof ApiError && error.status === 400;
+            // Turning automatic off with a zone the server does not know (this device's): keep
+            // the saved zone (or UTC) by hand instead, so the list to choose another one opens.
+            const fallback = name !== null && own.zone?.automatic ? (own.zone.name ?? "UTC") : null;
             setZoneSaving(true);
             hub
               .saveZone(value, name === null)
+              .catch((error: unknown) => {
+                if (hub.isStopped || !invalid(error) || !fallback || fallback === value)
+                  throw error;
+                toast.error(t("userStatus.zoneInvalid"));
+                return hub.saveZone(fallback, false);
+              })
               .then(
                 () => {
                   if (detected) writeDetected(hub.userId, detected);
@@ -327,9 +337,7 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
                   // Stopping the hub (sign-out, another account) aborts the save; not a failure.
                   if (hub.isStopped) return;
                   toast.error(
-                    error instanceof ApiError && error.status === 400
-                      ? t("userStatus.zoneInvalid")
-                      : t("userStatus.zoneSaveFailed"),
+                    invalid(error) ? t("userStatus.zoneInvalid") : t("userStatus.zoneSaveFailed"),
                   );
                 },
               )
