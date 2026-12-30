@@ -141,7 +141,9 @@ export function syncDeviceZone(
           if (error instanceof ApiError && error.status === 400) {
             unsure = false;
             writeDetected(userId, detected);
-          } else {
+          } else if (hub.getOwn().zone?.automatic === true) {
+            // Only while automatic: a manual zone (or another device's, after it turns
+            // automatic again) is not this device's to take back.
             unsure = true;
             failedAt = Date.now();
             // Try again once the pause ends, not at the first periodic check after it. A hidden
@@ -158,12 +160,16 @@ export function syncDeviceZone(
       });
   };
   const follow = () => {
-    const automatic = hub.getOwn().zone?.automatic === true;
-    if (automatic && !unwatch) unwatch = watchDeviceZone(check);
-    else if (!automatic && unwatch) {
-      // Switching back to automatic in the settings saves the device's zone itself.
+    const zone = hub.getOwn().zone;
+    const automatic = zone?.automatic === true;
+    if (zone && !automatic) {
+      // Every time it is manual, watching or not: switching back to automatic in the settings
+      // saves the device's zone itself, and another device's switch keeps its own zone.
       unsure = false;
       clearTimeout(retry);
+    }
+    if (automatic && !unwatch) unwatch = watchDeviceZone(check);
+    else if (!automatic && unwatch) {
       unwatch();
       unwatch = null;
     }
