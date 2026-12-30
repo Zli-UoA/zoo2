@@ -733,14 +733,14 @@ impl App {
                     let after_beat = self.own.beats != self.own.profile_beats;
                     let keep_presence = after_beat && !ended_away;
                     let manual = self.own.manual_away;
+                    let lamp = self.own.presence;
                     self.own.apply_profile(profile, keep_presence);
                     if after_beat && !newer {
                         // 同じ版（または版のない旧サーバー）の取得は、読み始めた後に受理された
-                        // heartbeat より古い。その heartbeat の手動の設定を戻さない。
+                        // heartbeat より古い。その heartbeat の手動の設定と点をどちらも戻さない
+                        // （取得の手動の離席で点だけ away にすると、メニューと食い違う）。
                         self.own.manual_away = manual;
-                        if manual == Some(true) {
-                            self.own.presence = Some(Presence::Away);
-                        }
+                        self.own.presence = lamp;
                     } else if newer && manual.is_some() && self.own.manual_away != manual {
                         // 新しい版が手動の設定を変えた（別の端末の保存）。それより前に送った
                         // heartbeat の応答は古い設定から答えるので、表示に使わない。
@@ -1403,6 +1403,22 @@ mod tests {
         assert_eq!(
             app.own.actions(Timestamp::now()).first(),
             Some(&OwnAction::Auto)
+        );
+
+        // The reverse: a read of revision 1 starts while manually away; another device goes
+        // back to automatic and the next heartbeat answers active; then the read (revision 1,
+        // manual away) answers. Both the setting and the lamp stay as the heartbeat left them.
+        app.own.profile_in_flight = true;
+        app.own.mark_read_start();
+        answer_heartbeat(&mut app, Ok(beat("active", Some("active"))));
+        assert_eq!(app.own.manual_away, Some(false));
+        assert_eq!(app.own.presence, Some(Presence::Active));
+        app.finish_own_profile(0, Ok(profile("away", "away", 1)));
+        assert_eq!(app.own.manual_away, Some(false));
+        assert_eq!(app.own.presence, Some(Presence::Active));
+        assert_eq!(
+            app.own.actions(Timestamp::now()).first(),
+            Some(&OwnAction::Away)
         );
     }
 
