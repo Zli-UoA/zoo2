@@ -144,8 +144,18 @@ struct HeartbeatSchedule: Equatable, Sendable {
 
     /// 止めたかどうかによらず、`now` の時点で無操作 60 分か 90 秒の期限を過ぎているか。
     private func expired(at now: Date) -> Bool {
+        idle(at: now) || leaseExpired(at: now)
+    }
+
+    /// 最後の操作から無操作 60 分を過ぎたか（操作がなければ `true`）。即時送信でも、今の時刻で判定する。
+    private func idle(at now: Date) -> Bool {
         guard let lastInput else { return true }
-        if Self.elapsed(lastInput, now) >= Self.idleLimit { return true }
+        return Self.elapsed(lastInput, now) >= Self.idleLimit
+    }
+
+    /// 最後の成功（まだなければ最初の送信）から 90 秒を過ぎたか。即時送信は、頼んだ時刻で判定する。
+    private func leaseExpired(at now: Date) -> Bool {
+        guard let lastInput else { return true }
         // 最後の成功（まだなければ最初の送信）から 90 秒を過ぎたら止める。期限の切れた後に操作していれば、
         // その操作から送り直せる（遅れて届いた古い送信の成功で止めない）。
         guard let anchor = lastSuccess ?? firstAttempt, lastInput <= anchor.addingTimeInterval(Self.lease) else { return false }
@@ -184,7 +194,9 @@ struct HeartbeatSchedule: Equatable, Sendable {
         guard !inFlight, let lastInput else { return nil }
         // 即時送信は、要求の時刻で期限を判定する（送信中の要求を待つ間に期限が切れても送る）。
         // 定期の送信は今の時刻で判定し、期限の後に操作していなければ送らない。
-        if lapsed(at: forced ? (forcedAt ?? now) : now) {
+        // 無操作 60 分は、即時送信でも今の時刻で判定する（中断から長く経って背面で再開しても送らない）。
+        let stop = forced ? halted || idle(at: now) || leaseExpired(at: forcedAt ?? now) : lapsed(at: now)
+        if stop {
             halted = true
             forced = false
             forcedAt = nil
@@ -210,9 +222,9 @@ struct HeartbeatSchedule: Equatable, Sendable {
     }
 
     /// 送る直前（認証を待った後）に、まだ送ってよいか。定期の送信は、待つ間に 90 秒の期限が切れていたら送らない。
-    /// 即時送信（本人の操作から頼んだ送信）は、前の成功からの 90 秒では止めない。
+    /// 即時送信（本人の操作から頼んだ送信）は、前の成功からの 90 秒では止めないが、無操作 60 分を過ぎていたら送らない。
     func mayStillSend(at now: Date) -> Bool {
-        sendingForced || !lapsed(at: now)
+        sendingForced ? !idle(at: now) : !lapsed(at: now)
     }
 
     /// 送信の結果。成功の時刻は送った時刻にする（サーバーの期限は受信時から数える）。
