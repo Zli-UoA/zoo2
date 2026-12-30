@@ -372,7 +372,11 @@ class PresenceHub(
         val at = now()
         val activity = lastActivity
         if (mode != Beat.Force) {
-            if (!interactive || !presenceShouldSend(at, activity, lastSent)) {
+            // 前の成功からのリースで止めるのは定期の送信だけ。本人の操作から始めた送信（無操作・失効からの操作、開いたとき、
+            // 送信中に求めて後で送るもの）は、無操作60分だけを確かめる。
+            val expired = if (mode == Beat.Periodic) !presenceShouldSend(at, activity, lastSent)
+                else presenceRemainingSeconds(at, activity) <= 0
+            if (!interactive || expired) {
                 forgetOwnPresence()
                 return false
             }

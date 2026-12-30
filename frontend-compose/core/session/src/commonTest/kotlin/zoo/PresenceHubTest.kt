@@ -1764,6 +1764,8 @@ class PresenceHubTest {
         hub.recordActivity()
         runCurrent()
         assertEquals(1, server.beats().size)
+        assertTrue(hub.setManualAway(true))
+        assertTrue(hub.own.value.manualAway)
         // 画面を消し、80 秒で点けた。そのときの送信は認証を14秒待ち、その間にリース（90秒）が切れるので送らない。
         hub.update(online = true, visible = true, interactive = false)
         advanceTimeBy(80 * second)
@@ -1778,6 +1780,39 @@ class PresenceHubTest {
         runCurrent()
         assertTrue(result.await(), "先に待っていた送信を送らなくても、アクティブに変更の送信の結果を返す")
         assertEquals(2, server.beats().size)
+        assertFalse(hub.own.value.manualAway)
+        assertEquals(Presence.Active, hub.own.value.presence)
+    }
+
+    @Test
+    fun anImmediateSendKeptDuringASendIsSentAfterItEvenPastTheLeaseOfThatSend() = runTest {
+        val server = Server(this)
+        // 端末の休止で、時計（壁時計）だけが進む。
+        var skew = 0L
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime + skew },
+            heartbeatSend = { body, beforeSend ->
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = false, interactive = true)
+        hub.recordActivity()
+        runCurrent()
+        assertEquals(1, server.beats().size)
+        // 30 秒の送信は要求を始めた（送った時刻は 30 秒）が、応答の前に端末が休止し、時計が 115 秒になった。
+        server.beatGate = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(2, server.beats().size)
+        skew = 85 * second
+        // リースが切れた後の操作。送信中なので、即時の送信として覚える。
+        hub.recordActivity()
+        runCurrent()
+        // 121 秒に先の送信が成功した。覚えた送信は、その送信（30 秒）からのリースを過ぎていても送る。
+        skew += 6 * second
+        server.beatGate!!.complete(Unit)
+        server.beatGate = null
+        runCurrent()
+        assertEquals(3, server.beats().size, "本人の操作から求めた送信は、先の送信からのリースで止めない")
         assertEquals(Presence.Active, hub.own.value.presence)
     }
 
