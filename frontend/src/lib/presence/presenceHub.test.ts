@@ -749,6 +749,28 @@ describe("PresenceHub", () => {
     expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto", rev: 4 });
   });
 
+  it("keeps both the manual setting and the lamp of a heartbeat over a same-revision read", async () => {
+    env = setup();
+    env.server.profile = { presence: "away", presence_override: "away", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away", rev: 1 });
+    // Manually away, a read of revision 1 starts (within its 15-second limit of the next
+    // heartbeat). Another device goes back to automatic; the heartbeat answers active.
+    await vi.advanceTimersByTimeAsync(20_000);
+    let finishRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    const read = hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto" });
+    // The read (revision 1, manual away) answers: neither the setting nor the lamp go back.
+    finishRead();
+    await read;
+    expect(hub.getOwn()).toMatchObject({ presence: "active", override: "auto", rev: 1 });
+  });
+
   it("reads the own profile again for a newer revision saved elsewhere, once per revision", async () => {
     env = setup();
     env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
