@@ -332,31 +332,6 @@ async fn a_time_zone_saves_with_the_status_in_one_transaction() -> anyhow::Resul
 }
 
 #[tokio::test]
-async fn signing_in_again_keeps_the_time_zone() -> anyhow::Result<()> {
-    let (_, app, me, _) = setup().await?;
-    patch(
-        &app,
-        &me,
-        json!({"time_zone_automatic":false,"time_zone":"America/Sao_Paulo"}),
-    )
-    .await;
-    // The sign-in sync upserts the user row again.
-    let (s, v) = request(
-        &app,
-        "POST",
-        "/api/users",
-        &me,
-        json!({"id":me,"user_name":format!("st_{}",Uuid::new_v4().simple()),"display_name":"Again"}),
-    )
-    .await;
-    assert!(s.is_success() || s == StatusCode::CONFLICT, "{v}");
-    let (_, v) = request(&app, "GET", ME, &me, Value::Null).await;
-    assert_eq!(v["time_zone"], "America/Sao_Paulo");
-    assert_eq!(v["time_zone_automatic"], false);
-    Ok(())
-}
-
-#[tokio::test]
 async fn profiles_with_time_zones_are_not_stored_in_caches() -> anyhow::Result<()> {
     let (_, app, me, other) = setup().await?;
     for (path, user) in [

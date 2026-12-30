@@ -1333,6 +1333,101 @@ async fn test_userinfo_provides_jit_profile_names() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 再ログイン（キャッシュのない新しいプロセスでの既存ユーザーの解決と、AuthZ の名前の同期）でも、
+/// 本人が設定したタイムゾーンは残る（docs/user-status.md）。
+#[tokio::test]
+async fn test_signing_in_again_keeps_the_time_zone() -> anyhow::Result<()> {
+    let mock_server = MockServer::start().await;
+    let jwks_path = "/.well-known/jwks.json";
+    let userinfo_path = "/oauth2/openid/zoo-client/userinfo";
+    mount_jwks(&mock_server, jwks_path).await;
+    mount_discovery(&mock_server, jwks_path, userinfo_path).await;
+    let (app, state, oidc_cfg) = setup_test_app(&mock_server, false).await;
+
+    let sub = format!("tz-sub-{}", uuid::Uuid::new_v4().simple());
+    let username = format!(
+        "tz_user_{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..6]
+    );
+    let token = generate_token(
+        TEST_KEY1_PEM,
+        "test-key-1",
+        &oidc_cfg.issuer,
+        &oidc_cfg.audience,
+        &sub,
+        None,
+        None,
+        Some("openid profile"),
+        3600,
+    );
+    let userinfo = |name: &str| {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "sub": &sub,
+            "preferred_username": &username,
+            "name": name,
+        }))
+    };
+    Mock::given(method("GET"))
+        .and(path(userinfo_path))
+        .respond_with(userinfo("Before"))
+        .mount(&mock_server)
+        .await;
+    let call = |app: axum::Router, method: &str, uri: &str, body: Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(if body.is_null() {
+                Body::empty()
+            } else {
+                Body::from(body.to_string())
+            })
+            .unwrap();
+        async move {
+            let resp = app.oneshot(request).await.unwrap();
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            (
+                status,
+                serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+            )
+        }
+    };
+
+    let (status, me) = call(app.clone(), "GET", "/api/users/me", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let (status, saved) = call(
+        app,
+        "PATCH",
+        "/api/users/me/profile",
+        json!({"time_zone_automatic": false, "time_zone": "America/Sao_Paulo"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["time_zone"], "America/Sao_Paulo");
+
+    // 新しいプロセス（ユーザーのキャッシュなし）で再ログインし、AuthZ で変わった名前を同期する。
+    mock_server.reset().await;
+    mount_jwks(&mock_server, jwks_path).await;
+    mount_discovery(&mock_server, jwks_path, userinfo_path).await;
+    Mock::given(method("GET"))
+        .and(path(userinfo_path))
+        .respond_with(userinfo("After"))
+        .mount(&mock_server)
+        .await;
+    let again = create_router(AppState::new(state.db.clone(), state.config.clone()));
+    let (status, user) = call(again.clone(), "GET", "/api/users/me", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{user}");
+    assert_eq!(user["id"], me["id"]);
+    assert_eq!(user["display_name"], "After", "the sign-in sync ran");
+    let (status, profile) = call(again, "GET", "/api/users/me/profile", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{profile}");
+    assert_eq!(profile["time_zone"], "America/Sao_Paulo");
+    assert_eq!(profile["time_zone_automatic"], false);
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_userinfo_failure_without_names_returns_retryable_error() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;

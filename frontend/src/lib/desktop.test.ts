@@ -315,6 +315,14 @@ describe("desktopSetDnd", () => {
       dnd: { user_id: "me", dnd_until: null, profile_rev: 7 },
     });
     releases[1]?.(false);
+    await vi.waitFor(() => expect(internals.invoke).toHaveBeenCalledTimes(2));
+    // While a pause save's outcome is unknown, the app is told to hold new notifications.
+    desktopSetDnd("me", null, 7, true);
+    await vi.waitFor(() => expect(internals.invoke).toHaveBeenCalledTimes(3));
+    expect(internals.invoke).toHaveBeenLastCalledWith("zoo_set_dnd", {
+      dnd: { user_id: "me", dnd_until: null, profile_rev: 7, settling: true },
+    });
+    releases[2]?.(false);
   });
 });
 

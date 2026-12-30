@@ -1245,6 +1245,33 @@ describe("PresenceHub", () => {
     expect(reads()).toBe(after);
   });
 
+  it("reads the own settings again on opening the menu or coming online after the own row left the Shape", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    hub.noteRevision(1);
+    const reads = () => env.client.get.mock.calls.length;
+    const before = reads();
+    // With the own row in the Shape, the revisions start the reads: the menu reads nothing.
+    hub.retryOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toBe(before);
+    // The user leaves their last channel: the own row leaves the Shape. Another device then
+    // pauses notifications (revision 2), which no Shape revision tells of.
+    hub.noteRevision(undefined);
+    const until = new Date(Date.now() + 3600_000).toISOString();
+    env.server.profile = { ...env.server.profile, dnd_until: until, profile_rev: 2 };
+    hub.retryOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toBe(before + 1);
+    expect(hub.getOwn()).toMatchObject({ rev: 2, dndUntil: Date.parse(until) });
+    env.server.profile = { ...env.server.profile, dnd_until: null, profile_rev: 3 };
+    env.fire(env.win, "online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ rev: 3, dndUntil: null });
+  });
+
   it("does not let a heartbeat sent before a newer manual away undo it", async () => {
     env = setup();
     env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
@@ -1394,6 +1421,53 @@ describe("PresenceHub", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(env.count("/api/presence/heartbeat")).toBe(1);
   });
+  it("holds the pause as unsettled while a save given up after the limit still runs", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ dndUntil: null, rev: 1 });
+    let land!: () => void;
+    env.server.patchDelay = new Promise<void>((resolve) => (land = resolve));
+    const until = Date.now() + 30 * 60_000;
+    const saving = hub.pauseNotifications(until).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(15_000);
+    // The menu stops waiting, but the request still runs: the pause is unsettled.
+    expect(await saving).toBeInstanceOf(DOMException);
+    expect(hub.getOwn().dndSettling).toBe(true);
+    // The read after giving up answers before the save lands: its old setting does not end
+    // the hold.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    expect(hub.getOwn()).toMatchObject({ dndUntil: null, dndSettling: true });
+    // The late answer is adopted and ends the hold.
+    env.server.profile = { ...env.server.profile, profile_rev: 2 };
+    land();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ dndUntil: until, rev: 2, dndSettling: false });
+  });
+
+  it("holds the pause as unsettled after a late save failed, until a later read answers", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    env.server.patchDelay = new Promise(() => {});
+    void hub.pauseNotifications(Date.now() + 30 * 60_000).catch(() => {});
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(hub.getOwn().dndSettling).toBe(true);
+    // A read started after the late request failed confirms the setting.
+    let finishRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (finishRead = resolve));
+    // The late request gives up 2 minutes after it was sent.
+    await vi.advanceTimersByTimeAsync(105_000);
+    expect(env.client.get).toHaveBeenCalledTimes(3);
+    expect(hub.getOwn().dndSettling).toBe(true);
+    finishRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ dndUntil: null, dndSettling: false });
+  });
+
   it("keeps the own lamp unknown for a save answered after going offline", async () => {
     env = setup();
     env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
@@ -1710,6 +1784,83 @@ describe("PresenceHub", () => {
     expect(env.client.get.mock.calls.length).toBeGreaterThan(reads);
     expect(a.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
     expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+  });
+
+  it("drops a heartbeat in flight when a zone-only save answers with a newer manual setting", async () => {
+    env = setup();
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 1,
+      time_zone: null,
+      time_zone_automatic: true,
+    };
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    // Another device set away by hand (revision 2); the zone save answers with it.
+    env.client.request.mockImplementationOnce(async () => ({
+      presence: "away",
+      presence_override: "away",
+      profile_rev: 2,
+      time_zone: "Asia/Tokyo",
+      time_zone_automatic: true,
+    }));
+    await a.saveZone("Asia/Tokyo");
+    expect(a.getOwn().override).toBe("away");
+    // The heartbeat sent before it answers from the older setting.
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn()).toMatchObject({ override: "away", presence: "away" });
+  });
+
+  it("reads again when a save's zone answered while a read was under way", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    let answerSave!: () => void;
+    const saveAnswered = new Promise<void>((resolve) => (answerSave = resolve));
+    env.client.request.mockImplementationOnce(async () => {
+      await saveAnswered;
+      return {
+        presence_override: "auto",
+        profile_rev: 5,
+        time_zone: "Asia/Tokyo",
+        time_zone_automatic: true,
+      };
+    });
+    const saving = a.saveZone("Asia/Tokyo");
+    await vi.advanceTimersByTimeAsync(0);
+    // Another device then chose a zone by hand (same revision); this tab's read finds it but
+    // answers only after the save.
+    env.server.profile = {
+      ...env.server.profile,
+      time_zone: "America/Chicago",
+      time_zone_automatic: false,
+    };
+    let answerRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (answerRead = resolve));
+    new channels.FakeChannel("zoo:presence:own:me").postMessage({ kind: "reload" });
+    channels.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    answerSave();
+    await saving;
+    expect(a.getOwn().zone).toEqual({ name: "Asia/Tokyo", automatic: true });
+    const reads = env.client.get.mock.calls.length;
+    env.server.profileDelay = Promise.resolve();
+    answerRead();
+    await vi.advanceTimersByTimeAsync(0);
+    // Which one landed last is not known from the answers: the server is read once more.
+    expect(env.client.get.mock.calls.length).toBe(reads + 1);
+    expect(a.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
   });
 
   it("keeps a heartbeat in flight valid across a save of the time zone alone", async () => {

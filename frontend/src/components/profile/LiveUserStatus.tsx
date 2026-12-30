@@ -122,10 +122,11 @@ function usePresenceHub(enabled: boolean, userId: string | null) {
           const own = next.getOwn();
           if (!own.dndKnown) return;
           const until = own.dndUntil === null ? null : new Date(own.dndUntil).toISOString();
-          const shown = JSON.stringify([until, own.rev ?? null]);
+          const settling = own.dndSettling === true;
+          const shown = JSON.stringify([until, own.rev ?? null, settling]);
           if (shown === shownDnd) return;
           shownDnd = shown;
-          desktopSetDnd(userId, until, own.rev);
+          desktopSetDnd(userId, until, own.rev, settling);
         })
       : () => {};
     return () => {
@@ -219,7 +220,8 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
   // settings the Shape does not carry; the hub reads them once.
   const shapeRev = selfRow ? revision(selfRow) : undefined;
   useEffect(() => {
-    if (hub && shapeRev !== undefined) hub.noteRevision(shapeRev);
+    // Also when the row is gone (the last channel was left): the hub reads again then.
+    hub?.noteRevision(shapeRev);
   }, [hub, shapeRev]);
 
   // The newest revision wins; values are never compared. On a tie the Shape row wins, since

@@ -842,8 +842,8 @@ export type ZoneSetting = {
 function ZoneSettings({ zone }: { zone: ZoneSetting }) {
   const { t } = useTranslation();
   const detected = useDeviceZone(!zone.manual);
+  // Once per opening: the handler may change with every render of the settings.
   const onOpen = useRef(zone.onOpen);
-  onOpen.current = zone.onOpen;
   useEffect(() => onOpen.current?.(), []);
   // Automatic shows what this device detects; manual starts the list at the current value.
   const current = zone.value ?? detected ?? "UTC";

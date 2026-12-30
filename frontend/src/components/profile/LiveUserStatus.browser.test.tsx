@@ -447,12 +447,12 @@ describe("LiveUserStatus", () => {
     state.profile = { ...state.profile, profile_rev: 1 };
     renderSlots();
     // The read own profile, then each save, with the revision of each value.
-    await waitFor(() => expect(state.setDnd).toHaveBeenCalledWith("me", null, 1));
+    await waitFor(() => expect(state.setDnd).toHaveBeenCalledWith("me", null, 1, false));
     await openMenu();
     await userEvent.hover(await screen.findByRole("menuitem", { name: /通知/ }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "30分" }));
     await waitFor(() =>
-      expect(state.setDnd).toHaveBeenLastCalledWith("me", state.profile.dnd_until, 2),
+      expect(state.setDnd).toHaveBeenLastCalledWith("me", state.profile.dnd_until, 2, false),
     );
     expect(typeof state.profile.dnd_until).toBe("string");
     // Each change was sent from the revision this tab showed.
@@ -460,7 +460,7 @@ describe("LiveUserStatus", () => {
     await openMenu();
     await userEvent.hover(await screen.findByRole("menuitem", { name: /通知.*オフ/ }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "通知を再開" }));
-    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 3));
+    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 3, false));
     expect(patchBodies().map((body) => body.base_rev)).toEqual([1, 2]);
     expect(state.setDnd).toHaveBeenCalledTimes(3);
     // Another tab saves a status: the pause is the same, but the app learns the newer revision
@@ -468,7 +468,7 @@ describe("LiveUserStatus", () => {
     const other = new BroadcastChannel("zoo:presence:own:me");
     other.postMessage({ kind: "profile", profile: { ...state.profile, profile_rev: 4 } });
     other.close();
-    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 4));
+    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 4, false));
     expect(state.setDnd).toHaveBeenCalledTimes(4);
   });
 
@@ -529,6 +529,33 @@ describe("LiveUserStatus", () => {
     const minutes = (Date.parse(body.status_expires_at) - Date.now()) / 60_000;
     expect(minutes).toBeGreaterThan(29);
     expect(minutes).toBeLessThanOrEqual(30);
+  });
+
+  it("reads the own settings again on opening the menu after the own row left the roster", async () => {
+    state.profile = { ...state.profile, profile_rev: 1 };
+    state.rows = state.rows.map((row) => (row.id === "me" ? { ...row, profile_rev: "1" } : row));
+    const view = renderSlots();
+    await waitFor(() => expect(state.get).toHaveBeenCalledTimes(1));
+    // The user leaves their last channel: the own row leaves the roster.
+    state.rows = state.rows.filter((row) => row.id !== "me");
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    // Another device pauses notifications; no roster revision tells of it.
+    state.profile = {
+      ...state.profile,
+      dnd_until: "2099-01-01T00:00:00Z",
+      profile_rev: 2,
+    };
+    await openMenu();
+    await waitFor(() => expect(state.get).toHaveBeenCalledTimes(2));
+    await userEvent.keyboard("{Escape}");
+    await openMenu();
+    expect(await screen.findByRole("menuitem", { name: /通知.*オフ/ })).toBeInTheDocument();
   });
 
   it("follows a change made elsewhere after saving without an own roster row", async () => {
