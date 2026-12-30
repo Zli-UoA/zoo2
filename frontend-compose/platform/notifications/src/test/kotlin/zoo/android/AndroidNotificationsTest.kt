@@ -380,6 +380,8 @@ class AndroidNotificationsTest {
             Thread.sleep(10)
             runCurrent()
         }
+        // 待つ条件が期限までに成り立たなければ失敗にする（確かめる処理が終わらない回帰を見逃さない）。
+        assertTrue(check(), "5秒待っても待つ条件が成り立たない")
     }
 
     private fun instant(at: Long) = kotlinx.datetime.Instant.fromEpochMilliseconds(at).toString()

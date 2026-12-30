@@ -983,6 +983,26 @@ class PresenceHubTest {
     }
 
     @Test
+    fun theHeartbeatAfterSettingActiveLightsTheLampOverTheSaveAnswer() = runTest {
+        val server = Server(this)
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                beforeSend()
+                // サーバーは保存の時点では在席の延長が切れていて離席と答えたが、この heartbeat で延長されてアクティブになる。
+                server.effective = null
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.setManualAway(true))
+        assertEquals(Presence.Away, hub.own.value.presence)
+        server.effective = "away"
+        assertTrue(hub.setManualAway(false))
+        assertFalse(hub.own.value.manualAway)
+        assertEquals(Presence.Active, hub.own.value.presence, "保存の応答の離席のままにせず、その後の heartbeat の応答を示す")
+    }
+
+    @Test
     fun settingActiveDoesNotSendWhenTheScreenTurnsOffWhileWaiting() = runTest {
         val server = Server(this)
         val hub = hub(server)

@@ -103,6 +103,36 @@ class UserStatusTest {
     }
 
     @Test
+    fun anOlderReadDoesNotReplaceTheNewestRowAfterTheOwnRowLeavesTheRoster() = runTest {
+        // 名簿に本人がいない間に読んだ版 5 の後、名簿で版 7 を受け取った。
+        val rows = MutableStateFlow(emptyList<Row>())
+        val synced = MutableStateFlow<List<Row>?>(emptyList())
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, synced = synced, now = { 0L })
+        backgroundScope.launch { clock.statuses.collect {} }
+        clock.read(OwnUserStatus(UserStatus("", "読み込み"), 5))
+        runCurrent()
+        assertEquals(OwnUserStatus(UserStatus("", "読み込み"), 5), clock.own.value.current)
+        rows.value = listOf(userAt(7, "名簿"))
+        synced.value = rows.value
+        runCurrent()
+        assertEquals(OwnUserStatus(UserStatus("", "名簿"), 7), clock.own.value.current)
+        // 本人の行が名簿から消え、再接続した（読み直しはまだ）。前に読んだ版 5 に戻さず、そこから編集を開かない。
+        rows.value = emptyList()
+        synced.value = emptyList()
+        runCurrent()
+        assertNotEquals(5L, clock.own.value.current?.rev)
+        assertFalse(clock.own.value.editable)
+        synced.value = null
+        runCurrent()
+        assertNotEquals(5L, clock.own.value.current?.rev)
+        assertFalse(clock.own.value.editable)
+        // その後に読んだ新しい版は使う。
+        clock.read(OwnUserStatus(UserStatus("", "新しい読み込み"), 8))
+        runCurrent()
+        assertEquals(OwnUserStatus(UserStatus("", "新しい読み込み"), 8), clock.own.value.current)
+    }
+
+    @Test
     fun aRowThatWentBackToAnOldValueDoesNotSettleALaterSave() = runTest {
         // 名簿は A（版 1）のまま、B（版 2）を保存してすぐ A（版 3）に戻す。
         val rows = MutableStateFlow(listOf(userAt(1, "A")))
