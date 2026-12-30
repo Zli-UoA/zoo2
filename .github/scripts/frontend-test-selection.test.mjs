@@ -112,7 +112,7 @@ test('only selected runs may succeed when no related tests exist', () => {
     assert.deepEqual(testArguments(project, selection), ['exec', 'vp', 'test', 'related', 'src/lib/time.ts', '--project', project, '--run', '--passWithNoTests']);
     assert.deepEqual(testArguments(project, { mode: 'full' }), ['exec', 'vp', 'test', '--project', project, '--run']);
   }
-  assert.deepEqual(testArguments('storybook', selection), ['exec', 'vp', 'test', 'related', 'src/lib/time.ts', '--project', 'storybook', '--run', '--passWithNoTests', '--maxWorkers=1', '--fileParallelism=false']);
+  assert.deepEqual(testArguments('storybook', selection), ['exec', 'vp', 'test', 'related', 'src/lib/time.ts', '--project', 'storybook', '--run', '--passWithNoTests', '--maxWorkers=2']);
   assert.throws(() => testArguments('unknown', selection));
 });
 

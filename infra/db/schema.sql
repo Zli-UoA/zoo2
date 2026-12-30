@@ -337,7 +337,7 @@ CREATE TABLE channel_note_zeee_links (
   note_id text PRIMARY KEY REFERENCES channel_notes (id) ON DELETE CASCADE,
   channel_id text NOT NULL,
   page_id uuid NOT NULL,
-  identity_id text NOT NULL REFERENCES user_identities (id) ON DELETE CASCADE,
+  identity_id text REFERENCES user_identities (id) ON DELETE CASCADE,
   synced_version integer NOT NULL CHECK (synced_version > 0),
   next_sync_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
   attempt uuid,

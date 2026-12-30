@@ -1084,374 +1084,108 @@ async fn persisted_channel_notes_delete_breakdown() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 模擬 AuthZ・模擬 Zeee を使い、`GET /api/channels/{channel_id}/zeee-notes` 経由で
-/// Zeee 資格情報の更新（save）と 429 時の復元（restore）を 30 万件・100 万件規模で計測する。
-/// `docs/query-design.md` の API 全体応答時間・発行クエリ数・合計 DB 時間・接続取得代替値・デッドロックに対応する。
 #[tokio::test]
-#[ignore = "inserts 300k/1m Zeee OAuth accounts; use an empty migrated database with pg_stat_statements"]
-async fn zeee_oauth_rotation_api_budget() -> anyhow::Result<()> {
+#[ignore = "requires an empty disposable database with pg_stat_statements preloaded"]
+async fn zeee_service_budget() -> anyhow::Result<()> {
     use backend::{
         config::Config,
         db::init_db,
         routes::{channel_notes::zeee::Client, create_router},
         state::AppState,
     };
-    use wiremock::{
-        Mock, MockServer, Request, ResponseTemplate,
-        matchers::{method, path},
-    };
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
 
-    let count: usize = std::env::var("SCALE_ACCOUNTS")
-        .unwrap_or_else(|_| "300000".into())
-        .parse()?;
-    assert!(count >= 300000);
-
+    let n: i32 = std::env::var("SCALE_NOTES")?.parse()?;
+    assert!(n >= 300000);
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
-    let (mut pg, connection) = tokio_postgres::connect(&config.database_url, NoTls).await?;
+    let (pg, connection) = tokio_postgres::connect(&config.database_url, NoTls).await?;
     tokio::spawn(connection);
-    pg.batch_execute(
-        "SET jit=off; SET statement_timeout='300s'; CREATE EXTENSION IF NOT EXISTS pg_stat_statements",
-    )
-    .await?;
-
+    let actor = uuid::Uuid::new_v4().to_string();
+    let channel = uuid::Uuid::new_v4().to_string();
+    pg.batch_execute(&format!("CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+        BEGIN; SET LOCAL session_replication_role=replica;
+        INSERT INTO users(id,user_name,display_name) VALUES ('{actor}','bench','bench');
+        INSERT INTO channels(id,channel_name,is_private,created_user_id)
+        SELECT CASE WHEN i=0 THEN '{channel}' ELSE 'c'||i END,'bench'||i,i=1,'{actor}' FROM generate_series(0,({n}-1)/500)i;
+        INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES ('{actor}','{channel}',now());
+        INSERT INTO channel_notes(id,channel_id,title,content,created_user_id)
+        SELECT 'note-'||i,CASE WHEN i<500 THEN '{channel}' ELSE 'c'||(i/500) END,'title','body','{actor}' FROM generate_series(0,{n}-1)i;
+        INSERT INTO channel_note_zeee_links(note_id,channel_id,page_id,synced_version,next_sync_at)
+        SELECT id,channel_id,gen_random_uuid(),1,now()-interval '1 day' FROM channel_notes;
+        COMMIT; ANALYZE channels; ANALYZE channel_notes; ANALYZE channel_note_zeee_links;")).await?;
     let server = MockServer::start().await;
-    let issuer = server.uri();
-    let client = Client::new(server.uri(), issuer.clone(), "test-client".into(), [7; 32])?;
-    let channel_id = uuid::Uuid::new_v4().to_string();
-    let channel_name = format!("zeee_scale_{}", uuid::Uuid::new_v4().simple());
-
-    let target_user = |idx: usize| format!("00000000-0000-4000-8000-{idx:012}");
-    {
-        let tx = pg.transaction().await?;
-        tx.batch_execute("SET LOCAL session_replication_role = replica")
-            .await?;
-        tx.execute(
-            "INSERT INTO users(id,user_name,display_name) \
-             SELECT CASE WHEN i<=8 THEN '00000000-0000-4000-8000-'||lpad(i::text,12,'0') ELSE 'u'||i END, \
-                    'u'||i,'u' FROM generate_series(1,$1::integer) i",
-            &[&(count as i32)],
+    let client = Client::new(server.uri(), "x".repeat(43))?;
+    let pages: Vec<_> = pg
+        .query(
+            "SELECT page_id::text FROM channel_note_zeee_links WHERE channel_id=$1 LIMIT 25",
+            &[&channel],
         )
-        .await?;
-        tx.execute(
-            "INSERT INTO user_identities(id,user_id,iss,sub) \
-             SELECT 'i'||i, \
-                    CASE WHEN i<=8 THEN '00000000-0000-4000-8000-'||lpad(i::text,12,'0') ELSE 'u'||i END, \
-                    $2,'sub-'||i FROM generate_series(1,$1::integer) i",
-            &[&(count as i32), &issuer],
+        .await?
+        .iter()
+        .map(|row| json!({"id":row.get::<_,String>(0),"title":"title","author":"bench"}))
+        .collect();
+    Mock::given(path("/pages"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"pages":pages,"cursor":null})),
         )
-        .await?;
-        tx.execute(
-            "INSERT INTO zeee_oauth_accounts(identity_id,revision,credentials,expires_at) \
-             SELECT 'i'||i, md5(i::text)::uuid, repeat('x',256), now()+interval '1 hour' \
-             FROM generate_series(9,$1::integer) i",
-            &[&(count as i32)],
-        )
-        .await?;
-        tx.execute(
-            "INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES($1,$2,$3,false)",
-            &[&channel_id, &channel_name, &target_user(1)],
-        )
-        .await?;
-        tx.execute(
-            "INSERT INTO channel_user(user_id,channel_id,joined_at) \
-             SELECT '00000000-0000-4000-8000-'||lpad(i::text,12,'0'),$1,now() \
-             FROM generate_series(1,8) i",
-            &[&channel_id],
-        )
-        .await?;
-        tx.commit().await?;
-    }
-    pg.batch_execute(
-        "ANALYZE users; ANALYZE user_identities; ANALYZE zeee_oauth_accounts; \
-         ANALYZE channels; ANALYZE channel_user; ANALYZE channel_note_zeee_links;",
-    )
-    .await?;
-
+        .mount(&server)
+        .await;
+    Mock::given(path("/page"))
+        .respond_with(|req: &Request| {
+            let input: Value = req.body_json().unwrap();
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id":input["page_id"],"title":"title","markdown":"body"}))
+        })
+        .mount(&server)
+        .await;
     let db = init_db(&config.database_url).await?;
-    let app = create_router(AppState::new(db.clone(), config.clone()))
-        .layer(axum::Extension(client.clone()));
-
-    // 1..=8 の対象アカウントに実 OAuth コールバック経路で有効な暗号化資格情報を登録する。
-    for idx in 1..=8usize {
-        let actor = target_user(idx);
-        let (status, start) = api_request(
-            &app,
-            "POST",
-            &format!("/api/channels/{channel_id}/zeee-oauth"),
-            &actor,
-            Value::Null,
-        )
-        .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{start}");
-        let auth = reqwest::Url::parse(start["authorize_url"].as_str().unwrap())?;
-        let state = auth
-            .query_pairs()
-            .find(|(k, _)| k == "state")
-            .unwrap()
-            .1
-            .into_owned();
-        let _token_guard = Mock::given(method("POST"))
-            .and(path("/oauth2/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "access_token": format!("at-{idx}"),
-                "refresh_token": format!("rt-{idx}"),
-                "token_type": "Bearer",
-                "expires_in": 3600,
-            })))
-            .mount_as_scoped(&server)
-            .await;
-        let _userinfo_guard = Mock::given(method("GET"))
-            .and(path("/oauth2/userinfo"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(json!({ "sub": format!("sub-{idx}") })),
-            )
-            .mount_as_scoped(&server)
-            .await;
-        let (cb_status, _) = api_request(
-            &app,
-            "GET",
-            &format!("/api/zeee/oauth/callback?code=init-{idx}&state={state}"),
-            &actor,
-            Value::Null,
-        )
-        .await;
-        assert_eq!(cb_status, axum::http::StatusCode::SEE_OTHER);
-    }
-
-    let endpoint = format!("/api/channels/{channel_id}/zeee-notes");
-    let stat_filter = "dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-         AND query NOT LIKE '%pg_stat_statements%' AND query NOT LIKE '%pg_stat_database%'";
-    let mut out = serde_json::Map::new();
-
-    for mode in ["save", "restore"] {
-        server.reset().await;
-        if mode == "save" {
-            Mock::given(method("POST"))
-                .and(path("/oauth2/token"))
-                .respond_with(|req: &Request| {
-                    let body = std::str::from_utf8(&req.body).unwrap_or("");
-                    let idx = body
-                        .split('&')
-                        .find_map(|pair| pair.strip_prefix("refresh_token=rt-"))
-                        .unwrap_or("1");
-                    ResponseTemplate::new(200).set_body_json(json!({
-                        "access_token": format!("at-{idx}"),
-                        "refresh_token": format!("rt-{idx}"),
-                        "token_type": "Bearer",
-                        "expires_in": 3600,
-                    }))
-                })
-                .mount(&server)
-                .await;
-            Mock::given(method("GET"))
-                .and(path("/oauth2/userinfo"))
-                .respond_with(|req: &Request| {
-                    let idx = req
-                        .headers
-                        .get("authorization")
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|v| v.strip_prefix("Bearer at-"))
-                        .unwrap_or("1");
-                    ResponseTemplate::new(200).set_body_json(json!({ "sub": format!("sub-{idx}") }))
-                })
-                .mount(&server)
-                .await;
-            Mock::given(method("POST"))
-                .and(path("/pages"))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_json(json!({ "pages": [], "cursor": null })),
-                )
-                .mount(&server)
-                .await;
-        } else {
-            Mock::given(method("POST"))
-                .and(path("/oauth2/token"))
-                .respond_with(ResponseTemplate::new(429))
-                .mount(&server)
-                .await;
-        }
-
-        let expected_status = if mode == "save" {
-            axum::http::StatusCode::OK
-        } else {
-            axum::http::StatusCode::BAD_GATEWAY
+    let app =
+        create_router(AppState::new(db.clone(), config)).layer(axum::Extension(client.clone()));
+    let route = format!("/api/channels/{channel}/zeee-notes");
+    let mut results = serde_json::Map::new();
+    for c in [1, 8, 0] {
+        let totals = || async {
+            let row=pg.query_one("SELECT sum(calls)::bigint,sum(total_exec_time) FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND query NOT LIKE 'SELECT sum(calls)%'",&[]).await?;
+            Ok::<_, anyhow::Error>((row.get::<_, i64>(0), row.get::<_, f64>(1)))
         };
-
-        for concurrency in [1usize, 8] {
-            let deadlocks_before = database_deadlocks(&pg).await?;
-            let mut api_times = Vec::new();
-            let mut first_api_ms = 0.0_f64;
-            let mut acquire_times = Vec::new();
-            let mut first_acquire_ms = 0.0_f64;
-            let mut statements_per_request = Vec::new();
-            let mut db_ms_per_request = Vec::new();
-            let mut first_db_ms_per_request = 0.0_f64;
-            let mut cte_update_mean = Vec::new();
-            let mut cte_update_max = Vec::new();
-
-            for round in 0..30usize {
-                // 対象アカウントの期限を切って毎回トークン更新経路を通す（計測前の準備 SQL）。
-                pg.execute(
-                    "UPDATE zeee_oauth_accounts \
-                     SET expires_at = now() - interval '1 minute', refreshing_until = NULL \
-                     WHERE identity_id IN (SELECT 'i'||k FROM generate_series(1,$1::integer) k)",
-                    &[&(concurrency as i32)],
-                )
-                .await?;
-
-                let before_credentials: Vec<(String, String)> = if mode == "restore" {
-                    pg.query(
-                        "SELECT identity_id, credentials FROM zeee_oauth_accounts \
-                         WHERE identity_id IN (SELECT 'i'||k FROM generate_series(1,$1::integer) k) \
-                           AND credentials IS NOT NULL \
-                         ORDER BY identity_id",
-                        &[&(concurrency as i32)],
-                    )
-                    .await?
-                    .into_iter()
-                    .map(|row| (row.get(0), row.get(1)))
-                    .collect()
-                } else {
-                    Vec::new()
-                };
-                if mode == "restore" {
-                    assert_eq!(
-                        before_credentials.len(),
-                        concurrency,
-                        "restore round {round} missing pre-request credentials"
-                    );
-                }
-
-                let mut acq_tasks = tokio::task::JoinSet::new();
-                for worker in 0..concurrency {
-                    let mut pool = db.clone();
-                    acq_tasks.spawn(async move {
-                        let started = std::time::Instant::now();
-                        let tx = pool.transaction().await?;
-                        let elapsed = started.elapsed().as_secs_f64() * 1000.;
-                        tx.rollback().await?;
-                        Ok::<_, anyhow::Error>((worker, elapsed))
-                    });
-                }
-                while let Some(res) = acq_tasks.join_next().await {
-                    let (worker, elapsed) = res??;
-                    if round == 0 && worker == 0 {
-                        first_acquire_ms = elapsed;
-                    }
-                    acquire_times.push(elapsed);
-                }
-
-                pg.batch_execute(
-                    "SELECT pg_stat_statements_reset(0, (SELECT oid FROM pg_database WHERE datname = current_database()), 0)",
-                )
-                .await?;
-
-                let mut tasks = tokio::task::JoinSet::new();
-                for worker in 0..concurrency {
-                    let app = app.clone();
-                    let actor = target_user(worker + 1);
-                    let path = endpoint.clone();
-                    tasks.spawn(async move {
-                        let started = std::time::Instant::now();
-                        let (status, value) =
-                            api_request(&app, "GET", &path, &actor, Value::Null).await;
-                        assert_eq!(status, expected_status, "{mode} c={concurrency}: {value}");
-                        Ok::<_, anyhow::Error>((worker, started.elapsed().as_secs_f64() * 1000.))
-                    });
-                }
-                while let Some(res) = tasks.join_next().await {
-                    let (worker, elapsed) = res??;
-                    if round == 0 && worker == 0 {
-                        first_api_ms = elapsed;
-                    }
-                    api_times.push(elapsed);
-                }
-
-                let stat_row = pg
-                    .query_one(
-                        &format!(
-                            "SELECT COALESCE(sum(calls), 0)::float8, \
-                               COALESCE(sum(total_exec_time), 0)::float8, \
-                               COALESCE(max(mean_exec_time) FILTER (WHERE query LIKE 'WITH locked AS MATERIALIZED%'), 0)::float8, \
-                               COALESCE(max(max_exec_time) FILTER (WHERE query LIKE 'WITH locked AS MATERIALIZED%'), 0)::float8 \
-                             FROM pg_stat_statements WHERE {stat_filter}"
-                        ),
-                        &[],
-                    )
-                    .await?;
-                let calls: f64 = stat_row.get(0);
-                let total_db: f64 = stat_row.get(1);
-                let db_per_req = total_db / concurrency as f64;
-                if round == 0 {
-                    first_db_ms_per_request = db_per_req;
-                }
-                statements_per_request.push(calls / concurrency as f64);
-                db_ms_per_request.push(db_per_req);
-                cte_update_mean.push(stat_row.get(2));
-                cte_update_max.push(stat_row.get(3));
-
-                // 整合性検証: save は新しい期限で保存済み、restore は要求前の資格情報と一致して復元済みであること。
-                if mode == "save" {
-                    let verified: i64 = pg
-                        .query_one(
-                            "SELECT count(*) FROM zeee_oauth_accounts \
-                             WHERE identity_id IN (SELECT 'i'||k FROM generate_series(1,$1::integer) k) \
-                               AND credentials IS NOT NULL AND refreshing_until IS NULL AND expires_at > now()",
-                            &[&(concurrency as i32)],
-                        )
-                        .await?
-                        .get(0);
-                    assert_eq!(verified, concurrency as i64, "save round {round}");
-                } else {
-                    let after_credentials: Vec<(String, String)> = pg
-                        .query(
-                            "SELECT identity_id, credentials FROM zeee_oauth_accounts \
-                             WHERE identity_id IN (SELECT 'i'||k FROM generate_series(1,$1::integer) k) \
-                               AND credentials IS NOT NULL AND refreshing_until IS NULL \
-                             ORDER BY identity_id",
-                            &[&(concurrency as i32)],
-                        )
-                        .await?
-                        .into_iter()
-                        .map(|row| (row.get(0), row.get(1)))
-                        .collect();
-                    assert!(
-                        after_credentials == before_credentials,
-                        "restore round {round} did not preserve pre-request credentials"
-                    );
-                }
+        let before = totals().await?;
+        if c == 0 {
+            let mut times = Vec::new();
+            for _ in 0..30 {
+                let start = std::time::Instant::now();
+                assert_eq!(client.sync_due(&db).await?, 8);
+                times.push(start.elapsed().as_secs_f64() * 1000.);
             }
-
-            let deadlocks = database_deadlocks(&pg).await? - deadlocks_before;
-            assert_eq!(deadlocks, 0, "deadlocks detected in {mode} c={concurrency}");
-            let summary = json!({
-                "scale": count,
-                "mode": mode,
-                "concurrency": concurrency,
-                "first_api_ms": first_api_ms,
-                "api": stats(api_times),
-                "first_pool_acquire_ms": first_acquire_ms,
-                "pool_acquire_proxy": stats(acquire_times),
-                "statements_per_request_round_mean": stats(statements_per_request),
-                "first_db_exec_ms_per_request": first_db_ms_per_request,
-                "db_exec_ms_per_request_round_mean": stats(db_ms_per_request),
-                "cte_update_stmt_round_mean": stats(cte_update_mean),
-                "cte_update_stmt_round_max": stats(cte_update_max),
-                "deadlocks": deadlocks,
-            });
-            eprintln!("ZEEE_ROTATION_API n={count} {mode} c={concurrency}: {summary}");
-            out.insert(format!("{mode}_c{concurrency}"), summary);
+            eprintln!("worker {}", stats(times));
+        } else {
+            bench_static(
+                &app,
+                &actor,
+                "GET",
+                &route,
+                Value::Null,
+                c,
+                "catalogue",
+                &mut results,
+            )
+            .await?;
         }
+        let after = totals().await?;
+        eprintln!(
+            "c={c} calls={} db_ms={}",
+            after.0 - before.0,
+            after.1 - before.1
+        );
     }
-
-    if let Some(dir) = std::env::var_os("SCALE_PLAN_DIR").map(std::path::PathBuf::from) {
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(
-            dir.join("zeee_rotation_api.json"),
-            serde_json::to_vec_pretty(&out)?,
-        )?;
-    }
+    assert_eq!(
+        pg.query_one(
+            "SELECT count(*) FROM channel_note_zeee_links WHERE failed",
+            &[]
+        )
+        .await?
+        .get::<_, i64>(0),
+        0
+    );
     Ok(())
 }

@@ -13,6 +13,7 @@ on:
       - "desktop-tauri/**"
       - "rust-toolchain.toml"
       - ".cargo/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/select-apple-tests.yaml"
       - ".github/workflows/merge-queue.yaml"
       - ".github/scripts/apple-test-selection.mjs"
@@ -31,6 +32,7 @@ on:
       - "desktop-tauri/**"
       - "rust-toolchain.toml"
       - ".cargo/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/select-apple-tests.yaml"
       - ".github/workflows/merge-queue.yaml"
       - ".github/scripts/apple-test-selection.mjs"
@@ -89,6 +91,8 @@ jobs:
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: clippy, rustfmt
+      - name: Setup mold linker
+        uses: ./.github/actions/setup-mold
       - name: Restore Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -96,19 +100,19 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             desktop-tauri/src-tauri
-      # cargo install は毎回ソースからビルドして数分かかるので、版ごとにバイナリーをキャッシュする。
-      - name: Restore cargo tools
-        id: cargo-tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cargo-tools
-          key: cargo-tools-${{ runner.os }}-${{ runner.arch }}-tauri-cli-2.11.4
+      # 公式リリースのビルド済みバイナリーを SHA-256 検証付きで取得する（キャッシュ退避時の約 8 分のソースビルドを省く）。
       - name: Install tauri-cli
         run: |
+          set -euo pipefail
+          version=2.11.4
+          asset=cargo-tauri-x86_64-unknown-linux-gnu.tgz
+          sha256=6864602a34292aa6f2ad40ae019eebe5c1064d6c623fe20696a8a8974067e60b
+          mkdir -p "$HOME/.cargo-tools/bin"
+          curl -fsSL --retry 3 "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v${version}/${asset}" -o "$RUNNER_TEMP/${asset}"
+          printf '%s  %s\n' "$sha256" "$RUNNER_TEMP/${asset}" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/${asset}" -C "$HOME/.cargo-tools/bin" cargo-tauri
+          rm -f "$RUNNER_TEMP/${asset}"
           echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
-          if [ "${{ steps.cargo-tools.outputs.cache-hit }}" != "true" ]; then
-            cargo install --locked --root "$HOME/.cargo-tools" tauri-cli --version 2.11.4
-          fi
       - name: format check
         run: |
           cargo fmt --check --manifest-path desktop-tauri/src-tauri/Cargo.toml
@@ -139,6 +143,9 @@ jobs:
     needs: test-selection
     runs-on: macos-15
     timeout-minutes: 60
+    env:
+      # Linux・Windows と同様に dev プロファイルのデバッグ情報を行番号だけにし、キャッシュ容量とリンク時間を抑える。
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -160,19 +167,20 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             desktop-tauri/src-tauri
-      # cargo install は毎回ソースからビルドして数分かかるので、版ごとにバイナリーをキャッシュする。
-      - name: Restore cargo tools
-        id: cargo-tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cargo-tools
-          key: cargo-tools-${{ runner.os }}-${{ runner.arch }}-tauri-cli-2.11.4
+      # 公式リリースのビルド済みバイナリーを SHA-256 検証付きで取得する（キャッシュ退避時の約 8 分のソースビルドを省く）。
       - name: Install tauri-cli
         run: |
+          set -euo pipefail
+          version=2.11.4
+          asset=cargo-tauri-aarch64-apple-darwin.zip
+          sha256=82bdcb9ae7f407882321680ae50750f11623fae22445f8b00b096e10f815d604
+          mkdir -p "$HOME/.cargo-tools/bin"
+          curl -fsSL --retry 3 "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v${version}/${asset}" -o "$RUNNER_TEMP/${asset}"
+          printf '%s  %s\n' "$sha256" "$RUNNER_TEMP/${asset}" | shasum -a 256 -c -
+          unzip -o "$RUNNER_TEMP/${asset}" cargo-tauri -d "$HOME/.cargo-tools/bin"
+          chmod +x "$HOME/.cargo-tools/bin/cargo-tauri"
+          rm -f "$RUNNER_TEMP/${asset}"
           echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
-          if [ "${{ steps.cargo-tools.outputs.cache-hit }}" != "true" ]; then
-            cargo install --locked --root "$HOME/.cargo-tools" tauri-cli --version 2.11.4
-          fi
       # macOS でだけ使う (または使わない) コードの警告を拾う。
       - name: lint check
         working-directory: ./desktop-tauri/src-tauri
@@ -237,23 +245,23 @@ jobs:
           workspaces: |
             desktop-tauri/src-tauri
             client-core
-      # cargo install は毎回ソースからビルドして数分かかるので、版ごとにバイナリーをキャッシュする。
-      - name: Restore cargo tools
-        id: cargo-tools
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cargo-tools
-          key: cargo-tools-${{ runner.os }}-${{ runner.arch }}-tauri-cli-2.11.4
+      # 公式リリースのビルド済みバイナリーを SHA-256 検証付きで取得する。
       - name: Install tauri-cli
         run: |
           $ErrorActionPreference = 'Stop'
-          $cargoTools = Join-Path $env:USERPROFILE ".cargo-tools"
-          $cargoToolsBin = Join-Path $cargoTools "bin"
+          $version = '2.11.4'
+          $asset = 'cargo-tauri-x86_64-pc-windows-msvc.zip'
+          $expected = '0743e30a661a35d63339b24cf63828f97ba5389a1d7f13b368a542794dd0a3f3'
+          $cargoToolsBin = Join-Path $env:USERPROFILE ".cargo-tools\bin"
+          New-Item -ItemType Directory -Force -Path $cargoToolsBin | Out-Null
+          $archive = Join-Path $env:RUNNER_TEMP $asset
+          curl.exe -fsSL --retry 3 "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$version/$asset" -o $archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "SHA-256 mismatch for ${asset}: expected $expected, got $actual" }
+          Expand-Archive -Path $archive -DestinationPath $cargoToolsBin -Force
+          Remove-Item -Force $archive -ErrorAction SilentlyContinue
           $cargoToolsBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          if ('${{ steps.cargo-tools.outputs.cache-hit }}' -ne 'true') {
-            cargo install --locked --root $cargoTools tauri-cli --version 2.11.4
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
       - name: Install Inno Setup
         run: |
           $ErrorActionPreference = 'Stop'

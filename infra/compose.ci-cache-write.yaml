@@ -3,4 +3,4 @@ services:
   frontend:
     build:
       cache_to:
-        - type=gha,mode=max,ignore-error=true,scope=ci-compose-frontend
+        - type=gha,mode=max,ignore-error=true,scope=frontend
