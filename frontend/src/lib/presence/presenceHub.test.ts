@@ -1237,6 +1237,33 @@ describe("PresenceHub", () => {
     expect(reads()).toBe(after);
   });
 
+  it("reads the own settings again on opening the menu or coming online after the own row left the Shape", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    hub.noteRevision(1);
+    const reads = () => env.client.get.mock.calls.length;
+    const before = reads();
+    // With the own row in the Shape, the revisions start the reads: the menu reads nothing.
+    hub.retryOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toBe(before);
+    // The user leaves their last channel: the own row leaves the Shape. Another device then
+    // pauses notifications (revision 2), which no Shape revision tells of.
+    hub.noteRevision(undefined);
+    const until = new Date(Date.now() + 3600_000).toISOString();
+    env.server.profile = { ...env.server.profile, dnd_until: until, profile_rev: 2 };
+    hub.retryOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toBe(before + 1);
+    expect(hub.getOwn()).toMatchObject({ rev: 2, dndUntil: Date.parse(until) });
+    env.server.profile = { ...env.server.profile, dnd_until: null, profile_rev: 3 };
+    env.fire(env.win, "online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ rev: 3, dndUntil: null });
+  });
+
   it("does not let a heartbeat sent before a newer manual away undo it", async () => {
     env = setup();
     env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
