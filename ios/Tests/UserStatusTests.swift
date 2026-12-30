@@ -1221,12 +1221,17 @@ struct UserStatusTests {
         try await waitUntil { workspace.people[sakura] != nil }
         let shown = Person(id: sakura, user_name: "sakura", display_name: "さくら")
         await workspace.loadMemberProfile(shown)
+        #expect(client.requests("memberProfile").count == 1)
+        // 名簿から外れた変化を反映した直後（読み直しを始めた直後）に、詳細を閉じた。
+        var closed = false
+        workspace.onPeopleChanged = { [weak workspace] in
+            guard let workspace, !closed, workspace.people[sakura] == nil else { return }
+            closed = true
+            workspace.forgetMemberProfile(id: sakura)
+        }
         client.hiddenFromShared = [sakura]
-        await workspace.refresh()
-        // 名簿から外れた直後に詳細を閉じた。
-        workspace.forgetMemberProfile(id: sakura)
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(workspace.people[sakura] == nil)
+        try await sync(workspace)
+        #expect(closed)
         #expect(workspace.memberTimeZone(shown) == nil)
         #expect(workspace.memberNeedsProfile(shown))
     }
