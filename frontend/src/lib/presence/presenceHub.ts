@@ -415,16 +415,11 @@ export class PresenceHub {
    * `before`: saved on another device after the settings shown, so a heartbeat sent before it
    * answers from the older setting.
    */
-  private manualMoved(
-    before: { rev?: number; override?: string },
-    profile: OwnProfile,
-    /** A save's answer: before the first read, adopting manual away also counts as a change. */
-    fromUnknown = false,
-  ) {
+  private manualMoved(before: { rev?: number; override?: string }, profile: OwnProfile) {
     const rev = profile.profile_rev;
     if (typeof rev !== "number" || !(before.rev === undefined || rev > before.rev)) return false;
-    if (before.override === undefined) return fromUnknown && this.own.override === "away";
-    return this.own.override !== before.override;
+    // Before the first read, nothing shown stands for automatic: adopting manual away counts.
+    return this.own.override !== (before.override ?? "auto");
   }
   private markZoneSettling(settling: boolean) {
     if (settling !== (this.own.zoneSettling === true)) this.setOwn({ zoneSettling: settling });
@@ -467,7 +462,7 @@ export class PresenceHub {
       if (!this.applyProfile(message.profile, zoneOnly)) return;
       // A zone-only save changed no presence, so heartbeats in flight stay valid, unless its
       // answer carried a manual setting saved meanwhile on another device.
-      const presenceMoved = !zoneOnly || this.manualMoved(before, message.profile, true);
+      const presenceMoved = !zoneOnly || this.manualMoved(before, message.profile);
       if (message.savedAt !== undefined) {
         this.lastSavedAt = Math.max(this.lastSavedAt, message.savedAt);
         if (presenceMoved) this.presenceSavedAt = Math.max(this.presenceSavedAt, message.savedAt);
@@ -781,7 +776,9 @@ export class PresenceHub {
       if (this.due(mode, now, now) === "stop") this.forgetOwnPresence();
       // The one in flight left before this operation (its extension may be the old, short
       // one): report again once it settles.
-      else if (mode === "immediate") this.pendingImmediate ??= asked ?? now;
+      // The latest request counts: one made after the send in flight left still reports.
+      else if (mode === "immediate")
+        this.pendingImmediate = Math.max(this.pendingImmediate ?? 0, asked ?? now);
       return false;
     }
     const planned = Date.now();
@@ -1011,7 +1008,9 @@ export class PresenceHub {
           this.markPauseSettling();
         }
         // A newer revision changed the manual setting (saved on another device): a heartbeat
-        // sent before it answers from the older setting, so its answer is not applied.
+        // sent before it answers from the older setting, so its answer is not applied. The first
+        // read counts too: nothing shown yet stands for automatic, so a manual away it finds is
+        // not undone by a heartbeat sent at start.
         if (this.manualMoved(before, profile)) {
           this.ownGen += 1;
           this.manualReadAt = Date.now();
@@ -1090,7 +1089,7 @@ export class PresenceHub {
       const savedAt = this.nextSavedAt();
       this.lastSavedAt = savedAt;
       // A zone-only answer can still carry a manual setting saved on another device meanwhile.
-      if (!zoneOnly || this.manualMoved(before, profile, true)) {
+      if (!zoneOnly || this.manualMoved(before, profile)) {
         this.presenceSavedAt = savedAt;
         this.ownGen += 1;
       }
