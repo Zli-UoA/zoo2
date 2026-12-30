@@ -234,6 +234,8 @@ class Session(
                 .firstOrNull { it.text("id") == config.userId }?.userStatus()
             val body = JsonObject(status.payload() + listOfNotNull(baseRev?.let { "base_rev" to JsonPrimitive(it) }))
             // 応答（待つのをやめるまで）を、在席の処理がほかの保存との重なりとして数える。
+            // 保存の間に受理した heartbeat の在席を、応答の在席で戻さない。
+            val beats = presence.saveMark()
             val zones = presence.saveStarted()
             try {
                 val response = try {
@@ -244,14 +246,14 @@ class Session(
                 } catch (failure: ApiException) {
                     val current = failure.profileConflict() ?: throw failure
                     userStatusClock.saved(current, before)
-                    failure.conflictProfile()?.let { presence.adoptProfile(it, sentZone = zones) }
+                    failure.conflictProfile()?.let { presence.adoptProfile(it, sentZone = zones, since = beats) }
                     // 応答より先に、より新しい版の行（別の端末の保存）や保存の応答を受け取っていれば、そちらを今の値として示す。
                     val row = (users.connectionRows.value ?: users.displayRows.value)
                         .firstOrNull { it.text("id") == config.userId }?.ownUserStatus()
                     throw UserStatusConflict(userStatusClock.newestKnown(current, row))
                 }
                 // 手動の離席・通知の一時停止とその版も、同じ応答から受け取る。
-                presence.adoptProfile(response, sentZone = zones)
+                presence.adoptProfile(response, sentZone = zones, since = beats)
                 response.ownUserStatus().also { userStatusClock.saved(it, before) }
             } finally {
                 presence.saveFinished()

@@ -788,9 +788,17 @@ class PresenceHub(
 
     private fun olderThanKnown(rev: Long): Boolean = latestRev()?.let { rev < it } ?: false
 
-    /** 保存の応答（本人のプロフィール）を採用する。ステータスの保存の応答と 409 の現在値もここに渡す。 */
+    /** 保存を送る前に呼び、その応答を [adoptProfile] に渡すときの [since] にする（受理した heartbeat の数）。 */
+    fun saveMark(): Int = beatsAccepted
+
+    /**
+     * 保存の応答（本人のプロフィール）を採用する。ステータスの保存の応答と 409 の現在値もここに渡す。[since]（送る前の
+     * [saveMark]）の後に heartbeat を受理していれば、在席はそちらが新しいので応答の在席で戻さない（手動の設定が新しい版で
+     * 変わったときは応答を使う）。手動の離席を変える保存（[setManualAway]）は渡さない。
+     */
     fun adoptProfile(
-        profile: JsonObject, keepPresence: Boolean = false, lampCleared: Boolean = false, zoneOnly: Boolean = false,
+        profile: JsonObject, since: Int? = null, keepPresence: Boolean = false, lampCleared: Boolean = false,
+        zoneOnly: Boolean = false,
         /** 保存を送る直前の [zoneMark]。保存の応答なら渡す。 */
         sentZone: Int? = null,
     ): Boolean {
@@ -816,7 +824,7 @@ class PresenceHub(
         if (!zoneOnly) ownGen++
         val unknown = !ownState.value.loaded
         val shownRev = ownRev
-        applyProfile(profile, keepPresence = keepPresence, lampCleared = lampCleared)
+        applyProfile(profile, keepPresence = keepPresence || since != null && since != beatsAccepted, lampCleared = lampCleared)
         // 最初の読み込みの前（手動の設定がまだ分からない）に、保存の応答の新しい版で手動の離席を知った。その前に送った
         // heartbeat は手動の離席を知らずに答えるので、応答を使わない（Web と同じ）。
         if (zoneOnly && unknown && ownState.value.manualAway && rev != null && (shownRev == null || rev > shownRev)) ownGen++
@@ -893,9 +901,16 @@ class PresenceHub(
      */
     private suspend fun patchOwn(
         body: JsonObject, baseRev: Long? = null,
-        /** 15秒で待つのをやめたときに呼ぶ。送る直前の [zoneMark] を渡し、遅れて届いた結果を受け取る処理を返す。 */
-        onLate: ((sentZone: Int) -> (Result<JsonElement>) -> Unit)? = null,
+        /** 送る直前から応答までに受理した heartbeat の在席を、応答（409・待つのをやめた後の応答を含む）の在席で戻さない。 */
+        keepPresence: Boolean = false,
+        /**
+         * 15秒で待つのをやめたときに呼ぶ。送る直前の [zoneMark] と [saveMark]（[keepPresence] のときだけ）を渡し、遅れて
+         * 届いた結果を受け取る処理を返す。
+         */
+        onLate: ((sentZone: Int, since: Int?) -> (Result<JsonElement>) -> Unit)? = null,
     ): Boolean {
+        // [keepPresence] なら、送る直前（先の保存の待ちの後）から応答までに受理した heartbeat の在席を、応答の在席で戻さない。
+        var since: Int? = null
         // 最初の保存の前に本人の設定を読み、その版を base_rev に送る。読めなければ保存しない。
         if (!ownState.value.loaded) {
             loadOwn()
@@ -907,6 +922,8 @@ class PresenceHub(
             // （別の変更が先に保存されていれば、古い画面からの保存は 409 になり、今の値を受け取る）。
             // [baseRev]（メニューを開いたときの版）があればそれを送り、開いた後のほかの端末の変更を 409 で知る。
             val payload = JsonObject(body + listOfNotNull((baseRev ?: ownRev)?.let { "base_rev" to JsonPrimitive(it) }))
+            since = if (keepPresence) saveMark() else null
+            val mark = since
             val sentZone = saveStarted()
             // 待つのをやめた後も応答を採る保存は、その応答まで数える。
             var late = false
@@ -915,7 +932,7 @@ class PresenceHub(
                     awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false, onLate?.let { take ->
                         {
                             late = true
-                            val finished = take(sentZone)
+                            val finished = take(sentZone, mark)
                             ({ result: Result<JsonElement> ->
                                 finished(result)
                                 saveFinished()
@@ -927,13 +944,13 @@ class PresenceHub(
                         ?: error("Profile save timed out")
                 } catch (failure: ApiException) {
                     val current = failure.conflictProfile() ?: throw failure
-                    if (adoptProfile(current, sentZone = sentZone)) onProfile(current)
+                    if (adoptProfile(current, sentZone = sentZone, since = mark)) onProfile(current)
                     throw OwnProfileConflict()
                 }
                 val profile = answer as? JsonObject ?: error("Unexpected profile response")
                 // 応答は鍵を持ったまま採る（次の保存が、この保存の後の版とタイムゾーンから始まるように）。
                 // 応答より新しい版を先に受け取っていれば（読み込み・名簿・ほかの保存）、応答を表示にも副作用にも使わない。
-                if (!adoptProfile(profile, sentZone = sentZone)) return@withLock false
+                if (!adoptProfile(profile, sentZone = sentZone, since = mark)) return@withLock false
                 onProfile(profile)
                 true
             } finally {
@@ -1015,15 +1032,16 @@ class PresenceHub(
         markPauseUnsettled()
         var unknown = false
         try {
+            // 保存の間に受理した heartbeat の在席を、応答（409・待つのをやめた後の応答を含む）の在席で戻さない。
             patchOwn(buildJsonObject {
                 put("dnd_until", until?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString() })
-            }, baseRev) { sentZone ->
+            }, baseRev, keepPresence = true) { sentZone, beats ->
                 // 15秒で待つのをやめても、要求は最後まで送る。その結果が分かるまで保留を続ける（その前に読んだ設定は、まだ
                 // 届いていない保存の前の値かもしれない）。
                 latePauses++
                 val mark = readStarts
                 markPauseUnsettled()
-                ({ result -> settleLatePause(result, mark, sentZone) })
+                ({ result -> settleLatePause(result, mark, sentZone, beats) })
             }
         } catch (cancelled: CancellationException) {
             unknown = true
@@ -1056,13 +1074,13 @@ class PresenceHub(
      * [sentZone] は保存を送る直前の [zoneMark]（待つ間にほかの読み込み・保存でタイムゾーンが変わっていれば、応答のゾーンを
      * 採らずに読み直す）。
      */
-    private fun settleLatePause(result: Result<JsonElement>, mark: Int, sentZone: Int) {
+    private fun settleLatePause(result: Result<JsonElement>, mark: Int, sentZone: Int, beats: Int?) {
         latePauses--
         if (stopped) return
         val answer = result.getOrNull() as? JsonObject
             ?: (result.exceptionOrNull() as? ApiException)?.conflictProfile()
         if (answer != null) {
-            if (adoptProfile(answer, sentZone = sentZone)) onProfile(answer)
+            if (adoptProfile(answer, sentZone = sentZone, since = beats)) onProfile(answer)
             if (pauseUnknownSince == mark) pauseUnknownSince = null
         } else {
             pauseUnknownSince = readStarts

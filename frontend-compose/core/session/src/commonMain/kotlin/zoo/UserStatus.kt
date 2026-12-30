@@ -302,7 +302,8 @@ class UserStatusClock(
         // 保存の応答、今の接続で受け取った行、API で読んだ値だけを、編集の初期値にできる。
         val synced = settled?.latest != null || network != null || newer != null
         Resolved(list, OwnUserStatusState(current, saving > 0, synced,
-            loadFailed = network != null && listed == null && settled?.latest == null && read.failed))
+            // 自分の GET が失敗しても、その後に在席の処理が読んだ値（版付き）を採用していれば失敗として示さない。
+            loadFailed = network != null && listed == null && settled?.latest == null && newer == null && read.failed))
     }.stateIn(scope, SharingStarted.Eagerly, Resolved(emptyList(), OwnUserStatusState()))
 
     /** 本人のステータスの編集の可否と初期値。 */
@@ -363,14 +364,18 @@ enum class StatusExpiry(val key: String) {
     HalfHour("userStatus.halfHour"),
     Hour("userStatus.hour"),
     Today("userStatus.today"),
+    /** 端末の現地の日時を指定する（Web の「日時を指定」と同じ）。[StatusDraft.customAt] を使う。 */
+    Custom("userStatus.custom"),
     Never("userStatus.never");
 
-    fun expiresAt(now: Long, current: Long?, zone: TimeZone): Long? = when (this) {
+    /** [custom] は [Custom] で指定した日時。まだ指定していなければ null。 */
+    fun expiresAt(now: Long, current: Long?, zone: TimeZone, custom: Long? = null): Long? = when (this) {
         Keep -> current
         HalfHour -> now + 30 * 60_000L
         Hour -> now + 60 * 60_000L
         Today -> kotlinx.datetime.Instant.fromEpochMilliseconds(now).toLocalDateTime(zone).date
             .plus(1, DateTimeUnit.DAY).atStartOfDayIn(zone).toEpochMilliseconds()
+        Custom -> custom
         Never -> null
     }
 
@@ -381,8 +386,8 @@ enum class StatusExpiry(val key: String) {
     }
 }
 
-/** 編集中の値。保存できない入力でも消さずに保持する。 */
-data class StatusDraft(val emoji: String, val text: String, val expiry: StatusExpiry) {
+/** 編集中の値。保存できない入力でも消さずに保持する。[customAt] は「日時を指定」で選んだ日時（未指定なら null）。 */
+data class StatusDraft(val emoji: String, val text: String, val expiry: StatusExpiry, val customAt: Long? = null) {
     val length: Int get() = text.codePointCount()
     val tooLong: Boolean get() = length > USER_STATUS_MAX_LENGTH || emoji.codePointCount() > USER_STATUS_MAX_LENGTH
     val hasStatus: Boolean get() = emoji.isNotEmpty() || text.isNotBlank()
@@ -397,11 +402,12 @@ data class StatusDraft(val emoji: String, val text: String, val expiry: StatusEx
     /** 保存する値。空なら解除（期限も null）。 */
     fun status(now: Long, current: UserStatus, zone: TimeZone): UserStatus =
         if (!hasStatus) UserStatus.Empty
-        else UserStatus(emoji, cleanStatusText(text).trim(), effectiveExpiry(now, current).expiresAt(now, current.expiresAt, zone))
+        else UserStatus(emoji, cleanStatusText(text).trim(), effectiveExpiry(now, current).expiresAt(now, current.expiresAt, zone, customAt))
 
-    /** 長すぎる入力と、過去の期限は保存しない。 */
+    /** 長すぎる入力、過去の期限、日時を選んでいない「日時を指定」は保存しない。 */
     fun canSave(now: Long, current: UserStatus, zone: TimeZone): Boolean {
         if (tooLong) return false
+        if (hasStatus && effectiveExpiry(now, current) == StatusExpiry.Custom && customAt == null) return false
         val at = status(now, current, zone).expiresAt
         return at == null || at > now
     }

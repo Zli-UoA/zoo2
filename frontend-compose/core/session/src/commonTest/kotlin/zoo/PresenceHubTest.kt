@@ -4,6 +4,7 @@ package zoo
 
 import kotlin.test.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
@@ -1000,6 +1001,105 @@ class PresenceHubTest {
         assertTrue(hub.setManualAway(false))
         assertFalse(hub.own.value.manualAway)
         assertEquals(Presence.Active, hub.own.value.presence, "保存の応答の離席のままにせず、その後の heartbeat の応答を示す")
+    }
+
+    /** heartbeat には在席（延長された）と答え、保存と読み込みには [Server.effective] を答えるサーバーの hub。 */
+    private fun TestScope.hubAnsweringBeatsActive(server: Server, profileWrite: Mutex = Mutex()) =
+        PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime }, profileWrite,
+            heartbeatSend = { body, beforeSend ->
+                beforeSend()
+                val saved = server.effective
+                server.effective = null
+                try {
+                    server.handle("/api/presence/heartbeat", "POST", body)
+                } finally {
+                    server.effective = saved
+                }
+            })
+
+    @Test
+    fun aHeartbeatAcceptedDuringAPauseSaveKeepsTheLampOverTheSaveAnswer() = runTest {
+        val server = Server(this)
+        val hub = hubAnsweringBeatsActive(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // 保存を処理した時点では、サーバーは在席の延長が切れていて離席と答える。保存の応答を待つ間に heartbeat が受理された。
+        server.effective = "away"
+        server.patchGate = CompletableDeferred()
+        // 20 秒に保存を始め、その応答を待つ間（15秒の期限の前）に 30 秒の heartbeat が受理された。
+        advanceTimeBy(20 * second)
+        runCurrent()
+        val beats = server.beats().size
+        val save = async { hub.pauseNotifications(testScheduler.currentTime + 60 * minute) }
+        advanceTimeBy(11 * second)
+        runCurrent()
+        assertEquals(beats + 1, server.beats().size)
+        assertEquals(Presence.Active, hub.own.value.presence)
+        server.patchGate!!.complete(Unit)
+        server.patchGate = null
+        save.await()
+        assertNotNull(hub.own.value.dndUntil)
+        assertEquals(Presence.Active, hub.own.value.presence, "保存の間に受理した heartbeat の在席を、保存の応答の離席で戻さない")
+    }
+
+    @Test
+    fun aHeartbeatAcceptedWhileThePauseSaveWaitsForAnEarlierSaveDoesNotOverrideItsAnswer() = runTest {
+        val server = Server(this)
+        // 先の保存（ステータスなど）が本人のプロフィールの保存の順番を持っている。
+        val writes = Mutex()
+        val hub = hubAnsweringBeatsActive(server, writes)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        writes.lock()
+        advanceTimeBy(20 * second)
+        val save = async { hub.pauseNotifications(testScheduler.currentTime + 60 * minute) }
+        // 順番を待つ間（要求を送る前）に heartbeat が受理された。その後に送った保存の応答のほうが新しい。
+        advanceTimeBy(11 * second)
+        runCurrent()
+        assertEquals(Presence.Active, hub.own.value.presence)
+        server.effective = "away"
+        writes.unlock()
+        save.await()
+        assertEquals(Presence.Away, hub.own.value.presence, "送る前に受理した heartbeat では、その後の保存の応答の在席を捨てない")
+    }
+
+    @Test
+    fun aHeartbeatAcceptedBeforeALatePauseAnswerKeepsTheLamp() = runTest {
+        val server = Server(this)
+        val hub = hubAnsweringBeatsActive(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // 保存の応答が15秒を過ぎて届く。その間（30 秒）に heartbeat が受理された。
+        server.effective = "away"
+        server.patchAnswerGate = CompletableDeferred()
+        val save = async { runCatching { hub.pauseNotifications(testScheduler.currentTime + 60 * minute) } }
+        advanceTimeBy(31 * second)
+        runCurrent()
+        assertTrue(save.await().isFailure)
+        assertEquals(Presence.Active, hub.own.value.presence)
+        server.patchAnswerGate!!.complete(Unit)
+        server.patchAnswerGate = null
+        runCurrent()
+        assertNotNull(hub.own.value.dndUntil)
+        assertEquals(Presence.Active, hub.own.value.presence, "待つのをやめた後の応答でも、その間の heartbeat の在席を戻さない")
+    }
+
+    @Test
+    fun aStatusSaveAnswerKeepsTheLampOfAHeartbeatAcceptedAfterItsMark() = runTest {
+        val server = Server(this)
+        val hub = hubAnsweringBeatsActive(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // ステータスの保存は Session が送る。送る前に印を取り、応答を印とともに渡す。
+        val mark = hub.saveMark()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        val answer = obj("presence" to "away", "presence_override" to "auto")
+        assertTrue(hub.adoptProfile(answer, mark))
+        assertEquals(Presence.Active, hub.own.value.presence, "印の後に受理した heartbeat の在席を、保存の応答で戻さない")
+        // 印の後に heartbeat がなければ、応答の在席を使う。
+        assertTrue(hub.adoptProfile(answer, hub.saveMark()))
+        assertEquals(Presence.Away, hub.own.value.presence)
     }
 
     @Test

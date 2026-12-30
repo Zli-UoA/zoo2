@@ -103,6 +103,24 @@ class UserStatusTest {
     }
 
     @Test
+    fun aSharedReadAfterAFailedFetchClearsTheFailure() = runTest {
+        // 名簿に本人がいない（所属 0 件など）。自分の GET は失敗した。
+        val rows = MutableStateFlow(emptyList<Row>())
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, synced = rows, now = { 0L }) {
+            error("offline")
+        }
+        backgroundScope.launch { clock.statuses.collect {} }
+        runCurrent()
+        assertTrue(clock.own.value.loadFailed)
+        // アカウントの画面を開いて、在席の処理の読み込み（同じ API）が成功した。失敗を示し続けず、その値から編集を開ける。
+        clock.read(OwnUserStatus(UserStatus("", "読み込み"), 5))
+        runCurrent()
+        assertFalse(clock.own.value.loadFailed)
+        assertEquals(OwnUserStatus(UserStatus("", "読み込み"), 5), clock.own.value.current)
+        assertTrue(clock.own.value.editable)
+    }
+
+    @Test
     fun anOlderReadDoesNotReplaceTheNewestRowAfterTheOwnRowLeavesTheRoster() = runTest {
         // 名簿に本人がいない間に読んだ版 5 の後、名簿で版 7 を受け取った。
         val rows = MutableStateFlow(emptyList<Row>())
@@ -259,6 +277,22 @@ class UserStatusTest {
         runCurrent()
         val answer = legacy(UserStatus("", "応答"))
         assertEquals(answer, clock.newestKnown(answer, legacy(UserStatus("", "行"))))
+    }
+
+    @Test
+    fun aSpecificDateAndTimeIsSavedOnlyOnceChosenAndInTheFuture() {
+        val zone = TimeZone.of("Asia/Tokyo")
+        val current = UserStatus("", "会議中")
+        val draft = StatusDraft("", "会議中", StatusExpiry.Custom)
+        // 日時をまだ選んでいなければ、期限なしとして保存しない。
+        assertFalse(draft.canSave(base, current, zone))
+        assertFalse(draft.copy(customAt = base - 1).canSave(base, current, zone))
+        assertFalse(draft.copy(customAt = base).canSave(base, current, zone))
+        val chosen = draft.copy(customAt = base + 25 * 3_600_000L)
+        assertTrue(chosen.canSave(base, current, zone))
+        assertEquals(base + 25 * 3_600_000L, chosen.status(base, current, zone).expiresAt)
+        // 解除（空の値）は日時に関わらず保存できる。
+        assertTrue(StatusDraft("", "", StatusExpiry.Custom).canSave(base, current, zone))
     }
 
     @Test

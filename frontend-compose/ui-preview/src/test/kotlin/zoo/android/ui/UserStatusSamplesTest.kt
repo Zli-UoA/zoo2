@@ -20,6 +20,7 @@ import java.io.File
 import java.util.TimeZone
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -153,6 +154,77 @@ class UserStatusSamplesTest {
         ui.runOnIdle { editor.text = "あ".repeat(101) }
         ui.onNodeWithText("101 / 100").assertExists()
         ui.onNode(hasText("保存") and hasClickAction()).assertIsNotEnabled()
+    }
+
+    @Test
+    fun aSpecificDateAndTimeCanBeChosenForTheExpiry() {
+        // 期限なしの「昼休み」を、翌日（12/28）の 13 時までにする。
+        val editor = UserStatusEditorState(UserStatus("🍱", "昼休み"))
+        val saved = mutableListOf<UserStatus>()
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            CompositionLocalProvider(LocalUserStatusDisplay provides display) {
+                Box(Modifier.fillMaxSize().background(AndroidColors(dark).background))
+                UserStatusEditorSheet(editor, AndroidColors(dark), online = true, pickEmoji = {}, dismiss = {},
+                    now = { now }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) { saved += it }
+            }
+        }
+        // 開いて取り消すと、元の選択（自動で解除しない）のまま。
+        ui.onNodeWithText("日時を指定").performScrollTo().performClick()
+        ui.onNodeWithTag("user-status-custom-date").assertExists()
+        ui.onAllNodes(hasText("キャンセル") and hasClickAction()).onLast().performClick()
+        ui.onNodeWithTag("user-status-custom-date").assertDoesNotExist()
+        ui.onNode(hasText("自動で解除しない") and isSelectable()).assertIsSelected()
+        ui.onNode(hasText("日時を指定") and isSelectable()).assertIsNotSelected()
+
+        ui.onNodeWithText("日時を指定").performScrollTo().performClick()
+        ui.onNodeWithTag("user-status-custom-date").assertExists()
+        capture("user-status-editor-custom-date-light")
+        ui.onNode(hasText("2026年12月28日", substring = true) and hasClickAction()).performClick()
+        ui.onNode(hasText("OK") and hasClickAction()).performClick()
+        ui.onNodeWithTag("user-status-custom-time").assertExists()
+        capture("user-status-editor-custom-time-light")
+        // 初期値は今（12:00）の次の正時の 13 時。
+        ui.onNode(hasText("OK") and hasClickAction()).performClick()
+        ui.onNodeWithText("12月28日 13:00 まで", substring = true).assertIsDisplayed()
+        capture("user-status-editor-custom-light")
+        ui.runOnIdle { dark = true }
+        capture("user-status-editor-custom-dark")
+        ui.onNode(hasText("保存") and hasClickAction()).performScrollTo().performClick()
+        ui.runOnIdle { assertEquals(listOf(UserStatus("🍱", "昼休み", now + 25 * hour)), saved) }
+    }
+
+    @Test
+    fun aChosenDateAndTimeThatPassesWhileOpenCannotBeSavedAndIsResetByUseSaved() {
+        val editor = UserStatusEditorState(UserStatus("🍱", "昼休み"), baseRev = 4)
+        var clock = now
+        ui.mainClock.autoAdvance = false
+        ui.setContent {
+            UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                now = { clock }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) {}
+        }
+        // 12:30 までを指定した。
+        ui.runOnIdle {
+            editor.customAt = now + hour / 2
+            editor.expiry = StatusExpiry.Custom
+        }
+        ui.mainClock.advanceTimeBy(5_000)
+        ui.onNode(hasText("保存") and hasClickAction()).assertIsEnabled()
+        ui.onNodeWithTag("user-status-past-expiry").assertDoesNotExist()
+        // 開いたまま 12:30 を過ぎたら、保存できないことを文で示す。
+        clock = now + hour / 2
+        ui.mainClock.advanceTimeBy(hour / 2 + 1)
+        ui.onNodeWithTag("user-status-past-expiry").assertExists()
+        ui.onNode(hasText("保存") and hasClickAction()).assertIsNotEnabled()
+        // 409 の今の値を入力に写すと、指定した日時も捨てる。
+        ui.runOnIdle {
+            editor.adopt(UserStatus("🚃", "移動中"), 5)
+            editor.useSaved(clock)
+            assertNull(editor.customAt)
+            editor.customAt = now + 2 * hour
+            editor.adoptAfterClear(UserStatus.Empty, 6, clock)
+            assertNull(editor.customAt)
+        }
     }
 
     @Test
@@ -497,11 +569,14 @@ class UserStatusSamplesTest {
             try {
                 val canvas = Canvas(bitmap)
                 view.draw(canvas)
-                ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }?.window?.decorView?.let { dialog ->
+                // 開いている窓（下部シートと、その上の日付・時刻の選択など）を開いた順に重ねる。
+                ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }.forEach { dialog ->
                     val location = IntArray(2)
                     dialog.getLocationOnScreen(location)
+                    canvas.save()
                     canvas.translate(location[0].toFloat(), location[1].toFloat())
                     dialog.draw(canvas)
+                    canvas.restore()
                 }
                 val out = File("build/reports/android-ui").apply { mkdirs() }
                 out.resolve("$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
