@@ -4,6 +4,7 @@ package zoo
 
 import kotlin.test.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 
@@ -1003,8 +1004,8 @@ class PresenceHubTest {
     }
 
     /** heartbeat には在席（延長された）と答え、保存と読み込みには [Server.effective] を答えるサーバーの hub。 */
-    private fun TestScope.hubAnsweringBeatsActive(server: Server) =
-        PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+    private fun TestScope.hubAnsweringBeatsActive(server: Server, profileWrite: Mutex = Mutex()) =
+        PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime }, profileWrite,
             heartbeatSend = { body, beforeSend ->
                 beforeSend()
                 val saved = server.effective
@@ -1039,6 +1040,27 @@ class PresenceHubTest {
         save.await()
         assertNotNull(hub.own.value.dndUntil)
         assertEquals(Presence.Active, hub.own.value.presence, "保存の間に受理した heartbeat の在席を、保存の応答の離席で戻さない")
+    }
+
+    @Test
+    fun aHeartbeatAcceptedWhileThePauseSaveWaitsForAnEarlierSaveDoesNotOverrideItsAnswer() = runTest {
+        val server = Server(this)
+        // 先の保存（ステータスなど）が本人のプロフィールの保存の順番を持っている。
+        val writes = Mutex()
+        val hub = hubAnsweringBeatsActive(server, writes)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        writes.lock()
+        advanceTimeBy(20 * second)
+        val save = async { hub.pauseNotifications(testScheduler.currentTime + 60 * minute) }
+        // 順番を待つ間（要求を送る前）に heartbeat が受理された。その後に送った保存の応答のほうが新しい。
+        advanceTimeBy(11 * second)
+        runCurrent()
+        assertEquals(Presence.Active, hub.own.value.presence)
+        server.effective = "away"
+        writes.unlock()
+        save.await()
+        assertEquals(Presence.Away, hub.own.value.presence, "送る前に受理した heartbeat では、その後の保存の応答の在席を捨てない")
     }
 
     @Test

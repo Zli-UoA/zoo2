@@ -726,8 +726,11 @@ class PresenceHub(
      * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
      */
     private suspend fun patchOwn(
-        body: JsonObject, baseRev: Long? = null, since: Int? = null, onLate: (() -> (Result<JsonElement>) -> Unit)? = null,
+        body: JsonObject, baseRev: Long? = null, keepPresence: Boolean = false,
+        onLate: ((since: Int?) -> (Result<JsonElement>) -> Unit)? = null,
     ): Boolean {
+        // [keepPresence] なら、送る直前（先の保存の待ちの後）から応答までに受理した heartbeat の在席を、応答の在席で戻さない。
+        var since: Int? = null
         // 最初の保存の前に本人の設定を読み、その版を base_rev に送る。読めなければ保存しない。
         if (!ownState.value.loaded) {
             loadOwn()
@@ -739,8 +742,10 @@ class PresenceHub(
             // （別の変更が先に保存されていれば、古い画面からの保存は 409 になり、今の値を受け取る）。
             // [baseRev]（メニューを開いたときの版）があればそれを送り、開いた後のほかの端末の変更を 409 で知る。
             val payload = JsonObject(body + listOfNotNull((baseRev ?: ownRev)?.let { "base_rev" to JsonPrimitive(it) }))
+            since = if (keepPresence) saveMark() else null
+            val mark = since
             try {
-                awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false, onLate) {
+                awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false, onLate?.let { build -> { build(mark) } }) {
                     request("/api/users/me/profile", "PATCH", payload)
                 }
                     ?: error("Profile save timed out")
@@ -778,12 +783,11 @@ class PresenceHub(
         pauseSaves++
         markPauseUnsettled()
         var unknown = false
-        // 保存の間に受理した heartbeat の在席を、応答（409・待つのをやめた後の応答を含む）の在席で戻さない。
-        val beats = saveMark()
         try {
+            // 保存の間に受理した heartbeat の在席を、応答（409・待つのをやめた後の応答を含む）の在席で戻さない。
             patchOwn(buildJsonObject {
                 put("dnd_until", until?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString() })
-            }, baseRev, since = beats) {
+            }, baseRev, keepPresence = true) { beats ->
                 // 15秒で待つのをやめても、要求は最後まで送る。その結果が分かるまで保留を続ける（その前に読んだ設定は、まだ
                 // 届いていない保存の前の値かもしれない）。
                 latePauses++
@@ -820,7 +824,7 @@ class PresenceHub(
      * 待つのをやめた保存の結果が届いた。応答（409 の現在値を含む）が分かれば採用して保留を解き、失敗なら、その後に始めた
      * 読み込みで設定を確かめるまで保留する。[mark] は待つのをやめたときに保留の起点にした読み込みの通し番号。
      */
-    private fun settleLatePause(result: Result<JsonElement>, mark: Int, beats: Int) {
+    private fun settleLatePause(result: Result<JsonElement>, mark: Int, beats: Int?) {
         latePauses--
         if (stopped) return
         val answer = result.getOrNull() as? JsonObject
