@@ -306,7 +306,15 @@ final class PresenceStore {
         heartbeatTask = Task { [weak self] in
             var answer: HeartbeatReply?
             var failure: (any Error)?
-            do { answer = try await client.sendHeartbeat(remainingSeconds: remaining) } catch { failure = error }
+            // 定期の送信は、認証を待つ間に 90 秒の期限が切れていたら（その後に本人の操作がなければ）、送らない。
+            // 送らなかった送信は失敗として扱い、次の判定で止める（次の操作まで送らない）。「アクティブに変更」の送信は
+            // 前の成功からの 90 秒では止めない。送らなかった定期の送信は、待っている「アクティブに変更」の結果に使わない
+            // （その結果は、続けて送る即時送信のもの）。
+            let beforeSend: @MainActor @Sendable () -> Bool = { [weak self] in
+                guard let self, !self.stopped, epoch == self.heartbeatEpoch else { return false }
+                return self.heartbeat.mayStillSend(at: self.now())
+            }
+            do { answer = try await client.sendHeartbeat(remainingSeconds: remaining, beforeSend: beforeSend) } catch { failure = error }
             guard let self, !self.stopped, epoch == self.heartbeatEpoch else {
                 waiters.forEach { $0.resume(returning: false) }
                 return
@@ -387,12 +395,17 @@ final class PresenceStore {
     /// 「アクティブに変更」の保存の後、送信中の heartbeat の完了を待ってから、この端末から直ちに送る。
     /// 操作は押したとき（保存の前）に 1 回だけ記録済みなので、ここでは数え直さない。今の期限で送れるかを判定し、
     /// 保存を待つ間に送信が止まっていたら（最後の成功から 90 秒）、次の操作まで送らない。
-    private func reportNow() async -> Bool {
+    /// `requestedAt` は即時送信を頼んだ時刻（保存の応答の後。送信中の要求を待つ前）。期限はこの時刻で判定する。
+    private func reportNow(requestedAt: Date? = nil) async -> Bool {
         guard started, !stopped else { return false }
         // 保存の応答が回線の切断後に届いたら、即時送信は予約しない（回線が戻ったら、通常の間隔と期限で送る）。
         guard online else { return false }
-        // 止まっていない間に限り予約する。送る時点の期限は `start` が今の時刻で判定する。
-        guard heartbeat.forceIfRunning() else { return false }
+        // 止まっていない間に限り予約する。期限はこの要求の時刻で判定し、送信中の要求を待つ間に切れても送る。
+        // 期限が切れていたら予約せず、送信を止める（自分の点も不明にする）。
+        guard heartbeat.forceIfRunning(at: requestedAt ?? now()) else {
+            pumpHeartbeat()
+            return false
+        }
         return await withCheckedContinuation { continuation in
             forcedWaiters.append(continuation)
             pumpHeartbeat()
@@ -551,7 +564,9 @@ final class PresenceStore {
     /// 時点の操作（`began`）が再開していたので、その送信の結果を待って使い、重ねて送らない。使えなければ `reportNow` で送る。
     /// `baseline` は保存の応答を採用した時点の本人の設定（採用できなかった、またはほかの設定を取り込んでいたら `nil`）。
     private func reportAfterResume(since began: Date, baseline: Int?) async -> Bool {
-        guard let attempt = heartbeat.lastAttempt, attempt >= began else { return await reportNow() }
+        // 即時送信を頼んだ時刻。送信中の要求の結果を待つ間に期限が切れても、この時刻で判定して送る。
+        let requested = now()
+        guard let attempt = heartbeat.lastAttempt, attempt >= began else { return await reportNow(requestedAt: requested) }
         if heartbeat.inFlight, let task = heartbeatTask { await task.value }
         guard started, !stopped, online else { return false }
         if let success = heartbeat.lastSuccess, success >= began, !heartbeat.lapsed(at: now()) {
@@ -563,7 +578,7 @@ final class PresenceStore {
             applyHeartbeat(HeartbeatReply(presence: .active))
             return true
         }
-        return await reportNow()
+        return await reportNow(requestedAt: requested)
     }
 
     /// 通知を `pause` の長さだけ止める。`nil` なら再開する。在席とステータスは変えない。

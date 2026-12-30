@@ -19,6 +19,9 @@ struct PresenceTarget: Hashable, Sendable {
     var channelID: String?
 }
 
+/// 認証を待つ間に 90 秒の期限が切れたので、heartbeat を送らなかった。
+struct HeartbeatSkipped: Error {}
+
 /// heartbeat（`POST /api/presence/heartbeat`）の応答。`presence` は手動の離席中だけ away（ほかは active）、
 /// `effective_presence` は書き込んだ時点の実効の在席（#1295）。行ロックを待つ間に短い延長が切れていれば、
 /// `presence` が active のまま `effective_presence` だけが away になる（自動の離席）。
@@ -126,13 +129,23 @@ struct HeartbeatSchedule: Equatable, Sendable {
     private(set) var halted = false
     /// 間隔を待たずに送る（「アクティブに変更」の直後）。送信中なら、その完了後に送る。
     private(set) var forced = false
+    /// 予約した即時送信の、最も新しい要求の時刻。送るかは、送る時刻ではなくこの時刻で判定する
+    /// （送信中の要求を待つ間に 90 秒を過ぎても、本人の操作から頼んだ送信は送る）。
+    private(set) var forcedAt: Date?
+    /// 送信中のものが即時送信（本人の操作から頼んだ送信）か。認証を待つ間に前の成功から 90 秒を過ぎても送る。
+    private(set) var sendingForced = false
 
     private static func elapsed(_ since: Date, _ now: Date) -> TimeInterval { max(0, now.timeIntervalSince(since)) }
 
     /// 送信を止めている、または次の判定で止める状態か。
     func lapsed(at now: Date) -> Bool {
+        halted || expired(at: now)
+    }
+
+    /// 止めたかどうかによらず、`now` の時点で無操作 60 分か 90 秒の期限を過ぎているか。
+    private func expired(at now: Date) -> Bool {
         guard let lastInput else { return true }
-        if halted || Self.elapsed(lastInput, now) >= Self.idleLimit { return true }
+        if Self.elapsed(lastInput, now) >= Self.idleLimit { return true }
         // 最後の成功（まだなければ最初の送信）から 90 秒を過ぎたら止める。期限の切れた後に操作していれば、
         // その操作から送り直せる（遅れて届いた古い送信の成功で止めない）。
         guard let anchor = lastSuccess ?? firstAttempt, lastInput <= anchor.addingTimeInterval(Self.lease) else { return false }
@@ -155,25 +168,33 @@ struct HeartbeatSchedule: Equatable, Sendable {
     }
 
     /// 「アクティブに変更」の保存の応答の後: 操作は押したときに記録済みなので数え直さず、まだ止まっていなければ、
-    /// 間隔を待たずに送る予約だけをする（期限は送るときに今の時刻で判定する）。止まっていたら予約せず `false` を返す。
-    mutating func forceIfRunning() -> Bool {
-        guard !halted, lastInput != nil else { return false }
+    /// 間隔を待たずに送る予約だけをする。期限はこの要求の時刻で判定し（送信中なら、その完了後に送る時刻ではない）、
+    /// 止まっていた（保存を待つ間に期限が切れていた）ら予約せず `false` を返す。予約が重なったら、最も新しい要求の時刻を使う。
+    /// 送信中の要求を待った後に頼む場合（`now` はその前の時刻）、待つ間に期限で止めていても、要求の時点で切れていなければ予約する。
+    mutating func forceIfRunning(at now: Date) -> Bool {
+        guard lastInput != nil, !expired(at: now) else { return false }
+        halted = false
         forced = true
+        forcedAt = max(forcedAt ?? now, now)
         return true
     }
 
     /// 送るなら無操作 60 分までの残り秒数（1...3600）を返し、送信中にする。
     mutating func start(at now: Date) -> Int? {
         guard !inFlight, let lastInput else { return nil }
-        // 「アクティブに変更」の直後でも、期限の後に操作していなければ送らない（`forced` は間隔の待ちだけを省く）。
-        if lapsed(at: now) {
+        // 即時送信は、要求の時刻で期限を判定する（送信中の要求を待つ間に期限が切れても送る）。
+        // 定期の送信は今の時刻で判定し、期限の後に操作していなければ送らない。
+        if lapsed(at: forced ? (forcedAt ?? now) : now) {
             halted = true
             forced = false
+            forcedAt = nil
         }
         if halted { return nil }
         if !forced, let lastAttempt, now >= lastAttempt, now.timeIntervalSince(lastAttempt) < Self.interval { return nil }
         let left = (Self.idleLimit - Self.elapsed(lastInput, now)).rounded(.up)
+        sendingForced = forced
         forced = false
+        forcedAt = nil
         inFlight = true
         lastAttempt = now
         if lastSuccess == nil, firstAttempt == nil { firstAttempt = now }
@@ -185,6 +206,13 @@ struct HeartbeatSchedule: Equatable, Sendable {
     mutating func abort() {
         inFlight = false
         forced = false
+        forcedAt = nil
+    }
+
+    /// 送る直前（認証を待った後）に、まだ送ってよいか。定期の送信は、待つ間に 90 秒の期限が切れていたら送らない。
+    /// 即時送信（本人の操作から頼んだ送信）は、前の成功からの 90 秒では止めない。
+    func mayStillSend(at now: Date) -> Bool {
+        sendingForced || !lapsed(at: now)
     }
 
     /// 送信の結果。成功の時刻は送った時刻にする（サーバーの期限は受信時から数える）。
