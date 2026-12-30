@@ -105,7 +105,7 @@ class PresenceHubTest {
     private fun TestScope.hub(
         server: Server,
         channelFor: (String, List<String>) -> String? = { _, candidates -> candidates.firstOrNull() },
-    ) = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime }, channelFor = channelFor)
+    ) = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime }, channelLookup = { channelFor })
 
     private val second = 1_000L
     private val minute = 60 * second
@@ -669,6 +669,62 @@ class PresenceHubTest {
         assertEquals(reads + 1, server.reads().size)
         assertFalse(hub.own.value.pauseUnsettled)
         assertNotNull(hub.own.value.dndUntil)
+    }
+
+    @Test
+    fun aGuestQueryBuildsTheSharedChannelsOnceForTheQueryAndOnceForTheAnswer() = runTest {
+        val server = Server(this)
+        val users = (0 until PRESENCE_MAX_TARGETS).map { "u$it" }
+        server.active += users
+        // 相手ごとに所属を走査し直さない。照会を組み立てるときと答えを反映するときに 1 回ずつ、今の所属から作る。
+        var builds = 0
+        var shared = setOf("team")
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime }, channelLookup = {
+            builds++
+            val now = shared
+            ({ _, candidates -> candidates.firstOrNull { it in now } })
+        })
+        hub.start(online = true, visible = true, interactive = true)
+        for (id in users) hub.retain(id, "team")
+        advanceTimeBy(300)
+        runCurrent()
+        assertEquals(users.associateWith { "team" }, server.queried(0))
+        assertEquals(2, builds, "照会で 1 回、答えの反映で 1 回")
+        assertEquals(Presence.Active, hub.others.value["u0"])
+        // 反映の前の確かめは、そのときの所属で作り直す。照会の後に共有しなくなったチャンネルの答えは使わず、今の所属で
+        // 読み直す（読み直しも、照会と反映で 1 回ずつ）。
+        builds = 0
+        server.queryGate = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(1, builds)
+        shared = emptySet()
+        server.queryGate!!.complete(Unit)
+        server.queryGate = null
+        runCurrent()
+        assertNull(hub.others.value["u0"])
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(3, server.queries().size, "共有しなくなった相手は、今の所属で（5秒あけて）読み直す")
+        assertEquals(users.associateWith { null }, server.queried(2))
+        assertEquals(4, builds)
+    }
+
+    @Test
+    fun sharedChannelsScanTheMembersOnceForAllUsers() {
+        var scans = 0
+        val rows = (0 until 100).flatMap { listOf(obj("channel_id" to "c$it", "user_id" to "me"), obj("channel_id" to "c$it", "user_id" to "u$it")) }
+        val members = object : AbstractList<Row>() {
+            override val size get() = rows.size
+            override fun get(index: Int) = rows[index]
+            override fun iterator(): Iterator<Row> { scans++; return rows.iterator() }
+        }
+        val channels = (0 until 100).map { obj("id" to "c$it") }
+        val pick = sharedChannels("me", members, channels, emptySet())
+        for (i in 0 until 100) assertEquals("c$i", pick("u$i", emptyList()))
+        assertEquals(1, scans, "所属の一覧は相手の数によらず 1 回だけ走査する")
+        assertEquals("c3", pick("u3", listOf("c9", "c3")))
+        assertNull(pick("nobody", emptyList()))
     }
 
     @Test

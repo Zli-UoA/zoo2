@@ -14,16 +14,14 @@ internal fun rememberPresenceDisplay(session: Session, usersById: Map<String, Ro
     val others by hub.others.collectAsState()
     val own by hub.own.collectAsState()
     val bots = remember(usersById) { usersById.filterValues { it.flag("is_bot") }.keys }
-    val currentBots by rememberUpdatedState(bots)
-    // 名簿が変わるたびに関数を作り直すと、表示中のランプが外れて付け直され、照会をやり直してしまう。
-    val retain = remember(hub) {
-        { userId: String, channelId: String? -> if (userId in currentBots) ({}) else hub.retain(userId, channelId) }
-    }
+    // 名簿が変わるたびに関数を作り直すと、表示中のランプが外れて付け直され、照会をやり直してしまう。Bot はランプが
+    // [PresenceDisplay.bots] で判断し、Bot と分かった行だけ登録を外す。
+    val retain = remember(hub) { { userId: String, channelId: String? -> hub.retain(userId, channelId) } }
     val shown = remember(hub) { { userId: String, lamp: Any, visible: Boolean -> hub.shown(userId, lamp, visible) } }
     return remember(others, own.presence, bots, retain, shown) {
         val presence = others.filterKeys { it !in bots }.toMutableMap()
         own.presence?.let { presence[session.config.userId] = it }
-        PresenceDisplay(presence, retain, shown)
+        PresenceDisplay(presence, retain, bots, shown)
     }
 }
 
