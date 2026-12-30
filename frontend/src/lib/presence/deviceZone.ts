@@ -112,8 +112,8 @@ export function syncDeviceZone(
   // A save that failed without a clear answer may still have landed: the next detection is sent
   // even if the device went back to its last zone meanwhile. The zone it sent.
   let unsure: string | null = null;
-  // The first zone of the account was sent but its answer was lost: the notice that it is public
-  // waits until an answer or a read shows it applied.
+  // The first zone of the account, sent: the notice that it is public waits until an answer or
+  // a read shows it applied, and whichever comes first shows it (once).
   let pendingFirst: string | null = null;
   // A detection the account no longer waits for (it turned manual): the device's zone now is kept
   // as its last, so nothing is sent over another device's zone until the device's zone changes.
@@ -145,7 +145,7 @@ export function syncDeviceZone(
     if (action === "keep") writeDetected(userId, detected);
     if (action !== "send" || Date.now() - failedAt < ZONE_CHECK_MS) return;
     sending = true;
-    const first = zone.name === null;
+    if (zone.name === null) pendingFirst = detected;
     const sentTurns = manualTurns;
     hub
       .saveZone(detected)
@@ -153,9 +153,10 @@ export function syncDeviceZone(
         (saved) => {
           unsure = null;
           writeDetected(userId, detected);
-          const notice = first || pendingFirst === detected;
+          // Not yet shown by a read (or by the hub applying this answer), nor after a switch of
+          // account or a close that came first.
+          const notice = pendingFirst === detected;
           pendingFirst = null;
-          // Not after a switch of account or a close that came first.
           if (!stopped && notice && saved.time_zone === detected) onFirst?.(detected);
         },
         (error: unknown) => {
@@ -169,10 +170,10 @@ export function syncDeviceZone(
             // Only while automatic: a manual zone (or another device's, after it turns
             // automatic again) is not this device's to take back, now or with the next check.
             unsure = null;
+            pendingFirst = null;
             settle();
           } else {
             unsure = detected;
-            if (first) pendingFirst = detected;
             failedAt = Date.now();
             // Try again once the pause ends, not at the first periodic check after it. A hidden
             // page waits for its return, which checks again.
