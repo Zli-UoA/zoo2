@@ -36,6 +36,12 @@ export type OwnPresence = {
    * may be the value from before it, so the desktop app shows no new notifications meanwhile.
    */
   dndSettling?: boolean;
+  /**
+   * A zone answer was not taken because which save landed last is not known, and the own profile
+   * is being read again: `zone` may be older than the server's until a read finishes. The
+   * device's zone is not compared with it meanwhile (docs/user-status.md).
+   */
+  zoneSettling?: boolean;
 };
 
 export type OwnZone = { name: string | null; automatic: boolean };
@@ -409,16 +415,14 @@ export class PresenceHub {
    * `before`: saved on another device after the settings shown, so a heartbeat sent before it
    * answers from the older setting.
    */
-  private manualMoved(
-    before: { rev?: number; override?: string },
-    profile: OwnProfile,
-    /** A save's answer: before the first read, adopting manual away also counts as a change. */
-    fromUnknown = false,
-  ) {
+  private manualMoved(before: { rev?: number; override?: string }, profile: OwnProfile) {
     const rev = profile.profile_rev;
     if (typeof rev !== "number" || !(before.rev === undefined || rev > before.rev)) return false;
-    if (before.override === undefined) return fromUnknown && this.own.override === "away";
-    return this.own.override !== before.override;
+    // Before the first read, nothing shown stands for automatic: adopting manual away counts.
+    return this.own.override !== (before.override ?? "auto");
+  }
+  private markZoneSettling(settling: boolean) {
+    if (settling !== (this.own.zoneSettling === true)) this.setOwn({ zoneSettling: settling });
   }
   /** The time zone of a saved profile, which is newer than any read in flight. */
   private applyZone(profile: OwnProfile) {
@@ -458,7 +462,7 @@ export class PresenceHub {
       if (!this.applyProfile(message.profile, zoneOnly)) return;
       // A zone-only save changed no presence, so heartbeats in flight stay valid, unless its
       // answer carried a manual setting saved meanwhile on another device.
-      const presenceMoved = !zoneOnly || this.manualMoved(before, message.profile, true);
+      const presenceMoved = !zoneOnly || this.manualMoved(before, message.profile);
       if (message.savedAt !== undefined) {
         this.lastSavedAt = Math.max(this.lastSavedAt, message.savedAt);
         if (presenceMoved) this.presenceSavedAt = Math.max(this.presenceSavedAt, message.savedAt);
@@ -471,11 +475,13 @@ export class PresenceHub {
           message.zoneSentAt !== undefined &&
           this.zoneReadAt >= message.zoneSentAt &&
           ownZone(message.profile)
-        )
+        ) {
+          this.markZoneSettling(true);
           void this.loadOwn();
-        else this.applyZone(message.profile);
+        } else this.applyZone(message.profile);
       }
     } else if (message.kind === "reload") {
+      this.markZoneSettling(true);
       void this.loadOwn();
     } else {
       // The lease is per account, so every tab judges a lapse from the latest accepted send.
@@ -770,7 +776,9 @@ export class PresenceHub {
       if (this.due(mode, now, now) === "stop") this.forgetOwnPresence();
       // The one in flight left before this operation (its extension may be the old, short
       // one): report again once it settles.
-      else if (mode === "immediate") this.pendingImmediate ??= asked ?? now;
+      // The latest request counts: one made after the send in flight left still reports.
+      else if (mode === "immediate")
+        this.pendingImmediate = Math.max(this.pendingImmediate ?? 0, asked ?? now);
       return false;
     }
     const planned = Date.now();
@@ -925,7 +933,8 @@ export class PresenceHub {
    */
   retryOwn() {
     if (this.stopped || this.ownRead) return;
-    if (this.own.dndKnown && !this.readFailed && this.ownRow) return;
+    // A zone waiting to be read again (see `zoneSettling`) is read too.
+    if (this.own.dndKnown && !this.readFailed && this.ownRow && !this.own.zoneSettling) return;
     void this.loadOwn();
   }
   /**
@@ -943,20 +952,28 @@ export class PresenceHub {
       return this.ownRead;
     }
     const run = async () => {
-      do {
-        this.readAgain = false;
-        await this.readOwn();
-        // A newer revision the Shape showed during the read (also before the first answer).
-        if (!this.stopped && this.needsRead()) this.readAgain = true;
-      } while (this.readAgain && !this.stopped);
+      let read = false;
+      try {
+        do {
+          this.readAgain = false;
+          read = await this.readOwn();
+          // A newer revision the Shape showed during the read (also before the first answer).
+          if (!this.stopped && this.needsRead()) this.readAgain = true;
+        } while (this.readAgain && !this.stopped);
+      } finally {
+        // In the same step as the last check of `readAgain`: a request after it starts a new
+        // read instead of being left to a loop that has ended.
+        this.ownRead = null;
+      }
+      // The zone shown is the latest known once the last read has answered.
+      if (read && !this.stopped) this.markZoneSettling(false);
     };
-    this.ownRead = run().finally(() => {
-      this.ownRead = null;
-    });
+    this.ownRead = run();
     return this.ownRead;
   }
 
-  private async readOwn() {
+  /** Whether the server answered. */
+  private async readOwn(): Promise<boolean> {
     const index = ++this.readStarts;
     const gen = this.ownGen;
     const zoneGen = this.zoneGen;
@@ -991,7 +1008,9 @@ export class PresenceHub {
           this.markPauseSettling();
         }
         // A newer revision changed the manual setting (saved on another device): a heartbeat
-        // sent before it answers from the older setting, so its answer is not applied.
+        // sent before it answers from the older setting, so its answer is not applied. The first
+        // read counts too: nothing shown yet stands for automatic, so a manual away it finds is
+        // not undone by a heartbeat sent at start.
         if (this.manualMoved(before, profile)) {
           this.ownGen += 1;
           this.manualReadAt = Date.now();
@@ -1000,7 +1019,10 @@ export class PresenceHub {
         const zone = ownZone(profile);
         // A save answered during the read with a zone: which landed last is not known, so read
         // once more (the zone the read found may be the later one).
-        if (applied && zone && zoneGen !== this.zoneGen && !this.stopped) this.readAgain = true;
+        if (applied && zone && zoneGen !== this.zoneGen && !this.stopped) {
+          this.markZoneSettling(true);
+          this.readAgain = true;
+        }
         if (applied && zone && zoneGen === this.zoneGen) {
           this.zoneReadFrom = Math.max(this.zoneReadFrom, readFrom);
           this.zoneReadAt = Date.now();
@@ -1009,10 +1031,12 @@ export class PresenceHub {
           this.setOwn({ zone });
         }
       }
+      return true;
     } catch {
       this.readFailed = true;
       // Keep the last known values; a missing own status can be retried.
       if (!this.stopped && !this.own.status) this.setOwn({ profileFailed: true });
+      return false;
     }
   }
 
@@ -1065,7 +1089,7 @@ export class PresenceHub {
       const savedAt = this.nextSavedAt();
       this.lastSavedAt = savedAt;
       // A zone-only answer can still carry a manual setting saved on another device meanwhile.
-      if (!zoneOnly || this.manualMoved(before, profile, true)) {
+      if (!zoneOnly || this.manualMoved(before, profile)) {
         this.presenceSavedAt = savedAt;
         this.ownGen += 1;
       }
@@ -1083,6 +1107,7 @@ export class PresenceHub {
         delete rest.time_zone_automatic;
         this.post({ kind: "profile", profile: rest, savedAt });
       }
+      this.markZoneSettling(true);
       void this.loadOwn();
       this.post({ kind: "reload" });
     };

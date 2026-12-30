@@ -480,6 +480,7 @@ impl Core {
         inner.dnd_rev = None;
         inner.dnd_checked = false;
         inner.dnd_settling = false;
+        inner.dnd_awaiting_page = false;
         self.set_state(&mut inner, SessionState::Ready { me });
     }
 
@@ -1219,6 +1220,7 @@ impl Core {
         inner.dnd_rev = None;
         inner.dnd_checked = false;
         inner.dnd_settling = false;
+        inner.dnd_awaiting_page = false;
         Self::close_all_call_toasts(inner);
         inner.call_toast_seen.clear();
         inner.pending_accept = None;
@@ -1248,9 +1250,14 @@ impl Core {
         let Some(until) = saved_dnd(current, &dnd) else {
             return;
         };
+        // 読み込み直した後、新しい画面の最初の値より前に届いた保留は前の画面のもの。値も
+        // 保存の前のものかもしれないので、何も使わない（取り直しを待つ）。
+        if stale_from_old_page(inner.dnd_awaiting_page, dnd.settling) {
+            return;
+        }
+        inner.dnd_awaiting_page = false;
         // 保存の結果が分かったか（版の比較で値を使わないときも、保留は画面の知らせに従う）。
-        (inner.dnd_settling, inner.dnd_awaiting_page) =
-            settling_from_page(inner.dnd_awaiting_page, dnd.settling);
+        inner.dnd_settling = dnd.settling;
         // 取得の応答や別のタブの値のほうが新しい版なら、遅れて届いたこの値は使わない。
         if newer_rev(inner.dnd_rev, dnd.profile_rev) == Some(false) {
             return;
@@ -1899,10 +1906,10 @@ fn refresh_counts(started: u64, epoch: u64) -> bool {
     started == epoch
 }
 
-/// `zoo_set_dnd` の `settling` を使うか（`(dnd_settling, dnd_awaiting_page)`）。読み込み直したあと、
-/// 新しい画面の最初の値（保留なし）より前に届いた保留は、前の画面のものなので使わない。
-fn settling_from_page(awaiting_page: bool, settling: bool) -> (bool, bool) {
-    (settling && !awaiting_page, awaiting_page && settling)
+/// `zoo_set_dnd` の値が、読み込み直す前の画面から遅れて届いたものか。新しい画面は自分の保存で
+/// 保留を送る前に必ず保留なしの値を送るので、それより前に届いた保留は前の画面のもの。
+fn stale_from_old_page(awaiting_page: bool, settling: bool) -> bool {
+    awaiting_page && settling
 }
 
 /// `zoo_set_dnd` で受け取った値。今のセッションの利用者のものでなければ `None`（使わない）。
@@ -1968,9 +1975,9 @@ mod tests {
         assert!(super::refresh_counts(reloaded, reloaded));
         // 読み込み直したあと、前の画面から遅れて届いた保留は使わない。新しい画面の最初の値の
         // あとは使う。
-        assert_eq!(super::settling_from_page(true, true), (false, true));
-        assert_eq!(super::settling_from_page(true, false), (false, false));
-        assert_eq!(super::settling_from_page(false, true), (true, false));
+        assert!(super::stale_from_old_page(true, true));
+        assert!(!super::stale_from_old_page(true, false));
+        assert!(!super::stale_from_old_page(false, true));
         // 旧版の画面は `settling` を送らない。
         let old: DndState = serde_json::from_str(r#"{"user_id":"me","dnd_until":null}"#).unwrap();
         assert!(!old.settling);
