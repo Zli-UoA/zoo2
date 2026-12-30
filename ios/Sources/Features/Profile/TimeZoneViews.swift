@@ -129,16 +129,20 @@ private struct TimeZonePicker: View {
 struct TimeZoneLifecycle: ViewModifier {
     let store: TimeZoneStore
     @Environment(\.scenePhase) private var scenePhase
+    /// このウィンドウ（シーン）の識別子。iPad の複数のウィンドウは同じ処理を使うので、前面かどうかをウィンドウごとに渡す。
+    @State private var scene = UUID()
 
     func body(content: Content) -> some View {
         content
             .onChange(of: scenePhase, initial: true) { (_: ScenePhase, phase: ScenePhase) in
-                store.sceneChanged(active: phase == .active)
+                store.sceneChanged(active: phase == .active, scene: scene)
             }
             // アカウント切替で画面を保ったまま別のアカウントの処理に替わったら、そちらにも前面かを渡す。
             .onChange(of: ObjectIdentifier(store)) { (_: ObjectIdentifier, _: ObjectIdentifier) in
-                store.sceneChanged(active: scenePhase == .active)
+                store.sceneChanged(active: scenePhase == .active, scene: scene)
             }
+            // このウィンドウの画面が閉じたら、前面のウィンドウの数から外す。
+            .onDisappear { store.sceneEnded(scene) }
             .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { (_: Notification) in
                 store.deviceZoneChanged()
             }

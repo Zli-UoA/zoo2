@@ -877,6 +877,26 @@ struct PresenceStoreTests {
         #expect(client.queries.count == 2)
     }
 
+    @Test("起動して最初に前面へ来る前に届いた本人のプロフィールでは、自動判定の点を示さず、送信も始めない（手動の離席は示す）")
+    func backgroundLaunchHidesOwnLamp() async throws {
+        let client = PresenceStub()
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        // 背面で起動し、前面に来る前に本人のプロフィールが届いた。
+        store.sceneChanged(active: false, background: true)
+        store.receive(OwnProfile(status: .empty, rev: 1, presence: .active, manualAway: false), from: store.beginProfileRead())
+        #expect(store.own.presence == nil)
+        store.recordActivity()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.heartbeats.isEmpty)
+        store.receive(OwnProfile(status: .empty, rev: 2, presence: .away, manualAway: true), from: store.beginProfileRead())
+        #expect(store.presence(of: "me") == .away)
+        // 前面に来たら送信を始める。
+        store.receive(OwnProfile(status: .empty, rev: 3, presence: .active, manualAway: false), from: store.beginProfileRead())
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+    }
+
     @Test("回線が切れたら相手の在席も不明にし、戻ったら読み直す")
     func offlineForgetsOthers() async throws {
         let client = PresenceStub()

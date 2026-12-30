@@ -410,6 +410,31 @@ struct UserTimeZoneTests {
         #expect(rereads == 1)
     }
 
+    @Test("複数のウィンドウのどれかが前面にある間は、ほかのウィンドウが背面へ移っても閉じても端末の値を送る")
+    func keepsCheckingWhileAnyWindowIsActive() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        let store = harness.store()
+        store.receiveRead(harness.profile, from: store.beginRead())
+        store.sceneChanged(active: true, scene: "a")
+        store.sceneChanged(active: true, scene: "b")
+        // ウィンドウ b が背面へ移った。a は前面のまま。
+        store.sceneChanged(active: false, scene: "b")
+        harness.device = TimeZone(identifier: "Europe/London")!
+        store.deviceZoneChanged()
+        try await waitUntil { store.setting?.name == "Europe/London" }
+        // b が閉じても a は前面のまま。
+        store.sceneEnded("b")
+        harness.device = TimeZone(identifier: "America/New_York")!
+        store.deviceZoneChanged()
+        try await waitUntil { store.setting?.name == "America/New_York" }
+        // 最後の前面のウィンドウ a が閉じたら、送らない。
+        store.sceneEnded("a")
+        harness.device = TimeZone(identifier: "Asia/Kathmandu")!
+        store.deviceZoneChanged()
+        try await settle()
+        #expect(harness.client.sent.count == 2)
+    }
+
     @Test("タイムゾーンの応答から15秒を過ぎて届いたほかの保存の応答は、タイムゾーンも受け取る")
     func acceptsOtherSaveAfterWindow() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))

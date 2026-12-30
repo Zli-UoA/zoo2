@@ -57,6 +57,8 @@ final class TimeZoneStore {
     /// 送信の失敗から次に送るまでの間隔。テストは短くする。
     @ObservationIgnored var retryDelay: Duration = .seconds(60)
     @ObservationIgnored private var foreground = false
+    /// 前面にあるウィンドウ（シーン）。iPad で複数のウィンドウを開いているときは、どれかが前面にある間を前面とする。
+    @ObservationIgnored private var activeScenes: Set<AnyHashable> = []
     @ObservationIgnored private var stopped = false
     /// 保存の応答を受け取るたびに進める。それより前に読み始めた取得の値で戻さない（保存しても版が進まないため）。
     @ObservationIgnored private var generation = 0
@@ -154,11 +156,22 @@ final class TimeZoneStore {
     // MARK: - 端末の検出
 
     /// シーンが前面に来た・離れた。前面に来たら端末のタイムゾーンを読み直す。
-    func sceneChanged(active: Bool) {
+    /// `scene` はウィンドウ（シーン）ごとの識別子。背面に移ったほかのウィンドウの通知で、前面のウィンドウの確認を止めない。
+    func sceneChanged(active: Bool, scene: AnyHashable = TimeZoneStore.mainScene) {
         guard !stopped else { return }
-        foreground = active
+        if active { activeScenes.insert(scene) } else { activeScenes.remove(scene) }
+        foreground = !activeScenes.isEmpty
         if active { check() }
     }
+
+    /// ウィンドウ（シーン）の画面が閉じた。そのウィンドウを前面の数から外す（背面へ移らずに閉じた場合）。
+    func sceneEnded(_ scene: AnyHashable) {
+        guard activeScenes.contains(scene) else { return }
+        sceneChanged(active: false, scene: scene)
+    }
+
+    /// ウィンドウが 1 つのとき（テストなど）の識別子。
+    static let mainScene: AnyHashable = "main"
 
     /// 端末のタイムゾーンが変わった（`NSSystemTimeZoneDidChange`）。
     func deviceZoneChanged() {

@@ -147,7 +147,6 @@ final class PresenceStore {
     /// （背面に移ったほかのウィンドウの通知で、前面のウィンドウの照会を止めない）。
     func sceneChanged(active: Bool, background: Bool = false, scene: AnyHashable = PresenceStore.mainScene) {
         guard !stopped else { return }
-        started = true
         if active { activeScenes.insert(scene) } else { activeScenes.remove(scene) }
         let active = !activeScenes.isEmpty
         // ほかのウィンドウが前面に残っていれば、アプリを開き直したことにはしない。
@@ -159,6 +158,8 @@ final class PresenceStore {
             stopQuery()
             return
         }
+        // 送信と自分の点は、起動後（とシーンの切断の後）に初めて前面へ来たときから始める。
+        started = true
         // ほかのウィンドウが前面にあるまま、別のウィンドウが前面に来ただけなら、照会を始め直さない。
         guard !wasForeground else { return }
         refreshNotificationPause()
