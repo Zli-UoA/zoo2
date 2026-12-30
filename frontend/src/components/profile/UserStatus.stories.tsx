@@ -40,6 +40,7 @@ function Preview({
   page = "channel",
   conflict = false,
   zoneFails = false,
+  zoneLoadFails = false,
   actor = "user-bob",
 }: {
   /** The profile shown on the profile page. */
@@ -48,6 +49,8 @@ function Preview({
   page?: "channel" | "profile" | "settings";
   /** Saving the time zone fails (the settings keep the previous value). */
   zoneFails?: boolean;
+  /** The own settings could not be read yet: the time zone row offers a retry. */
+  zoneLoadFails?: boolean;
   /** The first save meets a status saved first on another device (409 `profile_conflict`). */
   conflict?: boolean;
 }) {
@@ -81,6 +84,7 @@ function Preview({
         onChange: (next) => {
           if (!zoneFails) setManualZone(next);
         },
+        ...(zoneLoadFails && { pending: { failed: true, retry: () => {} } }),
       }}
       now={now}
       clock={() => now}
@@ -325,5 +329,14 @@ export const ZoneSaveFails: Story = {
     const toggle = await screen.findByRole("switch", { name: "自動で設定する" });
     await userEvent.click(toggle);
     await expect(toggle).toBeChecked();
+  },
+};
+/** The own settings failed to load: the time zone row says so and offers a retry. */
+export const ZoneLoadFails: Story = {
+  ...Settings,
+  args: { ...Settings.args, zoneLoadFails: true },
+  play: async () => {
+    await screen.findByText("タイムゾーンの設定を読み込めませんでした。");
+    await expect(screen.getByRole("button", { name: "再試行" })).toBeInTheDocument();
   },
 };

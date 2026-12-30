@@ -344,7 +344,17 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
               .finally(() => setZoneSaving(false));
           },
         }
-      : undefined;
+      : hub && !own.dndKnown
+        ? {
+            // Not read yet (or the read failed): not an older server without time zones.
+            // Opening the settings reads again, and so does the retry.
+            value: null,
+            manual: false,
+            onChange: () => {},
+            onOpen: () => void hub.loadOwn(),
+            pending: { failed: own.profileFailed === true, retry: () => void hub.loadOwn() },
+          }
+        : undefined;
   // Presence needs the hub of this account; statuses do not.
   const presence = hub && {
     renderBadge: (userId: string, channelId?: string) => (

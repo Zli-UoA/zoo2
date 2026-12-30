@@ -360,6 +360,59 @@ async fn profiles_with_time_zones_are_not_stored_in_caches() -> anyhow::Result<(
 }
 
 #[tokio::test]
+async fn the_app_api_leaves_time_zones_out_even_for_a_person_signed_in() -> anyhow::Result<()> {
+    let (_state, app, me, other) = setup().await?;
+    patch(&app, &me, json!({"time_zone":"Asia/Tokyo"})).await;
+    patch(&app, &other, json!({"time_zone":"Europe/Paris"})).await;
+    // A person's own sign-in on the App API: the handlers are shared with the routes for people.
+    for path in [
+        "/api/apps/v1/users/me/profile".to_owned(),
+        format!("/api/apps/v1/users/{other}/profile"),
+    ] {
+        let (s, v) = request(&app, "GET", &path, &me, Value::Null).await;
+        assert_eq!(s, StatusCode::OK, "{path}: {v}");
+        assert!(v.get("time_zone").is_none(), "{path}: {v}");
+        assert!(v.get("time_zone_automatic").is_none(), "{path}: {v}");
+    }
+    for body in [
+        json!({"time_zone":"America/Chicago"}),
+        json!({"time_zone_automatic":false,"time_zone":"America/Chicago"}),
+    ] {
+        let (s, v) = request(&app, "PATCH", "/api/apps/v1/users/me/profile", &me, body).await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    }
+    // Other changes there answer without it, and a 409 too.
+    let (s, v) = request(
+        &app,
+        "PATCH",
+        "/api/apps/v1/users/me/profile",
+        &me,
+        json!({"status_text":"x"}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v.get("time_zone").is_none(), "{v}");
+    let (s, v) = request(
+        &app,
+        "PATCH",
+        "/api/apps/v1/users/me/profile",
+        &me,
+        json!({"status_text":"y","base_rev":-1}),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{v}");
+    assert!(v["profile"].get("time_zone").is_none(), "{v}");
+    // The routes for people still carry it, unchanged.
+    let (_, v) = request(&app, "GET", ME, &me, Value::Null).await;
+    assert_eq!(v["time_zone"], "Asia/Tokyo", "{v}");
+    assert_eq!(
+        seen_by(&app, &me, &other).await["time_zone"],
+        "Europe/Paris"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn time_zones_are_not_shown_to_apps_or_without_signing_in() -> anyhow::Result<()> {
     let (state, app, me, other) = setup().await?;
     patch(&app, &me, json!({"time_zone":"Asia/Tokyo"})).await;
