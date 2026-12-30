@@ -745,7 +745,9 @@ class PresenceHub(
      * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
      */
     private suspend fun patchOwn(
-        body: JsonObject, baseRev: Long? = null, onLate: (() -> (Result<JsonElement>) -> Unit)? = null,
+        body: JsonObject, baseRev: Long? = null,
+        /** 15秒で待つのをやめたときに呼ぶ。送る直前の [zoneMark] を渡し、遅れて届いた結果を受け取る処理を返す。 */
+        onLate: ((sentZone: Int) -> (Result<JsonElement>) -> Unit)? = null,
     ): Boolean {
         // 最初の保存の前に本人の設定を読み、その版を base_rev に送る。読めなければ保存しない。
         if (!ownState.value.loaded) {
@@ -760,7 +762,7 @@ class PresenceHub(
             val payload = JsonObject(body + listOfNotNull((baseRev ?: ownRev)?.let { "base_rev" to JsonPrimitive(it) }))
             val sentZone = zoneGen
             val answer = try {
-                awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false, onLate) {
+                awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false, onLate?.let { late -> { late(sentZone) } }) {
                     request("/api/users/me/profile", "PATCH", payload)
                 }
                     ?: error("Profile save timed out")
@@ -844,13 +846,13 @@ class PresenceHub(
         try {
             patchOwn(buildJsonObject {
                 put("dnd_until", until?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString() })
-            }, baseRev) {
+            }, baseRev) { sentZone ->
                 // 15秒で待つのをやめても、要求は最後まで送る。その結果が分かるまで保留を続ける（その前に読んだ設定は、まだ
                 // 届いていない保存の前の値かもしれない）。
                 latePauses++
                 val mark = readStarts
                 markPauseUnsettled()
-                ({ result -> settleLatePause(result, mark) })
+                ({ result -> settleLatePause(result, mark, sentZone) })
             }
         } catch (cancelled: CancellationException) {
             unknown = true
@@ -880,14 +882,16 @@ class PresenceHub(
     /**
      * 待つのをやめた保存の結果が届いた。応答（409 の現在値を含む）が分かれば採用して保留を解き、失敗なら、その後に始めた
      * 読み込みで設定を確かめるまで保留する。[mark] は待つのをやめたときに保留の起点にした読み込みの通し番号。
+     * [sentZone] は保存を送る直前の [zoneMark]（待つ間にほかの読み込み・保存でタイムゾーンが変わっていれば、応答のゾーンを
+     * 採らずに読み直す）。
      */
-    private fun settleLatePause(result: Result<JsonElement>, mark: Int) {
+    private fun settleLatePause(result: Result<JsonElement>, mark: Int, sentZone: Int) {
         latePauses--
         if (stopped) return
         val answer = result.getOrNull() as? JsonObject
             ?: (result.exceptionOrNull() as? ApiException)?.conflictProfile()
         if (answer != null) {
-            if (adoptProfile(answer)) onProfile(answer)
+            if (adoptProfile(answer, sentZone = sentZone)) onProfile(answer)
             if (pauseUnknownSince == mark) pauseUnknownSince = null
         } else {
             pauseUnknownSince = readStarts

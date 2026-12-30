@@ -606,6 +606,51 @@ class TimeZonesTest {
     }
 
     @Test
+    fun aLatePauseAnswerDoesNotBringBackAZoneSavedWhileItWasRunning() = runTest {
+        var rev = 3
+        var zone = "Asia/Tokyo"
+        var reads = 0
+        val pauseGate = CompletableDeferred<Unit>()
+        fun profile() = obj("presence" to "active", "presence_override" to "auto", "profile_rev" to rev,
+            "time_zone" to zone, "time_zone_automatic" to true)
+        val hub = PresenceHub("me", backgroundScope, { path, method, body ->
+            when {
+                path == "/api/presence/heartbeat" -> obj("presence" to "active")
+                method == "GET" -> {
+                    reads++
+                    profile()
+                }
+                (body as JsonObject).containsKey("time_zone") -> {
+                    zone = body["time_zone"]!!.jsonPrimitive.content
+                    profile()
+                }
+                else -> {
+                    // 通知の一時停止の保存は版を進め、その時点のタイムゾーンで答えるが、応答が届くのは遅れる。
+                    rev++
+                    val answer = profile()
+                    pauseGate.await()
+                    answer
+                }
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        val pause = async { runCatching { hub.pauseNotifications(testScheduler.currentTime + 30 * 60_000L) } }
+        advanceTimeBy(USER_STATUS_SAVE_TIMEOUT_MS + 1)
+        runCurrent()
+        assertTrue(pause.await().isFailure)
+        // 待つのをやめた後に、タイムゾーンを保存した（版は進まない）。
+        assertEquals(OwnZone("Europe/Paris", true), hub.saveZone("Europe/Paris"))
+        val readsBefore = reads
+        // 遅れて届いた一時停止の応答（同じ版で、送った時点の Asia/Tokyo）でタイムゾーンを戻さず、読み直す。
+        pauseGate.complete(Unit)
+        runCurrent()
+        assertEquals(OwnZone("Europe/Paris", true), hub.zone.value)
+        assertEquals(readsBefore + 1, reads)
+        hub.stop()
+    }
+
+    @Test
     fun openingTheAccountSettingsSharesOneReadWithTheRetry() = runTest {
         var reads = 0
         var fail = true
