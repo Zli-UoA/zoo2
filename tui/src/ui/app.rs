@@ -92,6 +92,8 @@ pub enum AppEvent {
     /// heartbeat の結果（本人の設定の世代, 応答）。
     HeartbeatDone {
         generation: u64,
+        /// 認証を待った後に実際に送った時刻と残り秒数（送る前に失敗したら None）。
+        sent: Option<(std::time::SystemTime, u32)>,
         result: Result<crate::api::HeartbeatReply, ()>,
     },
     /// 相手の在席の照会の結果。
@@ -1282,9 +1284,11 @@ impl App {
         match event {
             AppEvent::KeywordResult(result) => self.finish_keywords(result),
             AppEvent::StatusSaved { seq, result } => self.finish_status(seq, result),
-            AppEvent::HeartbeatDone { generation, result } => {
-                self.finish_heartbeat(generation, result)
-            }
+            AppEvent::HeartbeatDone {
+                generation,
+                sent,
+                result,
+            } => self.finish_heartbeat(generation, sent, result),
             AppEvent::PresenceQueried { seq, result } => {
                 self.own.presences.finish(Instant::now(), seq, result)
             }

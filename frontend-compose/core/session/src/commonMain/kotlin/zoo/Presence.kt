@@ -394,7 +394,12 @@ class PresenceHub(
                 forgetOwnPresence()
                 return false
             }
-            if (inflight != null) return false
+            if (inflight != null) {
+                // 送信中に即時の送信が必要になった（無操作・失効からの操作、開いたとき）。1件だけ覚え、送信中の要求が
+                // 終わってから送る（その後に始めた送信が報告済みなら送らない）。
+                if (mode == Beat.Immediate) immediateAfter = maxOf(immediateAfter ?: at, at)
+                return false
+            }
             // 定期の送信は30秒に 1 回まで。無操作・失効からの操作と開いたときは直ちに送る。
             val sent = lastSent
             if (mode == Beat.Periodic && sent != null && at - sent < PRESENCE_HEARTBEAT_MS) return false
@@ -420,6 +425,8 @@ class PresenceHub(
             val result = awaitWithin(scope, PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause) { seconds, checkedAt ->
                 sentSeconds = seconds
                 sentAt = checkedAt
+                // 次の定期の送信は、実際に要求を始めた時刻（認証を待った後）から30秒で数え直す。
+                if (heartbeatLoop != null) armHeartbeat()
             } }
                 ?: error("Presence heartbeat timed out")
             if (stopped) return false
@@ -466,8 +473,16 @@ class PresenceHub(
         } finally {
             if (inflight === done) inflight = null
             done.complete(Unit)
+            immediateAfter?.let { requested ->
+                immediateAfter = null
+                // 求められた後に始めた送信が報告済みなら送らない。
+                if (!stopped && lastSent.let { it == null || it < requested }) scope.launch { heartbeat(Beat.Immediate) }
+            }
         }
     }
+
+    /** 送信中に求められた即時の送信の時刻。送信中の要求が終わった後に 1 回だけ送る。 */
+    private var immediateAfter: Long? = null
 
     /**
      * heartbeat を 1 件送る。認証ヘッダーの取得の後、要求を始める直前（`beforeSend`）に画面・回線・休止と無操作の残りを

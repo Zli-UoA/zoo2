@@ -1642,6 +1642,82 @@ class PresenceHubTest {
     }
 
     @Test
+    fun periodicHeartbeatsAreCountedFromTheSendAfterTheAuthWait() = runTest {
+        val server = Server(this)
+        // 起動時の認証の準備に10秒かかる。画面は点いたまま。
+        var authWait = true
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                if (authWait) delay(10 * second)
+                authWait = false
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = true, interactive = true)
+        advanceTimeBy(75 * second)
+        runCurrent()
+        assertEquals(listOf(10 * second, 40 * second, 70 * second), server.beats().map { it.at },
+            "実際の送信から30秒ごとに送る（認証を待つ前から数えて、30秒の送信を飛ばさない）")
+    }
+
+    @Test
+    fun anImmediateSendRequestedDuringASendIsSentAfterItUnlessALaterSendReported() = runTest {
+        val server = Server(this)
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // 0 秒の送信の後、送信が失敗し続ける。90 秒の定期の送信は応答が遅い。
+        server.failBeats = true
+        advanceTimeBy(60 * second + 1)
+        runCurrent()
+        server.failBeats = false
+        server.beatGate = CompletableDeferred()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(4, server.beats().size)
+        // その送信中に、リースを過ぎた後の操作があった（即時の送信が必要）。覚えておき、送信中の要求が終わってから送る。
+        advanceTimeBy(1 * second)
+        hub.recordActivity()
+        runCurrent()
+        assertEquals(4, server.beats().size, "送信中には重ねて送らない")
+        server.beatGate!!.complete(Unit)
+        server.beatGate = null
+        runCurrent()
+        assertEquals(5, server.beats().size, "送信中の要求の後に 1 回送る")
+        assertEquals(Presence.Active, hub.own.value.presence)
+    }
+
+    @Test
+    fun anImmediateSendIsSkippedWhenASendStartedAfterTheRequestAlreadyReported() = runTest {
+        val server = Server(this)
+        // 認証の準備が長い間に即時の送信が求められ、その後に始まった（認証を待った後の）要求が報告した。
+        var authWait = 0L
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                val wait = authWait
+                authWait = 0
+                delay(wait)
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        server.failBeats = true
+        advanceTimeBy(60 * second + 1)
+        runCurrent()
+        server.failBeats = false
+        authWait = 5 * second
+        advanceTimeBy(30 * second)
+        runCurrent()
+        val beats = server.beats().size
+        advanceTimeBy(1 * second)
+        hub.recordActivity()
+        advanceTimeBy(10 * second)
+        runCurrent()
+        assertEquals(beats + 1, server.beats().size, "求めた後に始めた送信が報告済みなら、重ねて送らない")
+    }
+
+    @Test
     fun theLeaseIsCountedFromTheSendAfterTheAuthWait() = runTest {
         val server = Server(this)
         // 最初の認証の準備（トークンの更新）に10秒かかる。リースはサーバーが受け取った時刻（要求を始める直前）から数える。
