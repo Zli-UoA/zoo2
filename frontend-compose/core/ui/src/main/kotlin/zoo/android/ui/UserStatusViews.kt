@@ -193,6 +193,7 @@ class UserStatusEditorState(current: UserStatus, baseRev: Long? = null) {
         emoji = ""
         text = ""
         expiry = StatusExpiry.Never
+        customAt = null
         if (status.activeAt(now).isEmpty) {
             current = UserStatus.Empty
             baseRev = rev
@@ -210,6 +211,7 @@ class UserStatusEditorState(current: UserStatus, baseRev: Long? = null) {
         emoji = live.emoji
         text = live.text
         expiry = if (live.expiresAt != null) StatusExpiry.Keep else StatusExpiry.Never
+        customAt = null
         savedNow = null
         conflict = false
         failed = false
@@ -238,19 +240,24 @@ fun UserStatusEditorSheet(
     var pickingCustom by remember(state) { mutableStateOf(false) }
     val keepUntil = state.current.expiresAt
     val savedUntil = state.savedNow?.expiresAt
-    LaunchedEffect(state, keepUntil, savedUntil, visible) {
+    // 指定した日時も、開いている間に過ぎたら保存できないと示す。
+    val customUntil = state.customAt.takeIf { state.expiry == StatusExpiry.Custom }
+    LaunchedEffect(state, keepUntil, savedUntil, customUntil, visible) {
         checks++
         if (!visible) return@LaunchedEffect
         while (true) {
             val at = now()
-            val next = listOfNotNull(keepUntil, savedUntil).filter { it > at }.minOrNull() ?: break
+            val next = listOfNotNull(keepUntil, savedUntil, customUntil).filter { it > at }.minOrNull() ?: break
             delay((next - at).coerceAtLeast(1))
             checks++
         }
     }
     if (pickingCustom) {
         val at = now()
-        StatusDateTimePicker(state.customAt ?: nextWholeHour(at), at, ZoneId.of(zone.id), colors, { pickingCustom = false }) {
+        val zoneId = ZoneId.of(zone.id)
+        // 過ぎた日時（開いたまま日付が変わったなど）から選び直すときは、次の正時から始める。
+        StatusDateTimePicker(state.customAt?.takeIf { it > at } ?: nextWholeHour(at, zoneId), at, zoneId, colors,
+            { pickingCustom = false }) {
             pickingCustom = false
             state.customAt = it
             state.expiry = StatusExpiry.Custom
@@ -323,10 +330,12 @@ fun UserStatusEditorSheet(
                             .clip(RoundedCornerShape(UserStatusDesign.fieldCorner))
                             .then(if (selected) Modifier.background(colors.mentionBackground) else Modifier)
                             .selectable(selected, enabled = hasStatus && !state.saving, role = Role.RadioButton) {
-                                state.expiry = option
-                                state.failed = false
-                                // 日時の指定は、選ぶたびに日付と時刻の選択を開く（選び直しもここから）。
+                                // 日時の指定は、日付と時刻を選んで決定したときに選ぶ（取り消したら元の選択のまま）。選び直しもここから。
                                 if (option == StatusExpiry.Custom) pickingCustom = true
+                                else {
+                                    state.expiry = option
+                                    state.failed = false
+                                }
                             }
                             .padding(horizontal = PopupDesign.gap),
                         verticalAlignment = Alignment.CenterVertically,
@@ -334,7 +343,7 @@ fun UserStatusEditorSheet(
                     ) {
                         Text(label, Modifier.weight(1f), color = if (hasStatus) colors.foreground else colors.inputHint,
                             fontWeight = if (selected) AndroidWeights.emphasis else AndroidWeights.label)
-                        // 指定した日時が過ぎていたら、保存できない理由として強調する。
+                        // 指定した日時が過ぎていたら、保存できない理由として強調する（下に文でも示す）。
                         detail?.let { Text(it, color = if (option == StatusExpiry.Custom && (state.customAt ?: 0) <= at) colors.destructive
                             else colors.secondary, fontSize = UserStatusDesign.noteSize) }
                         Box(Modifier.size(AndroidControlSize.inlineIcon)) {
@@ -343,6 +352,10 @@ fun UserStatusEditorSheet(
                     }
                 }
             }
+            if (hasStatus && chosen == StatusExpiry.Custom && (state.customAt ?: 0) <= at) Text(
+                androidLabel("userStatus.pastExpiry", "指定した日時を過ぎています。日時を選び直してください。"),
+                Modifier.testTag("user-status-past-expiry").semantics { liveRegion = LiveRegionMode.Polite },
+                color = colors.destructive, fontSize = UserStatusDesign.noteSize)
             Text(androidLabel("userStatus.visibility", "ステータスは zoo のメンバーと、読み取りを許可した App に表示されます。"),
                 color = colors.secondary, fontSize = UserStatusDesign.noteSize)
             if (state.conflict) Text(
@@ -479,8 +492,9 @@ fun UserDetailSheet(
     }
 }
 
-/** 「日時を指定」の初期値。[now] の次の正時（1時間以内）。 */
-private fun nextWholeHour(now: Long): Long = (now / 3_600_000L + 1) * 3_600_000L
+/** 「日時を指定」の初期値。[now] の、端末の現地時刻 [zone] での次の正時（1時間以内）。 */
+private fun nextWholeHour(now: Long, zone: ZoneId): Long =
+    Instant.ofEpochMilli(now).atZone(zone).truncatedTo(java.time.temporal.ChronoUnit.HOURS).plusHours(1).toInstant().toEpochMilli()
 
 /**
  * 「日時を指定」の選択。Material の日付の選択（今日以降）の後に時刻の選択を出し、端末の現地日時 [zone] から求めた時刻を
@@ -518,8 +532,10 @@ private fun StatusDateTimePicker(initial: Long, now: Long, zone: ZoneId, colors:
             modifier = Modifier.border(PopupDesign.border(colors), PopupDesign.shape).testTag("user-status-custom-date"),
             colors = palette,
             confirmButton = {
-                TextAction(androidLabel("common.ok", "OK"), colors, picker.selectedDateMillis != null, icon = UiIcon.Check) {
-                    day = picker.selectedDateMillis?.let { Instant.ofEpochMilli(it).atZone(java.time.ZoneOffset.UTC).toLocalDate() }
+                // 初期値に過ぎた日付が入っても、今日より前の日付では進めない。
+                val selected = picker.selectedDateMillis?.let { Instant.ofEpochMilli(it).atZone(java.time.ZoneOffset.UTC).toLocalDate() }
+                TextAction(androidLabel("common.ok", "OK"), colors, selected != null && !selected.isBefore(today), icon = UiIcon.Check) {
+                    day = selected?.takeUnless { it.isBefore(today) }
                 }
             },
             dismissButton = {
