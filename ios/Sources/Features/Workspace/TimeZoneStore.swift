@@ -161,7 +161,8 @@ final class TimeZoneStore {
         let delay = retryDelay
         rereadRetryTask = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
-            guard let self, !stopped, awaitingRead else { return }
+            // 眠りが終わった後に取り消された（新しい予定に置き換えた・待ちを終えた）なら何もしない。
+            guard let self, !Task.isCancelled, !stopped, awaitingRead else { return }
             rereadRetryTask = nil
             if foreground { requestReread() } else { rereadDue = true }
         }
@@ -411,7 +412,8 @@ final class TimeZoneStore {
         let delay = retryDelay
         retryTask = Task { [weak self] in
             do { try await Task.sleep(for: delay) } catch { return }
-            guard let self else { return }
+            // 眠りが終わった後に取り消された（新しい送信・手動への切り替え）なら何もしない。
+            guard let self, !Task.isCancelled, !stopped else { return }
             retryTask = nil
             check(resend: true)
         }
