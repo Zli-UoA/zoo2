@@ -749,6 +749,56 @@ struct PresenceStoreTests {
         #expect(store.presence(of: "me") == .away)
     }
 
+    @Test("タイムゾーンの保存の応答が新しい版で手動の設定を変えていたら、それより前に送った heartbeat の応答は使わない")
+    func zoneSaveWithNewerManualDropsHeartbeat() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty, rev: 1), from: store.beginProfileRead())
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+        // 次の heartbeat を送り、その応答は保留する（古い設定からの答え: 手動の離席ではない）。
+        client.holdHeartbeat = true
+        client.releasedHeartbeats = 1
+        clock = at(30)
+        store.connectionChanged(online: false)
+        store.connectionChanged(online: true)
+        try await until { client.heartbeats.count == 2 }
+        // その間にほかの端末が手動の離席にし、タイムゾーンの保存の応答がそれを新しい版で運んだ。
+        store.adoptZoneSave(OwnProfile(status: .empty, rev: 2, presence: .away, manualAway: true))
+        #expect(store.own.manualAway == true)
+        #expect(store.settingsRev == 2)
+        client.releasedHeartbeats = 2
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(store.own.manualAway == true)
+        #expect(store.presence(of: "me") == .away)
+    }
+
+    @Test("タイムゾーンだけの保存の応答で手動の設定が変わらなければ、送っている heartbeat の応答を使う")
+    func zoneOnlySaveKeepsHeartbeat() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty, rev: 1), from: store.beginProfileRead())
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 && store.own.presence == .active }
+        client.holdHeartbeat = true
+        client.releasedHeartbeats = 1
+        client.effectivePresence = .away
+        clock = at(30)
+        store.connectionChanged(online: false)
+        store.connectionChanged(online: true)
+        try await until { client.heartbeats.count == 2 }
+        // 同じ手動の設定の、新しい版の応答（ステータスなどをほかの端末で保存した）。
+        store.adoptZoneSave(OwnProfile(status: .empty, rev: 2, presence: .active, manualAway: false))
+        #expect(store.settingsRev == 2)
+        client.releasedHeartbeats = 2
+        try await until { store.own.presence == .away }
+        #expect(store.own.manualAway == false)
+    }
+
     @Test("表示に使わなかった heartbeat の応答の後に届いた取得は、その在席と手動の離席を使う")
     func unusedHeartbeatKeepsLaterRead() async throws {
         let client = PresenceStub()

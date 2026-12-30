@@ -435,6 +435,26 @@ struct UserTimeZoneTests {
         #expect(harness.client.sent.count == 2)
     }
 
+    @Test("読んでいる間に保存の応答のタイムゾーンを使ったら、取得のゾーンは使わずに 1 回読み直す")
+    func rereadsReadOverlappingSave() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        let store = harness.store()
+        var rereads = 0
+        store.onSuperseded = { rereads += 1 }
+        store.receiveRead(harness.profile, from: store.beginRead())
+        // 読み始めた後に、手動に切り替えた保存が応答した。
+        let read = store.beginRead()
+        store.setAutomatic(false)
+        try await waitUntil { store.setting?.automatic == false }
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Europe/London", automatic: true)), from: read)
+        #expect(store.setting == OwnTimeZone(name: "Asia/Tokyo", automatic: false))
+        #expect(rereads == 1)
+        // 読み直した取得は使う。
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Europe/London", automatic: false)), from: store.beginRead())
+        #expect(store.setting == OwnTimeZone(name: "Europe/London", automatic: false))
+        #expect(rereads == 1)
+    }
+
     @Test("タイムゾーンの応答から15秒を過ぎて届いたほかの保存の応答は、タイムゾーンも受け取る")
     func acceptsOtherSaveAfterWindow() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
@@ -475,6 +495,39 @@ struct UserTimeZoneTests {
     }
 
     // MARK: - メンバー詳細
+
+    @Test("名簿にいる相手のプロフィールを読めなければ、現地時刻の欄に失敗を示し、再読み込みで読み直す")
+    func rosterMemberTimeZoneRetry() async throws {
+        let client = PreviewChatClient()
+        let sakura = "44444444-4444-4444-8444-444444444444"
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.people[sakura] != nil }
+        let shown = Person(id: sakura, user_name: "sakura", display_name: "さくら")
+        client.failingKinds = ["memberProfile"]
+        await workspace.loadMemberProfile(shown)
+        #expect(workspace.memberTimeZoneLoad(shown) == .failed)
+        // 名簿にいるまま、欄の再読み込みで読み直す。
+        client.failingKinds = []
+        await workspace.loadMemberProfile(shown, retry: true)
+        #expect(workspace.memberTimeZoneLoad(shown) == .known("Asia/Tokyo"))
+        #expect(client.requests("memberProfile").count == 2)
+    }
+
+    @Test("タイムゾーンの保存の応答に、ほかの端末が保存した新しい版の手動の離席があれば、在席にも使う")
+    func zoneSaveAnswerCarriesManualAway() async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        await workspace.loadOwnProfile()
+        #expect(workspace.presence.own.manualAway == false)
+        // ほかの端末が手動の離席にした（版が進む）。名簿の同期より先に、タイムゾーンの保存の応答がそれを運んだ。
+        client.previewManualAway = true
+        workspace.timeZone.setAutomatic(false)
+        try await waitUntil { workspace.timeZone.setting?.automatic == false }
+        #expect(workspace.presence.own.manualAway == true)
+        #expect(workspace.presence.settingsRev == client.previewRev)
+    }
 
     @Test("メンバー詳細は、名簿にいる人もタイムゾーンのためにプロフィールを 1 回読み、ステータスは名簿の値を使う。本人は読まずに本人の設定を使う")
     func memberDetailReadsTimeZone() async throws {

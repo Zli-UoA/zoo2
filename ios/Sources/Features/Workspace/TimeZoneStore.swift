@@ -49,6 +49,8 @@ final class TimeZoneStore {
     /// 保存の応答を待つ間に、取得かほかの保存でタイムゾーンを受け取った。どちらが後に確定したかは応答の順では分からない
     /// （タイムゾーンの保存は版を進めない）ので、応答のゾーンを使わずに本人のプロフィールを読み直してもらう。
     @ObservationIgnored var onSuperseded: (() -> Void)?
+    /// タイムゾーンの保存の応答（保存後の本人のプロフィール全体）。在席・ステータスの表示にも渡す（ほかの端末の保存を含むことがある）。
+    @ObservationIgnored var onSaved: ((OwnProfile) -> Void)?
 
     @ObservationIgnored private let client: any TimeZoneClient
     @ObservationIgnored private let memory: DetectedTimeZoneMemory
@@ -98,9 +100,15 @@ final class TimeZoneStore {
     /// 本人のプロフィールを読み始める。結果は `receiveRead(_:from:)` に渡す。
     func beginRead() -> Int { generation }
 
-    /// 読んだ本人のプロフィールの設定。読み始めた後に保存の応答を受け取っていたら、古い値なので使わない。
+    /// 読んだ本人のプロフィールの設定。読み始めた後に保存の応答（ほかの保存を含む）のタイムゾーンを使っていたら、どちらが後に
+    /// 確定したかは分からない（タイムゾーンの保存は版を進めない）ので、取得のゾーンは使わずに 1 回読み直してもらう。
     func receiveRead(_ profile: OwnProfile, from read: Int) {
-        guard !stopped, read == generation, profile.timeZone != nil, takesRev(profile) else { return }
+        guard !stopped, profile.timeZone != nil else { return }
+        guard read == generation else {
+            onSuperseded?()
+            return
+        }
+        guard takesRev(profile) else { return }
         taken += 1
         apply(profile.timeZone)
     }
@@ -219,6 +227,7 @@ final class TimeZoneStore {
             case .success(let profile):
                 clearFailure()
                 memory.value = zone
+                onSaved?(profile)
                 if receiveSaved(profile, sent: sent) {
                     if first, profile.timeZone?.name == zone { notice = UserTimeZoneText.applied(zone) }
                 } else {
@@ -302,6 +311,7 @@ final class TimeZoneStore {
             case .success(let profile):
                 clearFailure()
                 if let detected { memory.value = detected }
+                onSaved?(profile)
                 // 古い版か、待つ間に別の値を受け取って使わなかったときも、保存の間に変わった端末の値を確かめる。
                 if !receiveSaved(profile, sent: sent) { check() }
             case .failure(let error):

@@ -398,6 +398,7 @@ final class WorkspaceStore {
         presence.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         timeZone.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         timeZone.onSuperseded = { [weak self] in self?.rereadOwnProfile() }
+        timeZone.onSaved = { [weak self] profile in self?.receiveTimeZoneSaveAnswer(profile) }
         // 在席・通知の一時停止の保存も `profile_rev` で競合を判定する（`base_rev` は表示している設定の版）。
         // 在席・通知の一時停止の保存の応答は、受け入れた本人の行より版が新しいときだけステータスもそろえる（同じ版なら名簿を優先し、
         // 版のない旧 API の応答では書き戻さない）。
@@ -661,6 +662,17 @@ final class WorkspaceStore {
     func receiveOwnProfileAnswer(_ profile: OwnProfile) {
         guard active else { return }
         timeZone.receiveOtherSave(profile)
+        guard ownStatus.receiveProfile(UserStatusRow(profile)) else { return }
+        ownStatusConfirmed = true
+        showOwnStatus()
+        peopleChanged()
+    }
+
+    /// タイムゾーンの保存の応答（保存後の本人のプロフィール全体）。タイムゾーンは `TimeZoneStore` が受け取る。ほかの端末が
+    /// その間に保存した手動の設定・通知の一時停止・ステータスを含むことがあるので、版を比べて在席とステータスにも使う。
+    func receiveTimeZoneSaveAnswer(_ profile: OwnProfile) {
+        guard active else { return }
+        presence.adoptZoneSave(profile)
         guard ownStatus.receiveProfile(UserStatusRow(profile)) else { return }
         ownStatusConfirmed = true
         showOwnStatus()

@@ -429,6 +429,18 @@ final class PresenceStore {
         return true
     }
 
+    /// タイムゾーンの保存の応答（保存後の本人のプロフィール全体）。在席を変えない保存なので、送っている heartbeat の応答は捨てない。
+    /// ただし、表示している設定より新しい版で手動の設定が変わっていたら（その間にほかの端末で保存した）、それより前に送った heartbeat の
+    /// 応答は古い設定からの答えなので捨てる（`adopt`）。手動の設定が同じなら、在席は保ち、通知の一時停止と版だけを使う。
+    func adoptZoneSave(_ profile: OwnProfile) {
+        guard !stopped, isNewer(profile) else { return }
+        if let shown = own.manualAway, shown != profile.manualAway {
+            adopt(profile)
+            return
+        }
+        apply(profile, keepPresence: true, keepLamp: !online)
+    }
+
     private func isNewer(_ profile: OwnProfile) -> Bool {
         guard let rev = profile.rev else { return false }
         guard let settingsRev else { return true }
