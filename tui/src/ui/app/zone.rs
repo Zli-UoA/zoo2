@@ -91,7 +91,7 @@ pub(in crate::ui) struct ZoneSync {
     pub(in crate::ui) zone: Option<OwnZone>,
     /// この端末で前回検出し、サーバーと合わせた値。
     last: Option<String>,
-    /// 前回の検出値を残すファイル（アカウントごとの表）。テストでは None。
+    /// 前回の検出値を残すファイル（接続先と利用者の組ごとに1つ。`record_file`）。テストでは None。
     path: Option<PathBuf>,
     in_flight: bool,
     /// 保存の応答で設定を受け取った回数と、取得中の本人のプロフィールを読み始めた時点の回数。
