@@ -114,6 +114,10 @@ export function syncDeviceZone(
   let unsure = false;
   let stopped = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  // How many times the zone was seen manual. A save sent before one of them does not come back
+  // as unsure even if the account is automatic again when it fails (another device may have
+  // turned it back with its own zone).
+  let manualTurns = 0;
   const check = () => {
     if (stopped) return;
     const zone = hub.getOwn().zone;
@@ -133,6 +137,7 @@ export function syncDeviceZone(
     if (action !== "send" || Date.now() - failedAt < ZONE_CHECK_MS) return;
     sending = true;
     const first = zone.name === null;
+    const sentTurns = manualTurns;
     hub
       .saveZone(detected)
       .then(
@@ -148,7 +153,7 @@ export function syncDeviceZone(
           if (error instanceof ApiError && error.status === 400) {
             unsure = false;
             writeDetected(userId, detected);
-          } else if (hub.getOwn().zone?.automatic === true) {
+          } else if (sentTurns === manualTurns && hub.getOwn().zone?.automatic === true) {
             // Only while automatic: a manual zone (or another device's, after it turns
             // automatic again) is not this device's to take back.
             unsure = true;
@@ -173,6 +178,7 @@ export function syncDeviceZone(
     const wasSettling = settling;
     settling = hub.getOwn().zoneSettling === true;
     if (zone && !automatic) {
+      manualTurns += 1;
       // Every time it is manual, watching or not: switching back to automatic in the settings
       // saves the device's zone itself, and another device's switch keeps its own zone.
       unsure = false;
