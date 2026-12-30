@@ -191,7 +191,8 @@ class PresenceHub(
     /**
      * 応答のタイムゾーンを採らずに（どちらが後に確定したか分からない）、本人のプロフィールを読み直す間。[zone] はサーバーより
      * 古いかもしれないので、端末の検出はこの間、端末の値と比べず、検出値として残さない（docs/user-status.md）。最後の読み直しが
-     * 応答したとき、または重なりのない保存の応答がタイムゾーンを示したときに終わる。読み直しが失敗したら [retryOwn] で読む。
+     * 応答したとき、または重なりのない保存の応答がタイムゾーンを示したとき（本人の読み込みの応答を待っていれば、その読み込みが
+     * 答えたとき）に終わる。その読み込みが知っている版より古ければもう 1 回読み、読み直しが失敗したら [retryOwn] で読む。
      */
     val zoneSettling: StateFlow<Boolean> = zoneSettlingState.asStateFlow()
 
@@ -274,6 +275,8 @@ class PresenceHub(
     /** 本人のプロフィールの読み込み（アカウントで 1 本）。読み込み中の再読込の要求は、終わった後の 1 回にまとめる。 */
     private var ownLoad: Job? = null
     private var reloadOwn = false
+    /** 直前の [readOwn] の応答が、知っている版（保存の応答の版を含む）より古かった。 */
+    private var ownReadStale = false
     /** この処理が持つ本人の設定の版（読み込み・保存の応答・409 の現在値で採用した版）。表示と `base_rev` の版と同じ。 */
     val settingsRev: Long? get() = ownRev
     /**
@@ -684,9 +687,15 @@ class PresenceHub(
         // Main.immediate では launch の中身がすぐに動くので、記録してから始める。
         val job = scope.launch(start = CoroutineStart.LAZY) {
             var answered: Boolean
+            var staleReread = false
             do {
                 reloadOwn = false
                 answered = readOwn()
+                // 待っている間の読み込みが、保存の応答の版より古い値を返した（保存の前に答えた）。もう 1 回だけ読む。
+                if (!answered && ownReadStale && !staleReread && zoneSettlingState.value && !readAfterSaves && !stopped) {
+                    staleReread = true
+                    reloadOwn = true
+                }
             } while (reloadOwn && !stopped)
             // 最後の読み直しが応答したら、示しているタイムゾーンが分かっている最新の値（読み直しの待ちを終える）。
             // 繰り返しの最後の確かめと同じ流れで終えるので、その後の読み直しの依頼は新しい読み込みを始める。
@@ -705,6 +714,7 @@ class PresenceHub(
         val cleared = lampsCleared
         val zones = zoneGen
         val started = ++readStarts
+        ownReadStale = false
         try {
             // 応答のない読み込みで、待っている読み直しや保存の前の読み込みを止めない（期限を過ぎたら失敗とし、
             // 待っている読み直しへ進む）。
@@ -743,7 +753,8 @@ class PresenceHub(
             pauseUnknownSince?.let { since -> if (started > since && confirmed) pauseUnknownSince = null }
             markPauseUnsettled()
             // 知っている版より古い応答は、示しているタイムゾーンを確かめていない（読み直しの待ちを終えない）。
-            return rev == null || !olderThanKnown(rev)
+            ownReadStale = rev != null && olderThanKnown(rev)
+            return !ownReadStale
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -777,8 +788,9 @@ class PresenceHub(
             } else {
                 zoneGen++
                 showZone(it)
-                // 重なりのない保存の応答が示したタイムゾーンは、分かっている最新の値。
-                if (sentZone != null) zoneSettlingState.value = false
+                // 重なりのない保存の応答が示したタイムゾーンは、分かっている最新の値。ただし本人の読み込みの応答を
+                // 待っている間は、その読み込みが答えるまで待つ（保存の前後どちらの値かを読み込みの側で確かめる）。
+                if (sentZone != null) zoneSettlingState.value = ownLoad?.isActive == true
             }
         }
         // タイムゾーンだけの保存は在席を変えないので、送信中の heartbeat の応答を無効にしない（新しい版が手動の設定を

@@ -521,7 +521,7 @@ class TimeZonesTest {
     }
 
     @Test
-    fun aReadWhoseZoneWasOvertakenWaitsUntilTheNextReadOrANonOverlappingSave() = runTest {
+    fun aSaveAnswerTakenWhileAReadIsInFlightWaitsUntilTheReadsAnswer() = runTest {
         var reads = 0
         val readGates = ArrayDeque<CompletableDeferred<Unit>>()
         var zone = "Asia/Tokyo"
@@ -544,7 +544,8 @@ class TimeZonesTest {
         }, { testScheduler.currentTime })
         hub.start(online = true, visible = true, interactive = true)
         runCurrent()
-        // 読み込みの応答を待つ間に保存が応答した。読み込みのゾーンは採らず、もう 1 回読むまで待つ。
+        assertFalse(hub.zoneSettling.value)
+        // 読み込みの応答を待つ間に、重なりのない保存が応答した。そのゾーンは示すが、読み込みが答えるまで端末と比べない。
         val first = CompletableDeferred<Unit>()
         val second = CompletableDeferred<Unit>()
         readGates += first
@@ -552,17 +553,66 @@ class TimeZonesTest {
         hub.openOwnSettings()
         runCurrent()
         hub.saveZone("Europe/Paris")
-        assertFalse(hub.zoneSettling.value, "重なりのない保存の応答")
+        assertEquals("Europe/Paris", hub.zone.value?.name)
+        assertTrue(hub.zoneSettling.value, "読み込みの応答を待っている")
+        // 読み込みのゾーンは保存の前後どちらか分からないので採らず、もう 1 回読む。
         first.complete(Unit)
         runCurrent()
         assertTrue(hub.zoneSettling.value)
-        assertEquals(reads, 3)
-        // 読み直しの応答を待つ間に、重なりのない保存の応答がゾーンを示した。その値で待ちを終える。
+        assertEquals(3, reads)
+        // 読み直しの応答を待つ間の保存の応答も、読み直しが答えるまで待つ。
         hub.saveZone("Asia/Kolkata")
-        assertFalse(hub.zoneSettling.value)
+        assertTrue(hub.zoneSettling.value)
         second.complete(Unit)
         runCurrent()
+        assertEquals(4, reads)
         assertEquals("Asia/Kolkata", hub.zone.value?.name)
+        assertFalse(hub.zoneSettling.value)
+        // 読み込みの応答を待っていなければ、重なりのない保存の応答で終える。
+        hub.saveZone("Europe/Paris")
+        assertFalse(hub.zoneSettling.value)
+        assertEquals(4, reads)
+        hub.stop()
+    }
+
+    @Test
+    fun aReadInFlightOlderThanASaveAnswerTakenMeanwhileIsReadOnceMore() = runTest {
+        var reads = 0
+        var rev = 3
+        var readRev = 3
+        val readGates = ArrayDeque<CompletableDeferred<Unit>>()
+        val hub = PresenceHub("me", backgroundScope, { path, method, _ ->
+            when {
+                path == "/api/presence/heartbeat" -> obj("presence" to "active")
+                method == "GET" -> {
+                    reads++
+                    val answer = obj("presence" to "active", "presence_override" to "auto", "profile_rev" to readRev,
+                        "time_zone" to "Asia/Tokyo", "time_zone_automatic" to true)
+                    readGates.removeFirstOrNull()?.await()
+                    answer
+                }
+                else -> {
+                    rev++
+                    obj("presence" to "away", "presence_override" to "away", "profile_rev" to rev,
+                        "time_zone" to "Asia/Tokyo", "time_zone_automatic" to true)
+                }
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        readGates += gate
+        hub.openOwnSettings()
+        runCurrent()
+        // 読み込み（版 3）の応答を待つ間に、手動の離席の保存が版 4 で応答した。
+        hub.setManualAway(true)
+        assertTrue(hub.zoneSettling.value)
+        // 読み込みは版 3 の古い値を返した。待ちを終えず、もう 1 回読む。
+        readRev = 4
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(3, reads)
+        assertFalse(hub.zoneSettling.value)
         hub.stop()
     }
 
