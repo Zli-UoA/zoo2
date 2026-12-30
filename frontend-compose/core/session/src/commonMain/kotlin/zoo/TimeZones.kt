@@ -114,6 +114,8 @@ class DeviceZoneSync(
     private var cooling = false
     /** 失敗の後に待ってから送り直す確認の中（その送り直しも失敗したら、次の送り直しは予約しない）。 */
     private var retrying = false
+    /** 待ってから送り直す確認が、本人のプロフィールの読み直しを待った。読み直しの後の確認を、その送り直しとして扱う。 */
+    private var retryAfterRead = false
     /**
      * 結果の分からない失敗の後に、送った検出値。届いたかもしれないので、端末が前回の値に戻っても次の検出を送る
      * （Web・TUI と同じ）。
@@ -143,6 +145,7 @@ class DeviceZoneSync(
         knownTurns = now
         retry?.cancel()
         cooling = false
+        retryAfterRead = false
         if (unsure != null) settleDetection()
         unsure = null
         pendingFirst = null
@@ -196,7 +199,10 @@ class DeviceZoneSync(
                 flow.collect {
                     if (it) return@collect
                     confirmPendingFirst()
-                    check()
+                    // 待ってから送り直す確認が読み直しを待っていたら、その送り直しとして確かめる（ほかの契機には持ち越さない）。
+                    retrying = retryAfterRead
+                    retryAfterRead = false
+                    try { check() } finally { retrying = false }
                 }
             }
         }
@@ -220,7 +226,12 @@ class DeviceZoneSync(
         }
         // 示しているタイムゾーン（自動・手動を含む）がサーバーより古いかもしれない。読み直しを待つ（失敗していれば、
         // 送り直しの待ちの間も、示している値が手動でも読み直す）。
-        if (settling?.value == true) return readAgain()
+        if (settling?.value == true) {
+            if (retrying) retryAfterRead = true
+            return readAgain()
+        }
+        // 読み直しの後の確認でなければ、待っていた送り直しの印を持ち越さない。
+        retryAfterRead = false
         val current = zone.value ?: return
         if (!current.automatic) return
         if (cooling) return

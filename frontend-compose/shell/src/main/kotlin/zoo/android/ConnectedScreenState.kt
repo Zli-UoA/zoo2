@@ -175,18 +175,24 @@ class ConnectedScreenState(
         val shown = app.repo.platform.deviceTimeZone()?.takeIf { it.isNotBlank() } ?: zone.name ?: "UTC"
         val fallback = (zone.name ?: "UTC").takeIf { it != shown }
         val visit = SettingsVisit(this)
-        saveZone(shown, fallback) { saved, sent -> if (visit.current(this)) zonePicker = saved?.name ?: sent }
+        // 応答でタイムゾーンが未対応に戻った（サーバーが旧版に戻った）ら、選んでも保存できないので開かない。
+        saveZone(shown, fallback) { saved, sent ->
+            if (visit.current(this) && app.presence.zone.value != null) zonePicker = saved?.name ?: sent
+        }
     }
     override fun openZonePicker() {
         val zone = app.presence.zone.value ?: return
         if (zone.automatic) return
         zonePicker = zone.name ?: app.repo.platform.deviceTimeZone() ?: "UTC"
     }
-    /** 一覧で選んだ手動のタイムゾーン。手動で同じ値なら送らない。自動のあいだに選んだら手動にする。 */
+    /**
+     * 一覧で選んだ手動のタイムゾーン。手動で同じ値なら送らない（示している値がサーバーより古いかもしれない読み直しの
+     * 待ちの間は、同じ値でも送る）。自動のあいだに選んだら手動にする。
+     */
     fun chooseZone(name: String) {
         zonePicker = null
         val zone = app.presence.zone.value ?: return
-        if (!zone.automatic && zone.name == name) return
+        if (!zone.automatic && zone.name == name && !app.presence.zoneSettling.value) return
         saveZone(name)
     }
     /**

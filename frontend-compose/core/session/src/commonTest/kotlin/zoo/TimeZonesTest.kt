@@ -309,6 +309,40 @@ class TimeZonesTest {
     }
 
     @Test
+    fun aRetryThatWaitedForAReadStillCountsAsTheOneRetry() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        val settling = MutableStateFlow(false)
+        var reads = 0
+        val sync = DeviceZoneSync(account.zone, account::save, { "Europe/Paris" }, store, backgroundScope, { true },
+            settling = settling, readAgain = { reads++ })
+        account.fail = ApiException(503)
+        sync.start()
+        runCurrent()
+        assertEquals(1, account.sent.size)
+        // 結果の分からない失敗の後の読み直しも失敗し、待ちが残った。
+        settling.value = true
+        runCurrent()
+        // 60秒後の送り直しは、まず読み直しを頼む。
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        runCurrent()
+        assertEquals(1, reads)
+        assertEquals(1, account.sent.size)
+        // 読み直しが遅れて答えた。その後の送信が 1 回の送り直しで、それも失敗したら次は予約しない。
+        settling.value = false
+        runCurrent()
+        assertEquals(2, account.sent.size)
+        advanceTimeBy(10 * minute)
+        runCurrent()
+        assertEquals(2, account.sent.size)
+        // 次の確認では送る。
+        account.fail = null
+        sync.check()
+        runCurrent()
+        assertEquals(3, account.sent.size)
+    }
+
+    @Test
     fun aFirstZoneResentAfterALostAnswerIsAnnouncedExactlyOnce() = runTest {
         val account = Account()
         val first = mutableListOf<String>()
