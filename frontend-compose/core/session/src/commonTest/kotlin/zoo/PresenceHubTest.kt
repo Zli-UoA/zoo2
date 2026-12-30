@@ -1642,6 +1642,25 @@ class PresenceHubTest {
     }
 
     @Test
+    fun periodicHeartbeatsAreCountedFromTheSendAfterTheAuthWait() = runTest {
+        val server = Server(this)
+        // 起動時の認証の準備に10秒かかる。画面は点いたまま。
+        var authWait = true
+        val hub = PresenceHub("me", backgroundScope, server::handle, { testScheduler.currentTime },
+            heartbeatSend = { body, beforeSend ->
+                if (authWait) delay(10 * second)
+                authWait = false
+                beforeSend()
+                server.handle("/api/presence/heartbeat", "POST", body)
+            })
+        hub.start(online = true, visible = true, interactive = true)
+        advanceTimeBy(75 * second)
+        runCurrent()
+        assertEquals(listOf(10 * second, 40 * second, 70 * second), server.beats().map { it.at },
+            "実際の送信から30秒ごとに送る（認証を待つ前から数えて、30秒の送信を飛ばさない）")
+    }
+
+    @Test
     fun theLeaseIsCountedFromTheSendAfterTheAuthWait() = runTest {
         val server = Server(this)
         // 最初の認証の準備（トークンの更新）に10秒かかる。リースはサーバーが受け取った時刻（要求を始める直前）から数える。

@@ -402,6 +402,8 @@ class PresenceHub(
             val result = awaitWithin(scope, PRESENCE_HEARTBEAT_TIMEOUT_MS) { sendHeartbeat(remaining, pause) { seconds, checkedAt ->
                 sentSeconds = seconds
                 sentAt = checkedAt
+                // 次の定期の送信は、実際に要求を始めた時刻（認証を待った後）から30秒で数え直す。
+                if (heartbeatLoop != null) armHeartbeat()
             } }
                 ?: error("Presence heartbeat timed out")
             if (stopped) return false
