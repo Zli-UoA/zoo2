@@ -591,6 +591,18 @@ class TimeZonesTest {
     }
 
     @Test
+    fun aFirstSaveAnsweredWithAManualZoneIsNotAnnounced() = runTest {
+        val zone = MutableStateFlow<OwnZone?>(OwnZone(null, true))
+        val first = mutableListOf<String>()
+        // 別の端末が先に同じ名前を手で選んでいた。応答は手動の値なので、公開した検出として案内しない。
+        val sync = DeviceZoneSync(zone, { name, _ -> OwnZone(name, false).also { zone.value = it } }, { "Europe/Paris" },
+            Store(), backgroundScope, { true }, onFirst = { first += it })
+        sync.start()
+        runCurrent()
+        assertTrue(first.isEmpty())
+    }
+
+    @Test
     fun aLostFirstNoticeIsDroppedOnAManualTurnOrA400() = runTest {
         // 手動を経たら、後で自動の値として示しても案内しない。
         val account = Account()

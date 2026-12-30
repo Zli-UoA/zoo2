@@ -255,7 +255,8 @@ class DeviceZoneSync(
                 // 読み込み（または在席の処理がこの応答を採ったこと）でまだ示していなければ示す。
                 val notice = pendingFirst == detected
                 pendingFirst = null
-                if (notice && saved?.name == detected) onFirst(detected)
+                // 手動の応答（別の端末が先に手で選んだ）は、公開した検出ではないので示さない。
+                if (notice && saved?.automatic == true && saved.name == detected) onFirst(detected)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
