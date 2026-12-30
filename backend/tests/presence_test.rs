@@ -339,6 +339,25 @@ async fn presence_query_is_bounded_and_guests_need_a_shared_channel() -> anyhow:
     )
     .await;
     assert_eq!(s, StatusCode::BAD_REQUEST);
+    // The limit counts distinct users: 100 users and one of them again are accepted.
+    let mut repeated: Vec<Value> = (0..99)
+        .map(|i| json!({"user_id":format!("u{i}")}))
+        .collect();
+    repeated.push(json!({"user_id":stranger}));
+    repeated.push(json!({"user_id":stranger}));
+    let (s, body) = request(
+        &app,
+        "POST",
+        "/api/presence/query",
+        member,
+        &json!({"users":repeated}).to_string(),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["users"],
+        json!([{"user_id":stranger,"presence":"away"}])
+    );
     // Unknown users are omitted rather than reported.
     let seen = presence_of(
         &app,
