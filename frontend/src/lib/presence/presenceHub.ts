@@ -465,11 +465,11 @@ export class PresenceHub {
       }
       if (presenceMoved) this.ownGen += 1;
       if (message.savedAt === undefined || !older) {
-        // A read here applied a zone after that save was sent: which landed last is not known
-        // from the times, so read again rather than take either.
+        // A read here applied a zone after (or at the same time as) that save was sent: which
+        // landed last is not known from the times, so read again rather than take either.
         if (
           message.zoneSentAt !== undefined &&
-          this.zoneReadAt > message.zoneSentAt &&
+          this.zoneReadAt >= message.zoneSentAt &&
           ownZone(message.profile)
         )
           void this.loadOwn();
