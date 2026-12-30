@@ -4,9 +4,9 @@ import Foundation
 @MainActor
 protocol PresenceClient: Sendable {
     /// 自分の在席を延ばし（`POST /api/presence/heartbeat`）、応答の手動の離席と実効の在席を返す。
-    /// `remainingSeconds` は無操作 60 分までの残り秒数（1...3600）。`beforeSend` は認証（アクセストークンの更新）を待った後、
-    /// 要求を送る直前に呼ぶ。`false` なら送らずに `HeartbeatSkipped` を投げる（待つ間に 90 秒の期限が切れた）。
-    func sendHeartbeat(remainingSeconds: Int, beforeSend: @escaping @MainActor @Sendable () -> Bool) async throws -> HeartbeatReply
+    /// `remainingSeconds` は認証（アクセストークンの更新）を待った後、要求を送る直前に呼び、送る無操作 60 分までの
+    /// 残り秒数（1...3600）を返す。`nil` なら送らずに `HeartbeatSkipped` を投げる（待つ間に 90 秒の期限が切れた）。
+    func sendHeartbeat(remainingSeconds: @escaping @MainActor @Sendable () -> Int?) async throws -> HeartbeatReply
     /// 表示中の相手の実効の在席（`POST /api/presence/query`、最大 100 人）。存在しない・閲覧できない相手は含まない。
     func queryPresence(_ targets: [PresenceTarget]) async throws -> [String: Presence]
     /// 本人の手動の離席（`presence`）や通知の一時停止（`dnd_until`）を保存し（`PATCH /api/users/me/profile`）、保存後の値と版を返す。
@@ -30,7 +30,7 @@ private struct PresenceAnswer: Decodable {
 extension PresenceClient {
     /// 送る直前の確認をしない heartbeat（API のテストなど）。
     func sendHeartbeat(remainingSeconds: Int) async throws -> HeartbeatReply {
-        try await sendHeartbeat(remainingSeconds: remainingSeconds, beforeSend: { true })
+        try await sendHeartbeat(remainingSeconds: { remainingSeconds })
     }
 }
 
@@ -39,17 +39,19 @@ extension NativeChatClient {
     /// 期限は認証の待ち（`api.request` のアクセストークンの更新）から応答の受信までをまとめて数える。
     /// トークンの更新そのものは取り消さず、共有したまま続ける（この呼び出しだけが待つのをやめる）。
     private func presenceRequest(_ path: String, method: String, body: [String: JSONValue]) async throws -> Data {
-        try await sentPresenceRequest(path, method: method, body: body, beforeSend: { true }).data
+        try await sentPresenceRequest(path, method: method, body: { body }).data
     }
 
     /// `presenceRequest` と同じ要求。認証を待った後に要求を送った時刻（`sent`）も返す。
-    /// `beforeSend` は認証を待った後、送る直前に呼び、`false` なら送らずに `HeartbeatSkipped` を投げる。
-    private func sentPresenceRequest(_ path: String, method: String, body: [String: JSONValue],
-                                     beforeSend: @escaping @MainActor @Sendable () -> Bool) async throws -> (data: Data, sent: Date) {
+    /// `body` は認証を待った後、送る直前に呼び、`nil` なら送らずに `HeartbeatSkipped` を投げる。
+    private func sentPresenceRequest(_ path: String, method: String,
+                                     body: @escaping @MainActor @Sendable () -> [String: JSONValue]?) async throws -> (data: Data, sent: Date) {
         let api = self.api
         return try await RequestDeadline.run(.seconds(15)) {
-            var request = try await api.request(path, method: method, body: body)
-            guard beforeSend() else { throw HeartbeatSkipped() }
+            var request = try await api.request(path, method: method)
+            guard let body = body() else { throw HeartbeatSkipped() }
+            request.httpBody = try JSONEncoder().encode(body)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.timeoutInterval = 15
             let sent = Date()
             let (data, response) = try await api.transport.send(request, timeout: .seconds(15))
@@ -61,10 +63,10 @@ extension NativeChatClient {
 }
 
 extension NativeChatClient {
-    func sendHeartbeat(remainingSeconds: Int, beforeSend: @escaping @MainActor @Sendable () -> Bool) async throws -> HeartbeatReply {
-        let (data, sent) = try await sentPresenceRequest("api/presence/heartbeat", method: "POST",
-                                                         body: ["remaining_seconds": .number(Double(remainingSeconds))],
-                                                         beforeSend: beforeSend)
+    func sendHeartbeat(remainingSeconds: @escaping @MainActor @Sendable () -> Int?) async throws -> HeartbeatReply {
+        let (data, sent) = try await sentPresenceRequest("api/presence/heartbeat", method: "POST", body: {
+            remainingSeconds().map { ["remaining_seconds": .number(Double($0))] }
+        })
         let answer = try JSONDecoder().decode(HeartbeatAnswer.self, from: data)
         return HeartbeatReply(presence: answer.presence.flatMap { Presence(rawValue: $0) },
                               effectivePresence: answer.effective_presence.flatMap { Presence(rawValue: $0) },
@@ -93,8 +95,8 @@ extension NativeChatClient {
 
 #if DEBUG
 extension PreviewChatClient {
-    func sendHeartbeat(remainingSeconds: Int, beforeSend: @escaping @MainActor @Sendable () -> Bool) async throws -> HeartbeatReply {
-        guard beforeSend() else { throw HeartbeatSkipped() }
+    func sendHeartbeat(remainingSeconds: @escaping @MainActor @Sendable () -> Int?) async throws -> HeartbeatReply {
+        guard let remainingSeconds = remainingSeconds() else { throw HeartbeatSkipped() }
         previewHeartbeats.append(remainingSeconds)
         let presence: Presence = previewManualAway ? .away : .active
         return await respond("heartbeat", HeartbeatReply(presence: presence, effectivePresence: presence))

@@ -134,8 +134,9 @@ struct HeartbeatSchedule: Equatable, Sendable {
     private(set) var forcedAt: Date?
     /// 送信中のものが即時送信（本人の操作から頼んだ送信）か。認証を待つ間に前の成功から 90 秒を過ぎても送る。
     private(set) var sendingForced = false
-    /// 期限の後の操作で数え直した時刻。それより前に送った送信の成功は、期限と間隔に使わない
-    /// （数え直す前から送信中だった古い送信の成功で、その操作から始めた送信を止めない）。
+    /// 送信中に期限の後の操作で数え直した時刻。その送信中の要求がそれより前に送った成功は、期限と間隔に使わない
+    /// （数え直す前から送信中だった古い送信の成功で、その操作から始めた送信を止めない）。送信が終わるか取り消したら消す
+    /// （残すと、時計が戻った後の新しい送信の成功まで捨ててしまう）。
     private(set) var restartedAt: Date?
 
     private static func elapsed(_ since: Date, _ now: Date) -> TimeInterval { max(0, now.timeIntervalSince(since)) }
@@ -174,7 +175,7 @@ struct HeartbeatSchedule: Equatable, Sendable {
             lastAttempt = nil
             lastSuccess = nil
             firstAttempt = nil
-            restartedAt = now
+            restartedAt = inFlight ? now : nil
             // この操作から始める送信は、本人の操作から頼んだ送信として扱う（前の成功からの 90 秒では止めない）。
             forced = true
             forcedAt = now
@@ -211,20 +212,27 @@ struct HeartbeatSchedule: Equatable, Sendable {
         }
         if halted { return nil }
         if !forced, let lastAttempt, now >= lastAttempt, now.timeIntervalSince(lastAttempt) < Self.interval { return nil }
-        let left = (Self.idleLimit - Self.elapsed(lastInput, now)).rounded(.up)
+        let left = Self.remaining(after: lastInput, at: now)
         sendingForced = forced
         forced = false
         forcedAt = nil
         inFlight = true
         lastAttempt = now
         if lastSuccess == nil, firstAttempt == nil { firstAttempt = now }
-        return Int(min(Self.idleLimit, max(1, left)))
+        return left
+    }
+
+    /// 無操作 60 分までの残り秒数（1...3600）。
+    private static func remaining(after lastInput: Date, at now: Date) -> Int {
+        let left = (idleLimit - elapsed(lastInput, now)).rounded(.up)
+        return Int(min(idleLimit, max(1, left)))
     }
 
     /// 回線の切断: 送信中の結果を待たず（応答は捨てる）、「アクティブに変更」の即時送信の予約も取り消す。
     /// 最後の操作・最初の送信・確認済みの送信の時刻は保ち、回線が戻ったらそれらで送るかを判定する。
     mutating func abort() {
         inFlight = false
+        restartedAt = nil
         forced = false
         forcedAt = nil
     }
@@ -235,14 +243,23 @@ struct HeartbeatSchedule: Equatable, Sendable {
         sendingForced ? !idle(at: now) : !lapsed(at: now)
     }
 
+    /// 送る直前（認証を待った後）の、送る無操作 60 分までの残り秒数（1...3600）。送らないなら `nil`。
+    /// 待つ間に本人が操作していれば、その操作から数え直す（送信を始めた時刻の小さな残りで、サーバーの延長を縮めない）。
+    func remainingBeforeSend(at now: Date) -> Int? {
+        guard mayStillSend(at: now), let lastInput else { return nil }
+        return Self.remaining(after: lastInput, at: now)
+    }
+
     /// 送信の結果。成功の時刻は送った時刻にする（サーバーの期限は受信時から数える）。
     /// 認証を待ってから送った成功なら、次の定期の送信もその時刻から 30 秒で数える（送信を始めた時刻からではない）。
     /// 期限の後の操作で数え直す前に送った成功は使わない。頼んだ即時送信より後に実際に送った成功なら、その即時送信は送らない
     /// （その操作の後に送れているため）。
     mutating func finish(sentAt: Date, ok: Bool) {
         inFlight = false
+        let restart = restartedAt
+        restartedAt = nil
         guard ok else { return }
-        if let restartedAt, sentAt < restartedAt { return }
+        if let restart, sentAt < restart { return }
         lastSuccess = max(lastSuccess ?? sentAt, sentAt)
         if lastAttempt.map({ sentAt > $0 }) ?? true { lastAttempt = sentAt }
         if forced, let forcedAt, sentAt >= forcedAt {

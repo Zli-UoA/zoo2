@@ -60,6 +60,8 @@ final class PresenceStore {
     /// 本人の設定を保存するたびに進める。保存より前に送った heartbeat の応答では表示を変えない。保存より前に読み始めた取得は、
     /// 表示している設定より新しい版を返したときだけ使う（`receive(_:from:)`。版を返さない旧 API や同じ版・古い版は使わない）。
     @ObservationIgnored private var ownGeneration = 0
+    /// 送信中の heartbeat が送る直前に数え直した残り秒数（送信の番号と組）。延長が切れたかの判定に使う。
+    @ObservationIgnored private var sentRemaining: (sequence: Int, seconds: Int)?
     /// 本人のランプを消した回数（回線の切断・送信の停止・シーンの切断・heartbeat の失敗）。それより前に読み始めた取得の自動判定の在席で、ランプを戻さない。
     @ObservationIgnored private var lampClears = 0
     /// 受理して表示に使った heartbeat の数。本人のプロフィールを読み始めた後に表示に使っていれば、その在席を優先する。
@@ -308,11 +310,14 @@ final class PresenceStore {
             // 送らなかった送信は失敗として扱い、次の判定で止める（次の操作まで送らない）。「アクティブに変更」の送信は
             // 前の成功からの 90 秒では止めない。送らなかった定期の送信は、待っている「アクティブに変更」の結果に使わない
             // （その結果は、続けて送る即時送信のもの）。
-            let beforeSend: @MainActor @Sendable () -> Bool = { [weak self] in
-                guard let self, !self.stopped, epoch == self.heartbeatEpoch else { return false }
-                return self.heartbeat.mayStillSend(at: self.now())
+            // 送る残り秒数も送る直前に数え直す（待つ間に本人が操作していれば、その操作から 60 分）。
+            let remainingNow: @MainActor @Sendable () -> Int? = { [weak self] in
+                guard let self, !self.stopped, epoch == self.heartbeatEpoch,
+                      let seconds = self.heartbeat.remainingBeforeSend(at: self.now()) else { return nil }
+                self.sentRemaining = (sequence, seconds)
+                return seconds
             }
-            do { answer = try await client.sendHeartbeat(remainingSeconds: remaining, beforeSend: beforeSend) } catch { failure = error }
+            do { answer = try await client.sendHeartbeat(remainingSeconds: remainingNow) } catch { failure = error }
             guard let self, !self.stopped, epoch == self.heartbeatEpoch else {
                 waiters.forEach { $0.resume(returning: false) }
                 return
@@ -326,7 +331,11 @@ final class PresenceStore {
             // 成功した送信の時刻は、期限と再送の判定に残す（期限が切れていれば、次の操作まで送らない）。
             let succeeded = failure == nil
             let accepted = succeeded && self.now().timeIntervalSince(sentAt) <= HeartbeatSchedule.lease
+            let sent = sentRemaining.flatMap { $0.sequence == sequence ? $0.seconds : nil } ?? remaining
+            let wasForced = heartbeat.forced
             heartbeat.finish(sentAt: sentAt, ok: succeeded)
+            // 予約した即時送信（「アクティブに変更」など）より後に実際に送れた成功で、その即時送信を済ませたか。
+            let satisfiedForced = wasForced && !heartbeat.forced
             // 失敗したら、確かめられない自動判定のランプを消す（手動の離席と、送った後に取り込んだ本人のプロフィールは保つ）。
             // 消す前に読み始めた取得の自動判定の在席でも戻さない。
             if !succeeded, applied == profilesApplied, own.manualAway != true {
@@ -340,8 +349,12 @@ final class PresenceStore {
                 // 応答の実効の在席はその取得より後の書き込みなので、ランプにだけ使う。
                 // 送った延長（`remaining_seconds` と 90 秒の短い方）が切れた後に届いた応答は、自分の点と手動の設定に使わない
                 // （本人の操作は端末の無操作の期限だけを延ばし、サーバーの延長は変わらない）。
-                let live = self.now().timeIntervalSince(sentAt) < min(Double(remaining), HeartbeatSchedule.lease)
-                if sequence == beatSequence, generation == ownGeneration, let answer {
+                let live = self.now().timeIntervalSince(sentAt) < min(Double(sent), HeartbeatSchedule.lease)
+                if sequence == beatSequence, generation != ownGeneration, live, satisfiedForced, let answer, applyLampOnly(answer) {
+                    // 送信中に「アクティブに変更」を保存し、その後に実際に送れた成功で即時送信を済ませた。応答は保存より後の
+                    // サーバーの状態なので、取り込んだ設定と応答のどちらも自動判定ならランプに使う（即時送信の結果を表示にも出す）。
+                    beatsAccepted += 1
+                } else if sequence == beatSequence, generation == ownGeneration, let answer {
                     if !live {
                         // 送った後に本人のプロフィールを取り込んでいなければ、切れた自動判定のランプを不明にする（手動の離席は保つ）。
                         // 消した後は、その前に読み始めた取得の自動判定の在席でも戻さない。
