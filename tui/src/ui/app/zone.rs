@@ -113,6 +113,18 @@ pub(in crate::ui) struct ZoneSync {
     overlapped: bool,
 }
 
+impl ZoneSync {
+    /// アカウントのゾーンを採る。手動になったら、応答を失った検出値と再試行の予定を捨てる（Web と
+    /// 同じ）。後で別の端末が自動へ戻してそのゾーンを保存しても、古い検出値で上書きしない。
+    fn adopt(&mut self, zone: OwnZone) {
+        if !zone.automatic {
+            self.unsure = None;
+            self.retry_at = None;
+        }
+        self.zone = Some(zone);
+    }
+}
+
 /// 1件の記録。ファイル名はハッシュなので、鍵も持って取り違えを防ぐ。
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ZoneRecord {
@@ -233,7 +245,7 @@ impl App {
         let sync = &mut self.own.zone;
         if fresh && let Some(zone) = OwnZone::from_profile(profile) {
             if sync.read_saves == sync.saves {
-                sync.zone = Some(zone);
+                sync.adopt(zone);
                 // 送信中の保存（ステータス・本人メニュー・タイムゾーン）の応答が、この取得より前の
                 // 値で後から届くかもしれない。タイムゾーンだけの保存は版を進めないので、版では比べ
                 // られない。
@@ -256,7 +268,7 @@ impl App {
         }
         if let Some(zone) = OwnZone::from_profile(profile) {
             self.own.zone.saves += 1;
-            self.own.zone.zone = Some(zone);
+            self.own.zone.adopt(zone);
         }
     }
 
@@ -818,6 +830,39 @@ mod tests {
         app.own.zone.retry_at = Some(Instant::now());
         app.retry_device_zone();
         assert!(app.own.zone.in_flight);
+    }
+
+    #[tokio::test]
+    async fn turning_manual_drops_a_detection_sent_without_an_answer() {
+        let device = "Asia/Kathmandu".to_owned();
+        let server = MockServer::start().await;
+        let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some(device.clone());
+        app.own.network = true;
+        let read = |zone: &str, automatic: bool| -> MyProfile {
+            serde_json::from_value(
+                json!({"id":"u1","time_zone":zone,"time_zone_automatic":automatic}),
+            )
+            .unwrap()
+        };
+        app.zone_read(&read(&device, true));
+        app.remember_detected(&device);
+        // A save of this device's zone may have landed without an answer.
+        app.finish_time_zone(device.clone(), false, Err(false));
+        // Another device turns the account manual, then back to automatic with its own zone.
+        app.zone_read(&read("Europe/Paris", false));
+        app.zone_read(&read("America/Chicago", true));
+        // After the pause, this device (unchanged) does not overwrite that zone.
+        if app.own.zone.retry_at.is_some() {
+            app.own.zone.retry_at = Some(Instant::now());
+        }
+        app.retry_device_zone();
+        app.check_device_zone(true);
+        assert!(!app.own.zone.in_flight);
+        assert_eq!(
+            app.own.zone.zone.as_ref().and_then(|z| z.name.as_deref()),
+            Some("America/Chicago")
+        );
     }
 
     #[tokio::test]
