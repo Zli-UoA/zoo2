@@ -46,6 +46,7 @@
     "alreadyCleared": "狀態已經清除咗。",
     "zoneApplied": "時區已經設定做 {{zone}}。所有 zoo 使用者都睇到你嘅時區同當地時間，可能會估到你喺邊個地區。可以喺設定嘅「帳戶同個人資料」度更改。",
     "zoneSaveFailed": "儲存唔到時區。請再試一次。",
+    "zoneLoadFailed": "載入唔到時區設定。",
     "zoneInvalid": "伺服器唔支援呢個時區。請揀第二個時區。",
     "localTime": "{{place}} {{time}}（{{zone}}，{{offset}}）"
   },

@@ -837,14 +837,43 @@ export type ZoneSetting = {
    * another device is read only then.
    */
   onOpen?: () => void;
+  /**
+   * The own profile has not been read yet (still loading, or `failed`): the setting is not
+   * known, unlike an older server without time zones, which shows no row. `retry` reads again.
+   */
+  pending?: { failed: boolean; retry: () => void };
 };
 
 function ZoneSettings({ zone }: { zone: ZoneSetting }) {
   const { t } = useTranslation();
-  const detected = useDeviceZone(!zone.manual);
+  const detected = useDeviceZone(!zone.manual && !zone.pending);
   // Once per opening: the handler may change with every render of the settings.
   const onOpen = useRef(zone.onOpen);
   useEffect(() => onOpen.current?.(), []);
+  if (zone.pending) {
+    return (
+      <SettingRow
+        icon={<Globe2 />}
+        label={t("userStatus.zone")}
+        description={t("userStatus.public")}
+      >
+        {zone.pending.failed ? (
+          <div className="flex flex-col items-end gap-2 text-sm">
+            <p role="alert" className="text-destructive">
+              {t("userStatus.zoneLoadFailed")}
+            </p>
+            <Button type="button" variant="outline" size="sm" onClick={zone.pending.retry}>
+              {t("userStatus.retry")}
+            </Button>
+          </div>
+        ) : (
+          <span role="status" className="text-sm text-muted-foreground">
+            {t("common.loading")}
+          </span>
+        )}
+      </SettingRow>
+    );
+  }
   // Automatic shows what this device detects; manual starts the list at the current value.
   const current = zone.value ?? detected ?? "UTC";
   // Turning automatic off keeps by hand the zone shown while automatic.
@@ -1004,9 +1033,12 @@ export function UserStatusProvider({
           if (!loadProfile) return null;
           // Wait for the roster first, so a co-member's row arriving late is not fetched again.
           if (!member && !rosterSynced) return <PendingProfileStatus />;
+          // Leaving the roster (the last shared channel left; a guest may no longer see them)
+          // drops what was read and any read in flight, and reads again through the API that
+          // checks who may see them.
           return (
             <LoadedProfileStatus
-              key={id}
+              key={`${id}:${member ? "roster" : "outside"}`}
               userId={id}
               member={member}
               load={loadProfile}

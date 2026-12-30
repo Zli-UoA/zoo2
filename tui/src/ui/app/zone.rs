@@ -120,18 +120,25 @@ pub(in crate::ui) struct ZoneSync {
     manual_turns: u64,
     /// 送信中の検出値の保存を送ったときの `manual_turns`。
     sent_turns: u64,
+    /// アカウントの最初のゾーンとして送った検出値で、応答を失ったもの。公開の案内は、応答か
+    /// 取得で反映を確かめたときに1回出す。
+    pending_first: Option<String>,
 }
 
 impl ZoneSync {
     /// アカウントのゾーンを採る。手動になったら、応答を失った検出値と再試行の予定を捨てる（Web と
     /// 同じ）。後で別の端末が自動へ戻してそのゾーンを保存しても、古い検出値で上書きしない。
-    fn adopt(&mut self, zone: OwnZone) {
+    /// 応答を失った検出値を捨てたら true（その時点の端末のゾーンを前回の値として残す）。
+    fn adopt(&mut self, zone: OwnZone) -> bool {
+        let mut dropped = false;
         if !zone.automatic {
-            self.unsure = None;
+            dropped = self.unsure.take().is_some();
             self.retry_at = None;
+            self.pending_first = None;
             self.manual_turns += 1;
         }
         self.zone = Some(zone);
+        dropped
     }
 }
 
@@ -253,10 +260,20 @@ impl App {
     pub(super) fn zone_read(&mut self, profile: &MyProfile) {
         // 知っている版より古い取得は、ゾーンも戻さない。
         let fresh = self.own.fresh(profile, true);
+        let mut dropped = false;
+        let mut applied = None;
         let sync = &mut self.own.zone;
         if fresh && let Some(zone) = OwnZone::from_profile(profile) {
             if sync.read_saves == sync.saves {
-                sync.adopt(zone);
+                // 応答を失った最初の検出値が反映されていた。
+                if zone.automatic && zone.name.is_some() && zone.name == sync.pending_first {
+                    applied = sync.pending_first.take();
+                    if sync.unsure == applied {
+                        sync.unsure = None;
+                        sync.retry_at = None;
+                    }
+                }
+                dropped = sync.adopt(zone);
                 sync.settling = false;
                 // 送信中の保存（ステータス・本人メニュー・タイムゾーン）の応答が、この取得より前の
                 // 値で後から届くかもしれない。タイムゾーンだけの保存は版を進めないので、版では比べ
@@ -273,6 +290,13 @@ impl App {
             // 待っている間に保存が版を進め、この取得はそれより古い: 表示中のゾーンを確かめるため
             // もう1回読む（版は戻らないので、次の取得は古くならない）。
             self.own.profile_due = Some(Instant::now());
+        }
+        if dropped {
+            self.settle_dropped_detection();
+        }
+        if let Some(zone) = applied {
+            self.remember_detected(&zone);
+            self.notify(applied_notice(&zone));
         }
         self.check_device_zone(true);
         self.settle_zone_saves();
@@ -291,15 +315,27 @@ impl App {
             // ほかの保存と重なった応答は、後で確定した値か分からない（別の端末が自動へ戻す前の
             // 手動かもしれない）。表示も再送の扱いも変えず、全部の応答の後の読み直しに任せる（Web
             // の保存の応答と同じ）。
+            let mut dropped = false;
             if sync.overlapped {
                 sync.settling = true;
             } else {
                 // 重なりの後の応答（重なった保存はすべて応答済み）。取得中でなければサーバーの最新
                 // の値で、読み直しが古い版で捨てられても待ち続けない。取得中なら、その取得が別の
                 // 端末の後の変更を読んだかもしれないので、取得（と読み直し）の結果まで待つ。
-                sync.adopt(zone);
+                dropped = sync.adopt(zone);
                 sync.settling = in_read;
             }
+            if dropped {
+                self.settle_dropped_detection();
+            }
+        }
+    }
+
+    /// 応答を失った検出値を、アカウントが手動を経たので待たなくなった。今の端末のゾーンを前回の
+    /// 値として残し、端末のゾーンが次に変わるまで、別の端末が保存したゾーンの上に送らない。
+    fn settle_dropped_detection(&mut self) {
+        if let Some(now) = self.detect_zone() {
+            self.remember_detected(&now);
         }
     }
 
@@ -380,12 +416,18 @@ impl App {
             Ok(profile) => {
                 self.zone_saved(&profile);
                 self.remember_detected(&detected);
-                if first && profile.time_zone.as_deref() == Some(detected.as_str()) {
+                let notice =
+                    first || self.own.zone.pending_first.as_deref() == Some(detected.as_str());
+                self.own.zone.pending_first = None;
+                if notice && profile.time_zone.as_deref() == Some(detected.as_str()) {
                     self.notify(applied_notice(&detected));
                 }
             }
             // 同じ値は、端末の設定が変わるまで送らない。
-            Err(true) => self.remember_detected(&detected),
+            Err(true) => {
+                self.own.zone.pending_first = None;
+                self.remember_detected(&detected);
+            }
             // 自動の間だけ。手動のゾーン（後で自動へ戻した別の端末のゾーンも）は、この端末が
             // 取り戻すものではない。送った後に一度でも手動を経ていたら、今は自動でも同じ。
             Err(false)
@@ -398,9 +440,13 @@ impl App {
                         .is_some_and(|zone| zone.automatic) =>
             {
                 self.own.zone.retry_at = Some(Instant::now() + RETRY_AFTER);
+                if first {
+                    self.own.zone.pending_first = Some(detected.clone());
+                }
                 self.own.zone.unsure = Some(detected);
             }
-            Err(false) => {}
+            // 待たなくなった検出値は、端末のゾーンが次に変わるまで送らない。
+            Err(false) => self.settle_dropped_detection(),
         }
         self.settle_zone_saves();
     }
@@ -931,9 +977,10 @@ mod tests {
         app.check_device_zone(true);
         assert!(app.own.zone.in_flight);
         app.zone_read(&read("Europe/Berlin", false));
-        app.finish_time_zone("Europe/Paris".into(), false, Err(false));
-        // The device is back on its last zone; another device turns automatic with its own.
+        // The device is back on its last zone when the save fails; another device then turns
+        // the account automatic with its own zone.
         app.own.zone.fixed = Some("Asia/Tokyo".into());
+        app.finish_time_zone("Europe/Paris".into(), false, Err(false));
         app.zone_read(&read("America/Chicago", true));
         if app.own.zone.retry_at.is_some() {
             app.own.zone.retry_at = Some(Instant::now());
@@ -1203,6 +1250,94 @@ mod tests {
         app.zone_read_started();
         app.zone_read(&read("America/Chicago"));
         assert!(app.own.zone.in_flight);
+    }
+
+    #[tokio::test]
+    async fn a_failed_detection_is_not_sent_over_another_devices_zone_while_the_device_stays() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Asia/Tokyo".into());
+        app.own.network = true;
+        app.own.profile_in_flight = true;
+        let read = |zone: &str, automatic: bool| -> MyProfile {
+            serde_json::from_value(
+                json!({"id":"u1","time_zone":zone,"time_zone_automatic":automatic}),
+            )
+            .unwrap()
+        };
+        app.zone_read(&read("Asia/Tokyo", true));
+        app.remember_detected("Asia/Tokyo");
+        // The device moves to Paris; its save fails without an answer while automatic.
+        app.own.zone.fixed = Some("Europe/Paris".into());
+        app.check_device_zone(true);
+        assert!(app.own.zone.in_flight);
+        app.finish_time_zone("Europe/Paris".into(), false, Err(false));
+        assert_eq!(app.own.zone.unsure.as_deref(), Some("Europe/Paris"));
+        // The account turns manual, then another device turns it automatic with Chicago. The
+        // device stays on Paris: nothing is sent over Chicago until its own zone changes.
+        app.zone_read(&read("Europe/Berlin", false));
+        app.zone_read(&read("America/Chicago", true));
+        app.check_device_zone(true);
+        assert!(!app.own.zone.in_flight);
+        app.own.zone.fixed = Some("Asia/Kathmandu".into());
+        app.check_device_zone(true);
+        assert!(app.own.zone.in_flight);
+    }
+
+    #[tokio::test]
+    async fn a_detection_failed_after_a_manual_turn_is_not_sent_while_the_device_stays() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Asia/Tokyo".into());
+        app.own.network = true;
+        app.own.profile_in_flight = true;
+        let read = |zone: &str, automatic: bool| -> MyProfile {
+            serde_json::from_value(
+                json!({"id":"u1","time_zone":zone,"time_zone_automatic":automatic}),
+            )
+            .unwrap()
+        };
+        app.zone_read(&read("Asia/Tokyo", true));
+        app.remember_detected("Asia/Tokyo");
+        app.own.zone.fixed = Some("Europe/Paris".into());
+        app.check_device_zone(true);
+        app.zone_read(&read("Europe/Berlin", false));
+        app.zone_read(&read("America/Chicago", true));
+        app.finish_time_zone("Europe/Paris".into(), false, Err(false));
+        app.check_device_zone(true);
+        assert!(!app.own.zone.in_flight);
+        assert_eq!(app.own.zone.last.as_deref(), Some("Europe/Paris"));
+    }
+
+    #[tokio::test]
+    async fn a_read_showing_the_first_zone_applied_after_a_lost_answer_says_it_once() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Asia/Tokyo".into());
+        app.own.network = true;
+        app.own.profile_in_flight = true;
+        let read = |zone: Option<&str>| -> MyProfile {
+            serde_json::from_value(json!({"id":"u1","time_zone":zone,"time_zone_automatic":true}))
+                .unwrap()
+        };
+        app.zone_read(&read(None));
+        assert!(app.own.zone.in_flight);
+        // The first save lands, but its answer is lost.
+        app.finish_time_zone("Asia/Tokyo".into(), true, Err(false));
+        assert!(app.notice.is_none());
+        // A read shows it applied: the notice comes once, and it is not sent again.
+        app.zone_read_started();
+        app.zone_read(&read(Some("Asia/Tokyo")));
+        assert_eq!(
+            app.notice.as_ref().map(|(text, _)| text.as_str()),
+            Some(applied_notice("Asia/Tokyo").as_str())
+        );
+        assert!(app.own.zone.unsure.is_none());
+        assert!(!app.own.zone.in_flight);
+        app.notice = None;
+        app.zone_read_started();
+        app.zone_read(&read(Some("Asia/Tokyo")));
+        assert!(app.notice.is_none());
     }
 
     #[tokio::test]

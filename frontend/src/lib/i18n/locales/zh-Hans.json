@@ -46,6 +46,7 @@
     "alreadyCleared": "状态已清除。",
     "zoneApplied": "时区已设为 {{zone}}。所有 zoo 用户都能看到你的时区和当地时间，并可能据此推测你所在的地区。可在设置的“账号与个人资料”中更改。",
     "zoneSaveFailed": "无法保存时区。请重试。",
+    "zoneLoadFailed": "无法加载时区设置。",
     "zoneInvalid": "服务器不支持此时区。请选择其他时区。",
     "localTime": "{{place}} {{time}}（{{zone}}，{{offset}}）"
   },

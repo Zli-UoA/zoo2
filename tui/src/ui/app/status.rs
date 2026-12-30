@@ -534,11 +534,24 @@ impl App {
     }
 
     /// 名簿が届いたとき。同期を待っていた相手が同期後も名簿にいなければ読む（いれば名簿の値を使う）。
+    /// 名簿にいる相手として開いた詳細の相手が名簿から外れたら（最後の共通チャンネルを離れた。ゲスト
+    /// は閲覧できなくなる）、読んだ値も取得中の応答も捨て、名簿にいない相手として読み直す。
     pub(super) fn resume_outside(&mut self) {
         if let Some((id, OutsideState::WaitingRoster)) = &self.outside.current
             && self.store.is_synced(&ShapeId::Users)
         {
             let id = id.clone();
+            self.load_outside(&id);
+            return;
+        }
+        if let Mode::UserDetail { user_id } = &self.mode
+            && *user_id != self.me.id
+            && self.outside.current.is_none()
+            && matches!(&self.outside.zone, Some((id, _)) if id == user_id)
+            && self.store.user(user_id).is_none()
+            && self.store.is_synced(&ShapeId::Users)
+        {
+            let id = user_id.clone();
             self.load_outside(&id);
         }
     }
@@ -1714,13 +1727,84 @@ mod tests {
                 up_to_date: true,
             },
         ));
+        // Read again as someone outside the roster; that read fails too, and can be retried.
         next_outside(&mut app, &mut events).await;
-        assert_eq!(app.outside.zone, Some(("u7".into(), ZoneRead::Failed)));
+        next_outside(&mut app, &mut events).await;
+        assert!(matches!(
+            &app.outside.current,
+            Some((id, OutsideState::Failed)) if id == "u7"
+        ));
+        assert!(app.outside.zone.is_none());
         app.on_user_detail_key(
             KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
             "u7".into(),
         );
-        assert!(!matches!(app.outside.zone, Some((_, ZoneRead::Failed))));
+        assert!(matches!(
+            &app.outside.current,
+            Some((_, OutsideState::Loading))
+        ));
+    }
+
+    #[tokio::test]
+    async fn leaving_the_last_shared_channel_drops_what_was_read_and_reads_again() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        feed_me(&mut app, json!({"id":"u1","user_name":"alice"}));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![Change::Upsert {
+                    key: "u6".into(),
+                    row: json!({"id":"u6","user_name":"ivan"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                }],
+                up_to_date: true,
+            },
+        ));
+        Mock::given(method("GET"))
+            .and(path("/api/users/u6/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u6","status_text":"在宅","time_zone":"Asia/Kathmandu"
+            })))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        app.user_detail = Scroll::default();
+        app.load_outside("u6");
+        app.mode = Mode::UserDetail {
+            user_id: "u6".into(),
+        };
+        next_outside(&mut app, &mut events).await;
+        assert_eq!(
+            app.outside.zone,
+            Some(("u6".into(), ZoneRead::Loaded(Some("Asia/Kathmandu".into()))))
+        );
+        // The viewer (a guest) leaves the last shared channel: no longer allowed to see them.
+        Mock::given(method("GET"))
+            .and(path("/api/users/u6/profile"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            Batch {
+                reset: false,
+                changes: vec![Change::Delete { key: "u6".into() }],
+                up_to_date: true,
+            },
+        ));
+        // What was read is not shown any more, and it is read again through the profile API.
+        assert!(app.outside.zone.is_none());
+        next_outside(&mut app, &mut events).await;
+        assert!(app.outside.zone.is_none());
+        assert!(matches!(
+            &app.outside.current,
+            Some((id, OutsideState::Failed)) if id == "u6"
+        ));
+        assert_eq!(profile_reads(&server).await, 2);
     }
 
     #[tokio::test]

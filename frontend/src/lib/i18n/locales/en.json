@@ -46,6 +46,7 @@
     "alreadyCleared": "Your status is already cleared.",
     "zoneApplied": "Your time zone is set to {{zone}}. Everyone on zoo can see it with your local time, which can suggest where you live. Change it in Settings → Account and profile.",
     "zoneSaveFailed": "Couldn't save the time zone. Try again.",
+    "zoneLoadFailed": "Couldn't load the time zone setting.",
     "zoneInvalid": "The server doesn't support this time zone. Choose another one.",
     "localTime": "{{time}} {{place}} ({{zone}}, {{offset}})"
   },

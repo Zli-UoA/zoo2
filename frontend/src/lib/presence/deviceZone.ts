@@ -110,8 +110,17 @@ export function syncDeviceZone(
   let sending = false;
   let failedAt = 0;
   // A save that failed without a clear answer may still have landed: the next detection is sent
-  // even if the device went back to its last zone meanwhile.
-  let unsure = false;
+  // even if the device went back to its last zone meanwhile. The zone it sent.
+  let unsure: string | null = null;
+  // The first zone of the account was sent but its answer was lost: the notice that it is public
+  // waits until an answer or a read shows it applied.
+  let pendingFirst: string | null = null;
+  // A detection the account no longer waits for (it turned manual): the device's zone now is kept
+  // as its last, so nothing is sent over another device's zone until the device's zone changes.
+  const settle = () => {
+    const now = readDeviceZone();
+    if (now) writeDetected(userId, now);
+  };
   let stopped = false;
   let retry: ReturnType<typeof setTimeout> | undefined;
   // How many times the zone was seen manual. A save sent before one of them does not come back
@@ -132,7 +141,7 @@ export function syncDeviceZone(
       return;
     }
     const action =
-      unsure && zone.automatic ? "send" : zoneAction(detected, readDetected(userId), zone);
+      unsure !== null && zone.automatic ? "send" : zoneAction(detected, readDetected(userId), zone);
     if (action === "keep") writeDetected(userId, detected);
     if (action !== "send" || Date.now() - failedAt < ZONE_CHECK_MS) return;
     sending = true;
@@ -142,21 +151,28 @@ export function syncDeviceZone(
       .saveZone(detected)
       .then(
         (saved) => {
-          unsure = false;
+          unsure = null;
           writeDetected(userId, detected);
+          const notice = first || pendingFirst === detected;
+          pendingFirst = null;
           // Not after a switch of account or a close that came first.
-          if (!stopped && first && saved.time_zone === detected) onFirst?.(detected);
+          if (!stopped && notice && saved.time_zone === detected) onFirst?.(detected);
         },
         (error: unknown) => {
           if (stopped) return;
           // The server does not know this zone: do not ask again until the device changes.
           if (error instanceof ApiError && error.status === 400) {
-            unsure = false;
+            unsure = null;
+            pendingFirst = null;
             writeDetected(userId, detected);
-          } else if (sentTurns === manualTurns && hub.getOwn().zone?.automatic === true) {
+          } else if (sentTurns !== manualTurns || hub.getOwn().zone?.automatic !== true) {
             // Only while automatic: a manual zone (or another device's, after it turns
-            // automatic again) is not this device's to take back.
-            unsure = true;
+            // automatic again) is not this device's to take back, now or with the next check.
+            unsure = null;
+            settle();
+          } else {
+            unsure = detected;
+            if (first) pendingFirst = detected;
             failedAt = Date.now();
             // Try again once the pause ends, not at the first periodic check after it. A hidden
             // page waits for its return, which checks again.
@@ -181,8 +197,20 @@ export function syncDeviceZone(
       manualTurns += 1;
       // Every time it is manual, watching or not: switching back to automatic in the settings
       // saves the device's zone itself, and another device's switch keeps its own zone.
-      unsure = false;
+      if (unsure !== null) settle();
+      unsure = null;
+      pendingFirst = null;
       clearTimeout(retry);
+    } else if (automatic && pendingFirst !== null && !settling && zone?.name === pendingFirst) {
+      // A read shows the first zone applied after all: say once that it is public.
+      const applied = pendingFirst;
+      pendingFirst = null;
+      if (unsure === applied) {
+        unsure = null;
+        clearTimeout(retry);
+        writeDetected(userId, applied);
+      }
+      if (!stopped) onFirst?.(applied);
     }
     if (automatic && !unwatch) unwatch = watchDeviceZone(check);
     else if (!automatic && unwatch) {
