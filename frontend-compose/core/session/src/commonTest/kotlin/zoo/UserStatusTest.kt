@@ -204,6 +204,23 @@ class UserStatusTest {
     }
 
     @Test
+    fun theNewestKnownValueCountsTheProfileReadByThePresenceHub() = runTest {
+        val rows = MutableStateFlow(listOf(userAt(5, "行")))
+        val clock = UserStatusClock(rows, "me", MutableStateFlow(0), backgroundScope, now = { 0L })
+        backgroundScope.launch { clock.statuses.collect {} }
+        runCurrent()
+        val late = OwnUserStatus(UserStatus("", "遅れた応答"), 4)
+        val row = OwnUserStatus(UserStatus("", "行"), 5)
+        // 在席の処理の読み込み（前面への復帰など）が、名簿より新しい版を先に受け取った。遅れて届いた 409 の値より使う。
+        val read = OwnUserStatus(UserStatus("", "読み込み"), 7)
+        clock.read(read)
+        assertEquals(read, clock.newestKnown(late, row))
+        // 同じ版なら、今の本人の行を使う。
+        val sameRev = OwnUserStatus(UserStatus("", "行（版 7）"), 7)
+        assertEquals(sameRev, clock.newestKnown(late, sameRev))
+    }
+
+    @Test
     fun withoutRevisionsTheNewestKnownValueIsTheAnswerItself() = runTest {
         // profile_rev を返さない旧サーバーでは比べられないので、受け取った応答をそのまま使う。
         val rows = MutableStateFlow(listOf(user("me", "", "行", null)))

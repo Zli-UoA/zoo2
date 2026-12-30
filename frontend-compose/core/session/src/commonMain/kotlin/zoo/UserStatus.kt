@@ -324,7 +324,7 @@ class UserStatusClock(
      * いても、古い応答を今の値にしない）。
      */
     fun newestKnown(status: OwnUserStatus, row: OwnUserStatus?): OwnUserStatus =
-        listOfNotNull(pending.value?.latest, fetched.value.value, newestRow, row).fold(status) { best, candidate ->
+        listOfNotNull(pending.value?.latest, fetched.value.value, readProfile.value, newestRow, row).fold(status) { best, candidate ->
             val rev = candidate.rev ?: return@fold best
             if (best.rev == null || rev >= best.rev) candidate else best
         }
