@@ -33,17 +33,61 @@ runs:
       with:
         save-if: ${{ github.ref == 'refs/heads/main' }}
         workspaces: crates/zoo-crypto-wasm
-    - name: Restore wasm-bindgen-cli
-      if: steps.package.outputs.cache-hit != 'true'
-      id: cli
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-      with:
-        path: ~/.cargo-tools
-        key: cargo-tools-${{ runner.os }}-${{ runner.arch }}-wasm-bindgen-cli-${{ steps.versions.outputs.wasm-bindgen }}
+    # 既知の固定版は公式リリースの事前ビルドバイナリを SHA-256 検証付きで取得し、
+    # 約 70 秒のソースビルドと専用キャッシュ消費を避ける。版更新時は cargo install にフォールバックする。
     - name: Install wasm-bindgen-cli
-      if: steps.package.outputs.cache-hit != 'true' && steps.cli.outputs.cache-hit != 'true'
+      if: steps.package.outputs.cache-hit != 'true'
       shell: bash
-      run: cargo install --locked --root "$HOME/.cargo-tools" wasm-bindgen-cli --version "${{ steps.versions.outputs.wasm-bindgen }}"
+      env:
+        WASM_BINDGEN_VERSION: ${{ steps.versions.outputs.wasm-bindgen }}
+      run: |
+        set -euo pipefail
+        version="$WASM_BINDGEN_VERSION"
+        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "Unexpected wasm-bindgen version: $version" >&2
+          exit 1
+        fi
+        asset=""
+        sha256=""
+        if [ "$version" = "0.2.129" ]; then
+          case "${{ runner.os }}-${{ runner.arch }}" in
+            Linux-X64)
+              asset="wasm-bindgen-0.2.129-x86_64-unknown-linux-musl.tar.gz"
+              sha256="82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e"
+              ;;
+            Linux-ARM64)
+              asset="wasm-bindgen-0.2.129-aarch64-unknown-linux-gnu.tar.gz"
+              sha256="1797c349a0f45d30946e8986b184135e12839ab576c9a04203e85febfc5dcb35"
+              ;;
+            macOS-ARM64)
+              asset="wasm-bindgen-0.2.129-aarch64-apple-darwin.tar.gz"
+              sha256="81d4a23d56b3c3eb8187658329116d50e0b228a93b343825fb71f70179051cd1"
+              ;;
+            macOS-X64)
+              asset="wasm-bindgen-0.2.129-x86_64-apple-darwin.tar.gz"
+              sha256="7e028879a68ec53dae14048b55cc5215f6df75b17a9c1426fac8fa086d3202fd"
+              ;;
+          esac
+        fi
+        mkdir -p "$HOME/.cargo-tools/bin"
+        if [ -n "$asset" ]; then
+          archive="$RUNNER_TEMP/$asset"
+          curl -fsSL --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${version}/${asset}" -o "$archive"
+          if command -v sha256sum >/dev/null 2>&1; then
+            printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          else
+            printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
+          fi
+          extract_dir="$RUNNER_TEMP/wasm-bindgen-extract"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          tar -xzf "$archive" -C "$extract_dir" --strip-components=1
+          cp -f "$extract_dir/wasm-bindgen" "$HOME/.cargo-tools/bin/wasm-bindgen"
+          chmod +x "$HOME/.cargo-tools/bin/wasm-bindgen"
+          rm -rf "$archive" "$extract_dir"
+        else
+          cargo install --locked --root "$HOME/.cargo-tools" wasm-bindgen-cli --version "$version"
+        fi
     - name: Build Wasm package on cache miss
       if: steps.package.outputs.cache-hit != 'true'
       shell: bash

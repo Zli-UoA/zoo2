@@ -76,7 +76,17 @@ test('frontend proxy-only edits need no Wasm', () => {
   const plan = restrictWorkflow({ frontend: {} }, 'ci-frontend', new Set(['proxy', 'runner', 'test-selection']));
   assert.equal(plan.frontend.proxy, true);
   assert.equal(plan.frontend.browser, false);
+  assert.equal(plan.frontend.storybook, false);
   assert.deepEqual(plan.frontendBuild, { check: false, build: false, wasm: false });
+  const storybookOnly = restrictWorkflow({ frontend: {} }, 'ci-frontend', new Set(['storybook-test', 'crypto-wasm', 'test-selection']));
+  assert.equal(storybookOnly.frontend.storybook, true);
+  assert.equal(storybookOnly.frontend.catalog, true);
+  assert.equal(storybookOnly.frontend.browser, false);
+  assert.equal(storybookOnly.frontend.offline, false);
+  const migrationsOnly = restrictWorkflow({ backend: {} }, 'ci-backend', new Set(['validate-migrations', 'runner', 'test-selection']));
+  assert.equal(migrationsOnly.backend.migrations, true);
+  assert.equal(migrationsOnly.backend.run, false);
+  assert.equal(migrationsOnly.backend.check, false);
 });
 
 test('needs parses its entire multiline block, including comments and later entries', () => {

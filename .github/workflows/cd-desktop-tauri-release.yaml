@@ -172,15 +172,46 @@ jobs:
           Split-Path -Parent $iscc | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Install tauri-cli
         if: runner.os != 'Windows'
-        # ci-desktop-tauri.yaml と同じ版にする。
-        run: cargo install --locked tauri-cli --version 2.11.4
+        shell: bash
+        # ci-desktop-tauri.yaml と同じ版・SHA-256 検証付きビルド済みバイナリーを使う。
+        run: |
+          set -euo pipefail
+          version=2.11.4
+          mkdir -p "$HOME/.cargo-tools/bin"
+          if [ "$RUNNER_OS" = macOS ]; then
+            asset=cargo-tauri-aarch64-apple-darwin.zip
+            sha256=82bdcb9ae7f407882321680ae50750f11623fae22445f8b00b096e10f815d604
+            curl -fsSL --retry 3 "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v${version}/${asset}" -o "$RUNNER_TEMP/${asset}"
+            printf '%s  %s\n' "$sha256" "$RUNNER_TEMP/${asset}" | shasum -a 256 -c -
+            unzip -o "$RUNNER_TEMP/${asset}" cargo-tauri -d "$HOME/.cargo-tools/bin"
+            chmod +x "$HOME/.cargo-tools/bin/cargo-tauri"
+          else
+            asset=cargo-tauri-x86_64-unknown-linux-gnu.tgz
+            sha256=6864602a34292aa6f2ad40ae019eebe5c1064d6c623fe20696a8a8974067e60b
+            curl -fsSL --retry 3 "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v${version}/${asset}" -o "$RUNNER_TEMP/${asset}"
+            printf '%s  %s\n' "$sha256" "$RUNNER_TEMP/${asset}" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/${asset}" -C "$HOME/.cargo-tools/bin" cargo-tauri
+          fi
+          rm -f "$RUNNER_TEMP/${asset}"
+          echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
       - name: Install tauri-cli (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo install --locked tauri-cli --version 2.11.4
+          $version = '2.11.4'
+          $asset = 'cargo-tauri-x86_64-pc-windows-msvc.zip'
+          $expected = '0743e30a661a35d63339b24cf63828f97ba5389a1d7f13b368a542794dd0a3f3'
+          $cargoToolsBin = Join-Path $env:USERPROFILE ".cargo-tools\bin"
+          New-Item -ItemType Directory -Force -Path $cargoToolsBin | Out-Null
+          $archive = Join-Path $env:RUNNER_TEMP $asset
+          curl.exe -fsSL --retry 3 "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$version/$asset" -o $archive
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "SHA-256 mismatch for ${asset}: expected $expected, got $actual" }
+          Expand-Archive -Path $archive -DestinationPath $cargoToolsBin -Force
+          Remove-Item -Force $archive -ErrorAction SilentlyContinue
+          $cargoToolsBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       # 公開鍵をアプリに入れ、更新用の署名 (.sig) も作る。
       - name: 配布物を作成する
         if: runner.os != 'Windows'
