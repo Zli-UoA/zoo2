@@ -75,6 +75,7 @@ interface DetectedZoneStore {
  * - 400（サーバーが知らない名前）は、端末の値が変わるまで送らない。ほかの失敗は [TIME_ZONE_RETRY_MS] 後に 1 回だけ
  *   送り直し、それまでは送らない。待つ時間は壁時計ではなく coroutine の待機で数える（タイムゾーンをまたぐと時計も
  *   合わせ直されるため）。送り直すときに背面かオフラインなら送らず、前面・オンラインに戻ったときの [check] に任せる。
+ *   送り直しも失敗したら、次の送り直しは予約せず、[TIME_ZONE_RETRY_MS] 後の次の [check] で送る。
  * - 手動のあいだは送らない（送ってもサーバーは手動の値を変えない）。
  * - [stop]（ログアウト・アカウントの切り替え）の後は送らず、失敗も知らせない。
  *
@@ -111,8 +112,19 @@ class DeviceZoneSync(
     private var sending = false
     /** 送れなかった後、送り直すまでの間。 */
     private var cooling = false
-    /** 結果の分からない失敗の後。届いたかもしれないので、端末が前回の値に戻っても次の検出を送る（Web・TUI と同じ）。 */
-    private var unsure = false
+    /** 失敗の後に待ってから送り直す確認の中（その送り直しも失敗したら、次の送り直しは予約しない）。 */
+    private var retrying = false
+    /**
+     * 結果の分からない失敗の後に、送った検出値。届いたかもしれないので、端末が前回の値に戻っても次の検出を送る
+     * （Web・TUI と同じ）。
+     */
+    private var unsure: String? = null
+    /**
+     * アカウントに値がないときに送った最初の検出（送るたびに置く）。全員に公開される案内は、保存の応答か読み込みの
+     * どちらか先に反映を示したほうが 1 回示して消す（応答を失っても、送り直しの応答か読み込みで示す）。手動になったら・
+     * 400 なら捨てる。
+     */
+    private var pendingFirst: String? = null
     /** 送る間に確かめ直しを頼まれた。送り終えたら確かめる。 */
     private var recheck = false
     /** [manualTurns] がないときに [zone] の収集で数える、手動になった回数。 */
@@ -131,7 +143,33 @@ class DeviceZoneSync(
         knownTurns = now
         retry?.cancel()
         cooling = false
-        unsure = false
+        if (unsure != null) settleDetection()
+        unsure = null
+        pendingFirst = null
+    }
+
+    /**
+     * 待たなくなった検出（手動になった）の代わりに、端末の今の値を前回の検出値として残す。端末の値が次に変わるまで
+     * 送らず、別の端末が後で自動へ戻して保存した値を上書きしない。
+     */
+    private fun settleDetection() {
+        device()?.takeIf { it.isNotBlank() }?.let(store::write)
+    }
+
+    /** 読み込み（または保存の応答）が、応答を失った最初の検出の反映を示した。案内を 1 回示す。 */
+    private fun confirmPendingFirst() {
+        val applied = pendingFirst ?: return
+        val current = zone.value ?: return
+        // 読み直しを待つ間の値はサーバーより古いかもしれない。
+        if (settling?.value == true || !current.automatic || current.name != applied) return
+        pendingFirst = null
+        if (unsure == applied) {
+            unsure = null
+            retry?.cancel()
+            cooling = false
+            store.write(applied)
+        }
+        if (!stopped) onFirst(applied)
     }
     private var retry: Job? = null
     private var watch: Job? = null
@@ -148,13 +186,18 @@ class DeviceZoneSync(
                 if (it?.automatic == false) seenManual++
                 // 手動になったら、待っている送り直しもやめる。
                 forgetIfTurnedManual()
+                confirmPendingFirst()
                 if (it?.automatic == true) check()
             }
         }
         settling?.let { flow ->
             settle = scope.launch {
                 // 読み直しの待ちが終わったら、端末の値を確かめる。
-                flow.collect { if (!it) check() }
+                flow.collect {
+                    if (it) return@collect
+                    confirmPendingFirst()
+                    check()
+                }
             }
         }
     }
@@ -183,39 +226,52 @@ class DeviceZoneSync(
         if (cooling) return
         // 端末が値を返さなければ、最後の有効な値を保つ。
         val detected = device()?.takeIf { it.isNotBlank() } ?: return
-        when (if (unsure) ZoneAction.Send else zoneAction(detected, store.read(), current)) {
+        when (if (unsure != null) ZoneAction.Send else zoneAction(detected, store.read(), current)) {
             ZoneAction.Skip -> return
             ZoneAction.Keep -> return store.write(detected)
             ZoneAction.Send -> Unit
         }
         sending = true
-        val first = current.name == null
+        if (current.name == null) pendingFirst = detected
         val turns = knownTurns
+        val again = retrying
         scope.launch {
             try {
                 val saved = save(detected, null)
                 if (stopped) return@launch
-                unsure = false
+                unsure = null
                 store.write(detected)
-                if (first && saved?.name == detected) onFirst(detected)
+                // 読み込み（または在席の処理がこの応答を採ったこと）でまだ示していなければ示す。
+                val notice = pendingFirst == detected
+                pendingFirst = null
+                if (notice && saved?.name == detected) onFirst(detected)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 if (stopped) return@launch
                 if (failure is ApiException && failure.status == 400) {
                     // サーバーが知らない名前。端末の設定が変わるまで送らない。
-                    unsure = false
+                    unsure = null
+                    pendingFirst = null
                     store.write(detected)
-                } else if (zone.value?.automatic == true && turns == turns()) {
-                    // 送る間に一度でも手動になっていれば（その後に自動へ戻っていても）、送り直さない。
-                    unsure = true
-                    // 送る間に手動になっていれば、送り直さない。
+                } else if (zone.value?.automatic != true || turns != turns()) {
+                    // 送る間に一度でも手動になっていれば（その後に自動へ戻っていても）、送り直さず、端末の今の値を
+                    // 前回の検出値として残す（端末の値が次に変わるまで送らない）。
+                    unsure = null
+                    pendingFirst = null
+                    settleDetection()
+                } else {
+                    unsure = detected
                     cooling = true
                     retry?.cancel()
                     retry = scope.launch {
                         delay(TIME_ZONE_RETRY_MS)
                         cooling = false
-                        if (foreground()) check()
+                        // 送り直すのは 1 回だけ。それも失敗したら予約せず、次の確認（前面・オンラインへの復帰、端末の
+                        // 変更、設定を開いたときなど）で送る。
+                        if (again || !foreground()) return@launch
+                        retrying = true
+                        try { check() } finally { retrying = false }
                     }
                 }
             } finally {
@@ -237,7 +293,7 @@ class DeviceZoneSync(
         val detected = if (name == null) device()?.takeIf { it.isNotBlank() } else null
         val value = name ?: detected ?: zone.value?.name ?: return null
         val saved = save(value, name == null)
-        unsure = false
+        unsure = null
         if (detected != null && !stopped) store.write(detected)
         return saved
     }

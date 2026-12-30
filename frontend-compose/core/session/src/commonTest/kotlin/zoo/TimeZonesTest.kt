@@ -202,12 +202,14 @@ class TimeZonesTest {
         runCurrent()
         account.gate = null
         account.fail = null
-        // 送り直しの待ちを残さないので、自動に戻ったらすぐに確かめる。
+        // 送り直しの待ちを残さず、端末の今の値を前回の検出値として残す。自動に戻っても、端末の値が変わるまで送らない
+        // （自動に戻した端末の値を上書きしない）。
+        assertEquals("Europe/Paris", store.value)
         account.zone.value = OwnZone("Asia/Kolkata", true)
         runCurrent()
-        assertEquals(listOf<Pair<String, Boolean?>>("Europe/Paris" to null, "Europe/Paris" to null), account.sent)
         advanceTimeBy(5 * minute)
-        assertEquals(2, account.sent.size)
+        runCurrent()
+        assertEquals(listOf<Pair<String, Boolean?>>("Europe/Paris" to null), account.sent)
     }
 
     @Test
@@ -280,6 +282,58 @@ class TimeZonesTest {
         runCurrent()
         assertEquals(3, account.sent.size)
         assertEquals("Europe/Paris", store.value)
+    }
+
+    @Test
+    fun aFailedRetryDoesNotScheduleAnother() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        val sync = sync(account, store, { "Europe/Paris" })
+        // 前面・オンラインのまま、送るたびに失敗する（429 など）。
+        account.fail = ApiException(503)
+        sync.start()
+        runCurrent()
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        runCurrent()
+        assertEquals(2, account.sent.size)
+        // 送り直しは 1 回だけ。操作がなければ、それ以上は送らない。
+        advanceTimeBy(10 * minute)
+        runCurrent()
+        assertEquals(2, account.sent.size)
+        // 次の確認（前面への復帰など）で送る。
+        account.fail = null
+        sync.check()
+        runCurrent()
+        assertEquals(3, account.sent.size)
+        assertEquals("Europe/Paris", store.value)
+    }
+
+    @Test
+    fun aFirstZoneResentAfterALostAnswerIsAnnouncedExactlyOnce() = runTest {
+        val account = Account()
+        val first = mutableListOf<String>()
+        val sync = sync(account, Store(), { "Europe/Paris" }, first = first)
+        account.fail = IllegalStateException("timeout")
+        sync.start()
+        runCurrent()
+        account.fail = null
+        // 送り直しの応答を待つ間に、読み込みが反映を示した。案内は送り直しの応答で 1 回だけ示す。
+        account.gate = CompletableDeferred()
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        runCurrent()
+        assertEquals(2, account.sent.size)
+        account.zone.value = OwnZone("Europe/Paris", true)
+        runCurrent()
+        account.gate!!.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("Europe/Paris"), first)
+        // 送り直さずに読み込みが示した場合も、その後に何度確かめても 1 回だけ。
+        advanceTimeBy(5 * minute)
+        sync.check()
+        account.zone.value = OwnZone("Europe/Paris", true)
+        runCurrent()
+        assertEquals(listOf("Europe/Paris"), first)
+        assertEquals(2, account.sent.size)
     }
 
     @Test
@@ -379,6 +433,163 @@ class TimeZonesTest {
     }
 
     @Test
+    fun aDetectionDroppedForAManualTurnKeepsTheDeviceZoneAsTheLast() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        var device = "Europe/Paris"
+        val sync = sync(account, store, { device })
+        // 送った検出の結果が分からない。端末は Europe/Paris のまま、別の端末がアカウントを手動にした。
+        account.fail = IllegalStateException("offline")
+        sync.start()
+        runCurrent()
+        account.fail = null
+        account.zone.value = OwnZone("Asia/Kolkata", false)
+        runCurrent()
+        // 待たなくなった検出の代わりに、端末の今の値を前回の検出値として残す。
+        assertEquals("Europe/Paris", store.value)
+        // 別の端末が自分の値で自動に戻しても、端末の値が変わるまで送らない。
+        account.zone.value = OwnZone("Europe/Berlin", true)
+        runCurrent()
+        advanceTimeBy(5 * minute)
+        sync.check()
+        runCurrent()
+        assertEquals(1, account.sent.size)
+        assertEquals(OwnZone("Europe/Berlin", true), account.zone.value)
+        // 端末の値が変わったら送る。
+        device = "America/New_York"
+        sync.check()
+        runCurrent()
+        assertEquals("America/New_York" to null, account.sent.last())
+    }
+
+    @Test
+    fun aSaveFailingAfterAManualTurnKeepsTheDeviceZoneAsTheLast() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        val sync = sync(account, store, { "Europe/Paris" })
+        account.gate = CompletableDeferred()
+        sync.start()
+        runCurrent()
+        // 応答を待つ間に、別の端末がアカウントを手動にし、その後に自分の値で自動へ戻した。
+        account.zone.value = OwnZone("Asia/Kolkata", false)
+        runCurrent()
+        account.zone.value = OwnZone("Europe/Berlin", true)
+        runCurrent()
+        account.fail = IllegalStateException("offline")
+        account.gate!!.complete(Unit)
+        runCurrent()
+        account.fail = null
+        account.gate = null
+        // 送り直さず、端末の今の値を前回の検出値として残す（送り終えた後の確かめでも送らない）。
+        assertEquals("Europe/Paris", store.value)
+        advanceTimeBy(5 * minute)
+        sync.check()
+        runCurrent()
+        assertEquals(1, account.sent.size)
+        assertEquals(OwnZone("Europe/Berlin", true), account.zone.value)
+    }
+
+    @Test
+    fun aFirstZoneWhoseAnswerWasLostIsAnnouncedOnceAReadShowsIt() = runTest {
+        val account = Account()
+        val store = Store()
+        val first = mutableListOf<String>()
+        val sync = sync(account, store, { "Europe/Paris" }, first = first)
+        // 最初の検出の保存は届いたが、応答を失った。
+        account.fail = IllegalStateException("timeout")
+        sync.start()
+        runCurrent()
+        account.fail = null
+        assertTrue(first.isEmpty())
+        // 読み込みが反映を示した。案内を 1 回示し、送り直さない。
+        account.zone.value = OwnZone("Europe/Paris", true)
+        runCurrent()
+        assertEquals(listOf("Europe/Paris"), first)
+        assertEquals("Europe/Paris", store.value)
+        advanceTimeBy(5 * minute)
+        sync.check()
+        runCurrent()
+        assertEquals(1, account.sent.size)
+        assertEquals(listOf("Europe/Paris"), first)
+    }
+
+    @Test
+    fun aFirstZoneWhoseAnswerWasLostIsAnnouncedByTheRetryAnswer() = runTest {
+        val account = Account()
+        val store = Store()
+        val first = mutableListOf<String>()
+        val sync = sync(account, store, { "Europe/Paris" }, first = first)
+        account.fail = IllegalStateException("timeout")
+        sync.start()
+        runCurrent()
+        account.fail = null
+        // 送り直す前に、別の端末の値を読んだ（アカウントに値がある）。送り直しの応答がこの端末の値を示したら案内する。
+        account.zone.value = OwnZone("Europe/Berlin", true)
+        runCurrent()
+        assertTrue(first.isEmpty())
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        runCurrent()
+        assertEquals(2, account.sent.size)
+        assertEquals(listOf("Europe/Paris"), first)
+    }
+
+    @Test
+    fun aReadShowingTheFirstZoneBeforeItsAnswerAnnouncesItOnce() = runTest {
+        val account = Account()
+        val first = mutableListOf<String>()
+        val sync = sync(account, Store(), { "Europe/Paris" }, first = first)
+        account.gate = CompletableDeferred()
+        sync.start()
+        runCurrent()
+        // 応答より先に、読み込みが反映を示した。先に示したほうが案内する。
+        account.zone.value = OwnZone("Europe/Paris", true)
+        runCurrent()
+        assertEquals(listOf("Europe/Paris"), first)
+        // 応答は失われた。送り直しても、もう示さない。
+        account.fail = IllegalStateException("timeout")
+        account.gate!!.complete(Unit)
+        runCurrent()
+        account.fail = null
+        account.gate = null
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        runCurrent()
+        assertEquals(listOf("Europe/Paris"), first)
+    }
+
+    @Test
+    fun aLostFirstNoticeIsDroppedOnAManualTurnOrA400() = runTest {
+        // 手動を経たら、後で自動の値として示しても案内しない。
+        val account = Account()
+        val first = mutableListOf<String>()
+        val sync = sync(account, Store(), { "Europe/Paris" }, first = first)
+        account.fail = IllegalStateException("timeout")
+        sync.start()
+        runCurrent()
+        account.fail = null
+        account.zone.value = OwnZone("Asia/Kolkata", false)
+        runCurrent()
+        account.zone.value = OwnZone("Europe/Paris", true)
+        runCurrent()
+        assertTrue(first.isEmpty())
+        sync.stop()
+        // 送り直しが 400 だったら、後で読み込みがその値を示しても案内しない。
+        val other = Account()
+        val shown = mutableListOf<String>()
+        val retried = sync(other, Store(), { "Europe/Paris" }, first = shown)
+        other.fail = IllegalStateException("timeout")
+        retried.start()
+        runCurrent()
+        other.fail = ApiException(400)
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        runCurrent()
+        other.fail = null
+        assertEquals(2, other.sent.size)
+        other.zone.value = OwnZone("Europe/Paris", true)
+        runCurrent()
+        assertTrue(shown.isEmpty())
+    }
+
+    @Test
     fun aManualTurnBetweenTwoCollectedValuesStillDropsTheUnsureDetection() = runTest {
         val account = Account("Asia/Tokyo")
         val store = Store().apply { value = "Asia/Tokyo" }
@@ -404,6 +615,46 @@ class TimeZonesTest {
         // 結果の分からない古い検出で、別の端末の値を上書きしない。
         assertEquals(1, account.sent.size)
         assertEquals(OwnZone("Europe/Berlin", true), account.zone.value)
+    }
+
+    @Test
+    fun aServerBackOnAnOlderVersionTurnsTheZoneUnsupported() = runTest {
+        var zoneFields = true
+        val hub = PresenceHub("me", backgroundScope, { path, method, _ ->
+            when {
+                path == "/api/presence/heartbeat" -> obj("presence" to "active")
+                method == "GET" -> obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3) +
+                    (if (zoneFields) obj("time_zone" to "Asia/Tokyo", "time_zone_automatic" to true) else obj())
+                else -> obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 4)
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(OwnZone("Asia/Tokyo", true), hub.zone.value)
+        // 同じセッションの間にサーバーが旧版に戻った。読み込みにも保存の応答にもタイムゾーンの設定がない。
+        zoneFields = false
+        hub.openOwnSettings()
+        runCurrent()
+        assertNull(hub.zone.value)
+        // 端末の検出も送らない。
+        val sent = mutableListOf<String>()
+        val sync = DeviceZoneSync(hub.zone, { name, _ -> sent += name; null }, { "Europe/Paris" }, Store(),
+            backgroundScope, { true })
+        sync.start()
+        sync.check()
+        runCurrent()
+        assertTrue(sent.isEmpty())
+        sync.stop()
+        // 保存の応答でも同じ（新しい版に戻ればまた読む）。
+        zoneFields = true
+        hub.openOwnSettings()
+        runCurrent()
+        assertEquals(OwnZone("Asia/Tokyo", true), hub.zone.value)
+        zoneFields = false
+        hub.setManualAway(true)
+        runCurrent()
+        assertNull(hub.zone.value)
+        hub.stop()
     }
 
     @Test

@@ -36,11 +36,20 @@ interface SettingsContent : SettingsWindow {
     fun openZonePicker()
 
     /**
-     * タイムゾーンの設定。本人のプロフィールを読むまで（と旧サーバー）は出さない。全員に公開され地域を推測できることを
-     * 常に示す（Web の設定と同じ文）。自動のあいだは端末が検出した IANA 名、手動のあいだは選んだ値を示す。
+     * タイムゾーンの設定。全員に公開され地域を推測できることを常に示す（Web の設定と同じ文）。自動のあいだは端末が
+     * 検出した IANA 名、手動のあいだは選んだ値を示す。本人のプロフィールを読めるまでは読み込み中、読めなければ失敗と
+     * 再試行を示す（アカウントを開いたときにも読み直す）。読めても値のない旧サーバーでは出さない。
      */
     private fun zoneGroup(): SettingsGroup? {
-        val zone = app.presence.zone.value ?: return null
+        val zone = app.presence.zone.value ?: run {
+            val own = app.presence.own.value
+            if (own.loaded) return null
+            val entries = if (own.loadFailed) listOf(
+                SettingsEntry.Information(TIME_ZONE_STATE, app.t("userStatus.zone"), app.t("userStatus.zoneLoadFailed")),
+                SettingsEntry.Command(TIME_ZONE_RETRY, app.t("userStatus.retry")),
+            ) else listOf(SettingsEntry.Information(TIME_ZONE_STATE, app.t("userStatus.zone"), app.t("common.loading")))
+            return SettingsGroup(app.t("userStatus.zone"), entries, description = app.t("userStatus.public"))
+        }
         val unset = app.t("userStatus.unset")
         val entries = if (zone.automatic) listOf(SettingsEntry.Toggle(TIME_ZONE_AUTOMATIC, app.t("userStatus.auto"), true,
             app.repo.platform.deviceTimeZone() ?: zone.name ?: unset))
@@ -232,3 +241,7 @@ fun parsePresenceRowId(id: String): Pair<Boolean, Long?>? {
 /** タイムゾーンの「自動で設定する」と、手動の値の行。 */
 const val TIME_ZONE_AUTOMATIC = "time-zone:automatic"
 const val TIME_ZONE_CHOICE = "time-zone"
+/** 本人のプロフィールを読めるまでのタイムゾーンの行（読み込み中・失敗）。 */
+const val TIME_ZONE_STATE = "time-zone:state"
+/** 本人のプロフィールの読み込みに失敗したときの、タイムゾーンの再試行。 */
+const val TIME_ZONE_RETRY = "time-zone:retry"

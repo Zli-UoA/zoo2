@@ -70,6 +70,11 @@ data class OwnPresence(
      * 名簿の版の設定はまだ読んでいない（読み直している）ので、新着の判断を保留する。
      */
     val behindRoster: Boolean = false,
+    /**
+     * まだ読めていない本人のプロフィールの、最後の読み込みが失敗した（読み直しを始めると false に戻る）。読み込み中と
+     * 区別し、タイムゾーンのない旧サーバー（読めても値がない）とも区別する。
+     */
+    val loadFailed: Boolean = false,
 ) {
     fun notificationsPaused(now: Long): Boolean = dndUntil != null && dndUntil > now
 }
@@ -233,6 +238,16 @@ class PresenceHub(
         zoneSettlingState.value = true
         readAfterSaves = true
         if (savesInFlight == 0) saveFinished()
+    }
+
+    /**
+     * 採った本人のプロフィールにタイムゾーンの設定がない（サーバーが旧版に戻った）。設定を未対応に戻し、設定の行を
+     * 出さず、端末の検出も送らない。
+     */
+    private fun dropZoneOfAnOlderServer() {
+        if (zoneState.value == null) return
+        zoneGen++
+        zoneState.value = null
     }
 
     private fun showZone(value: OwnZone) {
@@ -684,6 +699,7 @@ class PresenceHub(
             }
         }
         reloadOwn = false
+        ownState.update { if (it.loadFailed) it.copy(loadFailed = false) else it }
         // Main.immediate では launch の中身がすぐに動くので、記録してから始める。
         val job = scope.launch(start = CoroutineStart.LAZY) {
             var answered: Boolean
@@ -701,6 +717,8 @@ class PresenceHub(
             // 繰り返しの最後の確かめと同じ流れで終えるので、その後の読み直しの依頼は新しい読み込みを始める。
             // 全部の保存の応答の後の読み直しを待っている間は終えない。
             if (answered && !stopped && !readAfterSaves) zoneSettlingState.value = false
+            // まだ読めていないまま、この読み込みも答えなかった（設定の行に失敗と再試行を示す）。
+            if (!answered && !stopped) ownState.update { if (it.loaded || it.loadFailed) it else it.copy(loadFailed = true) }
         }
         ownLoad = job
         job.start()
@@ -740,7 +758,7 @@ class PresenceHub(
                     zoneSettlingState.value = true
                     reloadOwn = true
                 }
-            }
+            } ?: dropZoneOfAnOlderServer()
             val adopted = if (rev != null) !olderThanKnown(rev) else gen == ownGen
             if (adopted) {
                 // 読む間に受理された heartbeat の在席と手動の設定のほうが新しい。
@@ -792,7 +810,7 @@ class PresenceHub(
                 // 待っている間は、その読み込みが答えるまで待つ（保存の前後どちらの値かを読み込みの側で確かめる）。
                 if (sentZone != null) zoneSettlingState.value = ownLoad?.isActive == true
             }
-        }
+        } ?: dropZoneOfAnOlderServer()
         // タイムゾーンだけの保存は在席を変えないので、送信中の heartbeat の応答を無効にしない（新しい版が手動の設定を
         // 変えていれば applyProfile が無効にする）。
         if (!zoneOnly) ownGen++

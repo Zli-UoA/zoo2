@@ -159,6 +159,22 @@ class TimeZoneSamplesTest {
     }
 
     @Test
+    fun settingsShowAFailedReadWithARetry() {
+        val actions = mutableListOf<AndroidUiAction>()
+        val failed = AndroidScreen.SettingsDetail("アカウントとプロフィール", listOf(
+            SettingsGroup("タイムゾーン", listOf(
+                SettingsEntry.Information("time-zone:state", "タイムゾーン", "タイムゾーンの設定を読み込めませんでした。"),
+                SettingsEntry.Command("time-zone:retry", "再試行"),
+            ), description = publicNote),
+        ), settingsId = "account")
+        ui.setContent { AndroidScreens(failed, false, true, dispatch = { actions += it }, language = "ja") { _, _ -> } }
+        ui.onNodeWithText("タイムゾーンの設定を読み込めませんでした。").performScrollTo().assertIsDisplayed()
+        capture("time-zone-settings-failed-light")
+        ui.onNodeWithText("再試行").performClick()
+        ui.runOnIdle { assertEquals(AndroidUiAction.OpenSetting("time-zone:retry"), actions.last()) }
+    }
+
+    @Test
     fun thePickerStartsAtTheCurrentZoneAndFilters() {
         var dark by mutableStateOf(false)
         val chosen = mutableListOf<String>()

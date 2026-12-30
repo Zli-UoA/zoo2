@@ -321,6 +321,23 @@ class SettingsBindingTest {
         assertFalse(savedTranslationEnabled(session.config.copy(userId = "bob")))
     }
 
+    @Test fun theLastDetectedTimeZoneOutlivesALogoutAndIsKeptPerAccount() {
+        open("display")
+        platform.writeDetectedTimeZone("Asia/Tokyo")
+        // ログアウトはアカウントの保存先（下書きなど）を消す。前回の検出値は残し、ログインし直した端末が初めての
+        // 検出として古い値を送らないようにする。
+        val config = session.config
+        accountInputPreferences(activity.get(), accountCacheDirectory(activity.get(), config.apiBaseUrl, config.userId))
+            .edit().clear().commit()
+        fun detected(account: zoo.Config): String? {
+            val reopened = testAndroidPlatform(activity.get(), http, account)
+            return try { reopened.readDetectedTimeZone() } finally { reopened.close() }
+        }
+        assertEquals("Asia/Tokyo", detected(config))
+        assertNull(detected(config.copy(userId = "bob")))
+        assertNull(detected(config.copy(apiBaseUrl = "https://other.test")))
+    }
+
     @Test fun onlyVisibleSettingsAreAppliedAndAccountPreferencesUseOneRead() {
         open("display")
         dispatch(AndroidUiAction.OpenSetting("theme:dark"))

@@ -225,6 +225,7 @@ private fun applySettingsAction(
                 id == "user-status" -> state.openStatusEditor()
                 id == "notification-pause" -> state.openNotificationPause()
                 id == TIME_ZONE_CHOICE -> state.openZonePicker()
+                id == TIME_ZONE_RETRY -> if (online) app.presence.retryOwn()
                 id == "public-page" -> platform.action("open:" +
                     endpoint(app.config.apiBaseUrl, "/public/users/${app.config.userId.encodeURLParameter()}"))
                 id == "os-notifications" -> enableNotifications()
