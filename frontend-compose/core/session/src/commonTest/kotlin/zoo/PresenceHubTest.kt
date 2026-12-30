@@ -1666,6 +1666,46 @@ class PresenceHubTest {
     }
 
     @Test
+    fun hidingGoingOfflineOrAFailedHeartbeatCancelsTheQueryRequestItself() = runTest {
+        val server = Server(this)
+        server.active += "a"
+        var cancelled = 0
+        val hub = PresenceHub("me", backgroundScope, { path, method, body ->
+            try {
+                server.handle(path, method, body)
+            } catch (stop: CancellationException) {
+                if (path == "/api/presence/query") cancelled++
+                throw stop
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        hub.retain("a")
+        // 照会の応答が遅い間に、非表示・切断・heartbeat の失敗が起きたら、要求そのものを取り消す（応答を無視するだけでなく）。
+        server.queryGate = CompletableDeferred()
+        advanceTimeBy(300)
+        runCurrent()
+        hub.update(online = true, visible = false, interactive = true)
+        runCurrent()
+        assertEquals(1, cancelled, "非表示")
+        hub.update(online = true, visible = true, interactive = true)
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(2, server.queries().size)
+        hub.update(online = false, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(2, cancelled, "切断")
+        hub.update(online = true, visible = true, interactive = true)
+        advanceTimeBy(5 * second)
+        runCurrent()
+        assertEquals(3, server.queries().size)
+        server.failBeats = true
+        hub.recordActivity()
+        advanceTimeBy(30 * second)
+        runCurrent()
+        assertEquals(3, cancelled, "heartbeat の失敗")
+    }
+
+    @Test
     fun aSlowTokenRefreshDoesNotKeepHeartbeatsQueriesOrReadsPastTheirDeadline() = runTest {
         val server = Server(this)
         server.active += "a"
