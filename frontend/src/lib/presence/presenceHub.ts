@@ -809,9 +809,6 @@ export class PresenceHub {
       if (again !== "send") return { skipped: again };
       if (typeof navigator !== "undefined" && navigator.onLine === false)
         return { skipped: "offline" as const };
-      // The next periodic send counts from when this one leaves, not from when it was planned
-      // (it may have waited for another tab's send).
-      if (this.heartbeatTimer !== undefined) this.armHeartbeat();
       let remaining = remainingSeconds(sentAt, this.lastActivity());
       const body = { remaining_seconds: remaining };
       // Cancelled only before it leaves; a request on the wire finishes under the lock.
@@ -838,6 +835,9 @@ export class PresenceHub {
               sentAt = at;
               remaining = left;
               body.remaining_seconds = left;
+              // The next periodic send counts from when this one leaves, not from when it was
+              // planned (it may have waited for another tab's send and for the token).
+              if (this.heartbeatTimer !== undefined) this.armHeartbeat();
             },
           }),
         );
