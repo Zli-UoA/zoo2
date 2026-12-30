@@ -5,7 +5,7 @@ use super::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{MatchedPath, Path, State},
     middleware,
     routing::{delete, get, patch, post},
 };
@@ -263,19 +263,31 @@ const LIVE_STATUS: &str = "'status_text',CASE WHEN u.status_expires_at<=now() TH
 async fn own_profile(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<Value, AppError> {
     one(tx,&format!("SELECT json_build_object('id',u.id,'profile_rev',u.profile_rev,'display_name',u.display_name,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{{}}')::jsonb,'presence',COALESCE(e.presence,'away'),'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',e.dnd_until)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[user]).await
 }
-async fn my_profile(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
+async fn my_profile(
+    State(s): State<AppState>,
+    a: Actor,
+    route: MatchedPath,
+) -> Result<Json<Value>, AppError> {
     a.require("users:read")?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let v = own_profile(&mut tx, &a.user.id).await?;
-    Ok(Json(readable_own_profile(&a, v)))
+    Ok(Json(readable_own_profile(&a, app_api(&a, &route), v)))
 }
-/// The own profile as `a` may read it: Apps without `preferences:read` do not get the private settings.
+/// Whether the App rules apply: an App's token, or the App API (`/api/apps/v1/*`) whoever calls it.
+/// The handlers are shared with the routes for people, so the route decides too, not the caller
+/// alone (docs/user-status.md).
+fn app_api(a: &Actor, route: &MatchedPath) -> bool {
+    a.principal.is_some() || route.as_str().starts_with("/api/apps/v1/")
+}
+/// The own profile as `a` may read it: under the App rules, the private settings need
+/// `preferences:read` (a person's own sign-in on the App API has no scopes, so it gets none).
 /// GET and the 409 of a save from an older `base_rev` both answer through this.
-fn readable_own_profile(a: &Actor, mut v: Value) -> Value {
-    if a.principal
-        .as_ref()
-        .is_some_and(|p| !p.scopes.iter().any(|s| s == "preferences:read"))
+fn readable_own_profile(a: &Actor, app: bool, mut v: Value) -> Value {
+    if app
+        && a.principal
+            .as_ref()
+            .is_none_or(|p| !p.scopes.iter().any(|s| s == "preferences:read"))
     {
         for key in ["preferences", "presence_override", "dnd_until"] {
             v.as_object_mut().unwrap().remove(key);
@@ -330,8 +342,10 @@ fn timestamp(v: &Value) -> Result<String, AppError> {
 async fn profile(
     State(s): State<AppState>,
     a: Actor,
+    route: MatchedPath,
     Json(b): Json<Profile>,
 ) -> Result<Json<Value>, AppError> {
+    let app = app_api(&a, &route);
     if b.display_name.is_some()
         || b.status_text.is_some()
         || b.status_emoji.is_some()
@@ -379,7 +393,7 @@ async fn profile(
     {
         let mut extra = serde_json::Map::new();
         let current = own_profile(&mut tx, &a.user.id).await?;
-        extra.insert("profile".into(), readable_own_profile(&a, current));
+        extra.insert("profile".into(), readable_own_profile(&a, app, current));
         return Err(AppError::Coded {
             status: axum::http::StatusCode::CONFLICT,
             code: "profile_conflict",
@@ -422,7 +436,7 @@ async fn profile(
     }
     let expires = b.status_expires_at.as_ref().map(timestamp).transpose()?;
     // Interactive clients offer only future expiries. Apps keep their existing contract.
-    if a.principal.is_none()
+    if !app
         && let Some(at) = expires.as_deref().filter(|at| !at.is_empty())
         && at
             .parse::<jiff::Timestamp>()
@@ -455,7 +469,7 @@ async fn profile(
             .await?;
     }
     // Interactive clients get the saved state, including expiry and presence settings.
-    let v = if a.principal.is_none() {
+    let v = if !app {
         own_profile(&mut tx, &a.user.id).await?
     } else {
         v
