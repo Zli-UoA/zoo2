@@ -89,6 +89,10 @@ pub enum AppEvent {
         result: Result<(bool, crate::api::MyProfile), status::SaveError>,
     },
     /// heartbeat の結果（本人の設定の世代, 応答）。
+    /// 認証の準備を待つ間にリースか無操作の期限が切れ、heartbeat を送らなかった。
+    HeartbeatSkipped {
+        generation: u64,
+    },
     HeartbeatDone {
         generation: u64,
         /// 認証を待った後に実際に送った時刻と残り秒数（送る前に失敗したら None）。
@@ -1282,6 +1286,7 @@ impl App {
                 sent,
                 result,
             } => self.finish_heartbeat(generation, sent, result),
+            AppEvent::HeartbeatSkipped { generation } => self.skip_heartbeat(generation),
             AppEvent::PresenceQueried { seq, result } => {
                 self.own.presences.finish(Instant::now(), seq, result)
             }
