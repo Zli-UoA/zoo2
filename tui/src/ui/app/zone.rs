@@ -211,16 +211,21 @@ impl App {
         // 知っている版より古い取得は、ゾーンも戻さない。
         let fresh = self.own.fresh(profile, true);
         let sync = &mut self.own.zone;
-        if fresh
-            && sync.read_saves == sync.saves
-            && let Some(zone) = OwnZone::from_profile(profile)
-        {
-            sync.zone = Some(zone);
-            // 送信中の保存（ステータス・本人メニュー・タイムゾーン）の応答が、この取得より前の値で
-            // 後から届くかもしれない。タイムゾーンだけの保存は版を進めないので、版では比べられない。
-            sync.overlapped |= sync.others > 0 || sync.in_flight;
+        if fresh && let Some(zone) = OwnZone::from_profile(profile) {
+            if sync.read_saves == sync.saves {
+                sync.zone = Some(zone);
+                // 送信中の保存（ステータス・本人メニュー・タイムゾーン）の応答が、この取得より前の
+                // 値で後から届くかもしれない。タイムゾーンだけの保存は版を進めないので、版では比べ
+                // られない。
+                sync.overlapped |= sync.others > 0 || sync.in_flight;
+            } else {
+                // 取得の間に保存が応答した。どちらが後に確定したかは分からない（取得が別の端末の
+                // 後の変更を読んだかもしれない）ので、取得のゾーンは使わずにもう1回読む。
+                sync.overlapped = true;
+            }
         }
         self.check_device_zone(true);
+        self.settle_zone_saves();
     }
 
     /// 保存の応答（ステータス・本人メニュー・タイムゾーン）。取得中の古い値より新しい。
@@ -473,6 +478,34 @@ mod tests {
             Action::Send
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_read_answered_after_a_save_is_checked_again() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.network = true;
+        app.own.profile_due = None;
+        app.own.zone.zone = Some(auto(Some("Europe/Paris")));
+        // This device still detects the zone it saved, so nothing more is sent.
+        app.own.zone.fixed = Some("Europe/Paris".into());
+        app.own.zone.last = Some("Europe/Paris".into());
+        // A read starts, then a save answers with the zone it saved.
+        app.zone_read_started();
+        let saved: MyProfile = serde_json::from_value(
+            json!({"id":"u1","time_zone":"Europe/Paris","time_zone_automatic":true}),
+        )
+        .unwrap();
+        app.zone_saved(&saved);
+        // The read found another device's later manual zone (same revision): not used as is, but
+        // the server is read once more to tell which landed last.
+        let read: MyProfile = serde_json::from_value(
+            json!({"id":"u1","time_zone":"America/Chicago","time_zone_automatic":false}),
+        )
+        .unwrap();
+        app.zone_read(&read);
+        assert_eq!(app.own.zone.zone, Some(auto(Some("Europe/Paris"))));
+        assert!(app.own.profile_in_flight);
     }
 
     #[tokio::test]
