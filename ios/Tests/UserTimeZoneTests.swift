@@ -725,6 +725,26 @@ struct UserTimeZoneTests {
         #expect(store.notice == UserTimeZoneText.applied("Asia/Tokyo"))
     }
 
+    @Test("ほかの保存と重なった初回の送信の応答が手動なら、その後の読み直しで自動の同じゾーンを受け取っても案内を示さない")
+    func overlappingManualAnswerDropsPendingNotice() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: nil, automatic: true))
+        let store = harness.store()
+        store.sceneChanged(active: true)
+        harness.client.hold = true
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.waiting }
+        store.saveStarted()
+        // 送っている間に、ほかの端末が東京を手動で選んだ（検出は書かれない）。
+        harness.client.zone = OwnTimeZone(name: "Asia/Tokyo", automatic: false)
+        harness.client.hold = false
+        try await waitUntil { !harness.client.waiting }
+        try await settle()
+        store.saveEnded()
+        // 読み直す前に、ほかの端末が自動へ戻した。
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)), from: store.beginRead())
+        #expect(store.notice == nil)
+    }
+
     @Test("初回の反映の応答を失った後に手動になったら、反映を確かめても案内を示さない")
     func manualTurnDropsPendingNotice() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: nil, automatic: true))

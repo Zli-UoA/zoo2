@@ -431,6 +431,8 @@ final class TimeZoneStore {
                 clearFailure()
                 memory.value = zone
                 onSaved?(profile)
+                // 手動の応答（ほかの端末が手動にしていて、検出は書かれなかった）なら、採らなくても初回の案内は示さない。
+                if profile.timeZone?.automatic == false { noticePending = nil }
                 // 採った応答は `apply` で初回の案内を示す。採らなかった応答は、読み直しで確かめたときに示す。
                 if !receiveSaved(profile, sent: sent) {
                     // 古い版か、待つ間に別の値を受け取って使わなかったときも、送る間に変わった端末の値を確かめる。
