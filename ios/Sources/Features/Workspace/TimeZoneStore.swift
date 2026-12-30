@@ -97,6 +97,8 @@ final class TimeZoneStore {
     /// 待っている読み直しが失敗し、`retryDelay` を過ぎた。前面にいるときに読み直す。
     @ObservationIgnored private var rereadDue = false
     @ObservationIgnored private var rereadRetryTask: Task<Void, Never>?
+    /// 保存の応答を待つ間に端末の値を確かめようとした。全部の保存が終わったら確かめる（新しい送信を終わる前の保存と重ねない）。
+    @ObservationIgnored private var checkAfterSaves = false
 
     init(client: any TimeZoneClient, server: String, userID: String, defaults: UserDefaults?,
          device: @escaping () -> TimeZone = { TimeZone.autoupdatingCurrent }, now: @escaping () -> Date = { Date() }) {
@@ -172,11 +174,19 @@ final class TimeZoneStore {
     func saveEnded() {
         guard !stopped, savesInFlight > 0 else { return }
         savesInFlight -= 1
-        guard savesInFlight == 0, overlapped else { return }
-        overlapped = false
-        // タイムゾーンを返さない旧サーバーでは読み直さない。
-        guard setting != nil || awaitingRead else { return }
-        requestReread()
+        guard savesInFlight == 0 else { return }
+        let pendingCheck = checkAfterSaves
+        checkAfterSaves = false
+        if overlapped {
+            overlapped = false
+            // タイムゾーンを返さない旧サーバーでは読み直さない。
+            guard setting != nil || awaitingRead else { return }
+            // 応答のないまま終わった保存もサーバーで確定したかもしれないので、それより前に読み始めた取得では待ちを終えない。
+            generation += 1
+            requestReread()
+            return
+        }
+        if pendingCheck { check() }
     }
 
     /// 本人のプロフィールを読み直してもらい、応答まで端末の値と比べない。
@@ -305,6 +315,11 @@ final class TimeZoneStore {
         // 読み直しを待つ間は、表示しているゾーンと比べない（送っていない検出を確定済みとして残しうる）。
         if awaitingRead {
             if rereadDue { requestReread() }
+            return
+        }
+        // 保存の応答を待つ間は送らず、全部の保存が終わったら確かめる。
+        guard savesInFlight == 0 else {
+            checkAfterSaves = true
             return
         }
         guard let setting, setting.automatic, !sending, !saving else { return }
@@ -475,6 +490,7 @@ final class TimeZoneStore {
         rereadRetryTask?.cancel(); rereadRetryTask = nil
         savesInFlight = 0
         overlapped = false
+        checkAfterSaves = false
         awaitingRead = false
         rereadDue = false
         setting = nil

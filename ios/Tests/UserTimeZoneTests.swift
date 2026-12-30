@@ -473,6 +473,25 @@ struct UserTimeZoneTests {
         #expect(!store.awaitingRead)
     }
 
+    @Test("重なった保存が応答のないまま終わったら、それより前に読み始めた取得では読み直しの待ちを終えない")
+    func overlapEndedWithoutAnswersDropsEarlierRead() {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        let store = harness.store()
+        var rereads = 0
+        store.onSuperseded = { rereads += 1 }
+        store.receiveRead(harness.profile, from: store.beginRead())
+        store.saveStarted()
+        store.saveStarted()
+        let earlier = store.beginRead()
+        // どちらの保存もタイムアウトした（サーバーでは確定したかもしれない）。
+        store.saveEnded()
+        store.saveEnded()
+        #expect(rereads == 1)
+        store.receiveRead(harness.profile, from: earlier)
+        #expect(store.awaitingRead)
+        #expect(rereads == 2)
+    }
+
     @Test("タイムゾーンを返さない旧サーバーでは、保存が重なっても読み直さず、待ちも残さない")
     func oldServerOverlapDoesNotReread() {
         let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
