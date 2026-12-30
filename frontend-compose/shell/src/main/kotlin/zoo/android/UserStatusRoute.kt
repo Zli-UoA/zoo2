@@ -83,14 +83,16 @@ internal fun unknownStatusEmoji(shown: List<String>, emojiIndex: Map<String, Str
 /**
  * 出しているステータスに取得済みの一覧にない絵文字があれば、本文と同じ再検証（`noteUnknownEmojis`。同じ ETag の同じ名前は
  * 繰り返さず、全体で最短 5 分間隔）に渡す。一覧が 24 時間以内でも、サーバーで追加された絵文字を画像にできる。
- * 一覧の取得中や未取得の間は再検証しないので、取得が終わったら（[Session.workspaceEmojiLoading]）調べ直す。
+ * 一覧の取得中や未取得の間は再検証しないので、取得が終わったら（[Session.workspaceEmojiLoading]）調べ直す。端末の控えから
+ * 復元した一覧が新しければ取得は通信せず（取得中にもならず）に終わるので、復元したとき（[Session.workspaceEmojiRestored]）も調べ直す。
  */
 @Composable
 internal fun RevalidateStatusEmoji(session: Session, shown: List<String>, emojiIndex: Map<String, String>, active: Boolean) {
     val unknown = remember(shown, emojiIndex) { unknownStatusEmoji(shown, emojiIndex) }
     val loading = session.workspaceEmojiLoading
     val online = session.env.online
-    LaunchedEffect(unknown, active, loading, online) {
+    val restored = session.workspaceEmojiRestored
+    LaunchedEffect(unknown, active, loading, online, restored) {
         if (active && !loading && unknown.isNotEmpty()) session.noteUnknownEmojis(unknown)
     }
 }

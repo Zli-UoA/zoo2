@@ -740,7 +740,9 @@ class PresenceHub(
      * 返った現在値を受け取って [OwnProfileConflict] を投げる。[USER_STATUS_SAVE_TIMEOUT_MS] で応答がなければ失敗とする
      * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
      */
-    private suspend fun patchOwn(body: JsonObject, baseRev: Long? = null): Boolean {
+    private suspend fun patchOwn(
+        body: JsonObject, baseRev: Long? = null, onLate: (() -> (Result<JsonElement>) -> Unit)? = null,
+    ): Boolean {
         // 最初の保存の前に本人の設定を読み、その版を base_rev に送る。読めなければ保存しない。
         if (!ownState.value.loaded) {
             loadOwn()
@@ -754,7 +756,9 @@ class PresenceHub(
             val payload = JsonObject(body + listOfNotNull((baseRev ?: ownRev)?.let { "base_rev" to JsonPrimitive(it) }))
             val sentZone = zoneGen
             val answer = try {
-                awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false) { request("/api/users/me/profile", "PATCH", payload) }
+                awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false, onLate) {
+                    request("/api/users/me/profile", "PATCH", payload)
+                }
                     ?: error("Profile save timed out")
             } catch (failure: ApiException) {
                 val current = failure.conflictProfile() ?: throw failure
@@ -836,7 +840,14 @@ class PresenceHub(
         try {
             patchOwn(buildJsonObject {
                 put("dnd_until", until?.let { kotlinx.datetime.Instant.fromEpochMilliseconds(it).toString() })
-            }, baseRev)
+            }, baseRev) {
+                // 15秒で待つのをやめても、要求は最後まで送る。その結果が分かるまで保留を続ける（その前に読んだ設定は、まだ
+                // 届いていない保存の前の値かもしれない）。
+                latePauses++
+                val mark = readStarts
+                markPauseUnsettled()
+                ({ result -> settleLatePause(result, mark) })
+            }
         } catch (cancelled: CancellationException) {
             unknown = true
             throw cancelled
@@ -859,6 +870,28 @@ class PresenceHub(
         }
     }
 
+    /** 15秒で待つのをやめた後も動いている、通知の一時停止・再開の保存。 */
+    private var latePauses = 0
+
+    /**
+     * 待つのをやめた保存の結果が届いた。応答（409 の現在値を含む）が分かれば採用して保留を解き、失敗なら、その後に始めた
+     * 読み込みで設定を確かめるまで保留する。[mark] は待つのをやめたときに保留の起点にした読み込みの通し番号。
+     */
+    private fun settleLatePause(result: Result<JsonElement>, mark: Int) {
+        latePauses--
+        if (stopped) return
+        val answer = result.getOrNull() as? JsonObject
+            ?: (result.exceptionOrNull() as? ApiException)?.conflictProfile()
+        if (answer != null) {
+            if (adoptProfile(answer)) onProfile(answer)
+            if (pauseUnknownSince == mark) pauseUnknownSince = null
+        } else {
+            pauseUnknownSince = readStarts
+            refreshOwn(fresh = true)
+        }
+        markPauseUnsettled()
+    }
+
     /** 進行中の通知の一時停止・再開の保存。 */
     private var pauseSaves = 0
     /** 結果の分からない保存があったときの読み込みの通し番号。これより後に始めた読み込みを採用したら確かめ済みにする。 */
@@ -867,7 +900,7 @@ class PresenceHub(
     private var readStarts = 0
 
     private fun markPauseUnsettled() {
-        val unsettled = pauseSaves > 0 || pauseUnknownSince != null
+        val unsettled = pauseSaves > 0 || latePauses > 0 || pauseUnknownSince != null
         ownState.update { if (it.pauseUnsettled == unsettled) it else it.copy(pauseUnsettled = unsettled) }
     }
 

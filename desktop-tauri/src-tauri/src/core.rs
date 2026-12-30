@@ -165,6 +165,9 @@ struct Inner {
     /// ログインしてから、DND を 1 回は取りに行ったか。それまでは通知を出さない
     /// (DND の間に起動したとき、取れる前に届いた通知を出さないため)。
     dnd_checked: bool,
+    /// WebView の通知の一時停止・再開の保存の結果がまだ分からない（`DndState::settling`）。
+    /// この間は、`dnd_until` が保存の前の値かもしれないので、新着の OS 通知を出さない。
+    dnd_settling: bool,
     /// 出している着信のトースト（招待の ID → トースト）。
     call_toasts: HashMap<String, CallToast>,
     /// 着信のトーストを一度出した（または出さないと決めた）招待。前面と背面を行き来しても出し直さない。
@@ -221,6 +224,7 @@ impl Core {
                 dnd_seq: 0,
                 dnd_rev: None,
                 dnd_checked: false,
+                dnd_settling: false,
                 call_toasts: HashMap::new(),
                 call_toast_seen: HashSet::new(),
                 pending_accept: None,
@@ -463,6 +467,7 @@ impl Core {
         inner.dnd_until = None;
         inner.dnd_rev = None;
         inner.dnd_checked = false;
+        inner.dnd_settling = false;
         self.set_state(&mut inner, SessionState::Ready { me });
     }
 
@@ -557,7 +562,7 @@ impl Core {
                 .then(|| inner.focus.channel_id.clone())
                 .flatten();
             let dnd_until = inner.dnd_until;
-            let dnd_checked = inner.dnd_checked;
+            let dnd_checked = notifications_decidable(inner.dnd_checked, inner.dnd_settling);
             let Some(session) = inner.session.as_mut() else {
                 return;
             };
@@ -639,7 +644,9 @@ impl Core {
             dnd_until: inner.dnd_until,
             focused_channel: None,
         }
-        .in_dnd();
+        .in_dnd()
+            // 保存の結果が分からない間は、DND と同じく出さない（あとから出すこともしない）。
+            || inner.dnd_settling;
         // 着信のダイアログがあるのは React の画面だけ。同梱の画面では、前面でもトーストを出す。
         let in_front = self.ui == UiMode::Remote && self.window_in_front(inner);
         let api = session.api.clone();
@@ -1180,6 +1187,7 @@ impl Core {
         inner.dnd_until = None;
         inner.dnd_rev = None;
         inner.dnd_checked = false;
+        inner.dnd_settling = false;
         Self::close_all_call_toasts(inner);
         inner.call_toast_seen.clear();
         inner.pending_accept = None;
@@ -1209,6 +1217,8 @@ impl Core {
         let Some(until) = saved_dnd(current, &dnd) else {
             return;
         };
+        // 保存の結果が分かったか（版の比較で値を使わないときも、保留は画面の知らせに従う）。
+        inner.dnd_settling = dnd.settling;
         // 取得の応答や別のタブの値のほうが新しい版なら、遅れて届いたこの値は使わない。
         if newer_rev(inner.dnd_rev, dnd.profile_rev) == Some(false) {
             return;
@@ -1221,6 +1231,11 @@ impl Core {
         if first_check {
             self.reconcile_call_toasts(&mut inner, false);
         }
+    }
+
+    /// 画面を読み込み直した。前の画面が送った保存中の保留は、知らせる画面がもうないので解く。
+    pub async fn page_reloaded(&self) {
+        self.inner.lock().await.dnd_settling = false;
     }
 
     pub async fn set_focus(&self, focus: FocusState) {
@@ -1817,6 +1832,12 @@ fn refresh_applies(known: Option<i64>, incoming: Option<i64>, untouched: bool) -
     }
 }
 
+/// 新着の通知を出すかを決められるか。DND を一度は取れていて、通知の一時停止の保存の結果が
+/// 分からないまま動いていないとき（`settling` の間は、`dnd_until` が保存の前の値かもしれない）。
+fn notifications_decidable(checked: bool, settling: bool) -> bool {
+    checked && !settling
+}
+
 /// `zoo_set_dnd` で受け取った値。今のセッションの利用者のものでなければ `None`（使わない）。
 fn saved_dnd(current: Option<&str>, dnd: &DndState) -> Option<Option<DateTime>> {
     if current != Some(dnd.user_id.as_str()) {
@@ -1847,7 +1868,7 @@ mod tests {
         let dnd = |user: &str, until: Option<&str>| DndState {
             user_id: user.into(),
             dnd_until: until.map(str::to_owned),
-            profile_rev: None,
+            ..DndState::default()
         };
         let until = super::saved_dnd(Some("me"), &dnd("me", Some("2026-11-14T10:00:00Z")))
             .expect("今の利用者の値は使う");
@@ -1860,6 +1881,20 @@ mod tests {
         // 別の利用者の値と、ログインしていないときの値は捨てる。
         assert_eq!(super::saved_dnd(Some("me"), &dnd("other", None)), None);
         assert_eq!(super::saved_dnd(None, &dnd("me", None)), None);
+    }
+
+    #[test]
+    fn notifications_wait_while_a_pause_save_is_settling() {
+        assert!(super::notifications_decidable(true, false));
+        // 待つのをやめた保存の結果が分からない間は、保存の前の値で通知を出さない。
+        assert!(!super::notifications_decidable(true, true));
+        assert!(!super::notifications_decidable(false, false));
+        // 旧版の画面は `settling` を送らない。
+        let old: DndState = serde_json::from_str(r#"{"user_id":"me","dnd_until":null}"#).unwrap();
+        assert!(!old.settling);
+        let settling: DndState =
+            serde_json::from_str(r#"{"user_id":"me","dnd_until":null,"settling":true}"#).unwrap();
+        assert!(settling.settling);
     }
 
     #[test]
