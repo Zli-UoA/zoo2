@@ -1452,6 +1452,26 @@ describe("PresenceHub", () => {
     expect(env.count("/api/presence/heartbeat")).toBe(3);
   });
 
+  it("counts the next periodic send from when the send left, after waiting for the token", async () => {
+    env = setup();
+    env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    // The tick at 30 s waits 5 s for a token refresh and leaves at 35 s.
+    let authorize!: () => void;
+    env.server.authDelay = new Promise<void>((resolve) => (authorize = resolve));
+    await vi.advanceTimersByTimeAsync(35_000);
+    authorize();
+    env.server.authDelay = Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    // The next one leaves 30 s after that (65 s), not skipped at 60 s and sent at 90 s.
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(3);
+  });
+
   it("decides the time left after waiting for the token, and does not send once it ran out", async () => {
     env = setup();
     const hub = env.open();
