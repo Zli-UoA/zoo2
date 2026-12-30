@@ -113,7 +113,6 @@ pub enum AppEvent {
     /// 端末が検出したタイムゾーンの保存の結果。`Err(true)` はサーバーが知らない名前（400）。
     TimeZoneSaved {
         detected: String,
-        first: bool,
         result: Result<crate::api::MyProfile, bool>,
     },
     /// 本人メニューの保存の結果。
@@ -1306,11 +1305,7 @@ impl App {
                 result,
             } => self.finish_own(seq, action, result),
             AppEvent::OutsideProfileLoaded { seq, result } => self.finish_outside(seq, result),
-            AppEvent::TimeZoneSaved {
-                detected,
-                first,
-                result,
-            } => self.finish_time_zone(detected, first, result),
+            AppEvent::TimeZoneSaved { detected, result } => self.finish_time_zone(detected, result),
             AppEvent::NoticesWritten(ids, ok) => {
                 self.notice_busy = false;
                 if !ok {
