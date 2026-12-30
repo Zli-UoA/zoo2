@@ -169,6 +169,21 @@ class UserStatusTest {
     }
 
     @Test
+    fun aSpecificDateAndTimeIsSavedOnlyOnceChosenAndInTheFuture() {
+        val zone = TimeZone.of("Asia/Tokyo")
+        val current = UserStatus("", "会議中")
+        val draft = StatusDraft("", "会議中", StatusExpiry.Custom)
+        // 日時をまだ選んでいなければ、期限なしとして保存しない。
+        assertFalse(draft.canSave(base, current, zone))
+        assertFalse(draft.copy(customAt = base - 1).canSave(base, current, zone))
+        val chosen = draft.copy(customAt = base + 25 * 3_600_000L)
+        assertTrue(chosen.canSave(base, current, zone))
+        assertEquals(base + 25 * 3_600_000L, chosen.status(base, current, zone).expiresAt)
+        // 解除（空の値）は日時に関わらず保存できる。
+        assertTrue(StatusDraft("", "", StatusExpiry.Custom).canSave(base, current, zone))
+    }
+
+    @Test
     fun aRowWithALaterRevSettlesEveryEarlierSave() {
         val b = OwnUserStatus(UserStatus("", "B"), 2)
         val c = OwnUserStatus(UserStatus("", "C"), 3)
