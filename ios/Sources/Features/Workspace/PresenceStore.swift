@@ -66,8 +66,15 @@ final class PresenceStore {
         /// 最後に表示した順番。上限を超えたときは、最近表示した相手を優先する。
         var order: Int
 
-        /// 照会に使うチャンネル（最後に登録したもの）。
-        var channelID: String? { registrations.compactMap { $0 }.last }
+        /// 照会で相手が省かれたチャンネル（相手が退出したチャンネルの過去の投稿など、もう共有していない）。
+        /// 次の照会は、表示中のほかの共有チャンネルで行う。そのチャンネルの登録がすべて外れたら消す。
+        var unshared: Set<String> = []
+
+        /// 照会に使うチャンネル（最後に登録したもののうち、相手が省かれていないもの。すべて省かれていたら最後のもの）。
+        var channelID: String? {
+            let channels = registrations.compactMap { $0 }
+            return channels.last { !unshared.contains($0) } ?? channels.last
+        }
     }
 
     /// 本人のプロフィールを読み始めた時点の状態（`beginProfileRead()`）。
@@ -565,6 +572,7 @@ final class PresenceStore {
             query.forget(userID)
             return
         }
+        if let channelID, !target.registrations.contains(channelID) { target.unshared.remove(channelID) }
         targets[userID] = target
         if target.channelID != before { channelChanged(userID) }
     }
@@ -613,6 +621,13 @@ final class PresenceStore {
             // 前のチャンネルで読んだ値は使わない。失敗したら、古い値より不明を示す。
             var next = others.filter { targets[$0.key] != nil && asked.contains($0.key) }
             for target in chosen {
+                // 照会したチャンネルで相手が省かれた（もう共有していない）。表示中のほかの共有チャンネルがあれば、
+                // 次の照会をそのチャンネルで行う（照会済みの組と違うので、前回の開始から 5 秒後に読み直す）。
+                if let result, result[target.userID] == nil, let channelID = target.channelID,
+                   var current = targets[target.userID], current.channelID == channelID {
+                    current.unshared.insert(channelID)
+                    targets[target.userID] = current
+                }
                 if let presence = result?[target.userID], let current = targets[target.userID], current.channelID == target.channelID {
                     next[target.userID] = presence
                 } else {

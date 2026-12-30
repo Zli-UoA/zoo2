@@ -530,6 +530,28 @@ struct UserStatusTests {
         #expect(workspace.presence.settingsRev == client.previewRev)
     }
 
+    @Test("設定を読めた後でも、名簿の新しい版による読み直しに失敗したら、回線が戻ったときに読み直す")
+    func failedRereadRetriesOnReconnect() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        #expect(workspace.presence.own.profileKnown)
+        client.previewManualAway = true
+        client.previewRev += 1
+        client.failingKinds.insert("ownStatus")
+        try await sync(workspace)
+        try await waitUntil { workspace.ownProfileFailed }
+        #expect(workspace.presence.own.manualAway == false)
+        client.failingKinds.remove("ownStatus")
+        let reads = client.requests("ownStatus").count
+        workspace.connectionChanged(online: false)
+        workspace.connectionChanged(online: true)
+        try await waitUntil { workspace.presence.settingsRev == client.previewRev }
+        #expect(client.requests("ownStatus").count == reads + 1)
+        #expect(workspace.presence.own.manualAway == true)
+        #expect(!workspace.ownProfileFailed)
+    }
+
     @Test("最初の本人のプロフィールの取得に失敗した後も、名簿の新しい版と回線の復帰で読み直し、それまで通知は「確認中…」と示す")
     func firstReadFailureRereads() async throws {
         let client = PreviewChatClient()
