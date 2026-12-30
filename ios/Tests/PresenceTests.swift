@@ -1,5 +1,6 @@
 import Foundation
 import Synchronization
+import Observation
 import Testing
 @testable import Zoo
 
@@ -363,6 +364,8 @@ private final class PresenceStub: PresenceClient {
     var releasedHeartbeats = 0
     var holdQuery = false
     var queryError: (any Error)?
+    /// heartbeat の応答に添える、要求を実際に送った時刻（認証を待った後）。`nil` は添えない。
+    var heartbeatSentAt: Date?
     /// 相手ごとの、もう共有していないチャンネル。そのチャンネルで照会すると、相手を省いて返す。
     var unshared: [String: Set<String>] = [:]
     var holdPatch = false
@@ -385,7 +388,7 @@ private final class PresenceStub: PresenceClient {
         let index = heartbeats.count - 1
         while holdHeartbeat, index >= releasedHeartbeats { try await Task.sleep(for: .milliseconds(10)) }
         if let heartbeatError { throw heartbeatError }
-        return HeartbeatReply(presence: manualAway ? .away : .active, effectivePresence: effectivePresence)
+        return HeartbeatReply(presence: manualAway ? .away : .active, effectivePresence: effectivePresence, sentAt: heartbeatSentAt)
     }
 
     func queryPresence(_ targets: [PresenceTarget]) async throws -> [String: Presence] {
@@ -925,6 +928,21 @@ struct PresenceStoreTests {
         store.retain("a", channelID: "c1")
         try await until(seconds: 8) { store.presence(of: "a") == .active }
         #expect(client.queries.count == 2)
+    }
+
+    @Test("在席と通知の一時停止が同じまま版だけが進んでも、画面が示す設定の版の変化として通知する（離席のボタンが新しい版で保存する）")
+    func revOnlyChangeIsObserved() async throws {
+        let client = PresenceStub()
+        let store = PresenceStore(client: client, userID: "me")
+        defer { store.shutdown() }
+        store.receive(OwnProfile(status: .empty, rev: 3, presence: .active, manualAway: false), from: store.beginProfileRead())
+        final class Flag: @unchecked Sendable { var changed = false }
+        let flag = Flag()
+        let before = withObservationTracking { store.shownSettings() } onChange: { flag.changed = true }
+        // ステータスだけを保存した応答。在席・手動の離席・通知の一時停止は同じで、版だけが進む。
+        store.adopt(OwnProfile(status: .empty, rev: 4, presence: .active, manualAway: false))
+        #expect(flag.changed)
+        #expect(store.shownSettings() != before)
     }
 
     @Test("起動して最初に前面へ来る前に届いた本人のプロフィールでは、自動判定の点を示さず、送信も始めない（手動の離席は示す）")
@@ -1490,6 +1508,22 @@ struct PresenceStoreTests {
         try await until { client.heartbeats.count == 2 && store.presence(of: "me") == .active }
     }
 
+    @Test("認証を待ってから送った heartbeat は、送信を始めた時刻ではなく、実際に送った時刻から 90 秒の期限を数える")
+    func leaseCountsFromActualSend() async throws {
+        let client = PresenceStub()
+        client.holdHeartbeat = true
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 1 }
+        // アクセストークンの更新を 80 秒待ってから要求を送り、その 20 秒後に応答が届いた。
+        client.heartbeatSentAt = at(80)
+        clock = at(100)
+        client.releasedHeartbeats = 1
+        try await until { store.presence(of: "me") == .active }
+    }
+
     @Test("送信から 90 秒を過ぎて届いた成功では、アクティブに戻さず、次の操作まで送らない")
     func lateSuccessIsIgnored() async throws {
         let client = PresenceStub()
@@ -1951,8 +1985,15 @@ struct PresenceAPITests {
                 return (404, [:], Data())
             }
         }
-        #expect(try await harness.client.sendHeartbeat(remainingSeconds: 3540) == HeartbeatReply(presence: .active, effectivePresence: .away))
-        #expect(try await harness.client.sendHeartbeat(remainingSeconds: 3540) == HeartbeatReply(presence: .active))
+        // 応答には、認証を待った後に要求を送った時刻を添える（端末の 90 秒の期限をそこから数える）。
+        let before = Date()
+        var first = try await harness.client.sendHeartbeat(remainingSeconds: 3540)
+        #expect(try #require(first.sentAt) >= before)
+        first.sentAt = nil
+        #expect(first == HeartbeatReply(presence: .active, effectivePresence: .away))
+        var second = try await harness.client.sendHeartbeat(remainingSeconds: 3540)
+        second.sentAt = nil
+        #expect(second == HeartbeatReply(presence: .active))
         let result = try await harness.client.queryPresence([PresenceTarget(userID: "a", channelID: "c1"), PresenceTarget(userID: "b", channelID: nil)])
         #expect(result == ["a": .away])
     }

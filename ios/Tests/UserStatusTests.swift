@@ -898,6 +898,27 @@ struct UserStatusTests {
         #expect(listed.requests("ownStatus").count == listedReads)
     }
 
+    @Test("名簿に本人の行があって設定を読めた後に、本人の行がなくなったら（最後のチャンネルを抜けた）、本人メニューを開いたときに読み直す")
+    func ownRowDisappearedRereads() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        #expect(!workspace.ownRowMissing)
+        let reads = client.requests("ownStatus").count
+        // 名簿にある間は、設定が分かっていれば読み直さない（名簿の版で知る）。
+        await workspace.reloadOwnProfileIfStale()
+        #expect(client.requests("ownStatus").count == reads)
+        // 最後のチャンネルを抜けて、名簿から本人の行がなくなった。その後に別の端末が手動の離席にした。
+        client.listsCurrentUser = false
+        try await sync(workspace)
+        try await waitUntil { workspace.ownRowMissing }
+        client.previewManualAway = true
+        client.previewRev += 1
+        await workspace.reloadOwnProfileIfStale()
+        #expect(client.requests("ownStatus").count == reads + 1)
+        #expect(workspace.presence.own.manualAway == true)
+    }
+
     @Test("本人のプロフィールを読めなければ、未設定ではなく失敗として編集を開かず、再読み込みで読み直す")
     func ownStatusFailureOffersRetry() async throws {
         let client = PreviewChatClient()

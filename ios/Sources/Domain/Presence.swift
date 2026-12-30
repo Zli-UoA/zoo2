@@ -26,10 +26,14 @@ struct HeartbeatReply: Equatable, Sendable {
     var presence: Presence?
     /// 返さない旧サーバーでは `nil`。
     var effectivePresence: Presence?
+    /// 要求を実際に送った時刻（認証（アクセストークンの更新）を待った後）。サーバーの延長はここから数えるので、
+    /// 端末の 90 秒の期限もここから数える。分からなければ `nil`（送信を始めた時刻を使う）。
+    var sentAt: Date?
 
-    init(presence: Presence?, effectivePresence: Presence? = nil) {
+    init(presence: Presence?, effectivePresence: Presence? = nil, sentAt: Date? = nil) {
         self.presence = presence
         self.effectivePresence = effectivePresence
+        self.sentAt = sentAt
     }
 
     /// 本人のランプに出す在席。`effective_presence` がない旧サーバーでは `presence` を使う。
