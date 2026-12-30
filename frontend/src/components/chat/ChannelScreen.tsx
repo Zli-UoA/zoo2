@@ -12,7 +12,6 @@ import {
   type KeyboardEvent,
 } from "react";
 
-import { getCurrentUserStore } from "../../lib/currentUser";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useEncryptedDisplay } from "../../hooks/useEncryptedDisplay";
 import {
@@ -117,11 +116,7 @@ export function ChannelScreen({
   const config = collections?.config ?? null;
   const apiBaseUrl = config?.apiBaseUrl ?? "";
   const notesApi = useMemo(
-    () =>
-      createChannelNotesApi(
-        config ? createConfiguredApiClient(config) : createApiClient(),
-        config ? getCurrentUserStore(config) : undefined,
-      ),
+    () => createChannelNotesApi(config ? createConfiguredApiClient(config) : createApiClient()),
     [config],
   );
   const channelsQuery = useActiveChannels();
