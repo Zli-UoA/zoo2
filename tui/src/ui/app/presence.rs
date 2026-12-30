@@ -76,6 +76,13 @@ fn elapsed(since: SystemTime, now: SystemTime) -> Duration {
     now.duration_since(since).unwrap_or(Duration::ZERO)
 }
 
+/// 最後の操作 `last_input` から、`now` に送る heartbeat の無操作 60 分までの残り秒数（1..=3600）。
+pub(in crate::ui) fn remaining_at(last_input: SystemTime, now: SystemTime) -> u32 {
+    (IDLE_LIMIT.saturating_sub(elapsed(last_input, now)))
+        .as_secs()
+        .clamp(1, IDLE_LIMIT.as_secs()) as u32
+}
+
 /// 自分の heartbeat の送信判定。時刻は壁時計（スリープ中も進む）で数える。
 #[derive(Debug)]
 pub(in crate::ui) struct Heartbeat {
@@ -153,7 +160,6 @@ impl Heartbeat {
         if self.in_flight.is_some() {
             return None;
         }
-        let idle = elapsed(self.last_input, now);
         if !self.forced {
             if self.lapsed(now) {
                 self.halted = true;
@@ -166,9 +172,7 @@ impl Heartbeat {
                 return None;
             }
         }
-        let remaining = (IDLE_LIMIT.saturating_sub(idle))
-            .as_secs()
-            .clamp(1, IDLE_LIMIT.as_secs()) as u32;
+        let remaining = remaining_at(self.last_input, now);
         self.forced = false;
         self.in_flight = Some(now);
         self.extension = Duration::from_secs(u64::from(remaining)).min(LEASE);
@@ -176,11 +180,33 @@ impl Heartbeat {
         Some(remaining)
     }
 
+    /// 最後の操作の時刻（送信の残り秒数を、実際に送る時刻で数え直すため）。
+    pub(in crate::ui) fn last_input(&self) -> SystemTime {
+        self.last_input
+    }
+
     /// 送信の完了。受理された送信のリースが今も残っているか（応答の在席を表示してよいか）を返す。
     /// スリープなどで送信から 90 秒を過ぎて届いた応答は、サーバーではもう切れている。
-    pub(in crate::ui) fn finish(&mut self, now: SystemTime, ok: bool) -> bool {
-        let Some(sent) = self.in_flight.take() else {
+    /// `sent` は認証の準備を待った後に実際に送った時刻と残り秒数（送る前に失敗したら None）。
+    /// サーバーの期限・延長と次の定期の送信は、`start` の時刻ではなくこの時刻から数える。
+    pub(in crate::ui) fn finish(
+        &mut self,
+        now: SystemTime,
+        sent: Option<(SystemTime, u32)>,
+        ok: bool,
+    ) -> bool {
+        let Some(started) = self.in_flight.take() else {
             return false;
+        };
+        let sent = match sent {
+            Some((at, seconds)) => {
+                self.extension = Duration::from_secs(u64::from(seconds)).min(LEASE);
+                if self.last_attempt.is_none_or(|last| last < at) {
+                    self.last_attempt = Some(at);
+                }
+                at.max(started)
+            }
+            None => started,
         };
         self.answered_in_time = ok && elapsed(sent, now) <= self.extension;
         if !ok {
@@ -629,30 +655,39 @@ impl App {
         if !self.own.network {
             return;
         }
-        let Some(remaining) = self.own.heartbeat.start(SystemTime::now()) else {
+        if self.own.heartbeat.start(SystemTime::now()).is_none() {
             // この端末の送信が止まったら、自分の点は不明にする（他の端末が動いている
             // かもしれないため、アクティブのまま残さない）。手動の離席は維持する。
             if self.own.heartbeat.halted() {
                 self.forget_own_presence();
             }
             return;
-        };
+        }
         let generation = self.own.generation;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
+        // 残り秒数と期限は、認証の準備（トークンの更新）を待った後に実際に送る時刻で数える。
+        let last_input = self.own.heartbeat.last_input();
         tokio::spawn(async move {
-            let result = api.presence_heartbeat(remaining).await.map_err(|_| ());
-            let _ = tx.send(AppEvent::HeartbeatDone { generation, result });
+            let (sent, result) = api
+                .presence_heartbeat(move |at| remaining_at(last_input, at))
+                .await;
+            let _ = tx.send(AppEvent::HeartbeatDone {
+                generation,
+                sent,
+                result: result.map_err(|_| ()),
+            });
         });
     }
 
     pub(super) fn finish_heartbeat(
         &mut self,
         generation: u64,
+        sent: Option<(SystemTime, u32)>,
         result: Result<crate::api::HeartbeatReply, ()>,
     ) {
         let now = SystemTime::now();
-        let alive = self.own.heartbeat.finish(now, result.is_ok());
+        let alive = self.own.heartbeat.finish(now, sent, result.is_ok());
         if result.is_ok() {
             // 表示に使える応答だけを、取得中の本人の設定より新しいものとして数える（延長の
             // 切れた後に届いた応答で、その取得が読んだ自動の離席を捨てさせない）。
@@ -1109,10 +1144,10 @@ mod tests {
         assert_eq!(beat.start(t0), Some(3600));
         // 送信中は次を送らない。
         assert_eq!(beat.start(at(t0, 40)), None);
-        beat.finish(at(t0, 1), true);
+        beat.finish(at(t0, 1), None, true);
         assert_eq!(beat.start(at(t0, 29)), None);
         assert_eq!(beat.start(at(t0, 30)), Some(3570));
-        beat.finish(at(t0, 30), true);
+        beat.finish(at(t0, 30), None, true);
         // 操作は残りを数え直すが、間隔は待つ。
         let _ = beat.input(at(t0, 45));
         assert_eq!(beat.start(at(t0, 50)), None);
@@ -1127,12 +1162,12 @@ mod tests {
         // 59 分 50 秒の時点の送信は、残り 10 秒だけ延ばす。
         while elapsed(t0, now) < Duration::from_secs(3560) {
             if beat.start(now).is_some() {
-                beat.finish(now, true);
+                beat.finish(now, None, true);
             }
             now += Duration::from_secs(10);
         }
         assert_eq!(beat.start(at(t0, 3590)), Some(10));
-        beat.finish(at(t0, 3590), true);
+        beat.finish(at(t0, 3590), None, true);
         assert_eq!(beat.start(at(t0, 3620)), None);
         assert!(beat.halted());
         assert_eq!(beat.start(at(t0, 3650)), None);
@@ -1146,10 +1181,10 @@ mod tests {
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let mut beat = Heartbeat::new(t0);
         assert!(beat.start(t0).is_some());
-        beat.finish(t0, true);
+        beat.finish(t0, None, true);
         // 90 秒以内の遅れなら続ける。
         assert_eq!(beat.start(at(t0, 90)), Some(3510));
-        beat.finish(at(t0, 90), true);
+        beat.finish(at(t0, 90), None, true);
         // スリープなどで 90 秒を超えたら、操作まで送らない。
         assert_eq!(beat.start(at(t0, 181)), None);
         assert!(beat.halted());
@@ -1163,7 +1198,7 @@ mod tests {
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let mut beat = Heartbeat::new(t0);
         assert!(beat.start(t0).is_some());
-        beat.finish(t0, true);
+        beat.finish(t0, None, true);
         // スリープから戻り、tick より先にキー入力が届く。
         let _ = beat.input(at(t0, 200));
         assert_eq!(beat.start(at(t0, 200)), Some(3600));
@@ -1178,9 +1213,9 @@ mod tests {
         // 送信中の「アクティブに変更」は、完了を待ってから間隔を待たずに送る。
         beat.wake(at(t0, 5));
         assert_eq!(beat.start(at(t0, 5)), None);
-        beat.finish(at(t0, 6), true);
+        beat.finish(at(t0, 6), None, true);
         assert_eq!(beat.start(at(t0, 6)), Some(3599));
-        beat.finish(at(t0, 6), true);
+        beat.finish(at(t0, 6), None, true);
         // 90 秒を過ぎて止めたあとでも、変更の操作で再開する。
         assert_eq!(beat.start(at(t0, 200)), None);
         assert!(beat.halted());
@@ -1220,18 +1255,18 @@ mod tests {
         );
         app.own
             .heartbeat
-            .finish(now - Duration::from_secs(200), true);
+            .finish(now - Duration::from_secs(200), None, true);
         // スリープから戻った最初のキー入力で、送信の成功までは不明にする。
         app.record_input();
         assert_eq!(app.own.presence, None);
         // 期限切れの後の送信が失敗しても、アクティブには戻さない。
         app.own.presence = Some(Presence::Active);
-        app.finish_heartbeat(0, Err(()));
+        app.finish_heartbeat(0, None, Err(()));
         assert_eq!(app.own.presence, None);
         // 手動の離席は維持する。
         app.own.manual_away = Some(true);
         app.own.presence = Some(Presence::Away);
-        app.finish_heartbeat(0, Err(()));
+        app.finish_heartbeat(0, None, Err(()));
         assert_eq!(app.own.presence, Some(Presence::Away));
     }
 
@@ -1248,7 +1283,7 @@ mod tests {
         let now = SystemTime::now();
         app.own.heartbeat.wake(now);
         assert!(app.own.heartbeat.start(now).is_some());
-        app.finish_heartbeat(0, result);
+        app.finish_heartbeat(0, None, result);
     }
 
     #[test]
@@ -1256,16 +1291,35 @@ mod tests {
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let mut beat = Heartbeat::new(t0);
         assert!(beat.start(t0).is_some());
-        assert!(beat.finish(at(t0, 1), true));
+        assert!(beat.finish(at(t0, 1), None, true));
         assert!(beat.start(at(t0, 30)).is_some());
         // サーバーは送信の直後に受理したが、スリープを挟んで応答の処理が 90 秒を過ぎた。
-        assert!(!beat.finish(at(t0, 200), true));
+        assert!(!beat.finish(at(t0, 200), None, true));
         assert!(beat.lease_over(at(t0, 200)));
         // 送信から数えて期限が切れているので、次の操作まで再開しない。
         assert_eq!(beat.start(at(t0, 200)), None);
         assert!(beat.halted());
         let _ = beat.input(at(t0, 210));
         assert_eq!(beat.start(at(t0, 210)), Some(3600));
+    }
+
+    #[test]
+    fn heartbeat_counts_the_lease_and_the_interval_from_the_send_after_the_auth_wait() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let mut beat = Heartbeat::new(t0);
+        assert!(beat.start(t0).is_some());
+        // トークンの更新を 60 秒待ってから送り（残り 3540 秒）、40 秒後に応答が届いた。
+        // サーバーの期限は送った時から数えるので、まだ切れていない。
+        assert!(beat.finish(at(t0, 100), Some((at(t0, 60), 3540)), true));
+        assert!(beat.answered_in_time());
+        assert!(!beat.lease_over(at(t0, 150)));
+        assert!(beat.lease_over(at(t0, 151)));
+        // 次の定期の送信も、実際に送った時から 30 秒後。
+        assert_eq!(beat.start(at(t0, 89)), None);
+        assert!(beat.start(at(t0, 90)).is_some());
+        // 送る前に失敗したら、送信を決めた時刻のまま。
+        assert!(!beat.finish(at(t0, 95), None, false));
+        assert!(beat.lease_over(at(t0, 151)));
     }
 
     #[tokio::test]
@@ -1282,7 +1336,7 @@ mod tests {
         app.finish_own_profile(0, Ok(away));
         assert_eq!(app.own.presence, Some(Presence::Away));
         // 送信から 8 秒後に届いた active の応答では、アクティブに戻さない。
-        app.finish_heartbeat(0, Ok(beat("active", Some("active"))));
+        app.finish_heartbeat(0, None, Ok(beat("active", Some("active"))));
         assert_eq!(app.own.presence, Some(Presence::Away));
         assert_eq!(app.own.manual_away, Some(false));
         // 送信中に本人の設定の取得が始まり、延長の切れた後に heartbeat、その後に取得の応答が
@@ -1293,7 +1347,7 @@ mod tests {
         assert_eq!(app.own.heartbeat.start(sent), Some(5));
         app.own.profile_in_flight = true;
         app.own.mark_read_start();
-        app.finish_heartbeat(0, Ok(beat("active", Some("active"))));
+        app.finish_heartbeat(0, None, Ok(beat("active", Some("active"))));
         let away: MyProfile =
             serde_json::from_value(json!({"presence":"away","presence_override":"auto"})).unwrap();
         app.finish_own_profile(0, Ok(away));
@@ -1302,7 +1356,7 @@ mod tests {
         let sent = SystemTime::now();
         app.own.heartbeat = Heartbeat::new(sent);
         assert!(app.own.heartbeat.start(sent).is_some());
-        app.finish_heartbeat(0, Ok(beat("active", Some("active"))));
+        app.finish_heartbeat(0, None, Ok(beat("active", Some("active"))));
         assert_eq!(app.own.presence, Some(Presence::Active));
     }
 
@@ -1319,7 +1373,7 @@ mod tests {
         app.own.profile_in_flight = true;
         app.own.mark_read_start();
         // 200 秒前に送った heartbeat の成功が、スリープからの復帰後に処理される。
-        app.finish_heartbeat(0, Ok(beat("active", None)));
+        app.finish_heartbeat(0, None, Ok(beat("active", None)));
         assert_eq!(app.own.presence, None);
         // その後に届いた、期限の前に読んだ active でも、アクティブに戻さない。
         let active: MyProfile =
@@ -1349,7 +1403,7 @@ mod tests {
         assert!(app.own.heartbeat.start(sent).is_some());
         app.own.profile_in_flight = true;
         app.own.mark_read_start();
-        app.finish_heartbeat(0, Err(()));
+        app.finish_heartbeat(0, None, Err(()));
         assert_eq!(app.own.presence, None);
         app.finish_own_profile(0, Ok(active()));
         assert_eq!(app.own.presence, None);
@@ -1485,7 +1539,7 @@ mod tests {
         app.own.mark_read_start();
         app.finish_own_profile(0, Ok(profile("away", "away", 2)));
         assert_eq!(app.own.manual_away, Some(true));
-        app.finish_heartbeat(sent, Ok(beat("active", Some("active"))));
+        app.finish_heartbeat(sent, None, Ok(beat("active", Some("active"))));
         assert_eq!(app.own.manual_away, Some(true));
         assert_eq!(app.own.presence, Some(Presence::Away));
     }
@@ -1920,13 +1974,13 @@ mod tests {
         let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
         let mut beat = Heartbeat::new(t0);
         assert!(beat.start(t0).is_some());
-        beat.finish(t0, true);
+        beat.finish(t0, None, true);
         assert!(beat.start(at(t0, 30)).is_some());
         // Slept with that request in flight; the first input after waking resumes sending.
         assert!(beat.input(at(t0, 230)));
         assert_eq!(beat.start(at(t0, 230)), None);
         // The old request succeeds afterwards: send again at once instead of halting.
-        assert!(!beat.finish(at(t0, 231), true));
+        assert!(!beat.finish(at(t0, 231), None, true));
         assert!(beat.start(at(t0, 231)).is_some());
         assert!(!beat.halted());
     }
@@ -1944,7 +1998,7 @@ mod tests {
         );
         assert_eq!(app.own.manual_away, Some(true));
         // A heartbeat sent before that answers from before the change.
-        app.finish_heartbeat(generation, Ok(beat("active", None)));
+        app.finish_heartbeat(generation, None, Ok(beat("active", None)));
         assert_eq!(app.own.manual_away, Some(true));
         assert_eq!(app.own.presence, Some(Presence::Away));
     }
@@ -1956,6 +2010,7 @@ mod tests {
         app.own.rev = Some(1);
         // heartbeat が届かなくなった（接続が切れた）。
         app.on_app_event(AppEvent::HeartbeatDone {
+            sent: None,
             generation: app.own.generation,
             result: Err(()),
         });
@@ -2407,6 +2462,7 @@ mod tests {
         app.own.presences.wake();
         app.poll_presence_query();
         app.on_app_event(AppEvent::HeartbeatDone {
+            sent: None,
             generation: app.own.generation,
             result: Err(()),
         });
