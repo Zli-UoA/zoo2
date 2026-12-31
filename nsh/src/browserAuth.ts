@@ -209,7 +209,12 @@ export function waitForAuthorizationCode(
     // コールバック（Web）が古い認可コードを保存しないよう、待機中である印を先に置く。
     void (async () => {
       try {
-        await Storage.setItem(pendingKey, "1");
+        // 認証元のタブが閉じてタイマーが止まっても、期限を過ぎた印では
+        // コールバックが認可コードを保存しないようにする。
+        await Storage.setItem(
+          pendingKey,
+          String(Date.now() + BROWSER_AUTH_TIMEOUT_MS),
+        );
       } catch {
         // 印を置けない環境でも、カスタムスキームや既存の通知経路で続ける。
       }

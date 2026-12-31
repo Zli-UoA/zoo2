@@ -10,9 +10,13 @@ const callback = readFileSync(
 const PENDING = "nsh:works.zli.zoo.nsh:zoo.nsh.reauth.pending.";
 const RESULT = "nsh:works.zli.zoo.nsh:zoo.nsh.reauth.";
 
-function runCallback(state: string, pending: boolean) {
+function runCallback(state: string, pending: "active" | "expired" | "absent" = "active") {
   const store = new Map<string, string>();
-  if (pending) store.set(`${PENDING}${state}`, "1");
+  if (pending === "active") {
+    store.set(`${PENDING}${state}`, String(Date.now() + 60_000));
+  } else if (pending === "expired") {
+    store.set(`${PENDING}${state}`, String(Date.now() - 1));
+  }
   const messages: unknown[] = [];
   runInNewContext(callback, {
     URLSearchParams,
@@ -53,7 +57,7 @@ function runCallback(state: string, pending: boolean) {
 describe("NSH reauthentication callback", () => {
   it("saves an NSH authorization code only while that request is waiting", () => {
     const state = "nsh_active";
-    const { store } = runCallback(state, true);
+    const { store } = runCallback(state, "active");
     const saved = store.get(`${RESULT}${state}`);
     expect(saved).toBeDefined();
     expect(JSON.parse(saved ?? "{}")).toMatchObject({ code: "code-1", state });
@@ -61,13 +65,18 @@ describe("NSH reauthentication callback", () => {
   });
 
   it("ignores a late callback after the request was cancelled or timed out", () => {
-    const { store } = runCallback("nsh_cancelled", false);
+    const { store } = runCallback("nsh_cancelled", "absent");
+    expect([...store.keys()]).toEqual([]);
+  });
+
+  it("ignores a callback after the waiting marker has expired", () => {
+    const { store } = runCallback("nsh_expired", "expired");
     expect([...store.keys()]).toEqual([]);
   });
 
   it("does not save codes for the existing web reauthentication flow", () => {
     const state = "web_state";
-    const { store } = runCallback(state, false);
+    const { store } = runCallback(state, "absent");
     expect([...store.keys()]).toEqual([]);
   });
 });

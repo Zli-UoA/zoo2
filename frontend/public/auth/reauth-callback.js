@@ -34,10 +34,20 @@
     if (message.state && message.state.indexOf("nsh_") === 0) {
       var pendingKey = "nsh:works.zli.zoo.nsh:zoo.nsh.reauth.pending." + message.state;
       var resultKey = "nsh:works.zli.zoo.nsh:zoo.nsh.reauth." + message.state;
-      if (localStorage.getItem(pendingKey) === "1") {
+      var pendingValid = function () {
+        var raw = localStorage.getItem(pendingKey);
+        if (raw === null) return false;
+        var expiresAt = Number(raw);
+        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+          localStorage.removeItem(pendingKey);
+          return false;
+        }
+        return true;
+      };
+      if (pendingValid()) {
         localStorage.setItem(resultKey, JSON.stringify(message));
         // 書き込みの直前に待機が終わっていた場合は、書き戻しを消す。
-        if (localStorage.getItem(pendingKey) !== "1") {
+        if (!pendingValid()) {
           localStorage.removeItem(resultKey);
         } else {
           localStorage.removeItem(pendingKey);

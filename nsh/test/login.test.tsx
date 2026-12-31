@@ -189,7 +189,7 @@ test("signs in with OIDC authorization code and PKCE through the system browser"
   expect(state).not.toBe("");
   expect(expectedNonce).not.toBe("");
   expect(authorizeChallenge).not.toBe("");
-  expect(app.storage()[`zoo.nsh.reauth.pending.${state}`]).toBe("1");
+  expect(Number(app.storage()[`zoo.nsh.reauth.pending.${state}`])).toBeGreaterThan(Date.now());
 
   await app.openWithUrl(
     `works.zli.zoo.nsh://oauth/login?code=wrong-code&state=wrong-state`,
