@@ -3,7 +3,8 @@ import ZooCore
 
 @MainActor
 final class DirectoryHarness: DirectoryHost {
-    private let navigation: WorkspaceNavigation
+    let core: WorkspaceCore
+    private var navigation: WorkspaceNavigation { core.navigation }
     private let fixture = DirectoryFixture()
     private(set) lazy var emojiCatalog = EmojiCatalog(client: fixture, kitchenImage: fixture.kitchenImage)
     private var emojiQuery = ""
@@ -18,7 +19,7 @@ final class DirectoryHarness: DirectoryHost {
         let rows = fixture.levels.map { ChannelNotificationSetting(user_id: "me", channel_id: $0.key, notification_level: $0.value) }
         receive(ChannelNotificationSnapshot(rows: rows))
     })
-    private lazy var threads = ChannelThreads(client: fixture)
+    private(set) lazy var threads = ChannelThreads(client: fixture)
     private var details: ThreadDetailsStore?
     private var detailsChannelID: String?
     private(set) lazy var inbox = InboxStore(client: fixture, userID: user.id, webBaseURL: URL(string: fixture.serverURL),
@@ -32,8 +33,8 @@ final class DirectoryHarness: DirectoryHost {
     private var error: String?
     let user = DirectoryFixture.user
 
-    init(navigation: WorkspaceNavigation) {
-        self.navigation = navigation
+    init(core: WorkspaceCore) {
+        self.core = core
         store.receive(fixture.channels, states: fixture.readStates)
         store.applyPins(ChannelPins(pins: [], version: 0))
     }
@@ -50,20 +51,28 @@ final class DirectoryHarness: DirectoryHost {
 
     func channelBlocked(_ id: String) -> Bool { channel(id: id) == nil }
     func applyingDowngradeCheck(_ channel: Channel) -> Channel { channel }
-    func channelDidChange(_ channel: Channel) {
-        if channel.archive_at != nil, detailsChannelID == channel.id { details?.stop(); details = nil }
-    }
-
     func directoryDidChange() { select(.reconcile) }
 
+    var onChange: ((Channel) -> Void)?
     var onLeave: ((String) -> Void)?
+    var onCallRevoked: ((String) -> Void)?
 
-    func channelDidLeave(_ channel: Channel) async {
-        onLeave?(channel.id)
-        store.revokeChannel(channel.id)
-        navigation.revokeChannel(channel.id)
-        inbox.revokeChannel(channel.id)
-        threads.revokeChannel(channel.id)
+    func updateConversation(_ channel: Channel) { onChange?(channel) }
+
+    func discardConversation(_ id: String) {
+        if detailsChannelID == id {
+            details?.stop()
+            details = nil
+            detailsChannelID = nil
+        }
+        onLeave?(id)
+    }
+
+    func setCallAccess(_ id: String, allowed: Bool) {
+        if !allowed { onCallRevoked?(id) }
+    }
+
+    func refreshAfterLeaving() async {
         store.receive(fixture.channels, states: fixture.readStates)
     }
 
@@ -146,9 +155,7 @@ final class DirectoryHarness: DirectoryHost {
 
     func channelIDs(directMessages: Bool) -> [String] { visible(directMessages: directMessages).map(\.id) }
 
-    var forwardTargets: [String] {
-        store.channels.filter { $0.canReceiveForward(by: user, joined: isJoined($0.id)) }.map(\.id)
-    }
+    var channels: [Channel] { store.channels }
 
     private func open(_ channel: Channel, joined: Bool) {
         store.remember(channel, joined: joined)
@@ -256,16 +263,15 @@ final class DirectoryHarness: DirectoryHost {
         let candidates = selection.candidates(people, userID: user.id, drafting: false)
         let state = DMState(candidates: candidates, recipientIDs: selection.recipients.sorted(),
                             encrypted: selection.encrypted, search: selection.search)
-        var base = base
-        if (filters[.directMessages] ?? DirectoryFilter()).showsSelfDM(store.channels, joined: store.joinedChannelIDs, me: user) {
-            base = base.adding(actions: [Operation("openSelfDM") {
+        let filter = filters[.directMessages] ?? DirectoryFilter()
+        let canOpenSelf = filter.showsSelfDM(store.channels, joined: store.joinedChannelIDs, me: user)
+        return base.adding(state: state, actions: [
+            Operation("openSelfDM", enabled: canOpenSelf) {
                 do {
                     let channel = try await self.store.send(creation: .directMessage(userIDs: [self.user.id], encrypted: false))
                     self.open(channel, joined: true)
                 } catch { self.report(error) }
-            }])
-        }
-        return base.adding(state: state, actions: [
+            },
             Operation("searchRecipients", ["text": "string"]) { (input: Text) in self.select(.search(input.text)) },
             Operation("toggleRecipient", ["personID": "string"], choices: ["personID": candidates.map(\.id)]) { (input: Member) in
                 if let person = candidates.first(where: { $0.id == input.personID }) { self.select(.toggle(person)) }
@@ -273,7 +279,7 @@ final class DirectoryHarness: DirectoryHost {
             Operation("setDMEncryption", ["encrypted": "boolean"]) { (input: Encryption) in
                 self.select(.setEncrypted(input.encrypted))
             },
-            Operation("startDM") {
+            Operation("startDM", enabled: !selection.recipients.isEmpty) {
                 self.dmConfirmation = self.selection.encryptionConfirmation(in: self.store.channels, userID: self.user.id)
                 if self.dmConfirmation == nil { await self.startDM() }
             }
@@ -286,13 +292,12 @@ final class DirectoryHarness: DirectoryHost {
         let readable = list.filter { $0.encrypted != true }
         let threadRows = readable.flatMap { threads.byChannel[$0.id] ?? [] }
         let state = ChannelsState(browse: matches, threads: threadRows, hasMoreThreads: threads.hasMore)
-        var base = base
-        if let recent = store.resumableChannel(in: navigation) {
-            base = base.adding(actions: [Operation("reopenLastChannel") {
-                self.navigation.send(action: .openConversation(channelID: recent.id, directMessage: false))
-            }])
-        }
+        let recent = store.resumableChannel(in: navigation)
         return base.adding(state: state, actions: [
+            Operation("reopenLastChannel", enabled: recent != nil) {
+                guard let recent else { return }
+                self.navigation.send(action: .openConversation(channelID: recent.id, directMessage: false))
+            },
             Operation("markChannelRead", ["channelID": "string"],
                       choices: ["channelID": readable.filter { store.unread.contains($0.id) }.map(\.id)]) { (input: ChannelID) in
                 if let item = self.channel(id: input.channelID) { await self.store.send(action: .markRead(item)) }
@@ -314,7 +319,7 @@ final class DirectoryHarness: DirectoryHost {
                     self.open(channel, joined: true)
                 } catch { self.report(error) }
             },
-            Operation("loadMoreThreads") { await self.threads.send(action: .loadMore) },
+            Operation("loadMoreThreads", enabled: threads.hasMore && !threads.loading) { await self.threads.send(action: .loadMore) },
             Operation("openListedThread", ["parentID": "string"], choices: ["parentID": threadRows.map(\.id)]) { (input: ThreadID) in
                 guard let row = threadRows.first(where: { $0.id == input.parentID }), self.isJoined(row.channel_id) else { return }
                 self.navigation.send(action: .openConversation(channelID: row.channel_id, directMessage: false, parentID: row.id))
@@ -330,46 +335,39 @@ final class DirectoryHarness: DirectoryHost {
         let state = ChannelState(channel: channel, joined: joined, pinned: store.pinnedChannelIDs.contains(id),
                                  members: members, notificationLevel: joined ? notifications.level(for: id) : nil,
                                  directoryError: error ?? store.pinUpdateError ?? notifications.errors[id])
-        var actions = [
-            Operation("setPinned", ["pinned": "boolean"]) { (input: CurrentPin) in
+        let canManage = channel.canManage(by: user)
+        let removable = members.filter { channel.canRemoveMember($0, by: user) }
+        return base.adding(state: state, actions: [
+            Operation("setPinned", ["pinned": "boolean"], enabled: !store.updatingPin && channel.deleted_at == nil) {
+                (input: CurrentPin) in
                 await self.store.send(action: .setPinned(channel, input.pinned))
             },
-            Operation("loadMembers") { await self.store.send(action: .loadMembers(id)) }
-        ]
-        if joined {
-            actions.append(Operation("setNotificationLevel", ["level": "all|mentions|mute"]) { (input: Level) in
+            Operation("loadMembers") { await self.store.send(action: .loadMembers(id)) },
+            Operation("setNotificationLevel", ["level": "all|mentions|mute"], enabled: joined) { (input: Level) in
                 await self.notifications.send(action: .save(input.level, channelID: id))
-            })
-        } else if !channel.is_private && !channel.is_dm && channel.archive_at == nil {
-            actions.append(Operation("joinChannel") { await self.mutate(.join(channel)) })
-        }
-        if channel.canLeave(by: user, joined: joined) {
-            actions.append(Operation("leaveChannel") { await self.mutate(.leave(channel)) })
-        }
-        if channel.canAddMembers(by: user, joined: joined) {
-            actions.append(Operation("addMember", ["personID": "string"],
-                                     choices: ["personID": candidates.map(\.id)]) { (input: Member) in
+            },
+            Operation("joinChannel", enabled: !joined && store.allowsJoining(channel)) { await self.mutate(.join(channel)) },
+            Operation("leaveChannel", enabled: channel.canLeave(by: user, joined: joined)) {
+                await self.mutate(.leave(channel))
+            },
+            Operation("addMember", ["personID": "string"], choices: ["personID": candidates.map(\.id)],
+                      enabled: channel.canAddMembers(by: user, joined: joined)) { (input: Member) in
                 let person = try await self.resolveMember(id: input.personID)
                 await self.mutate(.changeMember(channel, person: person, adding: true))
-            })
-        }
-        if channel.canManage(by: user) {
-            actions.append(Operation("updateChannel", ["name": "string", "description": "string"]) { (input: Edit) in
-                let name = input.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !name.isEmpty else { throw InvalidInput(message: "チャンネル名を入力してください。") }
-                await self.mutate(.update(channel, name: name, description: input.description))
-            })
-            actions.append(Operation("archiveChannel") { await self.mutate(.archive(channel)) })
-            let removable = members.filter { channel.canRemoveMember($0, by: user) }
-            actions.append(Operation("removeMember", ["personID": "string"],
-                                     choices: ["personID": removable.map(\.id)]) { (input: Member) in
+            },
+            Operation("updateChannel", ["name": "string", "description": "string"], enabled: canManage) { (input: Edit) in
+                await self.mutate(.update(channel, name: input.name, description: input.description))
+            },
+            Operation("archiveChannel", enabled: canManage) { await self.mutate(.archive(channel)) },
+            Operation("removeMember", ["personID": "string"], choices: ["personID": removable.map(\.id)],
+                      enabled: canManage) { (input: Member) in
                 let person = try await self.resolveMember(id: input.personID)
                 await self.mutate(.changeMember(channel, person: person, adding: false))
-            })
-        } else if channel.canAdminister(by: user) {
-            actions.append(Operation("unarchiveChannel") { await self.mutate(.unarchive(channel)) })
-        }
-        return base.adding(state: state, actions: actions)
+            },
+            Operation("unarchiveChannel", enabled: !canManage && channel.canAdminister(by: user)) {
+                await self.mutate(.unarchive(channel))
+            }
+        ])
     }
 
     private struct Text: Decodable { let text: String }
@@ -420,15 +418,15 @@ extension ThreadDetailsStore {
     }
 
     func node(_ base: Node) -> Node {
-        var actions = [Operation("loadThreadDetails") { await self.send(action: .load) }]
-        if details?.membership == "joined", details?.root_deleted == false {
-            actions.append(Operation("leaveThread") { await self.send(action: .change(.leave)) })
-        }
-        if let headerAction {
-            actions.append(Operation(isArchived ? "reopenThread" : "joinThread") {
-                await self.send(action: .change(headerAction.action, joinAfterReopen: headerAction.joinsAfterReopen))
-            })
-        }
-        return base.adding(state: State(threadDetails: details, threadError: error), actions: actions)
+        let header = headerAction
+        return base.adding(state: State(threadDetails: details, threadError: error), actions: [
+            Operation("loadThreadDetails") { await self.send(action: .load) },
+            Operation("leaveThread", enabled: canLeave) { await self.send(action: .change(.leave)) },
+            Operation("joinThread", enabled: header == .join) { await self.send(action: .change(.join)) },
+            Operation("reopenThread", enabled: header?.action == .unarchive) {
+                guard let header else { return }
+                await self.send(action: .change(.unarchive, joinAfterReopen: header.joinsAfterReopen))
+            }
+        ])
     }
 }

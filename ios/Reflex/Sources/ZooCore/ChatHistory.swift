@@ -214,9 +214,15 @@ public final class ChatHistory {
         if loadingNewer, info == nil || info!.newerDone >= historyNewerRequested || !info!.hasNewer { loadingNewer = false }
     }
 
+    public var canOpenHistory: Bool { !viewingHistory && !openingHistory }
+    public var canLoadNewer: Bool { viewingHistory && historyHasNewer && !loadingNewer }
+    public func canLoadOlder(parentID: String?) -> Bool {
+        !loadingOlder && feedDemand.activeParentID == parentID && hasOlder(parentID: parentID)
+    }
+
     /// 50 件より古い最初の未読へ移る。最新の窓とは別に、その前後を取得して表示する。
     public func openHistory(around messageID: String, createdAt: String, allowed: Bool) {
-        guard allowed, !viewingHistory, !openingHistory else { return }
+        guard allowed, canOpenHistory else { return }
         feedDemand.openHistory(id: messageID, createdAt: createdAt)
         historyRequested = feedDemand.historyGeneration
         openingHistory = true
@@ -231,7 +237,7 @@ public final class ChatHistory {
 
     /// 履歴を閉じて最新へ戻る。
     public func closeHistory() {
-        guard viewingHistory || openingHistory else { return }
+        guard !canOpenHistory else { return }
         openingHistory = false
         closingHistory = true
         loadingOlder = false; loadingNewer = false; pendingHistoryKey = nil
@@ -240,15 +246,14 @@ public final class ChatHistory {
 
     /// 履歴の新しい側の続きを取得する（最新の窓に届くと連結される）。
     public func loadNewer(allowed: Bool) {
-        guard allowed, viewingHistory, historyHasNewer, !loadingNewer else { return }
+        guard allowed, canLoadNewer else { return }
         loadingNewer = true
         historyNewerRequested = feedDemand.historyNewerRequests + 1
         feedDemand.requestHistoryPage(older: false)
     }
 
     public func loadOlder(parentID: String?, allowed: Bool) {
-        guard allowed, !loadingOlder,
-              feedDemand.activeParentID == parentID, hasOlder(parentID: parentID) else { return }
+        guard allowed, canLoadOlder(parentID: parentID) else { return }
         loadingOlder = true
         if parentID == nil, viewingHistory {
             pendingHistoryKey = "history"

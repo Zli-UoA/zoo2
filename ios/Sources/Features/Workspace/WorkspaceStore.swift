@@ -111,7 +111,8 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
     }
     #endif
 
-    @ObservationIgnored private(set) lazy var channelDirectory = DirectoryStore(client: client, host: self)
+    @ObservationIgnored private(set) lazy var channelDirectory = DirectoryStore(
+        client: client, host: self, invalidateForwards: forwardedMessages.invalidate)
     var channels: [Channel] { channelDirectory.channels }
     private(set) var people: [String: Person] = [:]
     var directory: [String: Person]? { channelDirectory.directory }
@@ -357,15 +358,8 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
             openCaptureScreen()
             #endif
             let visibleIDs = Set(self.channels.map(\.id))
-            for id in visibleIDs { calls.authorizeChannel(id) }
             navigation.retainChannels(visibleIDs)
-            for (id, conversation) in conversations {
-                if let channel = self.channels.first(where: { $0.id == id }) { conversation.update(channel) }
-                else {
-                    conversation.shutdown()
-                    conversations[id] = nil
-                }
-            }
+            for id in removedIDs { conversations.removeValue(forKey: id)?.shutdown() }
             hasLoaded = true
             error = nil
             prefetchUnread(states)
@@ -473,7 +467,7 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
                     if let pins = cached.pins { channelDirectory.applyPins(pins) }
                     if let topics = cached.themeTopics, !hasFetchedThemeTopics { themeTopics = topics.validTopics }
                     let listed = cached.channels.filter { $0.deleted_at == nil }.map { applyingDowngradeCheck($0) }
-                    channelDirectory.receive(listed, states: cached.readStates)
+                    channelDirectory.receive(listed, states: cached.readStates, cached: true)
                     people = Dictionary(cached.people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
                     hasLoaded = true
                     restoredWorkspace = true
@@ -597,14 +591,19 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
 
     func channelBlocked(_ id: String) -> Bool { conversations[id]?.blocked == true }
 
-    func channelDidChange(_ channel: Channel) {
+    func updateConversation(_ channel: Channel) {
         conversations[channel.id]?.update(channel)
-        if channel.archive_at != nil, calls.channel?.id == channel.id { calls.finish() }
     }
 
-    func channelDidLeave(_ current: Channel) async {
-        if channels.contains(where: { $0.id == current.id }) { revokeChannel(current.id) }
-        guard !current.is_private, !current.is_dm else { return }
+    func setCallAccess(_ id: String, allowed: Bool) {
+        if allowed { calls.authorizeChannel(id) }
+        else {
+            if !calls.isChannelRevoked(id) { calls.revokeChannel(id) }
+            systemCalls?.revokeChannel(id)
+        }
+    }
+
+    func refreshAfterLeaving() async {
         // 退出で詳細画面が閉じても、共有の一覧から閲覧可能な公開チャンネルを復元する。
         if loading { refreshAfterLeavePending = true }
         else { await Task { await refresh() }.value }
@@ -764,8 +763,7 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
     }
 
     func closeThread(_ route: ChatRoute) {
-        guard case .thread = route, path.last == route else { return }
-        navigation.send(action: .goBack)
+        navigation.send(action: .closeThread(route))
     }
 
     func openListedThread(_ parentID: String, in channel: Channel) {
@@ -866,22 +864,15 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
     }
 
     func revokeChannel(_ id: String, retaining channel: Channel? = nil) {
-        guard active else { return }
+        channelDirectory.send(action: .revoke(id, retaining: channel))
+    }
+
+    func discardConversation(_ id: String) {
         if #available(iOS 27.0, *) { ZooSentMessageStore.shared.revokeChannel(id, in: self) }
-        channelDirectory.revokeChannel(id, retaining: channel)
-        forwardedMessages.invalidate()
         destinationGeneration = UUID()
         conversations.removeValue(forKey: id)?.shutdown()
-        navigation.revokeChannel(id)
         groupMembers[id] = nil
-        inbox.revokeChannel(id)
-        threads.revokeChannel(id)
-        search.revokeChannel(id)
         videoPlayback.stop(in: id)
-        if channel == nil {
-            calls.revokeChannel(id)
-            systemCalls?.revokeChannel(id)
-        } else { calls.authorizeChannel(id) }
         switch presentedSheet {
         case .channelDetails(let channel) where channel.id == id: presentedSheet = nil
         case .messageActions(let sheet) where sheet.store.channel.id == id: presentedSheet = nil

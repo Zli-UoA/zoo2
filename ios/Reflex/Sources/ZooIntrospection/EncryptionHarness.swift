@@ -120,9 +120,12 @@ final class EncryptionHarness {
     private var devices = EncryptionDevices<PreviewEncryption>()
     private var slots = EncryptionKeySlots<PreviewEncryption>()
     private var revocation = EncryptionRevocation<PreviewEncryption>()
-    private var verification = EncryptionVerification()
     private var directory = VerificationDirectory()
-    private var fingerprint = VerificationFingerprint()
+    private enum Sheet {
+        case verification(EncryptionVerification)
+        case reverification(VerificationFingerprint)
+    }
+    private var sheet: Sheet?
 
     private struct State: Encodable {
         var status: String
@@ -172,10 +175,8 @@ final class EncryptionHarness {
             }]
             actions += resetOperations(&state)
         case .unlocked:
-            state = State(status: "unlocked", error: devices.error ?? slots.error ?? directory.error ?? fingerprint.error,
-                          devices: devices.devices, slots: service.rows, verification: service.phase,
-                          scanning: verification.scanning, verified: directory.states["sakura"],
-                          fingerprintLoaded: fingerprint.fingerprint != nil)
+            state = State(status: "unlocked", error: devices.error ?? slots.error ?? directory.error,
+                          devices: devices.devices, slots: service.rows, verified: directory.states["sakura"])
             actions = deviceOperations()
             actions += slotOperations(&state)
             actions += revocationOperations(&state)
@@ -219,9 +220,7 @@ final class EncryptionHarness {
                 self.devices = EncryptionDevices()
                 self.slots = EncryptionKeySlots()
                 self.revocation = EncryptionRevocation()
-                self.verification = EncryptionVerification()
                 self.directory = VerificationDirectory()
-                self.fingerprint = VerificationFingerprint()
             },
             Operation("loadDevices") { await self.devices.send(action: .refresh, service: self.service) },
             Operation("renameDevice", ["deviceID": "string", "name": "string"], choices: ["deviceID": ids]) {
@@ -294,45 +293,71 @@ final class EncryptionHarness {
     }
 
     private func verificationOperations() -> [Operation] {
-        guard let phase = service.phase else {
-            return [
-                Operation("requestVerification") {
-                    self.verification = EncryptionVerification()
-                    _ = await self.directory.request("sakura", service: self.service)
-                },
-                Operation("receiveVerification") {
-                    self.verification = EncryptionVerification()
-                    self.service.phase = .incoming
-                },
-                Operation("loadFingerprint") { await self.fingerprint.load("sakura", service: self.service) },
+        [
+            Operation("requestVerification") {
+                if await self.directory.request("sakura", service: self.service) != nil {
+                    self.sheet = .verification(EncryptionVerification())
+                }
+            },
+            Operation("receiveVerification") {
+                self.service.phase = .incoming
+                self.sheet = .verification(EncryptionVerification())
+            },
+            Operation("loadFingerprint") {
+                let fingerprint = VerificationFingerprint()
+                self.sheet = .reverification(fingerprint)
+                await fingerprint.load("sakura", service: self.service)
+            }
+        ]
+    }
+
+    func modal() -> Node? {
+        guard let sheet else { return nil }
+        // シートを閉じても進行中の要求は残る。終了済みの要求を消す操作とは分ける。
+        let close = Operation("closeVerification") { self.sheet = nil }
+        var state = State(status: "unlocked", verified: directory.states["sakura"])
+        switch sheet {
+        case .verification(let model):
+            state.verification = service.phase
+            state.scanning = model.scanning
+            let actions = service.phase.map { verificationActions(model, phase: $0) } ?? []
+            return Node("verification", state: ["encryption": state], actions: actions + [close])
+        case .reverification(let fingerprint):
+            state.error = fingerprint.error
+            state.fingerprintLoaded = fingerprint.fingerprint != nil
+            return Node("reverification", state: ["encryption": state], actions: [
+                close,
                 Operation("reverifyUser", ["confirmed": "boolean"]) { (input: Confirm) in
-                    if await self.fingerprint.accept("sakura", confirmed: input.confirmed, service: self.service) {
+                    if await fingerprint.accept("sakura", confirmed: input.confirmed, service: self.service) {
+                        self.sheet = nil
                         await self.directory.refresh("sakura", service: self.service)
                     }
                 }
-            ]
+            ])
         }
+    }
+
+    private func verificationActions(_ model: EncryptionVerification, phase: EncryptionVerification.Phase) -> [Operation] {
         func operation(_ name: String, _ action: EncryptionVerification.Action) -> Operation {
-            Operation(name) {
-                await self.verification.send(action: action, id: "preview", phase: phase, service: self.service)
+            Operation(name, enabled: model.canSend(action: action, phase: phase)) {
+                await model.send(action: action, id: "preview", phase: phase, service: self.service)
                 await self.directory.refresh("sakura", service: self.service)
             }
         }
-        let cancel = operation("cancelVerification", .cancel)
-        switch phase {
-        case .incoming: return [operation("acceptVerification", .accept), cancel]
-        case .requested, .chooseMethod:
-            var actions = [operation("startSas", .startSas), cancel]
-            if verification.scanning {
-                actions += [operation("scanVerificationQR", .scan(Data([1]))), operation("stopScan", .stopScan)]
-            } else {
-                actions += [operation("startScan", .startScan), Operation("verificationQRRead") { self.service.phase = .qrConfirm }]
-            }
-            return actions
-        case .compare: return [operation("confirmSas", .confirm), operation("mismatchSas", .mismatch)]
-        case .qrConfirm: return [operation("confirmVerificationQR", .confirmQR), cancel]
-        case .done, .cancelled: return [operation("dismissVerification", .dismiss)]
-        default: return [cancel]
-        }
+        return [
+            operation("acceptVerification", .accept),
+            operation("cancelVerification", .cancel),
+            operation("startSas", .startSas),
+            operation("confirmSas", .confirm),
+            operation("mismatchSas", .mismatch),
+            operation("startScan", .startScan),
+            operation("scanVerificationQR", .scan(Data([1]))),
+            operation("stopScan", .stopScan),
+            Operation("verificationQRRead", enabled: model.canSend(action: .startScan, phase: phase)) {
+                self.service.phase = .qrConfirm
+            },
+            operation("confirmVerificationQR", .confirmQR),
+            operation("dismissVerification", .dismiss)
+        ]
     }
 }

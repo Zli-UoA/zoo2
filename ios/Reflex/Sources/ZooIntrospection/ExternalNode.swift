@@ -86,18 +86,17 @@ extension WorkspaceHarness: ShortcutHost {
                 await self.previews.watch(url, once: true)
             })
         }
-        if personal.settings.state.siri == .authorized {
-            let flow = ShortcutFlow(host: self)
-            actions += [
-                Operation("shortcutDraft", ["text": "string"]) { (input: ShortcutInput) in
-                    try await flow.draft(input.text, to: self.recipient)
-                },
-                Operation("shortcutSend", ["text": "string"]) { (input: ShortcutInput) in
-                    try await flow.send(input.text, to: self.recipient)
-                },
-                Operation("shortcutCall") { try await flow.call(self.recipient) }
-            ]
-        }
+        let shortcuts = personal.settings.state.siri == .authorized
+        let flow = ShortcutFlow(host: self)
+        actions += [
+            Operation("shortcutDraft", ["text": "string"], enabled: shortcuts) { (input: ShortcutInput) in
+                try await flow.draft(input.text, to: self.recipient)
+            },
+            Operation("shortcutSend", ["text": "string"], enabled: shortcuts) { (input: ShortcutInput) in
+                try await flow.send(input.text, to: self.recipient)
+            },
+            Operation("shortcutCall", enabled: shortcuts) { try await flow.call(self.recipient) }
+        ]
         let link = previewRoute.flatMap { previewURLs[$0] }.flatMap { previews.state(for: $0).data }
         return withWatch(base.adding(state: IntegrationState(linkPreview: link), actions: actions))
     }

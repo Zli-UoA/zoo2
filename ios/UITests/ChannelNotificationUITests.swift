@@ -105,7 +105,7 @@ final class ChannelNotificationUITests: XCTestCase {
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         let draft = app.switches["keyword-draft-device"]
         expectValue("1", in: draft)
-        draft.tap()
+        draft.switches.firstMatch.tap()
         expectValue("0", in: draft)
         input.tap()
         input.typeText(" Zoo \n")
@@ -113,7 +113,7 @@ final class ChannelNotificationUITests: XCTestCase {
         let saved = app.switches["Zooの端末通知"]
         for _ in 0..<4 where !saved.isHittable { app.swipeUp() }
         expectValue("0", in: saved)
-        saved.tap()
+        saved.switches.firstMatch.tap()
         expectValue("1", in: saved)
         app.buttons["Zooを削除"].tap()
         XCTAssertTrue(saved.waitForNonExistence(timeout: 5))

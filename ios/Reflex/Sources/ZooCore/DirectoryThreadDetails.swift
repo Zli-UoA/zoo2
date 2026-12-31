@@ -124,6 +124,7 @@ public final class ThreadDetailsStore {
     }
 
     public var isArchived: Bool { details?.thread_archive_at != nil }
+    public var canLeave: Bool { available && details?.membership == "joined" && details?.root_deleted == false }
 
     /// 参加状態が確定するまでは nil（未確定のまま再Openと参加を別々に押させない）。
     public var headerAction: ThreadHeaderAction? {
@@ -199,7 +200,7 @@ public final class ThreadDetailsStore {
     /// `joinAfterReopen` が false のとき、再Openだけを書き込み、参加は書き込まない（ヘッダーの「再Open」。表示が古くても退出を取り消さない）。
     public func change(_ action: ThreadAction, joinAfterReopen: Bool = true) async {
         guard available, !loading, pending == nil, let details, !details.root_deleted,
-              action == .leave ? details.membership == "joined" : canParticipate else { return }
+              action == .leave ? canLeave : canParticipate else { return }
         let request = generation
         let access = context().accessGeneration
         pending = action

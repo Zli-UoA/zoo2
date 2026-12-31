@@ -72,6 +72,24 @@ struct WorkspaceTests {
         #expect(!host.expired)
     }
 
+    @Test("親投稿の削除時はプロフィール設定を残し、対象のスレッドだけ閉じる")
+    func closeThreadBehindProfile() {
+        var closed: [ChatRoute] = []
+        let navigation = WorkspaceNavigation { closed.append($0) }
+        navigation.changeLayout(compact: true, channelIsDM: false)
+        navigation.send(action: .openConversation(channelID: "a", directMessage: false, parentID: "m"))
+        navigation.send(action: .selectTab(.profile))
+        navigation.send(action: .openSettings)
+        navigation.send(action: .closeThread(.thread(channelID: "a", parentID: "old", focusComposer: false)))
+        let thread = ChatRoute.thread(channelID: "a", parentID: "m", focusComposer: false)
+        #expect(navigation.state.path.last == thread)
+        navigation.send(action: .closeThread(thread))
+        #expect(navigation.state.channelPath == [.channel("a")])
+        #expect(navigation.state.profileTab == .channels)
+        #expect(navigation.state.profilePath == [.settings])
+        #expect(closed == [thread])
+    }
+
     @Test("画面幅を変えても DM のスレッドを開いたまま履歴を保持する")
     func moveDMBetweenLayouts() {
         var closed: [ChatRoute] = []
@@ -106,6 +124,23 @@ struct WorkspaceTests {
         #expect(navigation.state.selectedTab == .home)
         #expect(navigation.state.profileTab == nil)
         #expect(navigation.state.profilePath.isEmpty)
+    }
+
+    @Test("ホームを非表示にすると開いていた設定をチャンネル一覧に移す")
+    func hideHomeFromSettings() {
+        let navigation = WorkspaceNavigation { _ in }
+        navigation.changeLayout(compact: true, channelIsDM: false)
+        navigation.send(action: .openConversation(channelID: "a", directMessage: false))
+        navigation.send(action: .selectTab(.home))
+        navigation.send(action: .selectTab(.profile))
+        navigation.send(action: .openSettings)
+        navigation.send(action: .setHomeVisible(false))
+        navigation.send(action: .selectTab(.home))
+        #expect(navigation.state.availableTabs == [.channels, .search, .notifications])
+        #expect(navigation.state.selectedTab == .channels)
+        #expect(navigation.state.channelPath.isEmpty)
+        #expect(navigation.state.profileTab == .channels)
+        #expect(navigation.state.profilePath == [.settings])
     }
 
     @Test("iPhone で通知から DM を開くとチャンネル一覧に重ねたプロフィールを閉じる")

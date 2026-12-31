@@ -24,8 +24,10 @@
   {"command":"do","action":"startSas","expect":{"state":{"encryption":{"verification":"compare"}}}},
   {"command":"do","action":"mismatchSas","expect":{"state":{"encryption":{"verification":"cancelled","verified":"trustedOnFirstUse"}}}},
   {"command":"do","action":"dismissVerification","expect":{"state":{"encryption":{"verification":null}}}},
-  {"command":"do","action":"receiveVerification","expect":{"state":{"encryption":{"verification":"incoming"}}}},
+  {"command":"do","action":"closeVerification","expect":{"name":"settings"}},
+  {"command":"do","action":"receiveVerification","expect":{"name":"verification","state":{"encryption":{"verification":"incoming"}},"actions":{"goBack":null,"acceptVerification":{}}}},
   {"command":"do","action":"acceptVerification","expect":{"state":{"encryption":{"verification":"chooseMethod"}}}},
   {"command":"do","action":"startScan","expect":{"state":{"encryption":{"scanning":true}}}},
-  {"command":"do","action":"scanVerificationQR","expect":{"state":{"encryption":{"verification":"done","verified":"verified"}}}}
+  {"command":"do","action":"scanVerificationQR","expect":{"state":{"encryption":{"verification":"done","verified":"verified"}}}},
+  {"command":"do","action":"closeVerification","expect":{"name":"settings","actions":{"dismissVerification":null}}}
 ]

@@ -55,8 +55,8 @@ struct HomeView: View {
                         if store.olderError {
                             Text("タイムラインを取得できませんでした。").font(.subheadline).foregroundStyle(.secondary)
                         }
-                        Button(store.loadingOlder ? "読み込み中…" : "過去の投稿を読む") { store.loadOlder() }
-                            .disabled(store.loadingOlder || store.refreshing)
+                        Button(store.loadingOlder ? "読み込み中…" : "過去の投稿を読む") { Task { await store.send(action: .loadOlder) } }
+                            .disabled(!store.canRequestOlder)
                             .accessibilityIdentifier("home-load-older")
                     }
                     .frame(maxWidth: .infinity, minHeight: AppDesign.minimumControlSize)
@@ -93,7 +93,7 @@ struct HomeView: View {
             if store.newPostCount > 0 {
                 Button {
                     position.scrollTo(edge: .top)
-                    Task { await store.showNewPosts() }
+                    Task { await store.send(action: .showNewPosts) }
                 } label: {
                     Label("新しい投稿を見る（\(store.newPostCount)件）", systemImage: "arrow.up")
                         .font(.subheadline.weight(.semibold))
@@ -109,7 +109,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Picker("タイムライン", selection: Binding(get: { store.timeline }, set: { value in
                     position.scrollTo(edge: .top)
-                    Task { await store.select(value) }
+                    Task { await store.send(action: .select(value)) }
                 })) {
                     ForEach(HomeTimelineKind.allCases) { kind in
                         Text(kind.title).tag(kind)
@@ -123,7 +123,7 @@ struct HomeView: View {
                     // 一覧の先頭ではなく上端に固定し、読み進めた位置でも再試行できるようにする。
                     HStack(spacing: 8) {
                         Label("タイムラインを取得できませんでした。", systemImage: "exclamationmark.circle")
-                        Button("更新") { Task { await store.retry() } }
+                        Button("更新") { Task { await store.send(action: .retry) } }
                             .accessibilityIdentifier("home-retry")
                     }
                     .font(.subheadline)
@@ -134,7 +134,7 @@ struct HomeView: View {
             }
             .background(AppDesign.background)
         }
-        .refreshable { await store.reload() }
+        .refreshable { await store.send(action: .reload) }
         .navigationTitle("ホーム")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: isActive) {

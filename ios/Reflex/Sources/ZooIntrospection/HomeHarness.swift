@@ -42,7 +42,7 @@ final class HomeHarness {
     })
 
     func prepare() async {
-        if store.loading { await store.reload() }
+        if store.loading { await store.send(action: .reload) }
     }
 
     func shutdown() { store.shutdown() }
@@ -52,16 +52,14 @@ final class HomeHarness {
                           hasMore: store.hasMore, newPostCount: store.newPostCount,
                           error: store.error || store.viewportError || store.olderError)
         let timelines = HomeTimelineKind.allCases.map(\.rawValue)
-        var actions = [
+        let actions = [
             Operation("selectTimeline", ["timeline": timelines.joined(separator: "|")],
                       choices: ["timeline": timelines]) { (input: Selection) in
-                await self.store.select(input.timeline)
+                await self.store.send(action: .select(input.timeline))
             },
-            Operation("reloadHome") { await self.store.reload() }
+            Operation("reloadHome") { await self.store.send(action: .reload) },
+            Operation("loadOlderPosts", enabled: store.canRequestOlder) { await self.store.send(action: .loadOlder) }
         ]
-        if store.hasMore || store.olderError {
-            actions.append(Operation("loadOlderPosts") { await self.store.loadOlder()?.value })
-        }
         return Node("home", state: state, actions: actions)
     }
 }

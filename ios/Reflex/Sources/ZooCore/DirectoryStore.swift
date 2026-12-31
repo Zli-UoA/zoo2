@@ -4,12 +4,17 @@ import Observation
 @MainActor
 public protocol DirectoryHost: AnyObject {
     var user: Person { get }
+    var core: WorkspaceCore { get }
+    var inbox: InboxStore { get }
+    var threads: ChannelThreads { get }
     func name(for channel: Channel) -> String
     func resolveMember(id: String) async throws -> Person
     func channelBlocked(_ id: String) -> Bool
     func applyingDowngradeCheck(_ channel: Channel) -> Channel
-    func channelDidChange(_ channel: Channel)
-    func channelDidLeave(_ channel: Channel) async
+    func updateConversation(_ channel: Channel)
+    func discardConversation(_ id: String)
+    func setCallAccess(_ id: String, allowed: Bool)
+    func refreshAfterLeaving() async
     func directoryDidChange()
     func report(_ error: any Error)
 }
@@ -18,6 +23,7 @@ public protocol DirectoryHost: AnyObject {
 @MainActor @Observable
 public final class DirectoryStore {
     private let client: any DirectoryClient
+    private let invalidateForwards: (@MainActor () -> Void)?
     @ObservationIgnored private weak var host: (any DirectoryHost)?
     private var active = true
     public private(set) var channels: [Channel] = []
@@ -65,9 +71,10 @@ public final class DirectoryStore {
     /// 直近の共有ユーザーの応答で実際に受け取った行（過去に個別取得した作者は含まない）。
     private var lastSharedPeople: [Person] = []
 
-    public init(client: any DirectoryClient, host: any DirectoryHost) {
+    public init(client: any DirectoryClient, host: any DirectoryHost, invalidateForwards: (@MainActor () -> Void)? = nil) {
         self.client = client
         self.host = host
+        self.invalidateForwards = invalidateForwards
     }
 
     public var pinsReady: Bool { hasLoadedPins || pinsError != nil }
@@ -87,6 +94,33 @@ public final class DirectoryStore {
         case .setPinned(let channel, let pinned): await setChannelPinned(channel, pinned: pinned)
         case .markRead(let channel): await markChannelRead(channel)
         case .loadMembers(let id): await loadMembers(channelID: id)
+        }
+    }
+
+    public enum ChannelAction {
+        case changed(Channel, listed: Bool = true)
+        case revoke(String, retaining: Channel? = nil)
+    }
+
+    /// 権限を失った直後の操作で古い会話や検索結果に触れないよう、画面をまたぐ更新は同じターンで終える。
+    public func send(action: ChannelAction) {
+        guard active, let host else { return }
+        switch action {
+        case .changed(let channel, let listed):
+            host.updateConversation(channel)
+            if channel.encrypted == true, !channel.encryptionIsLocalOverride {
+                host.core.search.excludeEncryptedChannel(channel.id)
+            }
+            if listed || !channel.canCall { host.setCallAccess(channel.id, allowed: channel.canCall) }
+        case .revoke(let id, let retained):
+            revokeChannel(id, retaining: retained)
+            invalidateForwards?()
+            host.discardConversation(id)
+            host.core.navigation.revokeChannel(id)
+            host.inbox.revokeChannel(id)
+            host.threads.revokeChannel(id)
+            host.core.search.revokeChannel(id)
+            host.setCallAccess(id, allowed: retained?.canCall == true)
         }
     }
 
@@ -137,7 +171,7 @@ public final class DirectoryStore {
         }
     }
 
-    public func receive(_ list: [Channel], states: [ChannelReadState], removedIDs: Set<String> = []) {
+    public func receive(_ list: [Channel], states: [ChannelReadState], removedIDs: Set<String> = [], cached: Bool = false) {
         guard active else { return }
         for id in removedIDs { channelRevocationGenerations[id] = UUID() }
         channels = list.sorted { $0.channel_name.localizedStandardCompare($1.channel_name) == .orderedAscending }
@@ -146,6 +180,9 @@ public final class DirectoryStore {
         unread = Set(states.filter(\.has_unread).map(\.channel_id))
         readStateRevision = UUID()
         applyListedMemberships(states)
+        // 保存した一覧からの表示だけでは、失効した通話の権限を復元しない。
+        guard !cached else { return }
+        for channel in channels { send(action: .changed(channel)) }
     }
 
     public func resumableChannel(in navigation: WorkspaceNavigation) -> Channel? {
@@ -504,20 +541,28 @@ public final class DirectoryStore {
             channels.append(checked)
         }
         if joined { joinedChannelIDs.insert(checked.id) }
-        host.channelDidChange(checked)
+        send(action: .changed(checked, listed: index != nil || addIfMissing))
         return checked
     }
 
     private func updateChannel(_ channel: Channel, name: String, description: String) async throws {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         try await mutateChannel(channel) {
-            try await client.updateChannel(id: channel.id, name: name == channel.channel_name ? nil : name, description: description)
+            guard channel.isValidEdit(name: name, description: description) else {
+                throw ZooError.auth("チャンネル名と説明を確認してください。")
+            }
+            return try await client.updateChannel(id: channel.id, name: name == channel.channel_name ? nil : name, description: description)
         }
     }
 
+    public func allowsJoining(_ channel: Channel) -> Bool {
+        guard active, let host else { return false }
+        return !channel.is_private && !channel.is_dm && channel.archive_at == nil && channel.deleted_at == nil &&
+            !host.user.is_deactivated && !host.channelBlocked(channel.id)
+    }
+
     private func joinChannel(_ channel: Channel) async throws {
-        guard active, let host, let current = channels.first(where: { $0.id == channel.id }),
-              !current.is_private, !current.is_dm, current.archive_at == nil, current.deleted_at == nil,
-              !host.user.is_deactivated, !host.channelBlocked(channel.id) else {
+        guard let host, let current = channels.first(where: { $0.id == channel.id }), allowsJoining(current) else {
             throw ZooError.rejected(403, "このチャンネルには参加できません。")
         }
         guard !joinedChannelIDs.contains(channel.id) else { return }
@@ -561,7 +606,9 @@ public final class DirectoryStore {
         channelGeneration = UUID()
         try await client.leaveChannel(id: channel.id)
         guard active else { throw CancellationError() }
-        await host.channelDidLeave(current)
+        // 実際の通信では退出の応答前に同期から失効が届く場合がある。
+        if channels.contains(where: { $0.id == current.id }) { send(action: .revoke(current.id)) }
+        if !current.is_private, !current.is_dm { await host.refreshAfterLeaving() }
     }
 
     private func changeChannelMember(_ channel: Channel, person: Person, adding: Bool) async throws {
@@ -616,11 +663,10 @@ public final class DirectoryStore {
         let updated = host.applyingDowngradeCheck(written.retainingPostingPolicy(from: channels[index]))
         channelWrites[channel.id] = updated
         channels[index] = updated
-        host.channelDidChange(updated)
+        send(action: .changed(updated))
     }
 
-    public func revokeChannel(_ id: String, retaining channel: Channel? = nil) {
-        guard active else { return }
+    private func revokeChannel(_ id: String, retaining channel: Channel?) {
         channelGeneration = UUID()
         revocationGeneration = UUID()
         channelRevocationGenerations[id] = UUID()

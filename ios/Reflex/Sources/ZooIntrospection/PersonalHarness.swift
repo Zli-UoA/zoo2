@@ -95,12 +95,12 @@ final class PersonalHarness {
         }
         if profile.state.showingCatalog { return catalogNode() }
         if let draft = profile.state.draft {
-            var actions = [
+            let actions = [
                 Operation("setName", ["text": "string"]) { (input: TextInput) in self.profile.send(action: .setName(input.text)) },
                 Operation("setSummary", ["text": "string"]) { (input: TextInput) in self.profile.send(action: .setSummary(input.text)) },
-                Operation("cancelEdit") { self.profile.send(action: .cancelEdit) }
+                Operation("cancelEdit") { self.profile.send(action: .cancelEdit) },
+                Operation("saveProfile", enabled: draft.canSave) { await self.profile.send(action: .save)?.value }
             ]
-            if draft.canSave { actions.append(Operation("saveProfile") { await self.profile.send(action: .save)?.value }) }
             return Node("profileEditor", state: profile.state, actions: actions)
         }
         return nil
@@ -121,37 +121,30 @@ final class PersonalHarness {
                 self.catalog = ZapCatalog()
                 await self.catalog.send(action: .load) { _ in .init(items: [.sample], next: nil) }
             }
-            guard settings.state.homeVisible else { return base.adding(actions: [catalog]) }
-            return base.adding(state: profile.state, actions: [
-                Operation("reloadProfile") { await self.profile.load() },
-                Operation("editProfile") { self.profile.send(action: .edit) },
+            let visible = settings.state.homeVisible
+            let actions = [
+                Operation("reloadProfile", enabled: visible) { await self.profile.load() },
+                Operation("editProfile", enabled: visible) { self.profile.send(action: .edit) },
                 catalog
-            ])
+            ]
+            return visible ? base.adding(state: profile.state, actions: actions) : base.adding(actions: actions)
         }
         let settings = settings
-        var actions = [
+        let actions = [
             Operation("setHomeVisible", ["visible": "boolean"]) { (input: Visibility) in
                 settings.send(action: .setHomeVisible(input.visible))
             },
             Operation("setAppearance", ["appearance": "system|light|dark"]) { (input: AppearanceInput) in
                 settings.send(action: .setAppearance(input.appearance))
             },
-            Operation("beginLogout") { await account.send(action: .beginLogout)?.value }
+            Operation("beginLogout") { await account.send(action: .beginLogout)?.value },
+            Operation("enablePush", enabled: settings.canEnablePush) { await settings.send(action: .enablePush)?.value },
+            Operation("disablePush", enabled: settings.state.enabled) { settings.send(action: .disablePush) },
+            Operation("testPush", enabled: settings.canTestPush) { await settings.send(action: .testPush)?.value },
+            Operation("authorizeSiri", enabled: settings.canAuthorizeSiri) { await settings.send(action: .authorizeSiri)?.value },
+            Operation("startMicrophone", enabled: settings.canStartMicrophone) { settings.send(action: .startMicrophone) },
+            Operation("stopMicrophone", enabled: settings.state.microphoneRunning) { settings.send(action: .stopMicrophone) }
         ]
-        if settings.state.enabled {
-            actions.append(Operation("disablePush") { settings.send(action: .disablePush) })
-            if settings.state.canSendTest {
-                actions.append(Operation("testPush") { await settings.send(action: .testPush)?.value })
-            }
-        } else { actions.append(Operation("enablePush") { await settings.send(action: .enablePush)?.value }) }
-        if settings.state.siri == .notDetermined {
-            actions.append(Operation("authorizeSiri") { await settings.send(action: .authorizeSiri)?.value })
-        }
-        if settings.state.microphoneRunning {
-            actions.append(Operation("stopMicrophone") { settings.send(action: .stopMicrophone) })
-        } else if canUseMicrophone() {
-            actions.append(Operation("startMicrophone") { settings.send(action: .startMicrophone) })
-        }
         return base.adding(state: settings.state, actions: actions)
     }
 

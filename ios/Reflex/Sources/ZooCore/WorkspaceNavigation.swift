@@ -26,6 +26,7 @@ public enum ChatRoute: Hashable, Sendable {
 @Observable @MainActor
 public final class WorkspaceNavigation {
     public struct State: Equatable, Sendable {
+        public fileprivate(set) var homeVisible = true
         public fileprivate(set) var selectedTab: WorkspaceTab = .channels
         public fileprivate(set) var channelPath: [ChatRoute] = []
         public fileprivate(set) var dmPath: [ChatRoute] = []
@@ -41,6 +42,15 @@ public final class WorkspaceNavigation {
             case .directMessages: dmPath
             case .home, .search, .notifications, .profile: []
             }
+        }
+
+        public var availableTabs: [WorkspaceTab] {
+            let tabs: [WorkspaceTab] = compactNavigation ? [.home, .channels, .search, .notifications] : WorkspaceTab.allCases
+            return tabs.filter { $0 != .home || homeVisible }
+        }
+
+        public var canGoBack: Bool {
+            profileTab == selectedTab || (selectedTab == .profile ? !profilePath.isEmpty : !path.isEmpty)
         }
 
         fileprivate var routes: [ChatRoute] { channelPath + dmPath }
@@ -110,6 +120,8 @@ public final class WorkspaceNavigation {
 
     public enum Action {
         case selectTab(WorkspaceTab)
+        case setHomeVisible(Bool)
+        case closeThread(ChatRoute)
         case openConversation(channelID: String, directMessage: Bool, parentID: String? = nil)
         case openThread(parentID: String, focusComposer: Bool)
         case goBack
@@ -162,7 +174,19 @@ public final class WorkspaceNavigation {
         var next = state
         switch message {
         case .viewAction(.selectTab(let tab)):
+            guard tab != .home || state.homeVisible else { return }
             next.select(tab)
+        case .viewAction(.setHomeVisible(let visible)):
+            next.homeVisible = visible
+            if !visible, state.profileTab == .home {
+                // ホームから開いた設定はチャンネル一覧の上に移し、操作を続けられるようにする。
+                next.replace([], directMessage: false)
+                next.select(.channels)
+                next.presentProfile(on: .channels)
+                next.profilePath = state.profilePath
+            } else if !visible, state.selectedTab == .home {
+                next.select(.channels)
+            }
         case .viewAction(.openConversation(let id, let direct, let parent)):
             next.select(direct ? .directMessages : .channels)
             var path: [ChatRoute] = [.channel(id)]
@@ -173,6 +197,10 @@ public final class WorkspaceNavigation {
             guard case .channel(let id) = state.path.last else { return }
             let route = ChatRoute.thread(channelID: id, parentID: parent, focusComposer: focus)
             next.replace(state.path + [route], directMessage: state.selectedTab == .directMessages)
+        case .viewAction(.closeThread(let route)):
+            guard case .thread = route, state.path.last == route else { return }
+            if state.selectedTab == .directMessages { next.dmPath.removeLast() }
+            else { next.channelPath.removeLast() }
         case .viewAction(.goBack):
             if state.profileTab == state.selectedTab, state.profilePath.isEmpty {
                 next.presentProfile(on: nil)

@@ -7,6 +7,7 @@ public protocol ChatRow: Equatable {
     var channel_id: String { get }
     var parent_id: String? { get }
     var content: String { get }
+    var chatEncryption: ChatRowEncryption { get }
     var date: Date? { get }
     var updatedDate: Date? { get }
     var deleted_at: String? { get }
@@ -23,7 +24,7 @@ public final class ChatTimeline<Row: ChatRow> {
         case clear(keepingWrites: Bool)
     }
 
-    public enum Mutation {
+    enum Mutation {
         case edit(Row, String)
         case delete(Row)
     }
@@ -124,12 +125,12 @@ public final class ChatTimeline<Row: ChatRow> {
         return rows.filter { $0.value.deleted_at == nil }
     }
 
-    public func invalidate() {
+    func invalidate() {
         generation = UUID()
         mutationInProgress = false
     }
 
-    public func mutate(_ mutation: Mutation, canPost: Bool, expired: () -> Void,
+    func mutate(_ mutation: Mutation, canPost: Bool, expired: () -> Void,
                        prepare: (inout [String: Row]) -> Void = { _ in },
                        perform: @MainActor () async throws -> Row?) async -> Bool {
         guard canPost, !mutationInProgress else { return false }

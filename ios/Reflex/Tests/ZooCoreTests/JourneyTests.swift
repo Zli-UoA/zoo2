@@ -10,10 +10,16 @@ final class JourneyTests {
             .map { $0.deletingPathExtension().lastPathComponent }.sorted() ?? []
     }
 
+    @Test("操作シナリオがテスト用バンドルに含まれる")
+    func bundledJourneys() throws {
+        try #require(!Self.journeys.isEmpty, "Journeys に JSON シナリオが見つかりません。")
+    }
+
     @Test("固定データで操作し、各応答の指定項目だけを照合する", arguments: journeys)
     func journey(_ name: String) async throws {
         let url = try #require(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Journeys"))
         let steps = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [Object])
+        try #require(!steps.isEmpty, "\(name) に操作がありません。")
         try await runCLI(name: name, steps: steps)
     }
 

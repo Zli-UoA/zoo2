@@ -54,7 +54,7 @@ WebView、WebPage、JavaScript ブリッジ、Web 側からの準備完了通知
 
 ## Reflex
 
-[Shopify の Reflex](https://shopify.engineering/reflex) を参考に、iOS アプリと macOS の CLI が使う操作と状態遷移を `Reflex/Sources/ZooCore` に置きます。依存先は Foundation と Observation です。画面の入力は各機能の `send(action:)` や型付きの操作メソッドに渡します。アプリの通信や端末固有の処理はプロトコルやクロージャーで渡し、CLI は固定データで応答します。
+[Shopify の Reflex](https://shopify.engineering/reflex) を参考に、iOS アプリと macOS の CLI が使う操作と状態遷移を `Reflex/Sources/ZooCore` に置きます。依存先は Foundation と Observation です。画面の入力は各機能の `send(action:)` に渡します。表示に伴う読み込みや端末からの通知は、型付きのメソッドでも受け取ります。アプリの通信や端末固有の処理はプロトコルやクロージャーで渡し、CLI は固定データで応答します。
 
 | 操作 | 共有する処理 | iOS で担当する処理 |
 | --- | --- | --- |
@@ -70,11 +70,15 @@ WebView、WebPage、JavaScript ブリッジ、Web 側からの準備完了通知
 
 ログアウト時はアカウントに属する各 Store の処理を止めます。権限が変わったときは、古い会話の応答を適用しません。検索結果を開く途中で別のタブへ移った場合は、元のタブに戻った後も古い操作で画面を切り替えません。
 
+`ChatSession` は送信、編集、削除の前に `ChatAccess` で権限とキャッシュの表示状態を確認します。暗号化に切り替わると本文を残して未送信の添付を破棄します。暗号化した投稿の編集結果は、次の購読で復号してから表示します。転送は `ChatForwarding` が元の投稿、リンク、送信先の権限と本文を検証します。`DirectoryStore` はチャンネルの変更と失効を受け取り、検索結果や画面履歴の更新と通話の終了を制御します。
+
 複数の機能をまたぐ操作も一連のシナリオとして確認できます。[チャンネルの参加と退出](../Reflex/Tests/ZooCoreTests/Journeys/membership.json)では、会話を既読にした後の一覧、退出後の下書きと添付の破棄、一覧を絞り込んだときの転送先を確認します。[暗号化した会話](../Reflex/Tests/ZooCoreTests/Journeys/encrypted-chat.json)では、解錠後に投稿し、再ロック後に CLI が暗号化された投稿の本文や添付、リンクのプレビューと送信操作を隠すことを確認します。iOS は未解錠でも案内の下に投稿一覧を表示し、暗号化前の投稿を読んで既読にできます。[DM の操作例](../Reflex/Tests/ZooCoreTests/Journeys/directory-dm.json)でも、暗号化前の投稿を未解錠で既読にできることを確認します。
 
 ### 操作テストを追加する
 
-[実行例](../README.md#シミュレーターを使わずにアプリの操作を確かめる)のほか、標準入力に `{"command":"ls"}` や `{"command":"do","action":"selectTab","input":{"tab":"search"}}` を1行ずつ渡せます。CLI は通常幅の iPad と同じタブ構成でログイン済みのチャンネル一覧から始まり、操作ごとに表示中の画面と利用可能な操作を返します。モーダル表示中は背後の操作を受け付けません。
+[実行例](../README.md#シミュレーターを使わずにアプリの操作を確かめる)のほか、標準入力に `{"command":"ls"}` や `{"command":"do","action":"selectTab","input":{"tab":"search"}}` を1行ずつ渡せます。CLI は通常幅の iPad と同じタブ構成でログイン済みのチャンネル一覧から始まり、操作ごとに表示中の画面と利用可能な操作を返します。操作の可否は Core の状態に従います。CLI は同じ画面の操作を登録し、使える操作を `actions`、使えない操作を `disabledActions` に分けます。ユーザー検証などのシートを表示している間は、シート内の操作だけを返します。
+
+JSON シナリオは iOS の Swift Core の振る舞いを検証するものです。実行には macOS 上の Swift Testing と CLI を使います。Android との共通ランナーはありません。
 
 1. 操作の判断を `ZooCore` に置き、SwiftUI と `ZooIntrospection` から同じ型を使います。端末への要求は既存のサービスに渡します。
 2. `ZooIntrospection` で操作名と引数、選択可能な ID、画面に表示する値を定義します。秘密鍵やトークンは出力しません。

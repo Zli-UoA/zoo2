@@ -90,6 +90,25 @@ public final class HomeStore<Row: HomeTimelineEntry> {
     /// 直前に見えていた行（先頭からの移動だけを伝えるときに使う）。
     public var visibleEntryIDs: [String] { visibleIDs }
 
+    public enum Action {
+        case select(HomeTimelineKind)
+        case reload, loadOlder, retry, showNewPosts
+    }
+
+    public func send(action: Action) async {
+        switch action {
+        case .select(let timeline): await select(timeline)
+        case .reload: await reload()
+        case .loadOlder: await loadOlder()?.value
+        case .retry: await retry()
+        case .showNewPosts: await showNewPosts()
+        }
+    }
+
+    public var canRequestOlder: Bool {
+        !closed && !refreshing && !loadingOlder && (hasMore || olderError) && !posts.isEmpty
+    }
+
     private var canLoadOlder: Bool {
         active && hasMore && !loading && !loadingOlder && refreshTask == nil && !error && !olderError && !posts.isEmpty
     }
@@ -302,7 +321,7 @@ public final class HomeStore<Row: HomeTimelineEntry> {
     /// 過去の 50 件。末尾に近づいたとき（自動）と「過去の投稿を読む」（再試行）から呼ぶ。
     @discardableResult
     public func loadOlder() -> Task<Void, Never>? {
-        guard !closed, refreshTask == nil, olderTask == nil, hasMore || olderError, let tail = posts.last else { return nil }
+        guard canRequestOlder, let tail = posts.last else { return nil }
         let version = generation
         let cursor = tail.entryID
         let selected = timeline

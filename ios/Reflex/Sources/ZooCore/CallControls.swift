@@ -29,6 +29,13 @@ public struct CallControls {
         public fileprivate(set) var cancellingInvitations: Set<String> = []
         public fileprivate(set) var invitationNotice: String?
         public fileprivate(set) var invitationError: String?
+
+        public var canToggleMute: Bool { ready && !changingMute }
+        public var canInvite: Bool { ready && !direct }
+        public var canSwitchCamera: Bool { cameraOn && !changingCamera && !cameraSwitchFailed }
+        public func canToggleCamera(available: Bool) -> Bool {
+            cameraOn || changingCamera || (ready && roomMode != "sfu" && available)
+        }
     }
 
     public enum Action {
@@ -72,10 +79,10 @@ public struct CallControls {
             if !showing { state.sheet = nil }
         case .sheet(let sheet):
             guard sheet == nil || (state.channelID != nil && state.showingCall) else { return nil }
-            if sheet == .invite && (!state.ready || state.direct) { return nil }
+            if sheet == .invite && !state.canInvite { return nil }
             state.sheet = sheet
         case .invite(let ids, let candidates, let slots):
-            guard state.ready, !state.inviting, !state.direct else { return nil }
+            guard state.canInvite, !state.inviting else { return nil }
             guard canInvite(ids, candidates: candidates, slots: slots) else {
                 state.invitationError = "参加者や空き人数が変わりました。招待するメンバーを選び直してください。"
                 return nil
@@ -89,7 +96,7 @@ public struct CallControls {
             state.invitationError = nil
             return .cancelInvitation(id)
         case .toggleMute:
-            guard state.ready, !state.changingMute else { return nil }
+            guard state.canToggleMute else { return nil }
             state.muted.toggle()
             state.changingMute = true
             return .mute(state.muted)
@@ -97,17 +104,17 @@ public struct CallControls {
             guard state.ready else { return nil }
             return .speaker(!state.speakerEnabled)
         case .toggleCamera(let available):
+            guard state.canToggleCamera(available: available) else { return nil }
             if state.cameraOn || state.changingCamera {
                 stopVideo()
                 return .stopCamera
             }
-            guard state.ready, state.roomMode != "sfu", available else { return nil }
             state.cameraError = nil
             state.changingCamera = true
             return .startCamera(front: state.cameraFront)
         case .switchCamera(let available):
             guard state.cameraOn else { state.cameraFront.toggle(); return nil }
-            guard available, !state.changingCamera, !state.cameraSwitchFailed else { return nil }
+            guard available, state.canSwitchCamera else { return nil }
             state.cameraError = nil
             state.changingCamera = true
             return .startCamera(front: !state.cameraFront)
@@ -172,12 +179,12 @@ public struct CallControls {
     }
 
     public func candidates(members: [String], userID: String, present: [String], pending: [String]) -> Set<String> {
-        guard state.ready, !state.direct else { return [] }
+        guard state.canInvite else { return [] }
         return Set(members).subtracting(present).subtracting(pending).subtracting([userID])
     }
 
     public func canInvite(_ users: Set<String>, candidates: Set<String>, slots: Int) -> Bool {
-        state.ready && !state.direct && !users.isEmpty && users.isSubset(of: candidates) && users.count <= slots
+        state.canInvite && !users.isEmpty && users.isSubset(of: candidates) && users.count <= slots
     }
 
     public func connectionStatus(retrying: Bool, peers: [String]) -> String {

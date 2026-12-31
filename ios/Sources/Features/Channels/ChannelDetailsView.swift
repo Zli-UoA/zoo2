@@ -231,13 +231,7 @@ private struct ChannelEditor: View {
 
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var valid: Bool {
-        let name = trimmedName
-        let unchangedName = name == channel.channel_name
-        let validName = !name.isEmpty && name.unicodeScalars.count <= 80 &&
-            !["all", "channel", "everyone", "here", "general"].contains(name) &&
-            name.range(of: #"\A[\p{L}\p{M}\p{N}_-]+\z"#, options: .regularExpression) != nil
-        return (unchangedName || validName) && description.unicodeScalars.count <= 250 &&
-            (name != channel.channel_name || description != (channel.description ?? ""))
+        channel.isValidEdit(name: trimmedName, description: description)
     }
 
     var body: some View {

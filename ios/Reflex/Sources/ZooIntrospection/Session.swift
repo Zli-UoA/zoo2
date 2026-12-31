@@ -40,7 +40,9 @@ public final class Session {
         if workspace == nil { await prepare() }
         let error = await dispatch(line)
         await prepare()
-        let (leaf, actions) = focus()
+        let (leaf, operations) = focus()
+        let actions = operations.filter(\.enabled)
+        let disabled = operations.filter { !$0.enabled }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let state = try JSONSerialization.jsonObject(with: encoder.encode(leaf.state))
@@ -48,6 +50,9 @@ public final class Session {
             "name": leaf.name, "tab": workspace?.core.navigation.state.selectedTab.rawValue ?? "login", "state": state,
             "actions": Dictionary(uniqueKeysWithValues: actions.map { ($0.name, $0.input) }),
         ]
+        if !disabled.isEmpty {
+            result["disabledActions"] = Dictionary(uniqueKeysWithValues: disabled.map { ($0.name, $0.input) })
+        }
         let choices = actions.filter { !$0.choices.isEmpty }
         if !choices.isEmpty { result["choices"] = Dictionary(uniqueKeysWithValues: choices.map { ($0.name, $0.choices) }) }
         if let error { result["error"] = error }
@@ -61,7 +66,7 @@ public final class Session {
         guard command["command"] as? String == "do", let name = command["action"] as? String,
               command.keys.allSatisfy({ ["command", "action", "input"].contains($0) }) else { return "コマンドの形式が不正です。" }
         let actions = focus().actions
-        guard let action = actions.first(where: { $0.name == name }) else { return "現在の画面では使えない操作です。" }
+        guard let action = actions.first(where: { $0.name == name }), action.enabled else { return "現在の画面では使えない操作です。" }
         guard let input = (command["input"] ?? [:]) as? [String: Any],
               Set(input.keys) == Set(action.input.keys) else { return "入力項目が操作の定義と一致しません。" }
         for (field, allowed) in action.choices {

@@ -16,6 +16,7 @@ struct ChatTests {
         var channel_id = "general"
         var parent_id: String?
         var content = "本文"
+        var chatEncryption = ChatRowEncryption.plaintext
         var date: Date? = Date(timeIntervalSince1970: 1)
         var updatedDate: Date? = Date(timeIntervalSince1970: 1)
         var deleted_at: String?
@@ -97,27 +98,78 @@ struct ChatTests {
 
     @Test("親が遅れて届く返信、編集と削除の古い同期結果、別会話の混入")
     func timeline() async {
-        let timeline = ChatTimeline<Post>(channelID: "general", userID: "me")
+        let channel = Channel(id: "general", channel_name: "全体", is_private: false, is_dm: false)
+        let chat = ChatSession<Post, File>(channel: channel, userID: "me", limit: 1)
+        let timeline = chat.timeline
         let root = Post(id: "1")
         let reply = Post(id: "2", user_id: "other", parent_id: "1")
         timeline.send(action: .snapshot([reply, Post(id: "3", channel_id: "other")]))
         #expect(timeline.roots == [reply])
         timeline.send(action: .snapshot([reply, root]))
         #expect(timeline.roots == [root] && timeline.replies["1"] == [reply])
-        let denied = await timeline.mutate(.delete(reply), canPost: true, expired: {}) {
+        let denied = await chat.send(action: .delete(reply), joined: true, encryptionReady: false, expired: {}) { _ in
             Issue.record("他人の投稿を削除した")
             return nil
         }
-        #expect(!denied)
+        #expect(denied == nil)
         let edited = Post(id: "1", content: "変更済み", updatedDate: Date(timeIntervalSince1970: 2))
-        _ = await timeline.mutate(.edit(root, edited.content), canPost: true, expired: {}) { edited }
+        await chat.send(action: .edit(root, edited.content), joined: true, encryptionReady: false, expired: {}) { _ in edited }
         timeline.send(action: .snapshot([root, reply]))
         #expect(timeline.roots == [edited])
-        _ = await timeline.mutate(.delete(edited), canPost: true, expired: {}) { nil }
+        await chat.send(action: .delete(edited), joined: true, encryptionReady: false, expired: {}) { _ in nil }
         timeline.send(action: .snapshot([]))
         timeline.send(action: .snapshot([root, reply]))
         #expect(timeline.roots == [reply])
         timeline.send(action: .snapshot([root, reply]))
+    }
+
+    private let source = Channel(id: "11111111-1111-4111-8111-111111111111", channel_name: "全体",
+                                 is_private: false, is_dm: false, posting_policy: "members")
+    private var forwarding: ChatForwarding {
+        ChatForwarding(active: true, user: Person(id: "me", user_name: "me", display_name: "自分"),
+                       serverURL: "https://ui.test.invalid", joined: { _ in true }, encrypted: { _ in false })
+    }
+
+    @Test("キャッシュ表示中や閲覧権限の失効後は、以前の投稿の編集・転送と新規送信を拒否する", arguments: [true, false])
+    func readOnly(revoked: Bool) async {
+        let chat = ChatSession<Post, File>(channel: source, userID: "me", limit: 1)
+        let row = Post(id: "22222222-2222-4222-8222-222222222222", channel_id: source.id)
+        chat.timeline.send(action: .snapshot([row]))
+        chat.composer.send(action: .change("下書き", parentID: nil))
+        chat.send(action: revoked ? .revoke : .cached(true))
+        let access = chat.access(joined: true, encryptionReady: true)
+        #expect(!access.canPost && !access.canEdit(row))
+        for action in [ChatSession<Post, File>.Write.post(parentID: nil), .edit(row, "編集")] {
+            let result = await chat.send(action: action, joined: true, encryptionReady: true, expired: {}) { _ in
+                Issue.record("読み取り専用の会話で書き込みが発生した")
+                return row
+            }
+            #expect(result == nil)
+        }
+        await #expect(throws: ZooError.self) {
+            try await forwarding.send(action: .forward(messageID: row.id, to: source.id, comment: ""),
+                                      in: access, message: { _ in row }, channels: [source]) { _, _ in
+                Issue.record("読み取り専用の会話から転送した")
+            }
+        }
+        #expect(chat.composer.drafts["root"] == "下書き")
+        #expect(chat.timeline.messages == (revoked ? [] : [row]))
+    }
+
+    @Test("転送先の投稿権限と、リンクを含む本文の上限を送信前に確認する", arguments: [true, false])
+    func rejectForward(restricted: Bool) async {
+        let chat = ChatSession<Post, File>(channel: source, userID: "me", limit: 1)
+        let row = Post(id: "22222222-2222-4222-8222-222222222222", channel_id: source.id)
+        let access = chat.access(joined: true, encryptionReady: true)
+        var destination = source
+        if restricted { destination.posting_policy = "managers" }
+        let comment = restricted ? "共有" : String(repeating: "あ", count: 40_000)
+        await #expect(throws: ZooError.self) {
+            try await forwarding.send(action: .forward(messageID: row.id, to: destination.id, comment: comment),
+                                      in: access, message: { _ in row }, channels: [destination]) { _, _ in
+                Issue.record("転送できない投稿を送信した")
+            }
+        }
     }
 
     @Test("履歴のページ要求を重ねず、履歴表示中の既読を抑止する")

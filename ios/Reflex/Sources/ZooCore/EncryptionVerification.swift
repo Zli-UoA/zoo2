@@ -118,35 +118,52 @@ public final class EncryptionVerification {
 
     public init() {}
 
+    public func canSend(action: Action, phase: Phase) -> Bool {
+        guard !checking else { return false }
+        let choosing = phase == .requested || phase == .chooseMethod
+        switch action {
+        case .accept: return phase == .incoming
+        case .cancel: return phase != .done && phase != .cancelled && phase != .compare
+        case .confirm, .mismatch: return phase == .compare
+        case .confirmQR: return phase == .qrConfirm
+        case .retrySave: return phase == .done
+        case .dismiss: return phase == .done || phase == .cancelled
+        case .startSas: return choosing
+        case .startScan: return choosing && !scanning
+        case .stopScan, .cameraUnavailable: return choosing && scanning
+        case .scan: return choosing && scanning && !cameraUnavailable
+        }
+    }
+
     public func send(action: Action, id: String, phase: Phase, service: any VerificationService) async {
-        guard !checking else { return }
+        guard canSend(action: action, phase: phase) else { return }
         checking = true
         defer { checking = false }
-        switch (action, phase) {
-        case (.accept, .incoming): await service.accept(id)
-        case (.cancel, _) where phase != .done && phase != .cancelled: await service.cancel(id)
-        case (.confirm, .compare): await service.confirm(id)
-        case (.mismatch, .compare): await service.mismatch(id)
-        case (.confirmQR, .qrConfirm): await service.confirmQrScanned(id)
-        case (.retrySave, .done): service.retrySave(id)
-        case (.dismiss, .done), (.dismiss, .cancelled): await service.dismiss(id)
-        case (.startScan, .chooseMethod), (.startScan, .requested):
+        switch action {
+        case .accept: await service.accept(id)
+        case .cancel:
+            scanning = false
+            await service.cancel(id)
+        case .confirm: await service.confirm(id)
+        case .mismatch: await service.mismatch(id)
+        case .confirmQR: await service.confirmQrScanned(id)
+        case .retrySave: service.retrySave(id)
+        case .dismiss: await service.dismiss(id)
+        case .startScan:
             scanning = true
             cameraUnavailable = false
-        case (.cameraUnavailable, _): cameraUnavailable = true
-        case (.stopScan, _):
+        case .cameraUnavailable: cameraUnavailable = true
+        case .stopScan:
             scanning = false
             scanNotice = nil
-        case (.startSas, .chooseMethod), (.startSas, .requested):
+        case .startSas:
             scanning = false
             await service.startSas(id)
-        case (.scan(let bytes), .chooseMethod), (.scan(let bytes), .requested):
-            guard scanning, !cameraUnavailable else { return }
+        case .scan(let bytes):
             if await service.scanQr(id, bytes: bytes) {
                 scanning = false
                 scanNotice = nil
             } else { scanNotice = "今の検証の QR ではありません。相手の画面の QR を読み取ってください。" }
-        default: break
         }
     }
 }

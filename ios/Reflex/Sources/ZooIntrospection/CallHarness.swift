@@ -21,11 +21,19 @@ final class CallHarness {
     private var pending: Set<String> = []
     private var participants: [String] = []
     private let directory: DirectoryHarness
+    private let chat: ChatHarness
+    private let encryption: EncryptionHarness
 
-    init(directory: DirectoryHarness) { self.directory = directory }
+    init(directory: DirectoryHarness, chat: ChatHarness, encryption: EncryptionHarness) {
+        self.directory = directory
+        self.chat = chat
+        self.encryption = encryption
+        directory.onCallRevoked = { [weak self] in self?.revokeChannel($0) }
+    }
 
     private func canStart(_ id: String) -> Bool {
-        directory.isJoined(id) && directory.channel(id: id)?.canCall == true
+        guard let channel = directory.channel(id: id) else { return false }
+        return chat.access(channel: channel, encryptionReady: encryption.isReady).canCall
     }
 
     private let levels = ["high", "medium", "low"]
@@ -99,19 +107,20 @@ final class CallHarness {
         }
     }
 
-    func reconcile() {
-        if let id = controls.state.channelID, !canStart(id) { finish() }
-        if let id = invitation, !canStart(id) {
+    private func revokeChannel(_ id: String) {
+        if controls.state.channelID == id { finish() }
+        if invitation == id {
             invitation = nil
             watchCallID = nil
         }
-        if let id = retry?.channelID, !canStart(id) { retry = nil }
+        if retry?.channelID == id { retry = nil }
     }
 
     func node(_ base: Node, channelID: String?) -> Node {
+        let canRetry = retry?.channelID.map(canStart) == true && !hasCall && !hasInvitation
         var actions: [Operation] = []
-        if showingCall, controls.state.sheet == nil {
-            actions.append(Operation("hideCall") { self.send(.present(false)) })
+        if showingCall {
+            actions.append(Operation("hideCall", enabled: controls.state.sheet == nil) { self.send(.present(false)) })
         }
         if invitation != nil {
             actions += [
@@ -121,26 +130,26 @@ final class CallHarness {
         } else if hasCall {
             actions += activeOperations()
         } else {
-            if let retry, let id = retry.channelID {
-                actions.append(Operation("retryCall") {
-                    self.start(channelID: id, muted: retry.muted, speaker: retry.speakerEnabled)
-                })
-            }
-            if let channelID, canStart(channelID), base.name == "conversation" || base.name == "thread" {
-                actions += [
-                    Operation("startCall") { self.start(channelID: channelID) },
-                    Operation("receiveCall") {
-                        self.watchCallID = UUID()
-                        self.invitation = channelID
-                    }
-                ]
-            }
+            actions.append(Operation("retryCall", enabled: canRetry) {
+                guard let retry = self.retry, let id = retry.channelID else { return }
+                self.start(channelID: id, muted: retry.muted, speaker: retry.speakerEnabled)
+            })
+        }
+        if let channelID {
+            let available = !hasCall && !hasInvitation && canStart(channelID)
+            actions += [
+                Operation("startCall", enabled: available) { try await self.startCall(channelID: channelID) },
+                Operation("receiveCall", enabled: available) {
+                    self.watchCallID = UUID()
+                    self.invitation = channelID
+                }
+            ]
         }
         let peers = participants.filter { $0 != "me" }.map { _ in "connected" }
         let state = State(call: controls.state, incomingCall: invitation, callParticipants: participants,
                           callInvitations: pending.sorted(),
                           callStatus: hasCall ? controls.connectionStatus(retrying: false, peers: peers) : nil,
-                          canRetryCall: retry != nil)
+                          canRetryCall: canRetry)
         return base.adding(state: state, actions: actions)
     }
 
@@ -151,15 +160,16 @@ final class CallHarness {
         if state.sheet == nil {
             actions += [
                 Operation("endCall") { self.finish() },
-                Operation("toggleMute") { self.send(.toggleMute) },
-                Operation("toggleSpeaker") { self.send(.toggleSpeaker) },
-                Operation("toggleCamera") { self.send(.toggleCamera(available: true)) },
+                Operation("toggleMute", enabled: state.canToggleMute) { self.send(.toggleMute) },
+                Operation("toggleSpeaker", enabled: state.ready) { self.send(.toggleSpeaker) },
+                Operation("toggleCamera", enabled: state.canToggleCamera(available: true)) {
+                    self.send(.toggleCamera(available: true))
+                },
+                Operation("switchCamera", enabled: state.canSwitchCamera) { self.send(.switchCamera(available: true)) },
+                Operation("showCallInvite", enabled: state.canInvite) { self.send(.sheet(.invite)) },
                 Operation("showCallParticipants") { self.send(.sheet(.participants)) },
                 Operation("showCallConnection") { self.send(.sheet(.connection)) }
             ]
-            if state.cameraOn {
-                actions.append(Operation("switchCamera") { self.send(.switchCamera(available: true)) })
-            }
         } else {
             actions.append(Operation("closeCallSheet") { self.send(.sheet(nil)) })
         }
@@ -169,33 +179,29 @@ final class CallHarness {
                 if let index = self.levels.firstIndex(of: input.quality) { self.send(.quality(index)) }
             })
         }
-        if !state.direct {
-            if state.sheet == nil {
-                actions.append(Operation("showCallInvite") { self.send(.sheet(.invite)) })
-            }
-            if state.sheet == .invite, let id = state.channelID {
-                let members = directory.callMembers(id).filter { !$0.is_bot && !$0.is_deactivated }
-                let candidates = controls.candidates(members: members.map(\.id), userID: directory.user.id,
-                                                     present: participants, pending: pending.sorted())
-                let slots = controls.slots(participants: participants.count, pending: pending)
-                actions.append(Operation("inviteToCall", ["userID": "string"], choices: ["userID": candidates.sorted()]) {
-                    (input: User) in
-                    let action = CallControls.Action.invite([input.userID], candidates: candidates, slots: slots)
-                    guard case .invite(let ids) = self.controls.send(action: action) else { return }
-                    self.pending.formUnion(ids)
-                    self.controls.receive(.invited(ids.count, requested: ids.count))
-                    self.controls.receive(.invitationSettled)
-                    self.send(.sheet(nil))
-                })
-            }
-            if state.sheet == nil, !pending.isEmpty {
-                actions.append(Operation("cancelCallInvite", ["userID": "string"], choices: ["userID": pending.sorted()]) {
-                    (input: User) in
-                    guard case .cancelInvitation(let id) = self.controls.send(action: .cancelInvitation(input.userID)) else { return }
-                    self.pending.remove(id)
-                    self.controls.receive(.cancellationSettled(id))
-                })
-            }
+        if state.sheet == .invite, let id = state.channelID {
+            let members = directory.callMembers(id).filter { !$0.is_bot && !$0.is_deactivated }
+            let candidates = controls.candidates(members: members.map(\.id), userID: directory.user.id,
+                                                 present: participants, pending: pending.sorted())
+            let slots = controls.slots(participants: participants.count, pending: pending)
+            actions.append(Operation("inviteToCall", ["userID": "string"], choices: ["userID": candidates.sorted()]) {
+                (input: User) in
+                let action = CallControls.Action.invite([input.userID], candidates: candidates, slots: slots)
+                guard case .invite(let ids) = self.controls.send(action: action) else { return }
+                self.pending.formUnion(ids)
+                self.controls.receive(.invited(ids.count, requested: ids.count))
+                self.controls.receive(.invitationSettled)
+                self.send(.sheet(nil))
+            })
+        }
+        if state.sheet == nil {
+            actions.append(Operation("cancelCallInvite", ["userID": "string"], choices: ["userID": pending.sorted()],
+                                     enabled: state.canInvite && !pending.isEmpty) {
+                (input: User) in
+                guard case .cancelInvitation(let id) = self.controls.send(action: .cancelInvitation(input.userID)) else { return }
+                self.pending.remove(id)
+                self.controls.receive(.cancellationSettled(id))
+            })
         }
         return actions
     }

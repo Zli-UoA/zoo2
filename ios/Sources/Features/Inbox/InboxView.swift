@@ -12,7 +12,6 @@ struct InboxView: View {
     let isActive: Bool
     let openChat: @MainActor (String, String?) async -> Bool
     @Environment(\.scenePhase) private var scenePhase
-    @State private var readingAll = false
 
     var body: some View {
         List {
@@ -39,7 +38,7 @@ struct InboxView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: AppDesign.minimumControlSize)
-                    .disabled(store.loadingMore)
+                    .disabled(!store.canLoadMore)
                     .accessibilityIdentifier("inbox-load-more")
                 }
             }
@@ -64,15 +63,11 @@ struct InboxView: View {
             if store.unreadCount > 0 {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("すべて既読", systemImage: "checkmark.circle") {
-                        readingAll = true
-                        Task {
-                            await store.send(action: .markAllRead)
-                            readingAll = false
-                        }
+                        Task { await store.send(action: .markAllRead) }
                     }
                     .accessibilityLabel("すべて既読にする")
                     .accessibilityIdentifier("inbox-read-all")
-                    .disabled(readingAll)
+                    .disabled(!store.canMarkAllRead)
                 }
             }
         }

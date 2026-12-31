@@ -7,18 +7,22 @@ struct Operation {
     let name: String
     let input: [String: String]
     let choices: [String: [String]]
+    let enabled: Bool
     let invoke: @MainActor (Data) async throws -> Void
 
-    init(_ name: String, perform: @escaping @MainActor () async throws -> Void) {
+    init(_ name: String, enabled: Bool = true, perform: @escaping @MainActor () async throws -> Void) {
         self.name = name
+        self.enabled = enabled
         input = [:]
         choices = [:]
         invoke = { _ in try await perform() }
     }
 
     init<Input: Decodable>(_ name: String, _ input: [String: String], choices: [String: [String]] = [:],
-                           perform: @escaping @MainActor (Input) async throws -> Void) {
+                           enabled: Bool = true, perform: @escaping @MainActor (Input) async throws -> Void) {
         self.name = name
+        // 選択肢を指定した引数は必須なので、候補が空なら有効な入力が存在しない。
+        self.enabled = enabled && !choices.values.contains(where: \.isEmpty)
         self.input = input
         self.choices = choices
         invoke = { data in

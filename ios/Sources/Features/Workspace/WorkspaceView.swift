@@ -42,16 +42,7 @@ struct WorkspaceView: View {
             workspace.compactNavigation = sizeClass != .regular
         }
         .onChange(of: homeVisible, initial: true) { _, visible in
-            if !visible, workspace.profileTab == .home {
-                // 設定の「ホームを表示」を切った画面のまま、チャンネルのタブへ移す。
-                let settings = workspace.profileSettingsShown
-                // チャンネルのタブに会話が積まれていると、一覧に重ねるプロフィールを出せないので一覧へ戻す。
-                workspace.channelPath = []
-                workspace.selectedTab = .channels
-                workspace.profileTab = .channels
-                workspace.profileSettingsShown = settings
-            }
-            if !visible, workspace.selectedTab == .home { workspace.selectedTab = .channels }
+            workspace.navigation.send(action: .setHomeVisible(visible))
             workspace.inbox.setFederationEnabled(visible)
         }
         .onChange(of: pendingZapURL, initial: true) { _, incoming in
@@ -190,7 +181,7 @@ struct WorkspaceView: View {
     /// プロフィールは各タブの右上のアイコンから、そのタブの画面に重ねて開く。
     private var compactTabs: some View {
         TabView(selection: $workspace.selectedTab) {
-            if homeVisible {
+            if workspace.navigation.state.availableTabs.contains(.home) {
                 Tab("ホーム", systemImage: "house.fill", value: WorkspaceTab.home) {
                     NavigationStack {
                         HomeView(store: workspace.home, workspace: workspace,

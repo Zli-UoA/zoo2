@@ -45,9 +45,10 @@ final class WorkspaceHarness {
         personal = PersonalHarness(preferences: preferences)
         self.content = content
         self.account = account
-        directory = DirectoryHarness(navigation: content.core.navigation)
+        directory = DirectoryHarness(core: content.core)
         chat = ChatHarness(directory: directory)
-        calls = CallHarness(directory: directory)
+        calls = CallHarness(directory: directory, chat: chat, encryption: encryption)
+        directory.onChange = { [weak chat] in chat?.channelDidChange($0) }
         directory.onLeave = { [weak self] id in
             self?.chat.revoke(id)
             self?.previewURLs = self?.previewURLs.filter { $0.key.channelID != id } ?? [:]
@@ -58,11 +59,17 @@ final class WorkspaceHarness {
     var core: WorkspaceCore { content.core }
 
     func prepare() async {
+        core.navigation.send(action: .setHomeVisible(personal.settings.state.homeVisible))
         let tab = core.navigation.state.selectedTab
         if tab == .home { await home.prepare() }
         directory.inbox.setFederationEnabled(personal.settings.state.homeVisible)
         await directory.prepare(tab: tab)
-        calls.reconcile()
+        if let route = core.navigation.state.path.last, let channel = directory.channel(id: route.channelID) {
+            let focused = content.focusedMessageID(channelID: route.channelID, parentID: route.parentID)
+            chat.prepare(channel: channel, parentID: route.parentID, focusedMessageID: focused, searchItems: core.search.state.items)
+        } else {
+            chat.suspend()
+        }
         if tab != .profile || core.navigation.state.profilePath.isEmpty || calls.hasCall || calls.hasInvitation {
             personal.settings.send(action: .stopMicrophone)
         }
@@ -75,6 +82,7 @@ final class WorkspaceHarness {
         delivery.cancel()
         previews.close()
         home.shutdown()
+        chat.shutdown()
         directory.shutdown()
         core.shutdown()
         personal.shutdown()
@@ -91,6 +99,7 @@ final class WorkspaceHarness {
     }
 
     func node() -> Node {
+        if let modal = encryption.modal() ?? personal.modal(account: account) ?? directory.modal() { return modal }
         if calls.showingCall { return withWatch(calls.node(Node("call"), channelID: nil)) }
         let nav = core.navigation
         let state = nav.state
@@ -98,8 +107,8 @@ final class WorkspaceHarness {
         let screen: Node
         let route = state.path.last
         let channel = route.flatMap { directory.channel(id: $0.channelID) }
-        let locked = channel?.requiresUnlock(encryptionReady: encryption.isReady) == true
-        let canPost = channel.map { directory.isJoined($0.id) && $0.allowsPosting(encryptionReady: encryption.isReady) } ?? false
+        let access = channel.map { chat.access(channel: $0, encryptionReady: encryption.isReady) }
+        let canPost = access?.canPost == true
         switch tab {
         case .home:
             screen = home.node()
@@ -140,13 +149,10 @@ final class WorkspaceHarness {
             screen = core.search.node()
         }
 
-        if let modal = personal.modal(account: account) ?? directory.modal() { return modal }
-
         var leaf = screen
-        if let route, let channel {
-            leaf = chat.node(leaf, channel: channel, parentID: route.parentID, locked: locked, canPost: canPost,
-                             forwardTargets: channel.encrypted == true ? [] : directory.forwardTargets) {
-                if nav.state.path.last == route { nav.send(action: .goBack) }
+        if let route, let channel, let access {
+            leaf = chat.node(leaf, channel: channel, parentID: route.parentID, access: access) {
+                nav.send(action: .closeThread(route))
             }
         }
         switch tab {
@@ -160,10 +166,11 @@ final class WorkspaceHarness {
         case .home, .search: break
         }
         leaf = calls.node(leaf, channelID: route?.channelID)
-        leaf = integrations(leaf, previewRoute: locked ? nil : route)
-        let canGoBack = !state.path.isEmpty || (tab == .profile && !state.profilePath.isEmpty)
-        let stack = Node("stack", actions: canGoBack ? [Operation("goBack") { nav.send(action: .goBack) }] : [], child: leaf)
-        let availableTabs = WorkspaceTab.allCases.filter { $0 != .home || personal.settings.state.homeVisible }.map(\.rawValue)
+        leaf = integrations(leaf, previewRoute: access?.locked == true ? nil : route)
+        let stack = Node("stack", actions: [
+            Operation("goBack", enabled: state.canGoBack) { nav.send(action: .goBack) }
+        ], child: leaf)
+        let availableTabs = state.availableTabs.map(\.rawValue)
         let tabs = Node("tabs", actions: [
             Operation("selectTab", ["tab": availableTabs.joined(separator: "|")], choices: ["tab": availableTabs]) { (input: TabInput) in
                 nav.send(action: .selectTab(input.tab))
@@ -192,8 +199,8 @@ extension GlobalSearchStore {
                 await self.send(action: .setFilters(input))?.value
             },
             Operation("resetFilters") { await self.send(action: .resetFilters)?.value },
-            Operation("loadOlder") { await self.send(action: .loadOlder)?.value },
-            Operation("retry") { await self.send(action: .retry)?.value },
+            Operation("loadOlder", enabled: state.canLoadOlder) { await self.send(action: .loadOlder)?.value },
+            Operation("retry", enabled: state.canRetry) { await self.send(action: .retry)?.value },
             Operation("openResult", ["rowID": "string"], choices: ["rowID": state.items.map(\.rowID)]) { (input: ResultInput) in
                 await self.send(action: .openResult(rowID: input.rowID))?.value
             },

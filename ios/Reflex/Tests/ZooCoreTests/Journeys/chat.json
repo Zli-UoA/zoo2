@@ -7,7 +7,7 @@
   {"command":"do","action":"setSensitive","input":{"fileID":"00000000-0000-4000-8000-000000000001","sensitive":true},"expect":{"state":{"files":[{"id":"00000000-0000-4000-8000-000000000001","name":"会議.pdf","isSensitive":true}]}}},
   {"command":"do","action":"setDraft","input":{"text":"送付します"},"expect":{"state":{"draft":"送付します"}}},
   {"command":"do","action":"sendMessage","expect":{"state":{"draft":"","files":[],"messages":{"post-1":{"text":"送付します","mine":true}}}}},
-  {"command":"do","action":"saveAttachment","input":{"fileID":"00000000-0000-4000-8000-000000000001","destination":"files"},"expect":{"error":"画面にない対象です。"}},
+  {"command":"do","action":"saveAttachment","input":{"fileID":"00000000-0000-4000-8000-000000000001","destination":"files"},"expect":{"error":"現在の画面では使えない操作です。","disabledActions":{"saveAttachment":{"fileID":"string"}}}},
   {"command":"do","action":"revealAttachment","input":{"fileID":"00000000-0000-4000-8000-000000000001","revealed":true},"expect":{"state":{"revealedFileIDs":["00000000-0000-4000-8000-000000000001"]}}},
   {"command":"do","action":"saveAttachment","input":{"fileID":"00000000-0000-4000-8000-000000000001","destination":"files"},"expect":{"state":{"exportedFile":"会議.pdf"}}},
   {"command":"do","action":"dismissExport","expect":{"state":{"exportedFile":null}}},
@@ -41,5 +41,11 @@
   {"command":"do","action":"setDraft","input":{"text":"別の会話"},"expect":{"state":{"canSend":true}}},
   {"command":"do","action":"sendMessage","expect":{"state":{"messages":{"post-3":{"text":"別の会話"}}}}},
   {"command":"do","action":"openThread","input":{"parentID":"shortcut-2","focusComposer":false},"expect":{"state":{"threadDetails":{"membership":"none"}}}},
-  {"command":"do","action":"selectTab","input":{"tab":"channels"},"expect":{"name":"thread","state":{"parentID":"shortcut-1","threadDetails":{"membership":"joined"}}}}
+  {"command":"do","action":"selectTab","input":{"tab":"channels"},"expect":{"name":"thread","state":{"parentID":"shortcut-1","threadDetails":{"membership":"joined"}}}},
+  {"command":"do","action":"selectTab","input":{"tab":"search"},"expect":{"name":"search"}},
+  {"command":"do","action":"setText","input":{"text":"古い"},"expect":{"state":{"text":"古い"}}},
+  {"command":"do","action":"submit","expect":{"state":{"items":[]}}},
+  {"command":"do","action":"loadOlder","expect":{"choices":{"openResult":{"rowID":["message-preview-old"]}}}},
+  {"command":"do","action":"openResult","input":{"rowID":"message-preview-old"},"expect":{"name":"conversation","state":{"focusedMessageID":"preview-old","messages":{"preview-old":{"text":"半年前の会議の資料です。"}}}}},
+  {"command":"do","action":"markRead","input":{"messageID":"preview-old"},"expect":{"state":{"readThrough":"preview-old"}}}
 ]

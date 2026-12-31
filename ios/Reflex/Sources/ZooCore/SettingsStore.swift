@@ -95,6 +95,11 @@ public final class SettingsStore {
         self.authorize = authorize
     }
 
+    public var canEnablePush: Bool { !enabling && (!push.enabled || push.registrationFailed) }
+    public var canTestPush: Bool { push.canSendTest && !push.sendingTest }
+    public var canAuthorizeSiri: Bool { !requestingSiri && permission() == .notDetermined }
+    public var canStartMicrophone: Bool { canTest() && microphone()?.running == false }
+
     @discardableResult
     public func send(action: Action) -> Task<Void, Never>? {
         switch action {
@@ -105,7 +110,7 @@ public final class SettingsStore {
             homeVisible = visible
             saveHomeVisibility(visible)
         case .enablePush:
-            guard !enabling, !push.enabled || push.registrationFailed else { return nil }
+            guard canEnablePush else { return nil }
             enabling = true
             return Task {
                 await push.enable()
@@ -113,11 +118,11 @@ public final class SettingsStore {
             }
         case .disablePush: push.disable()
         case .testPush:
-            guard push.canSendTest, !push.sendingTest else { return nil }
+            guard canTestPush else { return nil }
             return Task { await push.sendTest() }
         case .refreshSiri: siri = permission()
         case .authorizeSiri:
-            guard !requestingSiri, permission() == .notDetermined else { return nil }
+            guard canAuthorizeSiri else { return nil }
             requestingSiri = true
             return Task {
                 await authorize()
@@ -125,7 +130,7 @@ public final class SettingsStore {
                 requestingSiri = false
             }
         case .startMicrophone:
-            if canTest() { microphone()?.start() }
+            if canStartMicrophone { microphone()?.start() }
         case .stopMicrophone: microphone()?.stop()
         }
         return nil

@@ -115,6 +115,15 @@ public struct Channel: Codable, Identifiable, Hashable, Sendable {
         archive_at == nil && canAdminister(by: user)
     }
 
+    public func isValidEdit(name: String, description: String) -> Bool {
+        let unchangedName = name == channel_name
+        let validName = !name.isEmpty && name.unicodeScalars.count <= 80 &&
+            !["all", "channel", "everyone", "here", "general"].contains(name) &&
+            name.range(of: #"\A[\p{L}\p{M}\p{N}_-]+\z"#, options: .regularExpression) != nil
+        return (unchangedName || validName) && description.unicodeScalars.count <= 250 &&
+            (!unchangedName || description != (self.description ?? ""))
+    }
+
     public func canAdminister(by user: Person) -> Bool {
         !is_dm && deleted_at == nil && !user.is_deactivated &&
         (created_user_id == user.id || user.is_admin == true)

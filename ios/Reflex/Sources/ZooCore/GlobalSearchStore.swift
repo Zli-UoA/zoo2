@@ -18,6 +18,8 @@ public final class GlobalSearchStore {
         public fileprivate(set) var hasReversedDays = false
         public fileprivate(set) var error: String?
 
+        public var canLoadOlder: Bool { phase == .loaded && !loadingOlder && nextCursor != nil }
+        public var canRetry: Bool { phase == .failed }
         public var isSearching: Bool { phase == .loading || loadingOlder }
 
         fileprivate mutating func clearResults() {
@@ -125,10 +127,10 @@ public final class GlobalSearchStore {
             state.hasReversedDays = filters.hasReversedDays(calendar: calendar)
             if !requestedText.isEmpty { return start(cursor: nil) }
         case .viewAction(.loadOlder):
-            guard state.phase == .loaded, !state.loadingOlder, let cursor = state.nextCursor else { return nil }
+            guard state.canLoadOlder, let cursor = state.nextCursor else { return nil }
             return start(cursor: cursor)
         case .viewAction(.retry):
-            guard state.phase == .failed else { return nil }
+            guard state.canRetry else { return nil }
             return start(cursor: state.nextCursor)
         case .viewAction(.openResult(let id)):
             guard let item = state.items.first(where: { $0.rowID == id }) else { return nil }

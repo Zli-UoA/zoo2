@@ -231,7 +231,11 @@ do goBack
 EOF
 ```
 
-CLI は起動ごとに固定データから始まります。各行に対して、現在の画面名 `name`、表示状態 `state`、操作と入力の型 `actions` を JSON で返します。ID を指定する操作では、選べる値を `choices` で確認できます。入力に誤りがあれば、画面を変えずに `error` を返します。
+CLI は起動ごとに固定データから始まります。入力1行につき、画面名 `name`、表示状態 `state`、実行できる操作と入力の型 `actions` を JSON で返します。現在の画面にあっても実行できない操作は `disabledActions` に入ります。シートの背後にある操作はどちらにも含めません。
+
+- `choices` がある項目は、列挙された値から選びます。`setFilters` の `senders` や `channels` など、ID の配列を直接渡す項目もあります。
+- コマンドの形式、操作名、引数のキーや型、選択肢などに誤りがあると、応答のトップレベルに `error` が入ります。無効な操作を実行した場合も同様です。
+- 画面で入力を検証した結果は `state` で確認します。検索語が多すぎる場合は `state.validationError`、フォームの入力エラーは `state.formError`、チャンネル名のエラーは `state.directoryError` に入ります。
 
 [操作シナリオ](Reflex/Tests/ZooCoreTests/Journeys/)には、ホームの表示設定と投稿の読み込み、チャンネルの管理、DM、通知、通話と着信、暗号化、プロフィール、ZAP、SiriやWatchからの操作、ログアウトと再ログインの例もあります。実行範囲とテストの追加方法は[Reflexの設計](docs/architecture.md#reflex)を参照してください。
 

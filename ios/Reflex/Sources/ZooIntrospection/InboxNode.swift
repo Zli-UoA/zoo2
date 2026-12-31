@@ -15,7 +15,7 @@ extension InboxStore {
     func node(_ base: Node, open: @escaping @MainActor (String, String?) -> Bool) -> Node {
         let pending = entries.filter(\.pendingFollow).map(\.noticeID)
         let state = State(entries: entries, unreadCount: unreadCount, hasMore: hasMore, pendingFollowIDs: pending, error: error)
-        var actions = [
+        let actions = [
             Operation("refreshInbox") { await self.send(action: .refresh) },
             Operation("markNoticeRead", ["noticeID": "string"],
                       choices: ["noticeID": entries.filter(\.isUnread).map(\.noticeID)]) { (input: NoticeID) in
@@ -33,14 +33,10 @@ extension InboxStore {
                       choices: ["noticeID": entries.filter { $0.channelID != nil }.map(\.noticeID)]) { (input: NoticeID) in
                 guard let entry = self.entries.first(where: { $0.noticeID == input.noticeID }) else { return }
                 _ = await self.open(entry, via: open)
-            }
+            },
+            Operation("loadMoreNotices", enabled: canLoadMore) { await self.send(action: .loadMore) },
+            Operation("markAllRead", enabled: canMarkAllRead) { await self.send(action: .markAllRead) }
         ]
-        if hasMore && !loadingMore {
-            actions.append(Operation("loadMoreNotices") { await self.send(action: .loadMore) })
-        }
-        if unreadCount > 0 {
-            actions.append(Operation("markAllRead") { await self.send(action: .markAllRead) })
-        }
         return base.adding(state: state, actions: actions)
     }
 }

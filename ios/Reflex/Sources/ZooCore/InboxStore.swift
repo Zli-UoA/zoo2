@@ -94,6 +94,9 @@ public final class InboxStore {
         self.userID = userID
     }
 
+    public var canLoadMore: Bool { active && federationEnabled && hasMore && !loadingMore }
+    public var canMarkAllRead: Bool { active && !markingAll && unreadCount > 0 }
+
     public enum Action {
         case refresh, loadMore, markAllRead
         case markRead(InboxEntry)
@@ -321,7 +324,7 @@ public final class InboxStore {
     }
 
     public func loadMore() async {
-        guard active, federationEnabled, !Task.isCancelled, let cursor = nextCursor, !loadingMore else { return }
+        guard canLoadMore, !Task.isCancelled, let cursor = nextCursor else { return }
         guard !fetching else { moreRequested = true; return }
         fetching = true
         loadingMore = true
@@ -564,7 +567,7 @@ public final class InboxStore {
     }
 
     public func markAllRead() async {
-        guard active, !markingAll, unreadCount > 0 else { return }
+        guard canMarkAllRead else { return }
         markingAll = true
         defer { markingAll = false }
         let ids = Set(channelRows.map(\.id) + federationRows.map(\.id))
