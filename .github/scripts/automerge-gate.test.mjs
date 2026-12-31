@@ -47,13 +47,13 @@ test('expected workflows come from PR paths before jobs are registered', () => {
   assert.deepEqual(expectedWorkflows(['docs/readme.md'], [{ path: 'always.yaml', source: 'on:\n  pull_request:\n' }]), ['always.yaml']);
 });
 
-function fixture({ status = 'completed', conclusion = 'success', reviews = [], permission = 'read', auto = true, failApi = false } = {}) {
+function fixture({ status = 'completed', conclusion = 'success', reviews = [], permission = 'read', auto = true, failApi = false, files = ['frontend/a.ts'], extraRuns = [] } = {}) {
   const writes = [];
   const pr = { state: 'open', number: 7, head: { sha: 'a'.repeat(40) }, auto_merge: auto ? {} : null };
   let previous = 'success';
   const github = { rest: {
-    pulls: { get: async () => ({ data: pr }), listFiles: async () => ({ data: [{ filename: 'frontend/a.ts' }] }), listReviews: async () => ({ data: reviews }) },
-    actions: { listWorkflowRunsForRepo: async () => { if (failApi) throw new Error('API unavailable'); return { data: [run({ status, conclusion })] }; } },
+    pulls: { get: async () => ({ data: pr }), listFiles: async () => ({ data: files.map(filename => ({ filename })) }), listReviews: async () => ({ data: reviews }) },
+    actions: { listWorkflowRunsForRepo: async () => { if (failApi) throw new Error('API unavailable'); return { data: [run({ status, conclusion }), ...extraRuns] }; } },
     checks: { listSuitesForRef: async () => ({ data: [{ id: 1 }] }), listForSuite: async () => ({ data: [check({ status, conclusion })] }) },
     repos: {
       getCollaboratorPermissionLevel: async () => ({ data: { permission } }),
@@ -63,6 +63,27 @@ function fixture({ status = 'completed', conclusion = 'success', reviews = [], p
   }, paginate: async (method, params) => (await method(params)).data };
   return { github, pr, writes, repo: { owner: 'org', repo: 'repo' }, number: 7, workflows: [], targetUrl: 'https://example.test/run' };
 }
+
+test('an existing Android PR can pass after iOS starts refreshing images on every PR', async () => {
+  const f = fixture({ files: ['frontend-compose/androidApp/src/main/kotlin/zoo/android/MainActivity.kt'] });
+  const path = 'ci-ios.yaml';
+  f.loadWorkflows = async () => [{ path, source: readFileSync(new URL(`../workflows/${path}`, import.meta.url), 'utf8') }];
+  assert.equal((await evaluatePullRequest(f)).state, 'success');
+});
+
+test('the gate waits for relevant iOS runs and counts failures in runs that started', async () => {
+  const path = 'ci-ios.yaml';
+  const workflows = [{ path, source: readFileSync(new URL(`../workflows/${path}`, import.meta.url), 'utf8') }];
+  const shared = fixture({ files: ['proto/zoo/session/v1/session.proto'] });
+  assert.deepEqual(await evaluatePullRequest({ ...shared, workflows }), {
+    state: 'pending', description: 'Waiting for CI: ci-ios.yaml',
+  });
+  const failedRefresh = fixture({
+    files: ['frontend-compose/androidApp/src/main/kotlin/zoo/android/MainActivity.kt'],
+    extraRuns: [run({ id: 11, path: `.github/workflows/${path}`, check_suite_id: 2, conclusion: 'failure' })],
+  });
+  assert.equal((await evaluatePullRequest({ ...failedRefresh, workflows })).state, 'failure');
+});
 
 test('pending CI writes pending and returns after one snapshot instead of polling', async () => {
   const f = fixture({ status: 'in_progress', conclusion: null });

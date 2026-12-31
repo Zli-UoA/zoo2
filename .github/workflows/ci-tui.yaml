@@ -20,7 +20,9 @@ on:
       - "crates/zoo-crypto/**"
       - "rust-toolchain.toml"
       - ".cargo/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/select-tests.yaml"
+      - ".github/scripts/ci-changes.mjs"
       - ".github/scripts/*test-selection*.mjs"
       - ".github/workflows/ci-tui.yaml"
       - ".github/workflows/select-runner.yaml"
@@ -52,6 +54,11 @@ jobs:
     needs: [runner, test-selection]
     runs-on: ${{ (github.event.pull_request.head.repo.fork || github.event_name == 'merge_group') && 'ubuntu-latest' || fromJSON(needs.runner.outputs.runs-on || '"zli-kubecamp-no-docker"') }}
     timeout-minutes: 20
+    env:
+      # 4 つの独立クレート（zoo-components / client-types / client-core / tui）で target とキャッシュを共有し、
+      # 共通依存の重複コンパイルとデバッグ情報肥大化を防ぐ。
+      CARGO_TARGET_DIR: ${{ github.workspace }}/tui/target
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     defaults:
       run:
         working-directory: ./tui
@@ -70,6 +77,8 @@ jobs:
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: clippy, rustfmt
+      - name: Setup mold linker
+        uses: ./.github/actions/setup-mold
       - name: Restore Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:

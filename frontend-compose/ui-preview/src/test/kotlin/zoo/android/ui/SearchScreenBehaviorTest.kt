@@ -39,6 +39,37 @@ class SearchScreenBehaviorTest {
     }
 
     @Test
+    fun searchKeepsTheQueryWithoutReopeningTheImeWhenThePageIsReactivated() {
+        var input by mutableStateOf("")
+        var showingProfile by mutableStateOf(false)
+        val author = AndroidScreen.Profile("Author", "", emptyList(), parent = TopPage.Search)
+        ui.setContent {
+            val matches = SearchScreenState(input, input, GlobalSearchType.All, directory = SearchDirectory.Users,
+                candidates = listOf(SearchCandidate("author", SearchDirectory.Users, "Author", "@author")))
+            AndroidScreens(if (showingProfile) author else AndroidScreen.Search(matches), false, true, dispatch = { action ->
+                when (action) {
+                    is AndroidUiAction.SearchMessages -> input = action.text
+                    is AndroidUiAction.OpenSearchCandidate -> showingProfile = true
+                    else -> Unit
+                }
+            }) { _, _ -> }
+        }
+        val field = ui.onNodeWithTag("global-search-field")
+        field.assertIsFocused().performTextInput("会議")
+        val candidate = ui.onNodeWithText("Author").assertIsDisplayed()
+        ui.mainClock.autoAdvance = false
+        try {
+            candidate.performClick()
+            ui.mainClock.advanceTimeBy(48)
+            ui.runOnIdle { showingProfile = false }
+            ui.mainClock.advanceTimeBy(300)
+            field.assertIsNotFocused().assertTextContains("会議")
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     fun shortenedSnippetKeepsItsInlineFormula() {
         val body = """01234567890123456789 needle \(x^2\)"""
         show(search("needle", listOf(results.first().copy(body = body))))

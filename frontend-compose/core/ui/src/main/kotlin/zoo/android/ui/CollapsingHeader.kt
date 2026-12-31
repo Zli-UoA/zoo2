@@ -1,6 +1,9 @@
 package zoo.android.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -21,6 +24,7 @@ import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 
 class CollapsingHeaderState {
@@ -33,6 +37,8 @@ fun CollapsingHeader(
     header: @Composable () -> Unit,
     forceVisible: Boolean = false,
     sharedState: CollapsingHeaderState? = null,
+    reducedMotion: Boolean = LocalReducedMotion.current,
+    bodyModifier: @Composable (Dp, State<Float>) -> Modifier = { _, _ -> Modifier },
     content: @Composable ColumnScope.(Dp, Boolean) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -43,11 +49,11 @@ fun CollapsingHeader(
         if (sharedState == null) visibleState.value = value else sharedState.visible = value
     }
     LaunchedEffect(forceVisible) { if (forceVisible) setVisible(true) }
-    val scroll = remember(threshold, sharedState) {
+    val scroll = remember(threshold, sharedState, forceVisible) {
         object : NestedScrollConnection {
             private var distance = 0f
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput) {
+                if (!forceVisible && source == NestedScrollSource.UserInput) {
                     val delta = if (consumed.y == 0f) available.y.coerceAtLeast(0f) else consumed.y
                     if (delta != 0f) {
                         if (distance * delta < 0) distance = 0f
@@ -63,16 +69,22 @@ fun CollapsingHeader(
         }
     }
     val shown = (sharedState?.visible ?: visibleState.value) || forceVisible
-    val reportHeader = LocalHeaderVisibility.current
-    if (LocalPageActive.current) SideEffect { reportHeader(shown) }
+    val transition = updateTransition(shown, label = "Collapsing header")
+    // 見出しの移動とステータスバーの色を同じ進捗で変える。
+    val motionMillis = if (reducedMotion) 0 else PageHeaderDesign.motionMillis
+    val coverage = transition.animateFloat(transitionSpec = { tween(motionMillis) },
+        label = "Header coverage") { if (it) 1f else 0f }
+    val reportHeader = LocalHeaderCoverage.current
+    if (LocalPageActive.current) SideEffect { reportHeader(coverage) }
     // 先にヘッダーを測り、同じフレームで一覧の余白とスクロール位置を決める。
     SubcomposeLayout(Modifier.fillMaxSize().clipToBounds().nestedScroll(scroll)) { constraints ->
         val bar = subcompose("header") {
             Box {
-                AnimatedVisibility(
-                    visible = shown,
-                    enter = slideInVertically { -it },
-                    exit = slideOutVertically { -it },
+                val slide = tween<IntOffset>(motionMillis)
+                transition.AnimatedVisibility(
+                    visible = { it },
+                    enter = slideInVertically(slide) { -it },
+                    exit = slideOutVertically(slide) { -it },
                 ) {
                     Box(Modifier.onSizeChanged {
                         if (sharedState == null) heightState.intValue = it.height else sharedState.height = it.height
@@ -83,7 +95,7 @@ fun CollapsingHeader(
         // 非表示の間も余白を維持し、読み進めた位置をずらさない。
         val height = (if (shown) bar.height else sharedState?.height ?: heightState.intValue).toDp()
         val body = subcompose("content") {
-            Column(Modifier.fillMaxSize()) { content(height, shown) }
+            Column(Modifier.fillMaxSize().then(bodyModifier(height, coverage))) { content(height, shown) }
         }.single().measure(constraints)
         layout(body.width, body.height) {
             body.placeRelative(0, 0)

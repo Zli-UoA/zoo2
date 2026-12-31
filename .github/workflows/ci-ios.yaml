@@ -3,36 +3,10 @@ name: iOSビルド環境の検証
 on:
   workflow_call:
   workflow_dispatch:
+  # Reevaluate every PR head so PR images can replace stale iOS captures
+  # even after the last iOS change is removed from the PR.
   pull_request:
-    paths:
-      - "proto/**"
-      - "flake.nix"
-      - "flake.lock"
-      - "rust-toolchain.toml"
-      - ".cargo/**"
-      - "ios/Scripts/build-crypto-xcframework.sh"
-      - "ios/Scripts/prepare-cloud-build.sh"
-      - "ios/Scripts/cloud-release.test.mjs"
-      - "ios/Scripts/app-store.test.mjs"
-      - "ios/Sources/Resources/PrivacyInfo.xcprivacy"
-      - "ios/ci_scripts/**"
-      - "crates/zoo-crypto/**"
-      - "crates/zoo-crypto-ffi/**"
-      - ".github/workflows/ci-ios.yaml"
-      - ".github/workflows/merge-queue.yaml"
-      - ".github/scripts/ios-test-selection.mjs"
-      - ".github/scripts/merge-queue-changes.mjs"
-      - ".github/workflows/select-tests.yaml"
-      - ".github/scripts/test-selection.mjs"
-      - ".github/scripts/test-selection-diff.mjs"
-      - ".github/scripts/workflow-test-selection.mjs"
-      # check・capture・unit の候補。最終判定は選別ジョブで行う。
-      - "ios/**"
-      - "!ios/**/*.md"
-      - "!ios/docs/**"
-      - "!ios/artifacts/**"
-      - "!ios/app-store/**"
-  # main の画像を、PR に貼る画像の比較元にする（docs/pr-images.md）。
+  # main の画像は PR の比較元にする。PR の必須判定とマージキューもこの paths を読む。
   push:
     branches: [main]
     paths:
@@ -49,13 +23,14 @@ on:
       - "ios/ci_scripts/**"
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-ffi/**"
+      - ".github/actions/ios-crypto-xcframework/**"
       - ".github/workflows/ci-ios.yaml"
       - ".github/workflows/merge-queue.yaml"
       - ".github/scripts/ios-test-selection.mjs"
       - ".github/scripts/merge-queue-changes.mjs"
-      - ".github/workflows/select-tests.yaml"
-      - ".github/scripts/test-selection.mjs"
-      - ".github/scripts/test-selection-diff.mjs"
+      - ".github/workflows/select-apple-tests.yaml"
+      - ".github/scripts/apple-test-selection.mjs"
+      - ".github/scripts/ci-changes.mjs"
       - ".github/scripts/workflow-test-selection.mjs"
       # check・capture・unit の候補。最終判定は選別ジョブで行う。
       - "ios/**"
@@ -75,12 +50,12 @@ concurrency:
 jobs:
   # 変更した入力に応じて check・capture・unit を選ぶ（.github/scripts/ios-test-selection.mjs）。
   test-selection:
-    uses: ./.github/workflows/select-tests.yaml
+    uses: ./.github/workflows/select-apple-tests.yaml
     with:
       workflow: ci-ios
 
   capture-skipped:
-    if: github.event_name == 'pull_request' && !fromJSON(needs.test-selection.outputs.ios).capture
+    if: github.event_name == 'pull_request' && !fromJSON(needs.test-selection.outputs.plan).capture
     needs: test-selection
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -93,7 +68,7 @@ jobs:
           if-no-files-found: error
 
   check:
-    if: fromJSON(needs.test-selection.outputs.ios).check
+    if: fromJSON(needs.test-selection.outputs.plan).check
     needs: test-selection
     runs-on: macos-26
     timeout-minutes: 20
@@ -129,7 +104,7 @@ jobs:
   # 主要画面を、テスト用の固定データでシミュレーターに表示して撮影する（ios/UITests/ScreenCaptureUITests.swift）。
   # PR で画面を確認するための成果物で、画像の差分判定はしない。成果物は pr-images.yaml が PR のコメントに貼る（docs/pr-images.md。Android の zoo-android-test-reports と同じ方式）。
   capture:
-    if: fromJSON(needs.test-selection.outputs.ios).capture
+    if: fromJSON(needs.test-selection.outputs.plan).capture
     needs: test-selection
     # アプリは iOS 27 SDK の API（AssistantSchemas など）を使うため、Xcode 27 のイメージで実行する。
     runs-on: xcode-27
@@ -137,6 +112,7 @@ jobs:
     env:
       ZOO_IOS_CAPTURE_DIR: ${{ github.workspace }}/ios/.build/screenshots
       IOS_CAPTURE_WORK_DIR: ${{ github.workspace }}/ios/.build/capture
+      IOS_SPM_CACHE_DIR: ${{ github.workspace }}/ios/.build/source-packages
     steps:
       - &simulator-checkout
         name: ソースコードを取得
@@ -154,17 +130,36 @@ jobs:
         uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       - &simulator-project
         id: simulator-project
-        name: 暗号ライブラリとXcodeプロジェクトを生成
+        name: 暗号ライブラリを復元または生成
+        uses: ./.github/actions/ios-crypto-xcframework
+      # ios/project.yml の外部 SwiftPM 4 パッケージは全て exactVersion 固定のため、
+      # project.yml のハッシュで厳密キャッシュし Resolve Package Graph（157〜415s）を短縮する（保存は main のみ）。
+      - &simulator-spm-cache-main
+        name: SwiftPM パッケージを復元・保存（main）
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/.build/source-packages
+          key: ios-spm-v1-${{ hashFiles('ios/project.yml') }}
+      - &simulator-spm-cache-pr
+        name: SwiftPM パッケージを復元（PR）
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ios/.build/source-packages
+          key: ios-spm-v1-${{ hashFiles('ios/project.yml') }}
+      - &simulator-xcodegen
+        id: simulator-xcodegen
+        name: Xcodeプロジェクトを生成
         run: |
-          nix develop .#ios --command bash -euo pipefail <<'BASH'
-            bash ios/Scripts/build-crypto-xcframework.sh
+          nix develop .#ios-xcode --command bash -euo pipefail <<'BASH'
             cd ios
             xcodegen generate
           BASH
       - name: 撮影する端末の選び方をテスト
-        run: nix develop .#ios --command node --test ios/Scripts/pick-simulator.test.mjs
+        run: nix develop .#ios-xcode --command node --test ios/Scripts/pick-simulator.test.mjs
       - name: シミュレーターで主要画面を撮影
-        run: nix develop .#ios --command bash ios/Scripts/capture-screens.sh
+        run: nix develop .#ios-xcode --command bash ios/Scripts/capture-screens.sh
       - name: 撮影した画面をアップロード
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -181,28 +176,39 @@ jobs:
             ios/.build/capture/screenshots.*/
           if-no-files-found: ignore
       - name: SwiftパッケージとiOSアプリのテストを実行
-        if: ${{ !cancelled() && steps.simulator-project.outcome == 'success' && fromJSON(needs.test-selection.outputs.ios).unit && !fromJSON(needs.test-selection.outputs.ios).standaloneUnit }}
+        if: ${{ !cancelled() && steps.simulator-xcodegen.outcome == 'success' && fromJSON(needs.test-selection.outputs.plan).unit && !fromJSON(needs.test-selection.outputs.plan).standaloneUnit }}
         run: &simulator-unit |
           set -euo pipefail
           swift test --package-path ios/Reflex
-          udid="$(xcrun simctl list devices available -j | nix develop .#ios --command node ios/Scripts/pick-simulator.mjs)"
+          udid="$(xcrun simctl list devices available -j | nix develop .#ios-xcode --command node ios/Scripts/pick-simulator.mjs)"
           derived="${IOS_CAPTURE_WORK_DIR:-$PWD/ios/.build/unit}/DerivedData"
+          spm_dir="${IOS_SPM_CACHE_DIR:-$PWD/ios/.build/source-packages}"
+          mkdir -p "$spm_dir"
+          spm_dir="$(cd "$spm_dir" && pwd)"
           cd ios
           /usr/bin/env -i HOME="$HOME" USER="${USER:-$(id -un)}" LANG=en_US.UTF-8 PATH=/usr/bin:/bin:/usr/sbin:/sbin \
             /usr/bin/xcrun xcodebuild -project Zoo.xcodeproj -scheme Zoo -configuration Debug \
             -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived" \
+            -clonedSourcePackagesDirPath "$spm_dir" \
             -only-testing:ZooTests -parallel-testing-enabled NO -enableCodeCoverage NO \
-            -skipPackagePluginValidation -skipMacroValidation test CODE_SIGN_IDENTITY=-
+            -skipPackagePluginValidation -skipMacroValidation \
+            COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf \
+            test CODE_SIGN_IDENTITY=-
 
   unit:
-    if: fromJSON(needs.test-selection.outputs.ios).unit && (!fromJSON(needs.test-selection.outputs.ios).capture || fromJSON(needs.test-selection.outputs.ios).standaloneUnit)
+    if: fromJSON(needs.test-selection.outputs.plan).unit && (!fromJSON(needs.test-selection.outputs.plan).capture || fromJSON(needs.test-selection.outputs.plan).standaloneUnit)
     needs: test-selection
     runs-on: xcode-27
     timeout-minutes: 60
+    env:
+      IOS_SPM_CACHE_DIR: ${{ github.workspace }}/ios/.build/source-packages
     steps:
       - *simulator-checkout
       - *simulator-xcode
       - *simulator-nix
       - *simulator-project
+      - *simulator-spm-cache-main
+      - *simulator-spm-cache-pr
+      - *simulator-xcodegen
       - name: SwiftパッケージとiOSアプリのテストを実行
         run: *simulator-unit

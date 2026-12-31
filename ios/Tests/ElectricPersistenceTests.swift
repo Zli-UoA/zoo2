@@ -508,6 +508,31 @@ struct ElectricProtocolTests {
         #expect(state.offset == "103_0")
     }
 
+    @Test("退出後の通知の部分更新で、同じ応答の退出や別の通知の更新を巻き戻さない")
+    func ignoresUpdatesAfterNoticeMoveOut() throws {
+        var state = ShapeState()
+        let initial = Data(#"""
+        [{"key":"old","value":{"id":"old"},"headers":{"operation":"insert","tags":["1/1/1/room"],"active_conditions":[true,true,true,true]}},
+         {"key":"kept","value":{"id":"kept","is_read":false},"headers":{"operation":"insert"}},
+         {"headers":{"control":"up-to-date"}}]
+        """#.utf8)
+        _ = try state.apply(initial, response: syncResponse(), as: JSONValue.self)
+        let delayed = #"{"key":"old","value":{"display_data":"late"},"headers":{"operation":"update"}}"#
+        let left = Data(#"""
+        [{"headers":{"event":"move-out","patterns":[{"pos":3,"value":"room"}]}},
+         \#(delayed),
+         {"key":"kept","value":{"is_read":true},"headers":{"operation":"update"}},
+         {"headers":{"control":"up-to-date"}}]
+        """#.utf8)
+        _ = try state.apply(left, response: syncResponse(offset: "101_0"), as: JSONValue.self)
+        #expect(state.rows["kept"]?["is_read"] == .bool(true))
+        #expect(state.rows["old"] == nil)
+        let replay = Data(#"[\#(delayed),{"headers":{"control":"up-to-date"}}]"#.utf8)
+        _ = try state.apply(replay, response: syncResponse(offset: "102_0"), as: JSONValue.self)
+        #expect(state.rows["old"] == nil)
+        #expect(state.offset == "102_0")
+    }
+
     @Test("条件配列のないタグも追加と削除を反映する", arguments: [false, true])
     func appliesSimpleTags(update: Bool) throws {
         var state = ShapeState()

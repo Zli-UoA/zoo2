@@ -86,7 +86,7 @@ kubecampは1ジョブごとの使い捨てPodです。7台の補充は毎分のC
 - Docker不要: Rustのbuild／lint／単体テスト、frontendのcheck／単体検証、イメージ計画、ラベル付与、イメージ清掃、Flux通知、Storybookのbuild／deploy、automerge gate。
 - イメージのpromote／publishはregistryのmanifestを操作するだけです。常設CLIの `docker buildx imagetools` と `docker login` を使い、daemonを起動するsetup-buildxは実行しません。kubecampのDocker daemonがない実Runnerで、公開manifestのinspect成功を確認しました。実際のタグ更新・発行は別途CIで確認します。
 
-frontendの `check` は型チェック中に2GiBのRunnerとの通信が途絶えたため、`large-runs-on` を使います。ローカルでも型チェックの子プロセスの最大RSSは約1.5GiBで、Runner自体のメモリも必要です。`check` と `build` は、必要なメモリを持つHosted（既定）か、`CI_LARGE_RUNNER=zli-k8s-heavy` のときのheavy（runnerのメモリlimit 9GiB）を選びます。Storybookを含む `browser-test` は、2GiB制約でのOOMとheavyでのFirefoxの保存処理遅延を避けるため、GitHub-hosted Ubuntuに固定します。CSPテストはHostedの[実行46025994649](https://github.com/Zli-UoA/zoo2/actions/runs/46025994649/job/140597715288)では58秒で成功し、heavyの[実行46041465416](https://github.com/Zli-UoA/zoo2/actions/runs/46041465416/job/140650152672)では6分後にSQLiteの終了待ちが8秒の制限に達しました。heavy内の遅延原因は未確定です。検査条件と製品側の時間制限を維持して、実行環境をそろえます。これらのジョブにDockerは不要です。privateのリポジトリ向けの `zli-k8s`（メモリlimitは、各リポジトリのscale setによります。zoo2-infraは6GiB、AuthZ・emoji・okiは4GiB）は、zoo2には登録されていないので、選びません。OOMの見積もりは、Hostedなら16GB、heavyなら9GiBを前提にします。テスト内容や失敗条件は維持します。
+frontendの `check` は型チェック中に2GiBのRunnerとの通信が途絶えたため、`large-runs-on` を使います。ローカルでも型チェックの子プロセスの最大RSSは約1.5GiBで、Runner自体のメモリも必要です。`check` と `build` は、必要なメモリを持つHosted（既定）か、`CI_LARGE_RUNNER=zli-k8s-heavy` のときのheavy（runnerのメモリlimit 9GiB）を選びます。`browser-test` と並列実行する `storybook-test` は、2GiB制約でのOOMとheavyでのFirefoxの保存処理遅延を避けるため、GitHub-hosted Ubuntuに固定します。`browser-test` で Firefox を使うのは `offline`（`offline-csp.test.mjs`）だけで、それ以外のテストと `storybook-test` は Chromium の共有キャッシュだけを使います。CSPテストはHostedの[実行46025994649](https://github.com/Zli-UoA/zoo2/actions/runs/46025994649/job/140597715288)では58秒で成功し、heavyの[実行46041465416](https://github.com/Zli-UoA/zoo2/actions/runs/46041465416/job/140650152672)では6分後にSQLiteの終了待ちが8秒の制限に達しました。heavy内の遅延原因は未確定です。検査条件と製品側の時間制限を維持して、実行環境をそろえます。これらのジョブにDockerは不要です。privateのリポジトリ向けの `zli-k8s`（メモリlimitは、各リポジトリのscale setによります。zoo2-infraは6GiB、AuthZ・emoji・okiは4GiB）は、zoo2には登録されていないので、選びません。OOMの見積もりは、Hostedなら16GB、heavyなら9GiBを前提にします。テスト内容や失敗条件は維持します。
 
 なお、`frontend/vite.config.ts` の `browser` プロジェクトは Linux の `chromium-headless-shell` でアニメーション停止時に `requestAnimationFrame` が停滞する問題を避けるため、`CHROME_BIN` 未指定時（CI 等）はフル Chromium（`channel: "chromium"`）を使います（Linux の `nix develop` では、`browser` と `storybook` が `CHROME_BIN` の Nix 版 Chromium を使います。`vrt` は常に、`storybook` は `CHROME_BIN` 未指定時に、既存の基準画像・設定に合わせて既定の `chromium-headless-shell` を使います）。
 
@@ -94,7 +94,7 @@ frontendの `check` は型チェック中に2GiBのRunnerとの通信が途絶�
 
 軽量処理は `zli-kubecamp-no-docker` に固定し、selectorを待たずに起動する。全7台がbusyならkubecampで順番待ちし、ARCやHostedへは切り替えない。fork PRはHostedを使う。
 
-固定対象はFlux通知・通知スクリプト検証、ラベル操作、イメージ清掃、イメージpromote/publish、Terraform Validate/Plan、Storybook deploy、DB ER 図の deploy、配備バッジ（test・publish）。backendの `check` とfrontendの `check`・`build` は大容量用を使い、frontend単体テストと、それ以外のRust build/lint/単体テストは共有selectorを使う（publicはHosted優先、privateは空き状況と無料枠で選択）。Android・Storybook build・frontendの `browser-test` は GitHub-hosted Ubuntu に固定し、実行先の選択にはselectorを使わない。Docker処理はDocker用を使う。
+固定対象はFlux通知・通知スクリプト検証、ラベル操作、イメージ清掃、イメージpromote/publish、Terraform Validate/Plan、Storybook deploy、DB ER 図の deploy、配備バッジ（test・publish）。backendの `check` とfrontendの `check`・`build` は大容量用を使い、frontend単体テストと、それ以外のRust build/lint/単体テストは共有selectorを使う（publicはHosted優先、privateは空き状況と無料枠で選択）。Android・Storybook build・frontendの `browser-test`・`storybook-test` は GitHub-hosted Ubuntu に固定し、実行先の選択にはselectorを使わない。Docker処理はDocker用を使う。
 
 状態確認の実効性: zoo2 #263のselectorログで `HAS_STATUS_TOKEN: true` と実際のRunner件数取得を確認済み。publicリポジトリへのOrg Secret共有が有効であり、Repository Secret一覧だけでは未設定と判断しない。
 
@@ -116,6 +116,8 @@ Android専用の電話エンジン・単独メディアビューアの入口と�
 
 PRゲート、マージキュー、ワークフロー内の選別は同じパス条件を使います。たとえばOIDCのspec変更は認証E2E、DB負荷測定用スクリプトの変更は対応する負荷検証を起動します。複数プラットフォームを含む差分でも、関連するファイルだけを各ワークフローのテスト選別に渡します。
 
+iOS と Tauri は `select-apple-tests.yaml` の Ubuntu ジョブで、PR・マージキュー・main push の Git 差分から実行するジョブを選びます。Android の選別を変更した場合は Android 側で検証します。iOS・Tauri が使う選別規則やワークフローを変更した場合は、それぞれの検証を実行します。差分を取得できない場合、差分が空の場合、手動実行では全ジョブを選びます。
+
 ## Test Selection
 
 CI Frontendの単体テスト・Vitestのbrowser・VRTプロジェクトは、PRまたはマージキューの変更が通常の `frontend/src/**/*.ts`・`tsx` の追加・編集だけなら、`vp test related <変更したファイル>` で依存するテストを選びます。PRでは `pull_request.base.sha`、マージキューでは `merge_group.base_sha` とチェックアウトした候補コミットを比較し、候補に含まれる差分全体を対象にします。浅いcheckoutでも選別できるよう、Gitの履歴をたどる `--changed` ではなく、差分のファイル一覧を明示します。Vitestがimportの依存関係をたどるため、共通モジュールを変更すると、それを間接的に使うテストも対象になります。関連テストがない場合だけ、テスト0件を成功として扱います。
@@ -136,7 +138,7 @@ ci-backend の `e2e` は最大 7 枠です。`backend-e2e-selection.mjs` が選�
 | slack-replay | Slack の権限と取り込みの再生。通常接続と制限ロールの差、再試行、越境防止を検証 |
 | roles | Integration・Federation のキュー、Notify の権限とリース、全件・ドメイン選別時の ActivityPub・ZAP とドメイン独自の結合試験 |
 
-枠ごとに Compose のプロジェクト名と公開ポートを分け、同じ DB を使うバイナリは直列で実行します。通常の単体テストを `check` で実行する場合、ActivityPub と Notify は `--ignored` だけを実行します。`check` が単体テストを実行しない場合は `--include-ignored` を使います。1 枠が失敗しても残りを打ち切らず、失敗は親 CI に伝えます。
+枠ごとに Compose のプロジェクト名と公開ポートを分け、同じ DB を使うバイナリは直列で実行します。マイグレーションの整合性検査・base ブランチからのアップグレード検証・DM 統合マイグレーション検証は独立した `validate-migrations` ジョブで 1 回だけ実行し、各 `e2e` 枠では初期データと `REPLICA IDENTITY` を本番と一致させるため `atlas migrate apply` を実行します。`slack-budget`・`roles`（integration / federation queue 負荷検証）・DB 負荷検証ワークフロー以外の使い捨て E2E 用 PostgreSQL は `infra/db/compose.ci-e2e.yml` で `fsync=off`・`synchronous_commit=off`・`full_page_writes=off` を指定します（`wal_level=logical` と `pg_stat_statements` は維持）。通常の単体テストを `check` で実行する場合、ActivityPub と Notify は `--ignored` だけを実行します。`check` が単体テストを実行しない場合は `--include-ignored` を使います。1 枠が失敗しても残りを打ち切らず、失敗は親 CI に伝えます。
 
 バックエンドは `backend/tests/*_test.rs` だけの追加・編集なら、その結合テストを `cargo test --test <名前>` で選び、そのバイナリを担当する枠を起動します。Slack 系と forwards のテストには制限ロールでの再生、integrations_status_test にはキューのロック検査を含む roles も加えます。他の結合テストのリンクと実行、未変更の本体のClippy・単体テスト・デプロイイメージ検証を省きます。フォーマット検査は維持し、emoji_service_testの変更では専用のignoredテストも選びます。下記の選別対象を除き、ソース・共有support・SQL fixture・マイグレーション・Cargo設定・未登録の変更があれば全件へ戻します。全件実行ではActivityPubのignored単体テストも維持します。PRで `backend-e2e-selection.mjs` に登録したルートと独立した結合テストだけを変更した場合は、ルートの結合テストと変更したテストの和集合を実行します。ルート変更時はlintと単体テストも実行します。マージキューではルートの変更に対して結合テストを全件実行します。
 
@@ -173,7 +175,7 @@ PR とマージキューでは、次の順で検証を選びます。
 | --- | --- |
 | Web の独立した Storybook 設定・Playwright fixture | マージキューでも該当プロジェクトを選びます。通常のアプリ変更はキューで広く検証します。 |
 | Android のメディア・通話エンジン | [単独ビューア専用の4ファイル](android.md#android-ci-の検証範囲)だけの追加・編集では、ビューアのスモークテストを実行し、通話・FFI 検査、Gradle ビルド、APK の組み立て、画面撮影を省きます。FFI の変更は Android と iOS の両方で検証します。 |
-| TUI・Tauri | TUI は zoo-components → client-types → client-core → tui の変更元から利用先まで検証します。Tauri は配布スクリプト単独の変更だけを OS 別に絞り、共有 crate では全 OS を維持します。client-types のソースは Backend の App メンション互換試験にも使います。 |
+| TUI・Tauri | TUI は zoo-components → client-types → client-core → tui の変更元から利用先まで検証します。Tauri は配布スクリプト単独の変更を OS 別に絞り、共有 crate では全 OS を維持します。client-types のソースは Backend の App メンション互換試験にも使います。 |
 | App・Bot | イベント定義は Rust SDK と Backend、共通 SDK は GitHub Bot・MCP・認証、E2EE 専用 SDK は Wasm を使うサンプル Bot で検証します。Zoobot は実際に起動する App API と DB の変更も対象です。 |
 | 共通設定と SFU | ルートの Cargo 設定は Rust と Wasm の利用先を選びます。SFU は PR とキューの両方で Go の検証を実行し、キューの必須判定にも含めます。 |
 
@@ -185,13 +187,27 @@ PR とマージキューでは、次の順で検証を選びます。
 - `capture` はアプリをビルドし、固定データで主要画面を撮影します。画面・資産のほか、権限、ランタイム設定、RPC や Swift との FFI 境界、撮影用の設定を対象にします。
 - アプリの `Sources`・`Shared`・`WatchShared`・`CallActivityShared`、`ios/Tests/`、`ios/project.yml`、共通 RPC、暗号コアや FFI の変更では `ZooTests` を実行します。撮影も必要なら同じランナーを使います。単体テストだけを選んだ場合と `ci-ios.yaml` を変更した場合は、専用の `unit` ジョブで実行します。
 
-Swift ソースでは、ファイルの先頭から空行・単純な `import`・行コメントが続く範囲で、行数を変えずにコメントを書き換えたと確かめられれば、その差分を検証対象から外します。判定できない Swift 差分は通常どおり扱います。`ci-ios.yaml` や選別規則の変更、手動実行、空または取得できない差分ではすべての検証を選びます。撮影と単体テストは YAML のステップを共有するので、ジョブ内の設定の変更でも両方を検証します。
+Swift ソースでは、ファイルの先頭から空行・単純な `import`・行コメントが続く範囲で、行数を変えずにコメントを書き換えたと確かめられれば、その差分を検証対象から外します。`flake.nix` の行コメントだけを書き換えた場合は、Nix パーサーが両方の式を同じ形に出力したときに、その差分を検証対象から外します。比較できない場合は検証します。撮影と単体テストは YAML のステップを共有するため、`ci-ios.yaml` の変更では両方を実行します。
 
-PR は更新のたびに差分全体を調べるため、新しい実行で古い実行を取り消せます。main への push は push 前後の差分で選別し、実行ごとに別の並行実行グループを使います。後続の push が来ても、待機中の検証や撮影を取りこぼさずに済みます。
+PR は更新のたびに差分全体を調べるため、新しい実行で古い実行を取り消せます。撮影を省いたときは Ubuntu で成果物を作り、[PR の画像](pr-images.md)のコメントに残った前の撮影を置き換えます。マージキューは main push と同じパス条件で iOS ワークフローを呼び出します。main への push は push 前後の差分で選別し、実行ごとに別の並行実行グループを使います。後続の push が来ても、待機中の検証や撮影を取りこぼさずに済みます。
 
-## Wasm パッケージの再利用
+PR のゲートは、main push と同じパス条件に該当するときに iOS の実行が登録されるまで待ちます。対象の差分がなければ、iOS の実行がまだない既存の PR も通過できます。iOS の実行が登録されていれば、その完了と結果をほかの CI と同じように確認します。
+
+## Wasm と iOS 暗号パッケージの再利用
 
 `.github/actions/crypto-wasm` をフロント・OIDC・E2EE・SDKで共有します。生成済みのJS・型定義・Wasmを、暗号コアとバインディングのソース、Cargo manifest／lock、build script、Cargo設定、Rust toolchain、action本体のハッシュで保存します。同じ入力のキャッシュがあればRustのセットアップ、Cargoキャッシュの展開、wasm-bindgenのインストール、コンパイルをすべて省きます。別入力への部分一致では復元せず、キャッシュがない場合だけビルドします。復元したパッケージも必要な3ファイルが空でないことを検証します。小さい生成物はPRでも保存でき、GitHubのキャッシュスコープによりmainへは持ち込みません。Rustの検証自体はCI Cryptoで維持します。
+
+iOS の `capture`・`unit` でも同様に `.github/actions/ios-crypto-xcframework` で `ios/ZooCrypto`（XCFramework と Swift バインディング）を厳密一致キー（Rust/FFI 入力に加え `flake.nix`・`flake.lock`・Xcode および iOS／Simulator SDK のビルド番号を含む）で再利用します。保存は `main` に限定し、10 GiB のリポジトリキャッシュ上限を圧迫しないようにします。`check` ジョブは Xcode Cloud と共通のビルド手順を毎回検証するため、このキャッシュを使いません。加えて、`capture`・`unit` では `ios/.build/source-packages` を `ios/project.yml` の厳密一致キー（`main` のみ保存）でキャッシュし、`xcodebuild` には `COMPILER_INDEX_STORE_ENABLE=NO`・`DEBUG_INFORMATION_FORMAT=dwarf` を指定します。`ZooCrypto` のキャッシュがヒットした場合の `xcodegen`・`node` 実行には Rust ツールチェインを含まない軽量な `nix develop .#ios-xcode` を使います。
+
+## 10 GiB キャッシュ容量の管理とビルド最適化
+
+GitHub Actions のリポジトリキャッシュ上限（10 GiB）を超えると LRU で Rust・Docker・Playwright のキャッシュが退避され、コールドビルドが連鎖します。これを防ぐため、次のルールを守ります。
+
+- `ci-android.yaml` の `android` では `setup-gradle` の `gradle-home-cache-excludes` で `caches/*/transforms`・`caches/transforms-*`・`wrapper/dists` を除外し、`publish-main` は `cache-read-only: true` として `android` のキャッシュを読むだけにします。Gradle は `org.gradle.parallel=true`（`org.gradle.workers.max=2` でメモリ上限を維持）と `--no-watch-fs` で実行します。
+- `cd-images.yaml`・`ci-backend.yaml`・`ci-zoobot.yaml` の `backend` Docker ビルドは共通の `rust-image-*` キーで `buildkit-cache-dance` のみを使い、`type=gha` レイヤーキャッシュを書き出しません。`ci-frontend.yaml` と `cd-images.yaml`（本番・Preview）の frontend レイヤーキャッシュは共通の `scope=frontend` を使います。
+- `tauri-cli`・`wasm-bindgen-cli`・`cargo-ndk`・Linux 用 `mold` リンカー（`flake.nix` の `nixpkgs` と版をそろえた `2.42.1`）は公式リリースのビルド済みバイナリーを SHA-256 検証付きで取得します（`wasm-bindgen-cli`・`cargo-ndk` は固定版と対応アーキテクチャ以外の組み合わせで `cargo install --locked` へフォールバックし、固定版のハッシュ不一致では失敗します）。
+- Linux の Rust CI ジョブは `.github/actions/setup-mold` で、対象ターゲットに `mold` を設定し、`CARGO_PROFILE_DEV_DEBUG=line-tables-only` を使います。`infra/Dockerfile-backend-deploy` は Dockerfile 内で `mold` をインストールし、`--release` でビルドします。`ci-tui.yaml` は 4 クレートで `CARGO_TARGET_DIR` を共有します。
+- `ci-sfu-bridge.yaml`（Go）・`terraform-r2.yaml`（OpenTofu プラグイン）・`ci-rpc.yaml`（RPC 生成器）の依存キャッシュは、`main` のみ保存し、PR は読み取り専用で再利用します。
 
 ## ケースとパッケージ依存による選別
 
@@ -217,7 +233,9 @@ auto-mergeかwrite権限のあるユーザーの有効な承認を必要とす�
 
 ## CI設定だけの変更
 
-設定ファイル自身を`paths`に含めることは維持し、設定変更を未検証で通さないようにします。その上で、PR・main・マージキューの差分がCI workflowとComposeのCIキャッシュ設定だけなら、変更行をジョブの範囲に対応付けます。変更したproducerの利用先を選び、そのジョブの`needs`を前提として追加します。前提を追加しただけで、その前提を共有するほかのconsumerまで選ばないようにします。グローバルなenv・権限・trigger、ジョブ構造の変更、未知の差分は従来の全体検証へ戻します。アプリの変更を含む場合もこの省略は使いません。
+設定ファイル自身を`paths`に含めることは維持し、設定変更を未検証で通さないようにします。その上で、PR・main・マージキューで判定対象の差分がCI workflowとComposeのCIキャッシュ設定だけなら、変更行をジョブの範囲に対応付けます。変更したproducerの利用先を選び、そのジョブの`needs`を前提として追加します。前提を追加しただけで、その前提を共有するほかのconsumerまで選ばないようにします。グローバルなenv・権限・trigger、ジョブ構造の変更、未知の差分、判定対象にアプリの変更を含む場合は従来の全体検証へ戻します。
+
+Tauri は `ci-desktop-tauri.yaml` の対象パスで差分を絞ってから、残った変更が CI 設定だけかを判定します。たとえば `backend/src/lib.rs` と Tauri のワークフローの Linux 用 `check` ジョブの環境変数を同時に変更した場合、Tauri では Linux の `check` だけを実行します。`client-core/` など Tauri が使うコードも変更した場合は、Linux・macOS・Windows で検証します。
 
 ComposeのCIキャッシュ設定はservice単位で差分を見て、対応するbackendイメージ検証・frontendコンテナ・proxyだけを選びます。例えばbackend/proxyのキャッシュ削除とTauriのLinux checkの環境変数変更なら、backendのdeploy-image・frontendのproxy・Tauriのcheckだけを実行します。macOS・Wasm・ブラウザー検証は選びません。軽量な選別と前提のRunner選択は必要です。
 

@@ -18,7 +18,7 @@ class ZooApplication : Application() {
     internal val sessions by lazy { AndroidSessions(this) }
 }
 
-internal class AndroidSessions(private val app: Application) {
+internal class AndroidSessions(private val app: Application) : StartupHost<RunningSession> {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val loginStore = AndroidLoginStore(app)
     private val binding = PushBinding(app)
@@ -39,13 +39,13 @@ internal class AndroidSessions(private val app: Application) {
         }
     }
 
-    val active get() = sessions.active
+    override val active get() = sessions.active
     val generation get() = sessions.generation
     // During a cold action the single-use refresh token is temporarily absent from disk.
     private val actionLock = Mutex()
-    val canRestore get() = actionLock.isLocked || sessions.current != null || loginStore.hasSession
+    override val canRestore get() = actionLock.isLocked || sessions.current != null || loginStore.hasSession
 
-    fun acceptsStartupCache(attempt: RestoreProgress): Boolean =
+    override fun acceptsStartupCache(attempt: RestoreProgress): Boolean =
         logoutJob == null && binding.identity() == attempt.identity
 
     suspend fun pushAction(intent: android.content.Intent) {
@@ -55,7 +55,7 @@ internal class AndroidSessions(private val app: Application) {
         })
     }
 
-    fun watchRetry(listener: (android.net.Network?) -> Unit): () -> Unit {
+    override fun watchRetry(listener: (android.net.Network?) -> Unit): () -> Unit {
         retryListeners.add(listener)
         return { retryListeners.remove(listener) }
     }
@@ -91,7 +91,13 @@ internal class AndroidSessions(private val app: Application) {
         imagesFor(null)
     }
 
-    fun imagesFor(account: ShareAccount?): DecodedImageCache? {
+    private val homes = SharedReadRequests<Pair<RestoreProgress, ShareAccount>, SavedHomeDisplay>(scope)
+    override suspend fun savedHome(attempt: RestoreProgress, account: ShareAccount) =
+        homes.read(attempt to account) {
+            withContext(Dispatchers.IO) { readSavedHomeDisplay(app, account) }
+        }
+
+    override fun imagesFor(account: ShareAccount?): DecodedImageCache? {
         if (account != cacheAccount) {
             images?.close()
             images = account?.let { DecodedImageCache(scope) }
@@ -105,29 +111,38 @@ internal class AndroidSessions(private val app: Application) {
             val previous = startupChannels
             startupChannels = null
             if (previous != null) withContext(NonCancellable + Dispatchers.IO) { previous.folders.expire() }
-            startupChannels = account?.let { withContext(Dispatchers.IO) { StartupChannels(app, it) } }
+            startupChannels = account?.let { withContext(Dispatchers.IO) { StartupChannels(app, it, zoo.crypto.AndroidCachedMessages) } }
         }
         return startupChannels
     }
 
-    suspend fun restore(): Pair<RestoreProgress, Deferred<RunningSession?>> {
+    override suspend fun restore(): Pair<RestoreProgress, Deferred<RunningSession?>> {
         logoutJob?.join()
         actionLock.withLock { /* Wait for an action to persist its rotated token. */ }
         return sessions.acquire { attempt ->
             val saved = withContext(Dispatchers.IO) { loginStore.load() }
-            val account = saved?.userId?.takeIf { it.isNotBlank() }?.let { ShareAccount(saved.connection.base, it) }
+            val account = saved?.userId?.takeIf(String::isNotBlank)?.let { ShareAccount(saved.connection.base, it) }
             val bitmaps = imagesFor(account)
-            attempt.channels.complete(channelsFor(account))
-            when {
-                saved == null -> { binding.forgetAll(); null }
-                connectivity.activeInternetNetwork() == null -> { attempt.offline = true; null }
-                else -> try {
-                    openSession(attempt, saved.connection, saved, { attempt.stages.add(it) }, bitmaps)
-                } catch (failure: Exception) {
-                    // A rejected refresh or account mismatch can remove the saved login before publication.
-                    if (failure !is CancellationException && !loginStore.hasSession) channelsFor(null)
-                    throw failure
+            attempt.offline = saved != null && connectivity.activeInternetNetwork() == null
+            try {
+                attempt.withChannels({ channelsFor(account) }, account) { initial ->
+                    when {
+                        saved == null -> { withContext(Dispatchers.IO) { binding.forgetAll() }; null }
+                        attempt.offline -> null
+                        else -> openSession(attempt, saved.connection, saved, { attempt.stages.add(it) }, bitmaps,
+                            restoredChannels = initial)
+                    }
                 }
+            } catch (failure: Exception) {
+                if (failure !is CancellationException && !loginStore.hasSession) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        synchronized(PushBinding.lock) {
+                            if (binding.identity() == attempt.identity) binding.forgetAll(expired = true)
+                        }
+                    }
+                    channelsFor(null)
+                }
+                throw failure
             }
         }
     }
@@ -141,9 +156,11 @@ internal class AndroidSessions(private val app: Application) {
         logoutJob?.join()
         actionLock.withLock { /* Do not replace credentials while rotating. */ }
         val result = sessions.login(expectedGeneration, reset = {
-            loginStore.clear()
-            binding.forgetAll()
             imagesFor(null)
+            withContext(NonCancellable + Dispatchers.IO) {
+                loginStore.clear()
+                binding.forgetAll()
+            }
         }) { attempt ->
             channelsFor(null)
             openSession(attempt, connection, null, stage, null, authorize)
@@ -159,14 +176,13 @@ internal class AndroidSessions(private val app: Application) {
     private fun expired(auth: DeviceAuth) {
         scope.launch {
             val running = sessions.current
-            if (running == null && !loginStore.hasSession) binding.forgetAll(expired = true)
             if (running == null || running.auth !== auth || logoutJob != null) return@launch
             startupChannels = null
             running.notifications.close()
             running.platform.folders.stopWrites()
-            running.push.forget(expired = true)
             logoutJob = scope.launch(start = CoroutineStart.LAZY) {
                 try {
+                    running.push.forget(expired = true)
                     withContext(Dispatchers.IO) { running.platform.folders.expire() }
                 } finally {
                     logoutJob = null
@@ -206,6 +222,7 @@ internal class AndroidSessions(private val app: Application) {
         stage: (LoginStage) -> Unit,
         restoredImages: DecodedImageCache?,
         authorize: (suspend (HttpClient) -> BrowserAuthorization)? = null,
+        restoredChannels: Deferred<StartupChannels?>? = null,
     ): RunningSession {
         connection.validate()
         val owner = withContext(Dispatchers.IO) { loginStore.beginSession(saved) }
@@ -226,6 +243,7 @@ internal class AndroidSessions(private val app: Application) {
             consumeRefresh = { loginStore.consume(owner) },
             onExpired = ::expired,
         )
+        var release: (() -> Unit)? = null
         try {
             if (saved == null) {
                 auth.acceptBrowserLogin(connection, requireNotNull(authorize)(http))
@@ -234,7 +252,7 @@ internal class AndroidSessions(private val app: Application) {
             }
             stage(LoginStage.ZooApi)
             val authHeaders = auth.headers()
-            val me = fetchZooLoginUser(http, connection.base, authHeaders, auth::forget)
+            val me = withContext(Dispatchers.IO) { fetchZooLoginUser(http, connection.base, authHeaders, auth::forget) }
             val actualUserId = me.text("id")
             if (userId.isNotBlank() && userId != actualUserId) {
                 withContext(Dispatchers.IO) { auth.forget() }
@@ -249,13 +267,22 @@ internal class AndroidSessions(private val app: Application) {
             currentCoroutineContext().ensureActive()
             if (binding.identity() != attempt.identity) throw CancellationException("Login binding changed")
             stage(LoginStage.Session)
-            val initial = checkNotNull(channelsFor(ShareAccount(connection.base, actualUserId)))
+            val account = ShareAccount(connection.base, actualUserId)
+            val initial = restoredChannels?.await()?.takeIf { it.folders.account == account }
+                ?: checkNotNull(channelsFor(account))
+            currentCoroutineContext().ensureActive()
+            if (binding.identity() != attempt.identity) throw CancellationException("Login binding changed")
             attempt.channels.complete(initial)
+            // 端末設定、アカウント別の表示 DB、画像キャッシュを開く。Main に戻る前の取消時も閉じる。
+            val platform = withContext(Dispatchers.IO) {
+                AndroidPlatform(
+                    app, http, auth, connection.base, userId, { logout(auth) }, screens,
+                    keywordRpc = transport, folders = initial.folders, startupPins = initial.saved.pins,
+                    dataDispatcher = Dispatchers.Default.limitedParallelism(2),
+                ).also { release = it::close }
+            }
             val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-            val platform = AndroidPlatform(
-                app, http, auth, connection.base, userId, { logout(auth) }, screens,
-                folders = initial.folders, startupPins = initial.saved.pins,
-            )
+            release = { lifetime.cancel(); platform.close() }
             platform.visible(screens.visible)
             val config = Config(
                 connection.base, "/api/shapes", me.text("id"), me.flag("is_admin"),
@@ -295,24 +322,23 @@ internal class AndroidSessions(private val app: Application) {
                 override suspend fun headers() = auth.headersWithoutRefresh()
             }, http)
             val phone = AndroidPhoneHost(app, session, http) { checkNotNull(screens.callScreen).preparePhone() }
+            release = { phone.close(); e2ee.stop(); session.close(); lifetime.cancel(); platform.close() }
             phone.prepareCamera = { checkNotNull(screens.callScreen).prepareCamera() }
-            val push = AndroidPushRegistration(app, session, logoutApi, phone.telecomAvailable)
-            // Registration creates a binding on first login. Only this operation may adopt a new one.
-            attempt.identity = binding.identity()
+            val telecom = phone.telecomAvailable
+            attempt.changeBinding { expected -> binding.bindLogin(expected, connection.base, actualUserId, telecom) }
+            currentCoroutineContext().ensureActive()
+            val push = AndroidPushRegistration(app, session, logoutApi, attempt.identity, telecom)
             return RunningSession(
                 session, platform, lifetime, http, transport, connectivity, connection,
                 shapeReconnects, auth, e2ee, AndroidNotifications(app, session), push, phone,
             ).also {
-                try {
-                    session.start()
-                    e2ee.start()
-                    currentCoroutineContext().ensureActive()
-                } catch (failure: Throwable) {
-                    it.close()
-                    throw failure
-                }
+                release = it::close
+                session.start()
+                e2ee.start()
+                currentCoroutineContext().ensureActive()
             }
         } catch (failure: Throwable) {
+            release?.invoke()
             auth.close()
             http.close()
             transport.close()
@@ -322,10 +348,8 @@ internal class AndroidSessions(private val app: Application) {
 
 }
 
-internal data class SessionEnd(val expired: Boolean = false, val failure: LoginFailure? = null)
-
 internal class RunningSession(
-    val session: Session,
+    override val session: Session,
     val platform: AndroidPlatform,
     private val scope: CoroutineScope,
     val http: HttpClient,
@@ -338,9 +362,20 @@ internal class RunningSession(
     val notifications: AndroidNotifications,
     val push: AndroidPushRegistration,
     val phone: AndroidPhoneHost,
-) {
-    val registry = ThemeTopicRegistry(scope, session.api, platform.folders, shapeReconnects)
-    val ended = CompletableDeferred<SessionEnd>()
+) : StartupConnection {
+    val registry = ThemeTopicRegistry(scope, session.api, platform.folders, shapeReconnects) {
+        session.networkRevision.toLong()
+    }
+    override val ended = CompletableDeferred<SessionEnd>()
+
+    override fun openInBrowser(uri: android.net.Uri) = platform.openInBrowser(uri)
+
+    override fun openSystemIntent(intent: android.content.Intent, navigate: (String) -> Unit, showCall: () -> Unit) {
+        if (!phone.open(intent, navigate, showCall) && !push.open(intent, notifications::dismissTag, navigate)) {
+            notifications.open(intent, navigate)
+        }
+    }
+
     private var network = connectivity.activeInternetNetwork()
 
     init {
@@ -370,7 +405,7 @@ internal class RunningSession(
     suspend fun logout() {
         notifications.close()
         try { push.logout() } finally {
-            try { platform.clearMediaCache() } finally { auth.forget() }
+            try { platform.clearMediaCache() } finally { withContext(NonCancellable + Dispatchers.IO) { auth.forget() } }
         }
     }
 
@@ -393,11 +428,3 @@ internal class RunningSession(
 /** 端末名（`display_name`）。本人の端末一覧（#362）にだけ出る。例：`Zoo Android（Pixel 8）`。 */
 private fun e2eeDisplayName(): String =
     "Zoo Android（${android.os.Build.MODEL.orEmpty().ifBlank { "Android" }.take(100)}）"
-
-
-internal fun HttpClientConfig<*>.sessionTimeouts() {
-    install(HttpTimeout) {
-        requestTimeoutMillis = 120_000
-        socketTimeoutMillis = 90_000
-    }
-}

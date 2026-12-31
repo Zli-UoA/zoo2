@@ -109,7 +109,7 @@ export function ChannelScreen({
     [targetMessageId, shell.threadRootId, notesTab, noteId].filter(Boolean).join(":") || undefined;
   const callScreen = useCallScreenSlot(channelId, chatTarget);
   const { locale } = useLocale();
-  const { currentUserId, isLoading: currentUserLoading } = useCurrentUser();
+  const { currentUserId, isLoading: currentUserLoading, me } = useCurrentUser();
   // Storybook と RouterProvider の外のテストでも描画できるよう、警告を出さずに任意で扱う。
   const router = useRouter({ warn: false });
   const collections = useOptionalCollections();
@@ -613,6 +613,9 @@ export function ChannelScreen({
                 {isNotesActive && notesTab ? (
                   <div className="min-h-0 flex-1">
                     <ChannelNotesScreen
+                      channelName={channel?.channel_name}
+                      zeeeEnabled={me?.zeee_enabled === true}
+                      isPublicChannel={channel?.is_private === false}
                       key={channelId}
                       channelId={channelId}
                       userId={currentUserId ?? ""}

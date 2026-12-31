@@ -44,6 +44,39 @@ import zoo.android.ui.*
 class ThemeTopicFirstFrameTest {
     @get:Rule val ui = createEmptyComposeRule()
 
+    @Test fun incomingShareKeepsTheSheetAtTheSameHeightWhenTheLoginArrives() {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val activity = controller.get()
+        val incoming = IncomingShare("展示会場はこちらです。", emptyList())
+        val entry = ShareEntry(activity, { incoming }, {}, { _, _ -> "" }, { _, _, _ -> emptyList() })
+        val navigation = NavigationHistory()
+        var account by mutableStateOf<ShareAccount?>(null)
+        val sections = listOf(ChannelSection("参加中", (1..24).map { ChannelItem("c$it", "展示チーム $it") }))
+        var selected: String? = null
+        try {
+            activity.setContent {
+                val picker = entry.rememberPicker(null, account, null, "ja", visible = true, restoring = true,
+                    restoreOnReconnect = false, canRestore = true)
+                if (account == null) {
+                    entry.OfflinePicker(picker, null, navigation, "ja", dark = false, restoring = true, visible = true,
+                        isVisible = { true }, isCurrent = { false }, draft = { null }, onDraft = { _, _ -> })
+                } else {
+                    IncomingShareSheet("ja", incoming, sections, false, false, null, {}, state = picker.list) { selected = it }
+                }
+            }
+            val title = ui.onNodeWithText("共有先")
+            val top = title.fetchSemanticsNode().positionInWindow.y
+            ui.onNodeWithText("ホーム").assertDoesNotExist()
+            ui.runOnIdle { account = ShareAccount("https://offline.test", "me") }
+            assertEquals(top, title.fetchSemanticsNode().positionInWindow.y, 1f)
+            ui.onNodeWithTag("share-search").assertIsDisplayed()
+            ui.onNodeWithText("展示チーム 1").assertIsDisplayed().performClick()
+            ui.runOnIdle { assertEquals("c1", selected) }
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
     @Test fun offlineSettingsOpensCachedChannelsWithUnreadFilterAndJoinedThreads() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val activity = controller.get()
@@ -59,7 +92,7 @@ class ThemeTopicFirstFrameTest {
         try {
             display.write(joinedThreadsCacheKey,
                 encodeJoinedThreads(listOf(JoinedThread("thread", "c", "", 17))))
-            val startup = StartupChannels(activity, account)
+            val startup = StartupChannels(activity, account, zoo.crypto.AndroidCachedMessages)
             val tabs = NavigationTabs(hidden = (TopPage.entries - TopPage.Settings).toSet())
             var page by mutableStateOf(tabs.initial())
             val scroll = HomeScrollState()
@@ -87,7 +120,8 @@ class ThemeTopicFirstFrameTest {
             ui.onNodeWithText("offline_team").assertIsDisplayed()
             ui.onNodeWithText("17").performClick()
             ui.onNodeWithText("オフラインです").assertIsDisplayed()
-            ui.onNodeWithText("offline_team").assertIsDisplayed()
+            ui.onNodeWithText("スレッド").assertIsDisplayed()
+            ui.onNodeWithText("# offline_team").assertIsDisplayed()
             ui.onNodeWithTag("channel-unread-only").assertDoesNotExist()
             assertEquals("thread", linkedThread(navigation.current.path))
         } finally {
@@ -109,7 +143,7 @@ class ThemeTopicFirstFrameTest {
         cache.write("zoo-compose:theme-topics:v1:https://folders.test:me", """{"topics":[{"prefix":"dev_","name":"開発部"}]}""")
         activity.getSharedPreferences("preferences", 0).edit()
             .putStringSet(themeTopicFolderPreferenceKey(account.server, account.userId), setOf("dev_")).commit()
-        val startup = StartupChannels(activity, account)
+        val startup = StartupChannels(activity, account, zoo.crypto.AndroidCachedMessages)
         val requests = AtomicInteger()
         val cancelled = AtomicInteger()
         val http = HttpClient(MockEngine {
@@ -119,7 +153,7 @@ class ThemeTopicFirstFrameTest {
         })
         val platform = AndroidPlatform(activity, http, DeviceAuth(http), account.server, account.userId,
             {}, SessionScreens<ActivityActions>().apply { attach(testActivityActions(activity), calls = true) },
-            folders = startup.folders, startupPins = startup.saved.pins)
+            unexpectedKeywordRpc, folders = startup.folders, startupPins = startup.saved.pins)
         val transport = object : Platform by platform {
             override suspend fun headers() = emptyMap<String, String>()
         }
@@ -175,11 +209,13 @@ class ThemeTopicFirstFrameTest {
             assertEquals(0, requests.get())
             ui.onNodeWithText("開発部").performClick()
             frame(true)
+            ui.onNodeWithText("自分（メモ）").assertDoesNotExist()
             ui.runOnIdle {
                 connected = true
                 androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
             }
             frame(true)
+            ui.onNodeWithText("自分（メモ）").assertIsDisplayed()
             threads.assertIsNotEnabled()
             ui.onNodeWithTag("channel-filter-All").assertIsSelected()
             ui.waitUntil(5000) { ui.mainClock.advanceTimeByFrame(); requests.get() == 1 }

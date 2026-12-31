@@ -46,6 +46,9 @@ async fn request(
         .await
         .unwrap();
     let status = response.status();
+    if let Some(location) = response.headers().get("location") {
+        return (status, json!(location.to_str().unwrap()));
+    }
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (
         status,
@@ -68,6 +71,590 @@ async fn create_user(app: &Router, id: &str) -> String {
         StatusCode::OK
     );
     user_name
+}
+
+#[test]
+fn zeee_rejects_service_token_with_dev_auth() {
+    use backend::{roles::ApiRole, routes::channel_notes::zeee::Client};
+    // Keep process-wide environment changes out of parallel tests.
+    if std::env::var_os("ZEEE_TEST_CHILD").is_some() {
+        let mut config = Config::from_env();
+        config.dev_auth_enabled = true;
+        assert!(
+            Client::from_env(&config, ApiRole::Preview)
+                .unwrap()
+                .is_none()
+        );
+        assert!(Client::from_env(&config, ApiRole::Local).is_err());
+        config.dev_auth_enabled = false;
+        assert!(Client::from_env(&config, ApiRole::Local).unwrap().is_some());
+        return;
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "zeee_rejects_service_token_with_dev_auth"])
+        .env("ZEEE_TEST_CHILD", "1")
+        .env("ZEEE_SYNC_TOKEN", "x".repeat(43))
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn zeee_validates_service_endpoint_and_token() {
+    use backend::routes::channel_notes::zeee::Client;
+    let build = |endpoint: &str| Client::new(endpoint.into(), "x".repeat(43));
+    for bad in [
+        "https://user@example.org",
+        "https://example.org?q",
+        "https://example.org#frag",
+        "http://example.org",
+    ] {
+        assert!(build(bad).is_err());
+    }
+    for bad in ["a".repeat(42), "b".repeat(129), "=".repeat(43)] {
+        assert!(Client::new("https://example.org".into(), bad).is_err());
+    }
+    assert!(build("http://127.0.0.1.example.org").is_err());
+    assert!(build("http://localhost@remote.example").is_err());
+    assert!(build("http://[::1]:8080").is_ok());
+    assert!(build("https://auth.example.org/api/auth").is_ok());
+}
+
+#[tokio::test]
+async fn zeee_sync_survives_member_departure_and_never_overwrites_a_detached_note()
+-> anyhow::Result<()> {
+    use backend::routes::channel_notes::zeee::Client;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_json, header, method},
+    };
+
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let mut db = init_db(&config.database_url).await?;
+    let server = MockServer::start().await;
+    let token = Uuid::new_v4().to_string().repeat(2);
+    let client = Client::new(server.uri(), token.clone())?;
+    let app =
+        create_router(AppState::new(db.clone(), config)).layer(axum::Extension(client.clone()));
+    let owner = Uuid::new_v4().to_string();
+    let outsider = Uuid::new_v4().to_string();
+    create_user(&app, &owner).await;
+    create_user(&app, &outsider).await;
+    let channel = Uuid::new_v4().to_string();
+    let page_id = Uuid::new_v4();
+    let channel_path = format!("/api/channels/{channel}");
+    let import = format!("{channel_path}/zeee-notes");
+    let body = json!({"page_id":page_id});
+    assert_eq!(request(&app, "POST", "/api/channels", &owner, json!({
+        "id": channel, "channel_name": format!("zeee_{}", Uuid::new_v4().simple()), "is_private":false
+    })).await.0, StatusCode::OK);
+    assert_eq!(
+        request(&app, "POST", &import, &outsider, body.clone())
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+
+    use wiremock::matchers::path;
+    toasty::sql::statement("UPDATE users SET guest_kind='multi' WHERE id=$1")
+        .bind(owner.as_str())
+        .exec(&mut db)
+        .await?;
+    for (method, payload) in [("GET", Value::Null), ("POST", body.clone())] {
+        assert_eq!(
+            request(&app, method, &import, &owner, payload).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        request(&app, "GET", "/api/users/me", &owner, Value::Null)
+            .await
+            .1["zeee_enabled"],
+        false
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+    toasty::sql::statement("UPDATE users SET guest_kind='none' WHERE id=$1")
+        .bind(owner.as_str())
+        .exec(&mut db)
+        .await?;
+    assert_eq!(
+        request(&app, "GET", "/api/users/me", &owner, Value::Null)
+            .await
+            .1["zeee_enabled"],
+        true
+    );
+    Mock::given(path("/pages"))
+        .and(body_json(json!({"query":"missing","cursor":null})))
+        .respond_with(ResponseTemplate::new(403))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/pages"))
+        .and(body_json(json!({"query":"","cursor":"invalid"})))
+        .respond_with(ResponseTemplate::new(400))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/pages"))
+        .and(header("authorization", format!("Bearer {token}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"pages":[{"id":page_id,"title":"Docs","author":"A"},{"id":Uuid::new_v4(),"title":"Other","author":"B"}],"cursor":null})))
+        .mount(&server)
+        .await;
+    let (one, two) = tokio::join!(
+        request(&app, "GET", &import, &owner, Value::Null),
+        request(&app, "GET", &import, &owner, Value::Null)
+    );
+    assert_eq!((one.0, two.0), (StatusCode::OK, StatusCode::OK));
+    let page = |title: &str, markdown: &str| {
+        ResponseTemplate::new(200)
+            .set_body_json(json!({"id":page_id,"title":title,"markdown":markdown}))
+    };
+    let response = std::sync::Arc::new(std::sync::Mutex::new(page("Docs", "# Original")));
+    let requested = std::sync::Arc::new(tokio::sync::Notify::new());
+    let replies = response.clone();
+    let notify = requested.clone();
+    Mock::given(method("POST"))
+        .and(header("authorization", format!("Bearer {token}")))
+        .and(body_json(json!({"page_id":page_id})))
+        .respond_with(move |_: &wiremock::Request| {
+            notify.notify_one();
+            replies.lock().unwrap().clone()
+        })
+        .mount(&server)
+        .await;
+    let import_page = || request(&app, "POST", &import, &owner, json!({"page_id":page_id}));
+    let race_imports = || async {
+        // Discard any notification from the preceding read.
+        let _ = requested.notified().now_or_never();
+        let pending = import_page();
+        tokio::pin!(pending);
+        tokio::select! {
+            biased;
+            _ = requested.notified() => {},
+            result = &mut pending => panic!("import finished before concurrent write: {result:?}"),
+        }
+        let success = import_page().await;
+        let conflict = pending.await;
+        assert_eq!(success.0, StatusCode::OK);
+        assert_eq!(conflict.0, StatusCode::CONFLICT);
+        assert_eq!(conflict.1["code"], "ZEEE_ALREADY_LINKED");
+        success
+    };
+    // With spare capacity the losing transaction must roll back its new
+    // note when the unique page link conflicts. The list below must have one note.
+    let (_, created) = race_imports().await;
+    let id = created["data"]["id"].as_str().unwrap();
+    let note = format!("{channel_path}/notes/{id}");
+    let link = format!("{note}/zeee");
+    assert_eq!(created["data"]["content"], "# Original");
+    let (_, catalogue) = request(&app, "GET", &import, &owner, Value::Null).await;
+    assert_eq!(catalogue["data"]["pages"][0]["linked"], true);
+    assert_eq!(catalogue["data"]["pages"][1]["linked"], false);
+    assert_eq!(created["data"]["zeee"]["page_id"], page_id.to_string());
+    *response.lock().unwrap() = ResponseTemplate::new(404);
+    let before = server.received_requests().await.unwrap().len();
+    let (status, error) = request(&app, "POST", &import, &owner, body).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["code"], "ZEEE_ALREADY_LINKED");
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
+    *response.lock().unwrap() = page("Docs", "# Original");
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            &format!("{channel_path}/notes"),
+            &owner,
+            Value::Null
+        )
+        .await
+        .1["data"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let edit = json!({"title":"Zoo","content":"local","version":1});
+    assert_eq!(
+        request(&app, "PATCH", &note, &owner, edit).await.0,
+        StatusCode::CONFLICT
+    );
+    let due = || async {
+        toasty::sql::statement(
+            "UPDATE channel_note_zeee_links SET next_sync_at=now() WHERE note_id=$1",
+        )
+        .bind(id)
+        .exec(&mut db.clone())
+        .await
+        .unwrap();
+    };
+    let read =
+        || async { request(&app, "GET", &note, &owner, Value::Null).await.1["data"].clone() };
+    // A deleted channel must leave the queue even if its notes still exist.
+    toasty::sql::statement("UPDATE channels SET deleted_at=now() WHERE id=$1")
+        .bind(channel.as_str())
+        .exec(&mut db.clone())
+        .await?;
+    due().await;
+    assert_eq!(client.sync_due(&db).await?, 1);
+    let stopped = toasty::sql::query(
+        "SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND next_sync_at='infinity' AND attempt IS NULL",
+    ).bind(id).exec(&mut db.clone()).await?;
+    assert_eq!(stopped.len(), 1);
+    toasty::sql::statement("UPDATE channels SET deleted_at=NULL WHERE id=$1")
+        .bind(channel.as_str())
+        .exec(&mut db.clone())
+        .await?;
+    // The owner remains a member, but making the channel private pauses Zeee access.
+    toasty::sql::statement("UPDATE channels SET is_private=true WHERE id=$1")
+        .bind(channel.as_str())
+        .exec(&mut db.clone())
+        .await?;
+    let before = server.received_requests().await.unwrap().len();
+    for (method, path, payload) in [
+        ("GET", import.clone(), Value::Null),
+        ("POST", import.clone(), json!({"page_id":page_id})),
+    ] {
+        assert_eq!(
+            request(&app, method, &path, &owner, payload).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    due().await;
+    client.sync_due(&db).await?;
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
+    assert_eq!(read().await["content"], "# Original");
+    assert_eq!(read().await["zeee"]["failed"], true);
+    due().await;
+    assert_eq!(client.sync_due(&db).await?, 1);
+    let delayed = toasty::sql::query(
+        "SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND attempt IS NULL AND next_sync_at > now()+interval '14 minutes' AND isfinite(next_sync_at)",
+    ).bind(id).exec(&mut db.clone()).await?;
+    assert_eq!(delayed.len(), 1);
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
+    toasty::sql::statement("UPDATE channels SET is_private=false WHERE id=$1")
+        .bind(channel.as_str())
+        .exec(&mut db.clone())
+        .await?;
+    toasty::sql::statement("UPDATE channel_notes SET deleted_at=now() WHERE id=$1")
+        .bind(id)
+        .exec(&mut db.clone())
+        .await?;
+    due().await;
+    let before = server.received_requests().await.unwrap().len();
+    client.sync_due(&db).await?;
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
+    toasty::sql::statement("UPDATE channel_notes SET deleted_at=NULL WHERE id=$1")
+        .bind(id)
+        .exec(&mut db.clone())
+        .await?;
+    let (status, _) = request(
+        &app,
+        "GET",
+        &format!("{import}?query=missing"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    due().await;
+    client.sync_due(&db).await?;
+    assert_eq!(read().await["version"], 1);
+    *response.lock().unwrap() = ResponseTemplate::new(503);
+    due().await;
+    client.sync_due(&db).await?;
+    let stale = read().await;
+    assert_eq!(stale["content"], "# Original");
+    assert_eq!(stale["zeee"]["failed"], true);
+
+    let retry = toasty::sql::query("SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND identity_id IS NULL AND next_sync_at BETWEEN now()+interval '1 minute' AND now()+interval '3 minutes'").bind(id).exec(&mut db.clone()).await?;
+    assert_eq!(retry.len(), 1);
+    due().await;
+    client.sync_due(&db).await?;
+    let repeated = toasty::sql::query("SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND failed AND next_sync_at BETWEEN now()+interval '14 minutes' AND now()+interval '16 minutes'")
+        .bind(id).exec(&mut db.clone()).await?;
+    assert_eq!(repeated.len(), 1);
+    toasty::sql::statement("DELETE FROM channel_user WHERE user_id=$1 AND channel_id=$2")
+        .bind(owner.as_str())
+        .bind(channel.as_str())
+        .exec(&mut db.clone())
+        .await?;
+    *response.lock().unwrap() = page("Renamed", "日本語\n**変更**");
+    due().await;
+    client.sync_due(&db).await?;
+    let fresh = read().await;
+    assert_eq!(fresh["title"], "Renamed");
+    assert_eq!(fresh["content"], "日本語\n**変更**");
+    assert_eq!(fresh["version"], 2);
+    assert_eq!(fresh["zeee"]["failed"], false);
+
+    toasty::sql::statement(
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now())",
+    )
+    .bind(owner.as_str())
+    .bind(channel.as_str())
+    .exec(&mut db.clone())
+    .await?;
+    assert_eq!(
+        request(&app, "DELETE", &link, &owner, json!({"version":1}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        request(&app, "DELETE", &link, &outsider, json!({"version":2}))
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    requested.notified().await;
+
+    // Freeze the worker at the HTTP boundary until the channel change commits.
+    for (status, change) in [
+        (200, "archive_at=now()"),
+        (401, "is_private=true"),
+        (403, "archive_at=now()"),
+        (404, "is_private=true"),
+        (429, "archive_at=now()"),
+        (503, "deleted_at=now()"),
+        (200, "deleted_at=now()"),
+        (408, "is_private=true"),
+    ] {
+        *response.lock().unwrap() = match status {
+            200 => page("Late", "must not win"),
+            408 => page("Timeout", "must not win").set_delay(std::time::Duration::from_secs(7)),
+            code => ResponseTemplate::new(code),
+        };
+        due().await;
+        let sync = client.sync_due(&db);
+        tokio::pin!(sync);
+        tokio::select! {
+            biased;
+            _ = requested.notified() => {},
+            result = &mut sync => panic!("worker returned before request: {result:?}"),
+        }
+        toasty::sql::statement(format!("UPDATE channels SET {change} WHERE id=$1"))
+            .bind(channel.as_str())
+            .exec(&mut db.clone())
+            .await?;
+        sync.await?;
+        let check = if change.starts_with("deleted") {
+            "SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND attempt IS NULL AND failed AND next_sync_at='infinity'"
+        } else {
+            "SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND attempt IS NULL AND NOT failed AND next_sync_at BETWEEN now()+interval '14 minutes' AND now()+interval '16 minutes'"
+        };
+        assert_eq!(
+            toasty::sql::query(check)
+                .bind(id)
+                .exec(&mut db.clone())
+                .await?
+                .len(),
+            1,
+            "{status}"
+        );
+        toasty::sql::statement(
+            "UPDATE channels SET is_private=false,archive_at=NULL,deleted_at=NULL WHERE id=$1",
+        )
+        .bind(channel.as_str())
+        .exec(&mut db.clone())
+        .await?;
+        assert_eq!(read().await["version"], 2);
+        due().await;
+        *response.lock().unwrap() = page("Renamed", "日本語\n**変更**");
+        client.sync_due(&db).await?;
+        requested.notified().await;
+    }
+    *response.lock().unwrap() =
+        page("Late", "must not win").set_delay(std::time::Duration::from_secs(1));
+    due().await;
+    let (sync, unlinked) = tokio::join!(client.sync_due(&db), async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), requested.notified())
+            .await
+            .unwrap();
+        request(&app, "DELETE", &link, &owner, json!({"version":2})).await
+    });
+    sync?;
+    assert_eq!(unlinked.0, StatusCode::OK);
+    let copy = read().await;
+    assert_eq!(copy["content"], "日本語\n**変更**");
+    assert!(copy["zeee"].is_null());
+    assert_eq!(
+        request(
+            &app,
+            "PATCH",
+            &note,
+            &owner,
+            json!({"title":"Local","content":"edited","version":3})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    // A legacy soft delete pauses sync. A new import may take the link only
+    // while the old note is still deleted, and must not inherit its worker state.
+    *response.lock().unwrap() = page("Old", "original");
+    let (status, old) = import_page().await;
+    assert_eq!(status, StatusCode::OK);
+    let old_id = old["data"]["id"].as_str().unwrap();
+    let old_path = format!("{channel_path}/notes/{old_id}");
+    let test_db = &db;
+    let set_deleted = |deleted: bool| async move {
+        let sql = if deleted {
+            "UPDATE channel_notes SET deleted_at=now() WHERE id=$1"
+        } else {
+            "UPDATE channel_notes SET deleted_at=NULL WHERE id=$1"
+        };
+        toasty::sql::statement(sql)
+            .bind(old_id)
+            .exec(&mut test_db.clone())
+            .await
+    };
+    set_deleted(true).await?;
+    let (_, catalogue) = request(&app, "GET", &import, &owner, Value::Null).await;
+    assert_eq!(catalogue["data"]["pages"][0]["linked"], false);
+    *response.lock().unwrap() = ResponseTemplate::new(503);
+    let (status, failure) = import_page().await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(failure["code"], "ZEEE_READ_FAILED");
+    set_deleted(false).await?;
+    let (_, restored) = request(&app, "GET", &old_path, &owner, Value::Null).await;
+    assert_eq!(restored["data"]["zeee"]["page_id"], page_id.to_string());
+    // Hold a failed read until the link has been transferred to a new note.
+    let _ = requested.notified().now_or_never();
+    toasty::sql::statement(
+        "UPDATE channel_note_zeee_links SET next_sync_at=now() WHERE note_id=$1",
+    )
+    .bind(old_id)
+    .exec(&mut db.clone())
+    .await?;
+    let worker_db = db.clone();
+    let late_failure = client.sync_due(&worker_db);
+    tokio::pin!(late_failure);
+    tokio::select! {
+        biased;
+        _ = requested.notified() => {},
+        result = &mut late_failure => panic!("expected a read of the old note: {result:?}"),
+    }
+    set_deleted(true).await?;
+    // The detached copy occupies one slot. Pause an import after its first
+    // duplicate check, then let another request take the last slot.
+    toasty::sql::statement(
+        "INSERT INTO channel_notes(id,channel_id,title,content,position,created_user_id)
+         SELECT gen_random_uuid()::text,$1,'filler','body',n,$2 FROM generate_series(1,498)n",
+    )
+    .bind(channel.as_str())
+    .bind(owner.as_str())
+    .exec(&mut db.clone())
+    .await?;
+    *response.lock().unwrap() = page("Replacement", "fresh");
+    let success = race_imports().await;
+    late_failure.await?;
+    let new_id = success.1["data"]["id"].as_str().unwrap();
+    let (_, replacement) = request(
+        &app,
+        "GET",
+        &format!("{channel_path}/notes/{new_id}"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(replacement["data"]["zeee"]["failed"], false);
+    assert_eq!(replacement["data"]["content"], "fresh");
+    let other = Uuid::new_v4();
+    Mock::given(path("/page"))
+        .and(body_json(json!({"page_id":other})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id":other, "title":"Other", "markdown":"different page"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (status, full) = request(&app, "POST", &import, &owner, json!({"page_id":other})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(full["code"].is_null());
+    assert!(full["error"].as_str().unwrap().contains("500"));
+    toasty::sql::statement("DELETE FROM channel_notes WHERE channel_id=$1 AND title='filler'")
+        .bind(channel.as_str())
+        .exec(&mut db.clone())
+        .await?;
+    assert_ne!(old_id, new_id);
+    set_deleted(false).await?;
+    *response.lock().unwrap() = page("Replacement", "updated");
+    toasty::sql::statement(
+        "UPDATE channel_note_zeee_links SET next_sync_at=now() WHERE channel_id=$1",
+    )
+    .bind(channel.as_str())
+    .exec(&mut db.clone())
+    .await?;
+    client.sync_due(&db).await?;
+    let (_, restored) = request(&app, "GET", &old_path, &owner, Value::Null).await;
+    assert!(restored["data"]["zeee"].is_null());
+    assert_eq!(restored["data"]["content"], "original");
+    let (_, replacement) = request(
+        &app,
+        "GET",
+        &format!("{channel_path}/notes/{new_id}"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(replacement["data"]["content"], "updated");
+    assert_eq!(replacement["data"]["zeee"]["failed"], false);
+
+    assert_eq!(
+        request(
+            &app,
+            "GET",
+            &format!("{import}?cursor=invalid"),
+            &owner,
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    // A legacy writer has advanced the version outside the sync worker.
+    toasty::sql::statement(
+        "UPDATE channel_notes SET content='local', version=version+1 WHERE id=$1",
+    )
+    .bind(new_id)
+    .exec(&mut db.clone())
+    .await?;
+    toasty::sql::statement(
+        "UPDATE channel_note_zeee_links SET next_sync_at=now() WHERE note_id=$1",
+    )
+    .bind(new_id)
+    .exec(&mut db.clone())
+    .await?;
+    client.sync_due(&db).await?;
+    let (_, conflicted) = request(
+        &app,
+        "GET",
+        &format!("{channel_path}/notes/{new_id}"),
+        &owner,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(conflicted["data"]["content"], "local");
+    assert_eq!(conflicted["data"]["zeee"]["failed"], true);
+    // Force a PostgreSQL integer overflow during the note write, after a successful fetch.
+    toasty::sql::statement("UPDATE channel_notes SET version=2147483647 WHERE id=$1")
+        .bind(new_id)
+        .exec(&mut db.clone())
+        .await?;
+    toasty::sql::statement("UPDATE channel_note_zeee_links SET synced_version=2147483647, failed=false, next_sync_at=now() WHERE note_id=$1")
+        .bind(new_id).exec(&mut db.clone()).await?;
+    client.sync_due(&db).await?;
+    let retry = toasty::sql::query("SELECT note_id FROM channel_note_zeee_links WHERE note_id=$1 AND failed AND next_sync_at BETWEEN now()+interval '1 minute' AND now()+interval '3 minutes'")
+        .bind(new_id).exec(&mut db.clone()).await?;
+    assert_eq!(retry.len(), 1);
+    server.verify().await;
+    toasty::sql::statement("DELETE FROM channel_note_zeee_links WHERE channel_id=$1")
+        .bind(channel.as_str())
+        .exec(&mut db)
+        .await?;
+    Ok(())
 }
 
 async fn wait_until_blocked_by(

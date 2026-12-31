@@ -1,16 +1,36 @@
 # E2EE の wasm（@zoo/crypto-wasm）。frontend は link:../crates/zoo-crypto-wasm で読む（docs/e2ee.md の
 # 「wasm バインディング」）。Rust は rust-toolchain.toml の版（wasm32 の target 付き）を rustup が入れる。
 FROM rust:1.99-bookworm AS crypto-wasm
+ARG TARGETARCH
 WORKDIR /src
 COPY rust-toolchain.toml ./
 COPY crates/zoo-crypto/ crates/zoo-crypto/
 COPY crates/zoo-crypto-wasm/ crates/zoo-crypto-wasm/
 # wasm-bindgen-cli は Cargo.toml で = 固定した wasm-bindgen と同じ版にする（build.sh が照合する）。
+# 既知の固定版は公式の事前ビルドバイナリを SHA-256 検証付きで取得して約 70 秒のソースビルドを省き、
+# バージョン更新時は自動で cargo install にフォールバックする。
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     set -eu; \
     version="$(sed -n 's/^wasm-bindgen = "=\(.*\)"$/\1/p' crates/zoo-crypto-wasm/Cargo.toml)"; \
-    cargo install --locked wasm-bindgen-cli --version "$version"
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    asset=""; sha256=""; \
+    if [ "$version" = "0.2.129" ]; then \
+      case "$arch" in \
+        amd64) asset="wasm-bindgen-0.2.129-x86_64-unknown-linux-musl.tar.gz"; sha256="82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e" ;; \
+        arm64) asset="wasm-bindgen-0.2.129-aarch64-unknown-linux-gnu.tar.gz"; sha256="1797c349a0f45d30946e8986b184135e12839ab576c9a04203e85febfc5dcb35" ;; \
+      esac; \
+    fi; \
+    if [ -n "$asset" ]; then \
+      curl -fsSL --retry 3 "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${version}/${asset}" -o "/tmp/${asset}"; \
+      printf '%s  %s\n' "$sha256" "/tmp/${asset}" | sha256sum -c -; \
+      mkdir -p /tmp/wasm-bindgen; \
+      tar -xzf "/tmp/${asset}" -C /tmp/wasm-bindgen --strip-components=1; \
+      install -m 0755 /tmp/wasm-bindgen/wasm-bindgen /usr/local/cargo/bin/wasm-bindgen; \
+      rm -rf "/tmp/${asset}" /tmp/wasm-bindgen; \
+    else \
+      cargo install --locked wasm-bindgen-cli --version "$version"; \
+    fi
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     crates/zoo-crypto-wasm/build.sh

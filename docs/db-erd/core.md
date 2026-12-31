@@ -158,6 +158,18 @@ erDiagram
     }
     channel_message_authors }o--o| channels : channel_message_authors_channel_id_fkey
     channel_message_authors }o--o| users : channel_message_authors_user_id_fkey
+    channel_note_zeee_links {
+      text note_id PK,FK
+      text channel_id
+      uuid page_id
+      text identity_id FK
+      integer synced_version
+      timestamptz next_sync_at
+      uuid attempt
+      boolean failed
+    }
+    channel_note_zeee_links }o--o| user_identities : channel_note_zeee_links_identity_id_fkey
+    channel_note_zeee_links |o--o| channel_notes : channel_note_zeee_links_note_id_fkey
     channel_notes {
       text id PK
       text channel_id FK
@@ -431,6 +443,7 @@ erDiagram
       jsonb emoji
       boolean is_read
       timestamp created_at
+      boolean in_app_only
     }
     notification_events }o--o| channels : notification_events_channel_id_fkey
     notification_events }o--o| messages : notification_events_message_id_fkey
@@ -593,6 +606,11 @@ erDiagram
       timestamp(3) updated_at
     }
     user_identities }o--o| users : user_identities_user_id_fkey
+    user_notification_keywords {
+      text user_id PK,FK
+      jsonb keywords
+    }
+    user_notification_keywords |o--o| users : user_notification_keywords_user_id_fkey
     user_oidc_names {
       text user_id PK,FK
       character_varying(255) display_name
@@ -624,6 +642,13 @@ erDiagram
     }
     user_role }o--o| role : user_role_role_id_fkey
     user_role }o--o| users : user_role_user_id_fkey
+    user_time_zones {
+      text user_id PK,FK
+      text time_zone
+      boolean automatic
+      timestamptz updated_at
+    }
+    user_time_zones |o--o| users : user_time_zones_user_id_fkey
     usergroup_members {
       text group_id PK,FK
       text user_id PK,FK
@@ -724,4 +749,15 @@ erDiagram
       jsonb manifest
     }
     zap_versions }o--o| apps : zap_versions_app_id_fkey
+    zeee_oauth_accounts {
+      text identity_id PK,FK
+      text state_hash
+      text pending
+      timestamptz pending_until
+      uuid revision
+      text credentials
+      timestamptz expires_at
+      timestamptz refreshing_until
+    }
+    zeee_oauth_accounts |o--o| user_identities : zeee_oauth_accounts_identity_id_fkey
 ```

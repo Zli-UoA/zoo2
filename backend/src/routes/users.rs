@@ -197,17 +197,35 @@ async fn update_admin(
     )))
 }
 
+#[derive(Serialize)]
+struct ViewerResponse {
+    #[serde(flatten)]
+    me: MeResponse,
+    zeee_enabled: bool,
+}
+
 async fn get_me(
     State(state): State<AppState>,
     auth_user: AuthUser,
-) -> Result<Json<MeResponse>, AppError> {
-    bootstrap_user(&state, &auth_user).await.map(Json)
+    zeee: Option<axum::Extension<super::channel_notes::zeee::Client>>,
+) -> Result<Json<ViewerResponse>, AppError> {
+    load_viewer(&state, &auth_user, zeee.as_deref())
+        .await
+        .map(Json)
 }
 
 pub(super) async fn bootstrap_user(
     state: &AppState,
     auth_user: &AuthUser,
 ) -> Result<MeResponse, AppError> {
+    Ok(load_viewer(state, auth_user, None).await?.me)
+}
+
+async fn load_viewer(
+    state: &AppState,
+    auth_user: &AuthUser,
+    zeee: Option<&super::channel_notes::zeee::Client>,
+) -> Result<ViewerResponse, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let user = match User::get_by_id(&mut tx, auth_user.id.as_str()).await {
@@ -222,11 +240,16 @@ pub(super) async fn bootstrap_user(
     };
     let is_admin =
         is_workspace_admin(&mut tx, &auth_user.id, state.config.dev_auth_enabled).await?;
+    let zeee_enabled =
+        zeee.is_some() && !crate::apps::events::guest(&mut tx, &auth_user.id).await?;
     tx.commit().await?;
 
-    Ok(MeResponse {
-        user: UserResponse::from(user),
-        is_admin,
+    Ok(ViewerResponse {
+        me: MeResponse {
+            user: UserResponse::from(user),
+            is_admin,
+        },
+        zeee_enabled,
     })
 }
 

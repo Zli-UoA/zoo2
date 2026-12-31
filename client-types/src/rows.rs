@@ -171,6 +171,8 @@ pub struct Notification {
     pub message_id: Option<String>,
     /// `mention`、`reply`、`dm`、`reaction` など。backend の `notifications.rs` を参照。
     pub notification_type: String,
+    #[serde(default)]
+    pub in_app_only: bool,
     pub is_read: bool,
     pub created_at: DateTime,
     /// 投稿者名や本文の抜粋など、表示用に backend が詰めた JSON。
@@ -435,6 +437,7 @@ impl FromRow for Notification {
             channel_id: text(row, "channel_id")?,
             message_id: opt_text(row, "message_id"),
             notification_type: text(row, "notification_type")?,
+            in_app_only: opt_boolean(row, "in_app_only")?.unwrap_or(false),
             is_read: opt_boolean(row, "is_read")?.unwrap_or(false),
             created_at: time(row, "created_at")?,
             display_data: opt_json(row, "display_data")?,

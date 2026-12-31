@@ -148,12 +148,22 @@
     },
     {
       "file": "src/components/chat/ChannelScreen.stories.tsx",
-      "states": ["Default", "PrivateChannel", "Archived", "Mobile", "CommandCompletion", "Nsfw"]
+      "states": [
+        "Default",
+        "WarmMentionChoices",
+        "PrivateChannel",
+        "Archived",
+        "Mobile",
+        "CommandCompletion",
+        "Nsfw"
+      ]
     },
     {
       "file": "src/components/chat/notes/ChannelNotesScreen.stories.tsx",
       "states": [
         "Default",
+        "ImportFromZeee",
+        "ArchivedZeee",
         "EditConflict",
         "DeleteNote",
         "Reorder",
@@ -288,6 +298,7 @@
         "Disabled",
         "Multiline",
         "MentionSuggestions",
+        "WarmMention",
         "Mobile",
         "CommandSuggestions",
         "WithAttachments",
@@ -402,6 +413,7 @@
       "states": [
         "Default",
         "SelectedDestination",
+        "WarmMention",
         "CiphertextDestination",
         "EncryptionCheckFailed",
         "ForwardReply",
@@ -477,6 +489,7 @@
       "file": "src/components/chat/notifications/NotificationCard.stories.tsx",
       "states": [
         "Mention",
+        "Keyword",
         "Reply",
         "Reaction",
         "DirectMessage",
@@ -554,6 +567,7 @@
         "HomeHidden",
         "ToggleHomeVisibility",
         "Notifications",
+        "ManageKeywords",
         "Device",
         "MemberLink",
         "SharedSip",
@@ -915,6 +929,12 @@
       "story": "src/components/layout/DefaultChannelsSettings.stories.tsx"
     },
     {
+      "file": "src/components/layout/NotificationKeywordsSettings.tsx",
+      "story": "src/components/layout/ZooSettings.stories.tsx",
+      "composed": true,
+      "reason": "通知タブの Notifications と ManageKeywords で登録語ごとの届け先、追加、重複、変更、削除を確認する。"
+    },
+    {
       "file": "src/components/layout/ThemeTopicsSettings.tsx",
       "story": "src/components/layout/ThemeTopicsSettings.stories.tsx",
       "reason": "RegisterAndRename で z-・z_・z を同時に登録し、重複時の入力エラーと修正後の保存を確認する。",
@@ -1107,6 +1127,13 @@
     {
       "file": "src/components/chat/notes/ChannelNotesScreen.tsx",
       "story": "src/components/chat/notes/ChannelNotesScreen.stories.tsx",
+      "checks": ["src/components/chat/notes/ChannelNotesScreen.browser.test.tsx"]
+    },
+    {
+      "file": "src/components/chat/notes/ZeeeNotes.tsx",
+      "story": "src/components/chat/notes/ChannelNotesScreen.stories.tsx",
+      "composed": true,
+      "reason": "ImportFromZeee でページ一覧での選択から同期中の詳細表示まで、ブラウザテストで同期解除と失敗時の操作を確認する。",
       "checks": ["src/components/chat/notes/ChannelNotesScreen.browser.test.tsx"]
     },
     {

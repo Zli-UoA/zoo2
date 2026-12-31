@@ -89,8 +89,7 @@ struct ProfileView: View {
         // 画面幅やタブの切り替えで別のプロフィールへ設定の表示を引き継いだとき、閉じていく側が上書きしないようにする。
         .navigationDestination(isPresented: Binding(get: { workspace.profileTab == owner && workspace.profileSettingsShown },
                                                     set: { if workspace.profileTab == owner { workspace.profileSettingsShown = $0 } })) {
-            ProfileSettingsView(session: session, webSettings: server?.appending(path: "settings"))
-                .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
+            settingsDestination.safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
         }
         .fullScreenCover(isPresented: Binding(
             get: { workspace.profile.state.showingCatalog },
@@ -100,6 +99,19 @@ struct ProfileView: View {
         }
         .task(id: homeVisible) { if homeVisible { await workspace.profile.load() } }
         .refreshable { if homeVisible { await workspace.profile.load() } }
+    }
+
+    @ViewBuilder
+    private var settingsDestination: some View {
+        #if DEBUG
+        if workspace.captureNotificationKeywords {
+            NotificationKeywordsView(settings: workspace.notificationKeywords)
+        } else {
+            ProfileSettingsView(session: session, webSettings: server?.appending(path: "settings"))
+        }
+        #else
+        ProfileSettingsView(session: session, webSettings: server?.appending(path: "settings"))
+        #endif
     }
 }
 
@@ -181,6 +193,16 @@ private struct ProfileSettingsView: View {
             if let workspace = session.workspace, workspace.calls.channel == nil,
                workspace.calls.invitations.isEmpty, workspace.systemCalls?.isManagingCall != true {
                 MicrophoneTestSection(settings: settings, workspace: workspace).id(workspace.user.id)
+            }
+            if let workspace = session.workspace {
+                Section("通知") {
+                    NavigationLink {
+                        NotificationKeywordsView(settings: workspace.notificationKeywords)
+                    } label: {
+                        Label("キーワード通知", systemImage: "magnifyingglass")
+                    }
+                    .accessibilityIdentifier("notification-keywords")
+                }
             }
             Section("プッシュ通知") {
                 Text(push.status)

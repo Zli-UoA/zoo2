@@ -260,6 +260,19 @@ async fn channel_notes_work_is_bounded_by_channel_notes_not_history() -> anyhow:
         &[&owner, &(count as i32)],
     )
     .await?;
+    // Grow the link index with unrelated history while leaving the update target unlinked.
+    tx.execute(
+        "INSERT INTO user_identities(id,user_id,iss,sub) VALUES($1,$1,'https://scale.invalid',$1)",
+        &[&owner],
+    )
+    .await?;
+    tx.execute(
+        "INSERT INTO channel_note_zeee_links(note_id,channel_id,page_id,identity_id,synced_version) \
+         SELECT id,channel_id,gen_random_uuid(),$1,version FROM channel_notes \
+         WHERE id LIKE 'other-note-%' AND deleted_at IS NULL",
+        &[&owner],
+    )
+    .await?;
     tx.batch_execute("SET LOCAL session_replication_role=origin")
         .await?;
     tx.commit().await?;
@@ -355,7 +368,8 @@ async fn channel_notes_work_is_bounded_by_channel_notes_not_history() -> anyhow:
     .await?;
     let update = "UPDATE channel_notes SET title = 'updated', content = 'updated', version = version + 1, \
          updated_at = statement_timestamp() AT TIME ZONE 'UTC' \
-         WHERE id = $1 AND channel_id = $2 AND version = $3::integer AND deleted_at IS NULL RETURNING id";
+         WHERE id = $1 AND channel_id = $2 AND version = $3::integer AND deleted_at IS NULL \
+         AND NOT EXISTS (SELECT FROM channel_note_zeee_links WHERE note_id = $1) RETURNING id";
     measure(
         &url,
         "notes_update",
@@ -1067,5 +1081,111 @@ async fn persisted_channel_notes_delete_breakdown() -> anyhow::Result<()> {
             serde_json::to_vec_pretty(&out)?,
         )?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires an empty disposable database with pg_stat_statements preloaded"]
+async fn zeee_service_budget() -> anyhow::Result<()> {
+    use backend::{
+        config::Config,
+        db::init_db,
+        routes::{channel_notes::zeee::Client, create_router},
+        state::AppState,
+    };
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::path};
+
+    let n: i32 = std::env::var("SCALE_NOTES")?.parse()?;
+    assert!(n >= 300000);
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let (pg, connection) = tokio_postgres::connect(&config.database_url, NoTls).await?;
+    tokio::spawn(connection);
+    let actor = uuid::Uuid::new_v4().to_string();
+    let channel = uuid::Uuid::new_v4().to_string();
+    pg.batch_execute(&format!("CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+        BEGIN; SET LOCAL session_replication_role=replica;
+        INSERT INTO users(id,user_name,display_name) VALUES ('{actor}','bench','bench');
+        INSERT INTO channels(id,channel_name,is_private,created_user_id)
+        SELECT CASE WHEN i=0 THEN '{channel}' ELSE 'c'||i END,'bench'||i,i=1,'{actor}' FROM generate_series(0,({n}-1)/500)i;
+        INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES ('{actor}','{channel}',now());
+        INSERT INTO channel_notes(id,channel_id,title,content,created_user_id)
+        SELECT 'note-'||i,CASE WHEN i<500 THEN '{channel}' ELSE 'c'||(i/500) END,'title','body','{actor}' FROM generate_series(0,{n}-1)i;
+        INSERT INTO channel_note_zeee_links(note_id,channel_id,page_id,synced_version,next_sync_at)
+        SELECT id,channel_id,gen_random_uuid(),1,now()-interval '1 day' FROM channel_notes;
+        COMMIT; ANALYZE channels; ANALYZE channel_notes; ANALYZE channel_note_zeee_links;")).await?;
+    let server = MockServer::start().await;
+    let client = Client::new(server.uri(), "x".repeat(43))?;
+    let pages: Vec<_> = pg
+        .query(
+            "SELECT page_id::text FROM channel_note_zeee_links WHERE channel_id=$1 LIMIT 25",
+            &[&channel],
+        )
+        .await?
+        .iter()
+        .map(|row| json!({"id":row.get::<_,String>(0),"title":"title","author":"bench"}))
+        .collect();
+    Mock::given(path("/pages"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"pages":pages,"cursor":null})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(path("/page"))
+        .respond_with(|req: &Request| {
+            let input: Value = req.body_json().unwrap();
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id":input["page_id"],"title":"title","markdown":"body"}))
+        })
+        .mount(&server)
+        .await;
+    let db = init_db(&config.database_url).await?;
+    let app =
+        create_router(AppState::new(db.clone(), config)).layer(axum::Extension(client.clone()));
+    let route = format!("/api/channels/{channel}/zeee-notes");
+    let mut results = serde_json::Map::new();
+    for c in [1, 8, 0] {
+        let totals = || async {
+            let row=pg.query_one("SELECT sum(calls)::bigint,sum(total_exec_time) FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname=current_database()) AND query NOT LIKE 'SELECT sum(calls)%'",&[]).await?;
+            Ok::<_, anyhow::Error>((row.get::<_, i64>(0), row.get::<_, f64>(1)))
+        };
+        let before = totals().await?;
+        if c == 0 {
+            let mut times = Vec::new();
+            for _ in 0..30 {
+                let start = std::time::Instant::now();
+                assert_eq!(client.sync_due(&db).await?, 8);
+                times.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+            eprintln!("worker {}", stats(times));
+        } else {
+            bench_static(
+                &app,
+                &actor,
+                "GET",
+                &route,
+                Value::Null,
+                c,
+                "catalogue",
+                &mut results,
+            )
+            .await?;
+        }
+        let after = totals().await?;
+        eprintln!(
+            "c={c} calls={} db_ms={}",
+            after.0 - before.0,
+            after.1 - before.1
+        );
+    }
+    assert_eq!(
+        pg.query_one(
+            "SELECT count(*) FROM channel_note_zeee_links WHERE failed",
+            &[]
+        )
+        .await?
+        .get::<_, i64>(0),
+        0
+    );
     Ok(())
 }

@@ -310,19 +310,51 @@ final class APIClient {
         return data
     }
 
-    func getBootstrap() async throws -> Person {
+    private func rpcClient() throws -> ProtocolClient {
         let base = try ConnectionSettings.secureURL(settings.server).appendingPathComponent("api/rpc")
-        let rpc = Zoo_Session_V1_SessionServiceClient(client: ProtocolClient(
+        return ProtocolClient(
             httpClient: UnaryConnectHTTPClient(transport: transport),
             config: ProtocolClientConfig(host: base.absoluteString, codec: ProtoCodec(), timeout: 8, responseCompressionPools: [])
-        ))
-        let response = await rpc.getBootstrap(
-            request: Zoo_Session_V1_GetBootstrapRequest(),
-            headers: ["authorization": ["Bearer \(try await auth.accessToken())"]]
         )
+    }
+
+    private func rpcHeaders() async throws -> Connect.Headers {
+        ["authorization": ["Bearer \(try await auth.accessToken())"]]
+    }
+
+    private func rpcResult<T>(_ response: ResponseMessage<T>) throws -> T {
         try Task.checkCancellation()
         if response.code == .unauthenticated { throw ZooError.expiredSession }
-        let result = try response.result.get()
+        return try response.result.get()
+    }
+
+    func notificationKeywords(_ change: NotificationKeywordChange?) async throws -> [NotificationKeyword] {
+        func wire(_ entry: NotificationKeyword) -> Zoo_Keywords_V1_NotificationKeyword {
+            var value = Zoo_Keywords_V1_NotificationKeyword()
+            value.keyword = entry.word
+            value.inAppOnly = entry.inAppOnly
+            return value
+        }
+        let rpc = try Zoo_Keywords_V1_KeywordServiceClient(client: rpcClient())
+        let headers = try await rpcHeaders()
+        let rows: [Zoo_Keywords_V1_NotificationKeyword]
+        if let change {
+            var request = Zoo_Keywords_V1_UpdateNotificationKeywordRequest()
+            switch change {
+            case .add(let value): request.add = wire(value)
+            case .setDelivery(let value): request.setDelivery = wire(value)
+            case .remove(let word): request.remove = word
+            }
+            rows = try rpcResult(await rpc.updateNotificationKeyword(request: request, headers: headers)).keywords
+        } else {
+            rows = try rpcResult(await rpc.getNotificationKeywords(request: .init(), headers: headers)).keywords
+        }
+        return rows.map { NotificationKeyword(word: $0.keyword, inAppOnly: $0.inAppOnly) }
+    }
+
+    func getBootstrap() async throws -> Person {
+        let rpc = try Zoo_Session_V1_SessionServiceClient(client: rpcClient())
+        let result = try rpcResult(await rpc.getBootstrap(request: .init(), headers: rpcHeaders()))
         let user = result.self_p
         guard result.hasSelf_p && !user.id.isEmpty else { throw ZooError.invalidResponse }
         return Person(id: user.id, user_name: user.userName, display_name: user.displayName,

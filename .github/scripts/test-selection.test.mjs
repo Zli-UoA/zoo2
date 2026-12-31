@@ -6,6 +6,7 @@ import { selectPrPlans, selectWorkflowPlan, selectSuites, shouldVerifySelector }
 import { cargoCommands, routeTestTargets, rustCaseFilters, slackTests } from './backend-e2e-selection.mjs';
 import { selectOtherJobs } from './test-selection-jobs.mjs';
 import { selectIos } from './ios-test-selection.mjs';
+import { selectAppleTests } from './apple-test-selection.mjs';
 
 const change = path => ({ status: 'M', path });
 const locale = change('frontend/src/lib/i18n/locales/ko-KP.json');
@@ -494,6 +495,7 @@ test('Android push runs viewer verification without publishing an unchanged APK'
   const plan = (event, changes) => selectWorkflowPlan(event, 'ci-android', changes);
 
   assert.equal(plan('push', [change('ios/Sources/Resources/zap-bridge.js')]).androidRelease, true);
+  assert.equal(plan('push', [change('frontend-compose/electric4k/src/commonMain/kotlin/electric4k/Delivery.kt')]).androidRelease, true);
   for (const event of ['pull_request', 'merge_group', 'push']) {
     const media = plan(event, [viewer, { path: 'frontend/media-preview.html', status: 'A' }]);
     assert.ok(media.androidMedia && !media.androidBuild && !media.androidPhone && !media.androidFfi && !media.androidRelease);
@@ -556,6 +558,7 @@ test('Only Android call implementation changes trigger an APK update', () => {
     'frontend/src/lib/sip/driver.browser.test.ts',
     'frontend/src/lib/call/sfu/sfu.test.ts',
     'frontend/src/lib/call/sfu/livekit-adapter.ts',
+    'frontend/src/lib/call/denoise/assets.ts',
     'frontend/src/lib/call/call-context.tsx',
     'frontend-compose/androidApp/src/test/kotlin/zoo/android/phone/TelecomIntegrationTest.kt',
     'frontend/scripts/android-phone-smoke.mjs',
@@ -564,16 +567,25 @@ test('Only Android call implementation changes trigger an APK update', () => {
   }
 
   for (const path of [
-    'frontend-compose/androidApp/src/main/kotlin/zoo/android/phone/PhoneWebView.kt',
+    'frontend-compose/feature/calls/src/main/kotlin/zoo/android/phone/PhoneWebView.kt',
     'frontend/src/android-phone/engine.ts',
+    'frontend/src/lib/call/denoise/assets.android.ts',
+    'frontend/src/lib/call/denoise/pipeline.ts',
+    'frontend/src/lib/call/video-settings.ts',
     'frontend/src/lib/call/rtc-audio.ts',
   ]) {
     assert.equal(plan(path).androidRelease, true, path);
   }
 });
 
-test('an edit to the translation detection corpus selects the same jobs as an edit to its tests', () => {
-  const corpus = selectWorkflowPlan('pull_request', 'ci-frontend', [{ status: 'M', path: 'client-types/fixtures/translation-detect-corpus.json' }]);
+test('the shared translation corpus runs the Android detector and the web corpus suites', () => {
+  const changes = [{ status: 'M', path: 'client-types/fixtures/translation-detect-corpus.json' }];
+  for (const event of ['pull_request', 'merge_group']) {
+    const plan = selectWorkflowPlan(event, 'ci-android', changes);
+    assert.ok(plan.androidBuild && !plan.androidTranslationAssetsOnly);
+    assert.ok(plan.android.tests.includes('feature:conversation'));
+  }
+  const corpus = selectWorkflowPlan('pull_request', 'ci-frontend', changes);
   const testFile = selectWorkflowPlan('pull_request', 'ci-frontend', [
     { status: 'M', path: 'frontend/src/lib/translationDetect.corpus.test.ts' },
     { status: 'M', path: 'frontend/src/lib/translationDetect.corpus.browser.test.ts' },
@@ -623,14 +635,15 @@ test('iOS selects the toolchain, capture and unit tests by their inputs', () => 
       ['crates/zoo-crypto-ffi/src/lib.rs', ['check', 'capture', 'unit']],
       ['flake.lock', ['check', 'capture']],
       ['.github/scripts/ios-test-selection.mjs', ['check', 'capture', 'unit']],
-      ['.github/scripts/test-selection-diff.mjs', ['check', 'capture', 'unit']],
+      ['.github/scripts/ci-changes.mjs', ['check', 'capture', 'unit']],
+      ['.github/workflows/select-apple-tests.yaml', ['check', 'capture', 'unit']],
       ['.github/workflows/ci-ios.yaml', ['check', 'capture', 'unit', 'standaloneUnit']],
     ]) {
-      const chosen = selectWorkflowPlan(event, 'ci-ios', [change(path)]).ios;
+      const chosen = selectAppleTests('ci-ios', event, [change(path)]);
       assert.deepEqual(Object.keys(chosen).filter(job => chosen[job]), expected, `${event} ${path}`);
     }
     const mixed = ['ios/Tests/HomeTests.swift', 'ios/Info.plist', 'crates/zoo-crypto/src/backup.rs'].map(change);
-    assert.deepEqual(selectWorkflowPlan(event, 'ci-ios', mixed).ios, { check: true, capture: true, unit: true, standaloneUnit: false });
+    assert.deepEqual(selectAppleTests('ci-ios', event, mixed), { check: true, capture: true, unit: true, standaloneUnit: false });
   }
 });
 
@@ -658,8 +671,8 @@ test('iOS keeps every check when the diff is missing, empty or has an unknown st
   const full = { check: true, capture: true, unit: true, standaloneUnit: false };
   for (const event of ['pull_request', 'merge_group', 'push']) {
     for (const changes of [undefined, [], [{ status: 'X', path: 'README.md' }]]) {
-      assert.deepEqual(selectWorkflowPlan(event, 'ci-ios', changes).ios, full);
+      assert.deepEqual(selectAppleTests('ci-ios', event, changes), full);
     }
   }
-  assert.deepEqual(selectWorkflowPlan('workflow_dispatch', 'ci-ios').ios, full);
+  assert.deepEqual(selectAppleTests('ci-ios', 'workflow_dispatch'), full);
 });

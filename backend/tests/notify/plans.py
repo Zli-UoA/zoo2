@@ -13,6 +13,8 @@ import threading
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+NOTIFY = ROOT / "domains/notify/src"
+INSERT_JOBS = (NOTIFY / "push/insert_jobs.sql").read_text()
 SCHEMA = "notify_" + uuid.uuid4().hex
 OUT = pathlib.Path(os.environ["NOTIFY_BUDGET_OUTPUT"])
 OUT.mkdir(parents=True, exist_ok=True)
@@ -52,12 +54,13 @@ def cases(i,digest):
     for user, unread, devices in ((i+2,240,4), (i+10,80,1)):
         ids = [str(uuid.UUID(hashlib.md5(f"{user}:{n}".encode()).hexdigest())) for n in range(1,unread+1)]
         for action, selected in (("selected",ids[:41]), ("all",ids)):
-            scope = json.dumps(selected) if action=="selected" else "null"
             key = f"{action}_{unread}u_{devices}d"
-            yield "mark_"+key, sql("notifications.rs","UPDATE notification_events SET is_read=true"), f"'{user}','{scope}','',''", unread
+            args = f"'{user}','{json.dumps(selected)}','',''" if action == "selected" else f"'{user}','',''"
+            yield "lock_"+key, (NOTIFY / f"read_{action}.sql").read_text(), args, len(selected)
+            yield "mark_"+key, (NOTIFY / "read_locked.sql").read_text(), args, len(selected)
             jobs = [{"kind":"read", "recipient":str(user), "id":str(uuid.uuid4()),
                      "read":{"notificationIds":",".join(selected[n:n+80])}} for n in range(0,len(selected),80)]
-            yield "insert_read_"+key, sql("push/worker.rs","INSERT INTO notify_jobs(id,job)"), "'"+json.dumps(jobs)+"'", len(jobs)*(devices+1)
+            yield "insert_read_"+key, INSERT_JOBS, "'"+json.dumps(jobs)+"'", len(jobs)*(devices+1)
     yield "read_target", state("target"), f"'read{i}','mine'", 2
     yield "preview", sql("push.rs", "SELECT json_build_object(\n          'actor'"), "'1','3','dm'", 1
     yield "event", "SELECT * FROM channel_notifications WHERE id=$1", "'1'", 1
@@ -77,12 +80,12 @@ def cases(i,digest):
     yield "absent", auth, "'1','1','3','absent','1','event'"+registration(1), 2
     for p in (1, 32):
         rows = [{"id": f"new{i}-{n}", "kind":"event", "recipient":str(n+40)} for n in range(p)]
-        yield f"insert_{p}", sql("push/worker.rs","INSERT INTO notify_jobs(id,job)"), "'"+json.dumps(rows)+"'", 2*p
+        yield f"insert_{p}", INSERT_JOBS, "'"+json.dumps(rows)+"'", 2*p
     for kind in ("event", "start", "end"):
         recipients = [str(101 + (i-1)*32 + n) for n in range(32)]
         rows = [{"id": user if kind=="event" else hashlib.md5(user.encode()).hexdigest(),
                  "kind": kind, "recipient": user} for user in recipients]
-        yield f"insert_fcm_{kind}", sql("push/worker.rs","INSERT INTO notify_jobs(id,job)"), "'"+json.dumps(rows)+"'", 64
+        yield f"insert_fcm_{kind}", INSERT_JOBS, "'"+json.dumps(rows)+"'", 64
     yield "invalidate", "SELECT invalidate($1,$2,NULLIF($3,'')::timestamp)::text", f"'invalid{i}','mine','2099-01-01'", 1
     yield "delivery", state("target"), owner+",'mine'", 2
     yield "android", state("target"), f"'android{i}','mine'", 2
@@ -167,6 +170,9 @@ def run(total, mode, workers, barrier, i):
                 args = args.replace(digest, current)
             t = time.perf_counter()
             types = "(text,text,text,boolean)" if key.startswith("voip") else ""
+            if key.startswith("mark_"):
+                action = key.split("_")[1]
+                request(f"PREPARE lock_rows AS {(NOTIFY / f'read_{action}.sql').read_text()}")
             request(f"PREPARE q{types} AS {query}")
             prep = ms(t)
             samples = []
@@ -180,8 +186,12 @@ def run(total, mode, workers, barrier, i):
                     request(f"INSERT INTO notify_jobs(id,job) VALUES ('call{i}',jsonb_build_object('kind','{kind}'))")
                 if key in ("claim","lag_ready"):
                     request(f"INSERT INTO notify_jobs(id,job) VALUES ('pending{i}','{{}}')")
-                t = time.perf_counter()
                 params = f"({args})" if args else ""
+                if key.startswith("mark_"):
+                    # Physical addresses must come from the same transaction as the write.
+                    tids = request(f"EXECUTE lock_rows{params}").strip()
+                    params = f"('{tids}')"
+                t = time.perf_counter()
                 raw = request(f"EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) EXECUTE q{params}")
                 elapsed = ms(t)
                 request("ROLLBACK")
@@ -192,7 +202,7 @@ def run(total, mode, workers, barrier, i):
                 plan = json.loads(raw)[0]
                 root = plan["Plan"]
                 counts = {}
-                inspect(root,counts,limit,key.startswith("insert_fcm_"),key.startswith("mark_"))
+                inspect(root,counts,limit,key.startswith("insert_fcm_"),key.startswith(("lock_", "mark_")))
                 if key.startswith("mark_"):
                     changed = 41 if key.startswith("mark_selected") else limit
                     assert root["Actual Rows"] == changed
@@ -215,6 +225,8 @@ def run(total, mode, workers, barrier, i):
                     results[key] = dict(connect=connection,prepare=prep,first=plan,scans=counts)
             results[key]["samples"] = samples
             request("DEALLOCATE q")
+            if key.startswith("mark_"):
+                request("DEALLOCATE lock_rows")
         return results
     except BaseException:
         print("failed case",locals().get("key"),flush=True)

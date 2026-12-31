@@ -3,23 +3,12 @@ import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { englishCopyKeys, koKpPolicyViolations, translationVariables } from "../../frontend/src/lib/i18n/translation-policy.ts";
 import { isAndroidFrontendOnly, isDedicatedPlaywrightTypecheckInput } from './frontend-test-selection-paths.mjs';
-import { parseChanges, pathMatcher, testWorkflowPaths } from './merge-queue-changes.mjs';
+import { pathMatcher, testWorkflowPaths } from './merge-queue-changes.mjs';
 import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const shaPattern = /^[a-f0-9]{40}$/;
 
-export function usesSelectiveTests(eventName) {
-  return eventName === 'pull_request' || eventName === 'merge_group';
-}
-
-export function eventBaseSha(eventName, event) {
-  const sha = {
-    pull_request: event?.pull_request?.base?.sha,
-    merge_group: event?.merge_group?.base_sha,
-    push: event?.before,
-  }[eventName];
-  return typeof sha === 'string' && shaPattern.test(sha) ? sha : undefined;
-}
+export { eventBaseSha, readChanges, testBaseSha, usesSelectiveTests } from './ci-changes.mjs';
 
 // A newer main run can replace a pending run. Narrow only if this exact
 // workflow completed for the preceding tree; an older success is insufficient.
@@ -41,20 +30,6 @@ export async function hasVerifiedPushBase(base, workflow, {
   } catch {
     return false;
   }
-}
-
-export function testBaseSha(eventName, event, git = execFileSync) {
-  const base = eventBaseSha(eventName, event);
-  if (eventName !== 'pull_request' || !base) return base;
-  // Actions can regenerate refs/pull/N/merge on a newer base than the event.
-  // Read raw headers even at depth 1. Never trust a parent of an arbitrary head.
-  const head = event.pull_request.head?.sha;
-  if (!shaPattern.test(head ?? '')) return;
-  const commit = git('git', ['cat-file', 'commit', 'HEAD'], { cwd: root, encoding: 'utf8', timeout: 30000 });
-  const parents = commit.split('\n\n', 1)[0].split('\n').filter(line => line.startsWith('parent ')).map(line => line.slice(7));
-  if (parents.length !== 2 || parents[1] !== head || !shaPattern.test(parents[0])) return;
-  if (parents[0] !== base) console.log(`PR merge base parent ${parents[0]} (event base ${base}, head ${head})`);
-  return parents[0];
 }
 
 export function workflowChanges(workflow, changes, eventName) {
@@ -137,18 +112,6 @@ export function withoutAdditiveTranslations(changes) {
     ['A', 'M'].includes(status) && isFrontendTestInput(path) &&
     /^frontend\/src\/.+\.tsx?$/.test(path) && !/\.(?:test|spec|stories|d)\.tsx?$/.test(path))) return changes;
   return changes.filter(change => !change.additiveTranslation);
-}
-
-export function readChanges(base, git = execFileSync) {
-  if (!shaPattern.test(base ?? '')) throw new Error('Invalid base SHA');
-  const options = { cwd: root, encoding: 'utf8', timeout: 30000 };
-  try {
-    git('git', ['cat-file', '-e', `${base}^{commit}`], { ...options, stdio: 'pipe' });
-  } catch {
-    git('git', ['fetch', '--no-tags', '--depth=1', 'origin', base], { ...options, stdio: 'pipe' });
-  }
-  // Disable rename detection so a rename includes a deletion and triggers a full run.
-  return parseChanges(git('git', ['diff', '--no-renames', '--name-status', '-z', base, 'HEAD'], options));
 }
 
 function translationEntries(value, file, key = '', entries = new Map()) {

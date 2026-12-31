@@ -11,6 +11,13 @@ function link(value: string): MessageTextSegment {
 }
 
 describe("messageTextSegments", () => {
+  it("ピリオドだけの名前は完全一致したときに限り強調する", () => {
+    expect(messageTextSegments("@@.", (name) => name === ".")).toEqual([
+      { kind: "mention", value: "@@." },
+    ]);
+    expect(messageTextSegments("@@.")).toEqual([text("@@.")]);
+  });
+
   it("linkifies http and https, but not other schemes", () => {
     expect(messageTextSegments("http://example.com")).toEqual([link("http://example.com")]);
     expect(messageTextSegments("javascript:alert(1)")).toEqual([text("javascript:alert(1)")]);

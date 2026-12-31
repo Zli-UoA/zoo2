@@ -67,9 +67,12 @@ on:
       - "crates/zoo-crypto-ffi/**"
       - "rust-toolchain.toml"
       - ".cargo/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/ci-android.yaml"
       - ".github/scripts/android-release-paths.mjs"
+      - ".github/scripts/android-test-selection*.mjs"
       - ".github/workflows/select-tests.yaml"
+      - ".github/scripts/ci-changes.mjs"
       - ".github/scripts/test-selection.mjs"
       - ".github/scripts/android-update-manifest*.py"
       - ".github/scripts/android-release-eligible.sh"
@@ -141,9 +144,12 @@ on:
       - "crates/zoo-crypto-ffi/**"
       - "rust-toolchain.toml"
       - ".cargo/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/ci-android.yaml"
       - ".github/scripts/android-release-paths.mjs"
+      - ".github/scripts/android-test-selection*.mjs"
       - ".github/workflows/select-tests.yaml"
+      - ".github/scripts/ci-changes.mjs"
       - ".github/scripts/test-selection.mjs"
       - ".github/scripts/android-update-manifest*.py"
       - ".github/scripts/android-release-eligible.sh"
@@ -213,8 +219,11 @@ jobs:
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: clippy, rustfmt
-          # frontend-compose/build.gradle.kts の cryptoAbis と同じ ABI。
+          # frontend-compose/core/crypto/build.gradle.kts の cryptoAbis と同じ ABI。
           targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - name: Setup mold linker
+        if: fromJSON(needs.test-selection.outputs.plan).androidBuild
+        uses: ./.github/actions/setup-mold
       - name: Restore Rust cache
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -222,9 +231,43 @@ jobs:
           # キャッシュの保存は main だけにする。PR ごとに数百 MB ずつ保存すると、容量の上限（10GB）を超えて、main のキャッシュも追い出される。
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: crates/zoo-crypto-ffi
+          shared-key: android-crypto-ffi
+      # 公式リリースの事前ビルドバイナリを SHA-256 検証付きで取得し、毎回の cargo install（約 21〜24 秒）を省く。
       - name: Install cargo-ndk
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
-        run: cargo install --locked cargo-ndk@4.1.2
+        run: |
+          set -euo pipefail
+          version=4.1.2
+          asset=""
+          sha256=""
+          if [ "$version" = "4.1.2" ]; then
+            case "${{ runner.arch }}" in
+              X64)
+                asset="cargo-ndk-x86_64-unknown-linux-gnu-v${version}.tgz"
+                sha256="9451622c4567e8abb2c8005001855e32901c0b716ccdd3a173a4375fd03426e1"
+                ;;
+              ARM64)
+                asset="cargo-ndk-aarch64-unknown-linux-gnu-v${version}.tgz"
+                sha256="87ff3bf1fa9dfe630b4037f3ce90b3ab9af90477b8dfc772208e466cbcaa4e57"
+                ;;
+            esac
+          fi
+          if [ -z "$asset" ]; then
+            cargo install --locked "cargo-ndk@${version}"
+            exit 0
+          fi
+          mkdir -p "$HOME/.cargo-tools/bin"
+          archive="$RUNNER_TEMP/$asset"
+          curl -fsSL --retry 3 "https://github.com/bbqsrc/cargo-ndk/releases/download/v${version}/${asset}" -o "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          extract_dir="$RUNNER_TEMP/cargo-ndk-extract"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          tar -xzf "$archive" -C "$extract_dir" --strip-components=1
+          cp -f "$extract_dir/cargo-ndk" "$HOME/.cargo-tools/bin/cargo-ndk"
+          chmod +x "$HOME/.cargo-tools/bin/cargo-ndk"
+          rm -rf "$archive" "$extract_dir"
+          echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
       - name: Restore Gradle wrapper distribution
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         id: gradle-wrapper
@@ -253,6 +296,12 @@ jobs:
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          # transforms はコミットごとに約 500 MiB の新エントリを量産して 10 GiB 上限を圧迫し、
+          # Rust・Docker・Playwright のキャッシュを追い出すため除外する。wrapper も上の手動キャッシュと重複するため除外する。
+          gradle-home-cache-excludes: |
+            caches/*/transforms
+            caches/transforms-*
+            wrapper/dists
       - name: Test update manifest generation
         run: python3 .github/scripts/android-update-manifest.test.py
       - name: Check zoo-crypto-ffi (fmt, clippy, test)
@@ -263,25 +312,50 @@ jobs:
         if: fromJSON(needs.test-selection.outputs.plan).androidPhone
         run: pnpm --dir frontend exec vp check vite.android-phone.test.config.ts src/android-phone
       - name: Build, test and lint Android
+        id: gradle
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild && !fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly
         working-directory: frontend-compose
+        env:
+          ANDROID_TASKS: ${{ join(fromJSON(needs.test-selection.outputs.plan).android.tasks, ' ') }}
         run: |
-          tasks=(
-            :testDebugUnitTest :core:ui:testDebugUnitTest :core:ui:lintDebug
-            :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug
-            :ui-preview:testDebugUnitTest
-          )
-          # The shared module has a runner for future instrumented tests.
-          # Build its test APK only when a tracked instrumented source set exists.
-          if [[ -n "$(git ls-files -- ':(glob)src/androidTest*/**' ':(glob)src/androidInstrumentedTest*/**')" ]]; then
-            tasks+=(:assembleDebugAndroidTest)
-          fi
-          ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true "${tasks[@]}"
+          read -r -a tasks <<< "$ANDROID_TASKS"
+          test "${#tasks[@]}" -gt 0
+          ./gradlew --no-daemon --parallel --no-watch-fs -Pzoo.android=true -Pzoo.uiPreview=true "${tasks[@]}"
+      - name: Collect Android UI captures
+        if: always() && (steps.gradle.outcome == 'success' || steps.gradle.outcome == 'failure')
+        working-directory: frontend-compose
+        env:
+          GRADLE_OUTCOME: ${{ steps.gradle.outcome }}
+          CAPTURE_MODULES: ${{ join(fromJSON(needs.test-selection.outputs.plan).android.captureModules, ' ') }}
+        run: |
+          # PR 画像の比較元と同じ場所、同じファイル名でアップロードする。
+          mkdir -p androidApp/build/reports/ui
+          read -r -a modules <<< "$CAPTURE_MODULES"
+          shopt -s nullglob
+          status=0
+          for module in "${modules[@]}"; do
+            images=("$module"/build/reports/ui/*.png)
+            # Gradle の途中で失敗したときも、その時点までの画像を残す。
+            if [[ "$GRADLE_OUTCOME" == success && ${#images[@]} == 0 ]]; then
+              echo "::error::No Android UI captures in $module"
+              status=1
+            fi
+            for image in "${images[@]}"; do
+              dest="androidApp/build/reports/ui/${image##*/}"
+              if [[ -e "$dest" ]]; then
+                echo "::error::Duplicate Android UI capture: $image"
+                status=1
+                continue
+              fi
+              cp "$image" "$dest"
+            done
+          done
+          exit "$status"
       - name: Build Android APK and check the shared dictionary
         if: fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly
         working-directory: frontend-compose
         run: |
-          ./gradlew --no-daemon -Pzoo.android=true :androidApp:testDebugUnitTest --tests zoo.android.TranslationKeysTest :androidApp:assembleDebug
+          ./gradlew --no-daemon --no-watch-fs -Pzoo.android=true :androidApp:testDebugUnitTest --tests zoo.android.TranslationKeysTest :androidApp:assembleDebug
       - name: Verify packaged libraries, phone assets and UI captures
         if: fromJSON(needs.test-selection.outputs.plan).androidBuild
         working-directory: frontend-compose
@@ -296,6 +370,12 @@ jobs:
             done
           fi
           grep -Fx 'assets/phone/engine.js' "$RUNNER_TEMP/android-apk-entries"
+          resources=assets/composeResources/zoo_compose.generated.resources
+          for resource in core/session/build/downloadedFonts/*.ttf core/session/src/commonMain/composeResources/files/*; do
+            kind=files
+            if [[ "$resource" == *.ttf ]]; then kind=font; fi
+            cmp "$resource" <(unzip -p androidApp/build/outputs/apk/debug/androidApp-debug.apk "$resources/$kind/${resource##*/}")
+          done
           for dictionary in ../frontend/src/lib/i18n/locales/*.json; do
             cmp "$dictionary" <(unzip -p androidApp/build/outputs/apk/debug/androidApp-debug.apk "assets/locales/${dictionary##*/}")
           done
@@ -303,7 +383,14 @@ jobs:
             echo "Unexpected native WebRTC library" >&2
             exit 1
           fi
+      - name: Restore Playwright Chromium cache
+        if: fromJSON(needs.test-selection.outputs.plan).androidPhone || needs.test-selection.outputs.androidMedia == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('frontend/pnpm-lock.yaml') }}
       - name: Install Chromium for WebView and media tests
+        if: fromJSON(needs.test-selection.outputs.plan).androidPhone || needs.test-selection.outputs.androidMedia == 'true'
         run: pnpm --dir frontend exec playwright install --with-deps chromium
       - name: Test WebView phone transport
         if: fromJSON(needs.test-selection.outputs.plan).androidPhone
@@ -324,11 +411,8 @@ jobs:
         with:
           name: ${{ fromJSON(needs.test-selection.outputs.plan).androidTranslationAssetsOnly && 'zoo-android-dictionary-test-reports' || 'zoo-android-test-reports' }}
           path: |
-            frontend-compose/build/reports/tests/
-            frontend-compose/core/ui/build/reports/tests/
-            frontend-compose/ui-preview/build/reports/tests/
+            frontend-compose/**/build/reports/tests/
             frontend-compose/ui-preview/build/reports/android-ui/
-            frontend-compose/androidApp/build/reports/tests/
             frontend-compose/androidApp/build/reports/ui/
 
   publish-main:
@@ -395,18 +479,55 @@ jobs:
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
           components: clippy, rustfmt
-          # frontend-compose/build.gradle.kts の cryptoAbis と同じ ABI。
+          # frontend-compose/core/crypto/build.gradle.kts の cryptoAbis と同じ ABI。
           targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - name: Setup mold linker
+        if: steps.release-eligibility.outputs.eligible == 'true'
+        uses: ./.github/actions/setup-mold
       - name: Restore Rust cache
         if: steps.release-eligibility.outputs.eligible == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          # キャッシュの保存は main だけにする。PR ごとに数百 MB ずつ保存すると、容量の上限（10GB）を超えて、main のキャッシュも追い出される。
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # android ジョブと同じ shared-key を読み取り専用で再利用し、重複保存を避ける。
+          save-if: false
           workspaces: crates/zoo-crypto-ffi
+          shared-key: android-crypto-ffi
+      # 公式リリースの事前ビルドバイナリを SHA-256 検証付きで取得し、毎回の cargo install（約 21〜24 秒）を省く。
       - name: Install cargo-ndk
         if: steps.release-eligibility.outputs.eligible == 'true'
-        run: cargo install --locked cargo-ndk@4.1.2
+        run: |
+          set -euo pipefail
+          version=4.1.2
+          asset=""
+          sha256=""
+          if [ "$version" = "4.1.2" ]; then
+            case "${{ runner.arch }}" in
+              X64)
+                asset="cargo-ndk-x86_64-unknown-linux-gnu-v${version}.tgz"
+                sha256="9451622c4567e8abb2c8005001855e32901c0b716ccdd3a173a4375fd03426e1"
+                ;;
+              ARM64)
+                asset="cargo-ndk-aarch64-unknown-linux-gnu-v${version}.tgz"
+                sha256="87ff3bf1fa9dfe630b4037f3ce90b3ab9af90477b8dfc772208e466cbcaa4e57"
+                ;;
+            esac
+          fi
+          if [ -z "$asset" ]; then
+            cargo install --locked "cargo-ndk@${version}"
+            exit 0
+          fi
+          mkdir -p "$HOME/.cargo-tools/bin"
+          archive="$RUNNER_TEMP/$asset"
+          curl -fsSL --retry 3 "https://github.com/bbqsrc/cargo-ndk/releases/download/v${version}/${asset}" -o "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          extract_dir="$RUNNER_TEMP/cargo-ndk-extract"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          tar -xzf "$archive" -C "$extract_dir" --strip-components=1
+          cp -f "$extract_dir/cargo-ndk" "$HOME/.cargo-tools/bin/cargo-ndk"
+          chmod +x "$HOME/.cargo-tools/bin/cargo-ndk"
+          rm -rf "$archive" "$extract_dir"
+          echo "$HOME/.cargo-tools/bin" >> "$GITHUB_PATH"
       - name: Restore Gradle wrapper distribution
         if: steps.release-eligibility.outputs.eligible == 'true'
         id: gradle-wrapper
@@ -434,7 +555,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
         if: steps.release-eligibility.outputs.eligible == 'true'
         with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          # publish-main は android が保存した main の依存キャッシュを読むだけにし、1.1 GiB 超の重複保存による 10 GiB 上限圧迫を防ぐ。
+          cache-read-only: true
       - name: Build with the persistent Android signing key
         if: steps.release-eligibility.outputs.eligible == 'true'
         working-directory: frontend-compose
@@ -462,7 +584,7 @@ jobs:
           PY
           version_code=$(git rev-list --first-parent --count HEAD)
           version_name="main.${version_code}-${GITHUB_SHA:0:7}"
-          ./gradlew --no-daemon -Pzoo.android=true -Pzoo.android.abiSplits=true -Pzoo.android.versionCode="$version_code" -Pzoo.android.versionName="$version_name" :androidApp:assembleRelease :androidApp:testReleaseUnitTest :androidApp:lintRelease :core:ui:lintRelease
+          ./gradlew --no-daemon --parallel --no-watch-fs -Pzoo.android=true -Pzoo.android.abiSplits=true -Pzoo.android.versionCode="$version_code" -Pzoo.android.versionName="$version_name" :androidApp:assembleRelease testReleaseUnitTest jvmTest lintRelease
           release_tag=$(printf 'android-main-v%010d' "$version_code")
           abis=(arm64-v8a armeabi-v7a x86_64)
           for abi in universal "${abis[@]}"; do

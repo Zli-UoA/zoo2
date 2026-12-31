@@ -3,7 +3,7 @@ import UIKit
 import ZooCore
 
 @MainActor
-protocol ChatClient: DirectoryClient, EmojiCatalogClient, InboxClient, HomeClient, CallClient, TypingClient, GlobalSearchClient, ProfileClient, AppInvokeClient {
+protocol ChatClient: DirectoryClient, EmojiCatalogClient, InboxClient, HomeClient, CallClient, TypingClient, GlobalSearchClient, ProfileClient, AppInvokeClient, NotificationKeywordClient {
     var accountProfileURL: URL? { get }
     func channels() async throws -> [Channel]
     func channel(id: String) async throws -> Channel

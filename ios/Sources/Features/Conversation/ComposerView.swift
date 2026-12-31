@@ -324,17 +324,17 @@ struct ComposerView: View {
 
     @ViewBuilder private var mentionPanel: some View {
         if let query = mentionQuery {
-            let candidates = MentionInput.candidates(people: workspace.channelMembers[store.channel.id] ?? [], query: query.text)
+            let candidates = MentionInput.candidates(people: workspace.channelMembers[store.channel.id] ?? [], query: query.text, warm: query.warm)
             if !candidates.isEmpty {
                 let height = min(candidateHeight * CGFloat(candidates.count), 250)
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(candidates) { candidate in
-                            Button { insert("@\(candidate.username) ", replacing: query.range) } label: {
+                            Button { insert(query.prefix + candidate.username + " ", replacing: query.range) } label: {
                                 HStack(spacing: 10) {
                                     AvatarView(name: candidate.name, url: candidate.avatarURL)
                                     Text(candidate.name).fontWeight(.semibold).foregroundStyle(.primary).lineLimit(1)
-                                    Text("@\(candidate.username)").foregroundStyle(.secondary).lineLimit(1)
+                                    Text(query.prefix + candidate.username).foregroundStyle(.secondary).lineLimit(1)
                                     Spacer(minLength: 0)
                                 }.padding(.horizontal, 12).frame(height: candidateHeight).contentShape(Rectangle())
                             }.buttonStyle(.plain).accessibilityIdentifier("mention-\(candidate.username)")

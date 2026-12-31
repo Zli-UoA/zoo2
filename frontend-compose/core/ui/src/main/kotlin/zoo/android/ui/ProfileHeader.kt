@@ -14,7 +14,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-internal fun ProfileHeader(profile: AndroidScreen.Profile, colors: AndroidColors, follow: () -> Unit) {
+fun ProfileHeader(profile: AndroidScreen.Profile, colors: AndroidColors, follow: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
         Box(Modifier.fillMaxWidth().height(92.dp)) {
             Box(Modifier.fillMaxWidth().height(72.dp).clip(RoundedCornerShape(20.dp))

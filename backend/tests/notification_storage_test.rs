@@ -313,8 +313,7 @@ async fn shared_selection_accepts_both_sources_but_never_reads_other_users_or_un
 }
 
 #[tokio::test]
-async fn electric_stream_reads_the_common_store_without_changing_the_client_row_contract()
--> anyhow::Result<()> {
+async fn electric_stream_exposes_the_delivery_policy_on_the_existing_inbox() -> anyhow::Result<()> {
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path, query_param},
@@ -326,7 +325,7 @@ async fn electric_stream_reads_the_common_store_without_changing_the_client_row_
         .and(query_param("table", "notification_events"))
         .and(query_param(
             "columns",
-            "id,user_id,actor_id,channel_id,message_id,notification_type,is_read,created_at,display_data",
+            "id,user_id,actor_id,channel_id,message_id,notification_type,is_read,created_at,display_data,in_app_only",
         ))
         .and(query_param("params[1]", owner.as_str()))
         .respond_with(
@@ -334,33 +333,40 @@ async fn electric_stream_reads_the_common_store_without_changing_the_client_row_
                 .insert_header("electric-handle", "common-inbox")
                 .set_body_json(json!([])),
         )
-        .expect(1)
+        .expect(2)
         .mount(&electric)
         .await;
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
     config.electric_url = electric.uri();
     let app = create_router(AppState::new(db, config));
-    let (status, _) = call(
-        &app,
-        "GET",
-        "/api/shapes/notifications?offset=-1&unread_only=true&table=apub_notifications&columns=emoji",
-        &owner,
-        json!({}),
-    )
-    .await?;
-    assert_eq!(status, StatusCode::OK);
+    // 旧 Android は未読行から OS 通知を作る。新しいクライアントだけが全件を購読する。
+    for capability in ["", "&include_in_app_only=true"] {
+        let (status, _) = call(
+            &app,
+            "GET",
+            &format!("/api/shapes/notifications?offset=-1&unread_only=true&table=apub_notifications&columns=emoji&where=true{capability}"),
+            &owner,
+            json!({}),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK);
+    }
     let requests = electric.received_requests().await.unwrap();
-    let params: std::collections::HashMap<_, _> =
-        requests[0].url.query_pairs().into_owned().collect();
-    let filter = &params["where"];
-    assert!(filter.contains("source = 'channel'"));
-    assert!(filter.contains("user_id = $1"));
-    assert!(filter.contains("message_deleted = false"));
-    assert!(filter.contains("is_read = false"));
-    assert!(!filter.contains("FROM messages"));
-    assert!(filter.contains("deleted_at IS NULL"));
-    assert!(filter.contains("channel_user"));
+    for (request, legacy) in requests.iter().zip([true, false]) {
+        let params: std::collections::HashMap<_, _> =
+            request.url.query_pairs().into_owned().collect();
+        let filter = &params["where"];
+        assert_eq!(filter.contains("in_app_only = false"), legacy, "{filter}");
+        assert!(!params.contains_key("include_in_app_only"));
+        assert!(filter.contains("source = 'channel'"));
+        assert!(filter.contains("user_id = $1"));
+        assert!(filter.contains("message_deleted = false"));
+        assert!(filter.contains("is_read = false"));
+        assert!(!filter.contains("FROM messages"));
+        assert!(filter.contains("deleted_at IS NULL"));
+        assert!(filter.contains("channel_user"));
+    }
     electric.verify().await;
     Ok(())
 }
@@ -373,6 +379,24 @@ async fn android_read_jobs_follow_committed_changes_only() -> anyhow::Result<()>
     let local = channel_notice(&mut db, &owner, &actor, &channel, &message).await?;
     let remote = remote_notice(&mut db, &owner).await?;
     sql(&mut db,"INSERT INTO push_subscriptions(id,user_id,endpoint,created_at) VALUES($1,$1,'fcm:device:'||$1,now()),('web-'||$1,$1,'https://example.invalid/'||$1,now()) RETURNING to_json(id)::text", &[&owner]).await?;
+    let quiet = channel_notice(&mut db, &owner, &actor, &channel, &message).await?;
+    sql(
+        &mut db,
+        "UPDATE notification_events SET in_app_only=true WHERE id=$1 RETURNING to_json(id)::text",
+        &[&quiet],
+    )
+    .await?;
+    let (status, read) = call(
+        &app,
+        "POST",
+        "/api/notifications/read",
+        &owner,
+        json!({"ids":[quiet]}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(read["data"]["updated_count"], 1);
+    assert!(!read["txid"].is_null());
     for _ in 0..2 {
         let (status, _) = call(
             &app,

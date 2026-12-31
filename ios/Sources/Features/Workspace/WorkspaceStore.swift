@@ -50,6 +50,7 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
     let home: HomeStore
     let homeLive: HomeLiveHub
     let channelNotifications: ChannelNotifications
+    let notificationKeywords: NotificationKeywords
     let threads: ChannelThreads
     @ObservationIgnored private(set) lazy var core = WorkspaceCore(client: client, host: self)
     var search: GlobalSearchStore { core.search }
@@ -67,6 +68,7 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
     #if DEBUG
     var pendingCapture: String?
     var captureZapCatalog = false
+    var captureNotificationKeywords = false
 
     private func openCaptureScreen() {
         guard let screen = pendingCapture else { return }
@@ -78,7 +80,8 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
         case "20-home-setting":
             selectedTab = .profile
             profileSettingsShown = true
-        case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details", "10-attachment-size", "12-blocked-attachment", "13-encrypted-video":
+        case "11-unsupported-media", "02-conversation", "03-conversation-dark", "04-channel-details",
+             "10-attachment-size", "12-blocked-attachment", "13-encrypted-video", "23-warm-mention":
             guard let channel = channels.first(where: { $0.id == PreviewChatClient.channelID }) else { return }
             selectedTab = .channels
             channelPath = [.channel(channel.id)]
@@ -89,6 +92,10 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
         case "09-zap-catalog":
             selectedTab = .profile
             captureZapCatalog = true
+        case "22-keyword-notifications":
+            selectedTab = .profile
+            profileSettingsShown = true
+            captureNotificationKeywords = true
         case "08-settings":
             selectedTab = .profile
             profileSettingsShown = true
@@ -239,6 +246,7 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
         home = HomeStore(client: client, userID: user.id, server: client.serverURL, live: homeLive,
                          defaults: recentEmojiDefaults)
         channelNotifications = ChannelNotifications(client: client, userID: user.id)
+        notificationKeywords = NotificationKeywords(client: client)
         threads = ChannelThreads(client: client)
         appSurfaces = AppSurfaces(client: client)
         self.calls.onWillStart = { [weak self] in self?.videoPlayback.stop() }
@@ -247,6 +255,7 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
         inbox.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         home.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         channelNotifications.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
+        notificationKeywords.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         threads.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
     }
@@ -638,7 +647,12 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
         store.e2ee = e2ee
         store.isDowngraded = { [weak self] in self?.downgradedChannelIDs.contains(channel.id) == true }
         store.displayName = { [weak self] id in self?.people[id]?.name ?? "不明なユーザー" }
-        store.userIDForName = { [weak self] name in self?.people.values.first { $0.user_name == name }?.id }
+        store.userIDForName = { [weak self] name in
+            // メンバー追加直後は、候補に出ていても共有のユーザー一覧にはまだ届いていない。
+            guard let self else { return nil }
+            return self.channelMembers[channel.id]?.first(where: { $0.user_name == name })?.id
+                ?? self.people.values.first(where: { $0.user_name == name })?.id
+        }
         store.canonicalEmoji = { [weak self] value in
             self?.emojiCatalog.canonical(value) ?? ReactionEmoji.key(value)
         }
@@ -910,6 +924,7 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
         themeTopics = []; hasFetchedThemeTopics = false
         themeTopicsTask?.task.cancel(); themeTopicsTask = nil; themeTopicsReloadPending = false
         channelNotifications.shutdown()
+        notificationKeywords.shutdown()
         threads.shutdown()
         core.shutdown()
         people = [:]

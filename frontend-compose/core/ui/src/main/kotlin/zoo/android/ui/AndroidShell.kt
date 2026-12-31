@@ -12,6 +12,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
@@ -20,11 +21,13 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -40,7 +43,8 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal val LocalHeaderVisibility = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
+// 画面ごとにヘッダーの通知先が変わっても、退場中の一覧や会話の行まで再構成しない。
+internal val LocalHeaderCoverage = compositionLocalOf<(State<Float>) -> Unit> { {} }
 
 val LocalAndroidTranslation = staticCompositionLocalOf<(String, Array<out Pair<String, String>>) -> String> {
     { key, _ -> key }
@@ -102,9 +106,9 @@ class AndroidColors(internal val dark: Boolean) {
     val searchHighlightText = if (dark) Color.White else Color.Black
 }
 
-internal val entryTextSize = 16.sp
+val entryTextSize = 16.sp
 internal val entryLineHeight = 24.sp
-internal val metadataTextSize = 12.sp
+val metadataTextSize = 12.sp
 
 object AndroidWeights {
     val body = FontWeight.Normal
@@ -150,7 +154,7 @@ fun StartupNavigation(
  * [AndroidShell] と、MainActivity の外で描く画面（ロック画面の着信）で共通に使う。null なら端末の言語。
  */
 @Composable
-internal fun ProvideAppTextStyle(language: String?, content: @Composable () -> Unit) {
+fun ProvideAppTextStyle(language: String?, content: @Composable () -> Unit) {
     val locale = when (language) {
         null -> Locale.current
         "yue" -> Locale("yue-Hant-HK")
@@ -176,11 +180,13 @@ fun AndroidShell(
     homeHeader: CollapsingHeaderState? = null,
     headerKey: String? = null,
     settingsSurface: Boolean = false,
+    /** 一覧の下部タブをペイン内で描く場合にも、下端の面を合わせる。 */
+    hasBottomBar: Boolean = selected != null,
     screen: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
     val colors = remember(dark) { AndroidColors(dark) }
-    val headerVisible = remember(homeHeader, headerKey) { mutableStateOf(homeHeader?.visible ?: true) }
-    val reportHeader = remember(headerVisible) { { visible: Boolean -> headerVisible.value = visible } }
+    val headerCoverage = remember(homeHeader, headerKey) { mutableStateOf<State<Float>?>(null) }
+    val reportHeader = remember(headerCoverage) { { coverage: State<Float> -> headerCoverage.value = coverage } }
     val background = if (selected == TopPage.Notifications) {
         val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val fadeHeight = with(LocalDensity.current) { (statusBar + 144.dp).toPx() }
@@ -222,19 +228,21 @@ fun AndroidShell(
                     .then(if (background != null) Modifier.background(background) else Modifier.background(surface))
                 ) {
                     Spacer(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.safeDrawing)
-                        .then(if (background == null) Modifier.background(
-                            if (!settingsSurface && tintedHeader && headerVisible.value) colors.headerLight else surface
-                        ) else Modifier))
+                        .then(if (background == null) Modifier.drawBehind {
+                            val coverage = headerCoverage.value?.value ?: if (homeHeader?.visible == false) 0f else 1f
+                            drawRect(if (!settingsSurface && tintedHeader) lerp(surface, colors.headerLight, coverage) else surface)
+                        } else Modifier))
                     Row(Modifier.fillMaxSize()
                         .consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
                     ) {
                         if (rail) AppNavigationRail(section, expandedRail, expandedRailWidth, colors,
                             onExpandedChange = { preference.value = it }, onSelect = onSelect)
-                        Column(Modifier.weight(1f).fillMaxHeight()) {
+                        Column(Modifier.weight(1f).fillMaxHeight()
+                            .bottomSurface(if (hasBottomBar && !rail) colors.quietSurface else surface)) {
                             CompositionLocalProvider(
                                 LocalNavigationRailTargetWidth provides targetRailWidth,
-                                LocalHeaderVisibility provides reportHeader,
+                                LocalHeaderCoverage provides reportHeader,
                                 // Material の波紋は LocalContentColor を基準にする。独自の背景にもテーマの前景色を渡す。
                                 LocalContentColor provides colors.foreground,
                             ) {
@@ -249,6 +257,19 @@ fun AndroidShell(
     }
 }
 
+/** レールと本文の実幅ごとに直上の面を延ばす。下端の余白は各列で一度だけ取る。 */
+@Composable
+internal fun Modifier.bottomSurface(color: Color): Modifier {
+    val bars = WindowInsets.navigationBars
+    val ime = WindowInsets.ime
+    return drawBehind {
+        val height = bars.getBottom(this).toFloat().coerceAtMost(size.height)
+        if (height > 0f && ime.getBottom(this) == 0) {
+            drawRect(color, Offset(0f, size.height - height), Size(size.width, height))
+        }
+    }.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom))
+}
+
 class PageHeaderPalette(val background: Color) {
     val foreground: Color
         get() {
@@ -258,7 +279,7 @@ class PageHeaderPalette(val background: Color) {
 }
 
 @Composable
-internal fun TopPageHeader(
+fun TopPageHeader(
     title: String,
     colors: AndroidColors,
     paintBackground: Boolean = true,
@@ -279,7 +300,7 @@ fun PageHeader(
     locked: Boolean = false,
     palette: PageHeaderPalette? = null,
     topLevel: Boolean = false,
-    expanded: Boolean? = null,
+    compactTitle: Boolean = onOpen != null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val foreground = palette?.foreground ?: colors.foreground
@@ -302,45 +323,53 @@ fun PageHeader(
         if (onBack != null) {
             UiIconButton(UiIcon.Back, androidLabel("home.back", "戻る"), foreground, onBack)
         } else ZooBadge(colors, Modifier.size(PageHeaderDesign.badge))
-        val openSettingsLabel = when (expanded) {
-            true -> androidLabel("android.channel.closeQuickPanel", "チャンネルメニューを閉じる")
-            false -> androidLabel("android.channel.openQuickPanel", "チャンネルメニューを開く")
-            null -> androidLabel("android.channel.openSettings", "チャンネル設定を開く")
-        }
-        val titleAction = if (onOpen == null) Modifier else Modifier
-            .heightIn(min = AndroidControlSize.target)
-            .clickable(role = Role.Button, onClickLabel = openSettingsLabel, onClick = onOpen)
-        Row(
-            Modifier.weight(1f).then(titleAction),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (locked) UiGlyph(UiIcon.ChannelLockKeyhole, secondary, iconSize = AndroidControlSize.inlineIcon)
-            val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
-            Column(Modifier.weight(1f).semantics { if (locked) stateDescription = encryptedLabel }) {
-                Text(title, color = foreground, fontSize = if (onOpen == null) PageHeaderDesign.title else 16.sp,
-                    lineHeight = if (topLevel) PageHeaderDesign.lineHeight else TextUnit.Unspecified,
-                    fontWeight = titleWeight, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    autoSize = if (topLevel) {
-                        androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = PageHeaderDesign.minimumTitle, maxFontSize = PageHeaderDesign.title)
-                    } else null)
-                if (!description.isNullOrEmpty()) {
-                    Text(description, color = secondary, fontSize = 13.sp, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                }
-            }
-            if (onOpen != null) Box(Modifier.rotate(if (expanded == true) 180f else 0f)) {
-                UiGlyph(if (expanded == null) UiIcon.Next else UiIcon.ExpandMore, secondary,
-                    iconSize = AndroidControlSize.inlineIcon)
-            }
-        }
+        PageHeaderTitle(title, description, foreground, secondary, locked, onOpen,
+            androidLabel("android.channel.openSettings", "チャンネル設定を開く"), Modifier.weight(1f),
+            topLevel = topLevel, titleWeight = titleWeight, compactTitle = compactTitle)
         // 48dp の操作領域自体に余白があるので、タブ間でボタンの間隔を変えない。
         if (topLevel) Row(verticalAlignment = Alignment.CenterVertically, content = actions) else actions()
     }
 }
 
 @Composable
-internal fun ZooBadge(colors: AndroidColors, modifier: Modifier = Modifier) {
+internal fun PageHeaderTitle(
+    title: String, description: String?, foreground: Color, secondary: Color, locked: Boolean,
+    onOpen: (() -> Unit)?, openLabel: String, modifier: Modifier, menuProgress: State<Float>? = null,
+    topLevel: Boolean = false, titleWeight: FontWeight = AndroidWeights.emphasis,
+    compactTitle: Boolean = onOpen != null,
+) {
+    val titleAction = if (onOpen == null) Modifier else Modifier
+        .heightIn(min = AndroidControlSize.target)
+        .clip(MaterialTheme.shapes.medium)
+        .clickable(role = Role.Button, onClickLabel = openLabel, onClick = onOpen)
+    Row(
+        modifier.then(titleAction),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (locked) UiGlyph(UiIcon.ChannelLockKeyhole, secondary, iconSize = AndroidControlSize.inlineIcon)
+        val encryptedLabel = androidLabel("e2ee.badge", "暗号化")
+        Column(Modifier.weight(1f).semantics { if (locked) stateDescription = encryptedLabel }) {
+            Text(title, color = foreground, fontSize = if (compactTitle) PageHeaderDesign.minimumTitle else PageHeaderDesign.title,
+                lineHeight = if (topLevel) PageHeaderDesign.lineHeight else TextUnit.Unspecified,
+                fontWeight = titleWeight, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                autoSize = if (topLevel) {
+                    androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = PageHeaderDesign.minimumTitle, maxFontSize = PageHeaderDesign.title)
+                } else null)
+            if (!description.isNullOrEmpty()) {
+                Text(description, color = secondary, fontSize = 13.sp, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
+        }
+        if (onOpen != null) {
+            if (menuProgress != null) ChannelMenuArrow(menuProgress, secondary)
+            else UiGlyph(UiIcon.Next, secondary, iconSize = AndroidControlSize.inlineIcon)
+        }
+    }
+}
+
+@Composable
+fun ZooBadge(colors: AndroidColors, modifier: Modifier = Modifier) {
     androidx.compose.foundation.Image(
         androidx.compose.ui.res.painterResource(works.zli.zoo.shared.R.drawable.zoo_mark), null,
         modifier.background(androidx.compose.ui.res.colorResource(works.zli.zoo.shared.R.color.zoo_brand_yellow), CircleShape),

@@ -80,6 +80,7 @@ public final class WatchControls {
         case "mention": "メンション"
         case "reply": "返信"
         case "channel_message": "チャンネルのメッセージ"
+        case "keyword": "キーワード通知"
         case "reaction", "like": "リアクション"
         case "missed_call": "不在着信"
         case "follow_request": "フォロー申請"

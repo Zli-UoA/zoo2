@@ -64,13 +64,16 @@ afterEach(() => {
 
 describe("resolveCurrentUser", () => {
   it("resolves the id and is_admin from GET /api/users/me with X-Dev-User in dev", async () => {
-    const fetchMock = vi.fn<FetchLike>(async () => jsonResponse(userResponse("dev-user-1", true)));
+    const fetchMock = vi.fn<FetchLike>(async () =>
+      jsonResponse({ ...userResponse("dev-user-1", true), zeee_enabled: true }),
+    );
     const resolved = await resolveCurrentUser(DEV_CONFIG, { fetch: fetchMock });
     expect(resolved).toEqual({
       currentUserId: "dev-user-1",
       isAdmin: true,
       me: {
         id: "dev-user-1",
+        zeee_enabled: true,
         user_name: "smoke",
         display_name: "Smoke User",
         avatar_url: null,

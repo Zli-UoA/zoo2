@@ -72,7 +72,9 @@ on:
       - ".github/scripts/*test-selection*.mjs"
       - ".github/scripts/backend-e2e-selection.mjs"
       - ".github/workflows/select-tests.yaml"
+      - ".github/scripts/ci-changes.mjs"
       - ".github/actions/crypto-wasm/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/ci-frontend-e2ee-e2e.yaml"
       - ".github/workflows/select-runner.yaml"
   pull_request:
@@ -141,7 +143,9 @@ on:
       - ".github/scripts/*test-selection*.mjs"
       - ".github/scripts/backend-e2e-selection.mjs"
       - ".github/workflows/select-tests.yaml"
+      - ".github/scripts/ci-changes.mjs"
       - ".github/actions/crypto-wasm/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/ci-frontend-e2ee-e2e.yaml"
       - ".github/workflows/select-runner.yaml"
   workflow_dispatch:
@@ -216,6 +220,8 @@ jobs:
       S3_BUCKET: zoo-attachments-prod
       S3_ACCESS_KEY_ID: dummy-prod-access-key
       S3_SECRET_ACCESS_KEY: dummy-prod-secret-key
+      # 起動するバイナリーは zoo_backend だけ。デバッグ情報を行番号だけにしてビルド時間とキャッシュ容量を抑える。
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     defaults:
       run:
         working-directory: ./frontend
@@ -228,7 +234,7 @@ jobs:
       - name: Start PostgreSQL and Electric
         working-directory: .
         run: |
-          nohup docker compose -f infra/db/compose.yml up -d --wait \
+          nohup docker compose -f infra/db/compose.yml -f infra/db/compose.ci-e2e.yml up -d --wait \
             > "$RUNNER_TEMP/compose-up.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/compose-up.pid"
 
@@ -272,6 +278,8 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+      - name: Setup mold linker
+        uses: ./.github/actions/setup-mold
 
       - name: Restore Rust cache
         uses: Swatinem/rust-cache@v2
@@ -286,7 +294,7 @@ jobs:
 
       - name: Build backend
         working-directory: ./backend
-        run: cargo build
+        run: cargo build --locked --bin zoo_backend
 
       - name: Wait for PostgreSQL and Electric
         working-directory: .
@@ -296,7 +304,7 @@ jobs:
           while kill -0 "$pid" 2>/dev/null; do sleep 1; done
           cat "$RUNNER_TEMP/compose-up.log"
           # Idempotent: fails here if a service did not become healthy.
-          docker compose -f infra/db/compose.yml up -d --wait
+          docker compose -f infra/db/compose.yml -f infra/db/compose.ci-e2e.yml up -d --wait
           postgres_port=$(docker compose -f infra/db/compose.yml port postgres 5432)
           electric_port=$(docker compose -f infra/db/compose.yml port electric 3000)
           echo "DATABASE_URL=postgres://root:password@${postgres_port}/zoo?sslmode=disable" >> "$GITHUB_ENV"

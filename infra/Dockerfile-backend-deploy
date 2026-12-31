@@ -2,7 +2,31 @@
 # Align Rust with rust-toolchain.toml and glibc with the Debian 12 distroless runtime.
 FROM rust:1.99-bookworm AS build-env
 
+ARG TARGETARCH
 ARG DATABASE_URL="postgresql://postgres:postgres@localhost:5432/db?schema=public"
+
+# 8 本の release バイナリのリンクを高速化するため、flake.nix（nixpkgs）と版をそろえた
+# glibc 互換（>= 2.18）の mold を SHA-256 検証付きで導入する。
+RUN set -eu; \
+    version="2.42.1"; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+      amd64) asset="mold-${version}-x86_64-linux.tar.gz"; sha256="6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855" ;; \
+      arm64) asset="mold-${version}-aarch64-linux.tar.gz"; sha256="16b025652d3d7456689e6025a77e1903bb2a15e7630877c26cc133f5df95b9c6" ;; \
+      *) echo "Unsupported TARGETARCH for mold: ${TARGETARCH:-unknown}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 3 "https://github.com/rui314/mold/releases/download/v${version}/${asset}" -o "/tmp/${asset}"; \
+    printf '%s  %s\n' "$sha256" "/tmp/${asset}" | sha256sum -c -; \
+    mkdir -p /tmp/mold; \
+    tar -xzf "/tmp/${asset}" -C /tmp/mold --strip-components=1; \
+    cp /tmp/mold/bin/mold /usr/local/bin/mold; \
+    ln -sf mold /usr/local/bin/ld.mold; \
+    chmod +x /usr/local/bin/mold; \
+    rm -rf "/tmp/${asset}" /tmp/mold; \
+    printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld=mold -o /tmp/mold-probe; \
+    rm -f /tmp/mold-probe
+
+ENV CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold" \
+    CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
 
 WORKDIR /app
 

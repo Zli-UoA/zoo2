@@ -171,7 +171,7 @@
           systemImageTypes = [ "default" ];
           abiVersions = [ "x86_64" ];
         });
-        # crates/zoo-crypto-ffi の ANDROID_TARGETS（frontend-compose/build.gradle.kts）と同じ。
+        # frontend-compose/core/crypto/build.gradle.kts の cryptoAbis に対応する Rust ターゲット。
         # rust-toolchain.toml には足さない（Android を触らない人の rustup に std を入れないため）。
         # 版は rust-toolchain.toml と同じで、sha256 も同じ版のマニフェストのもの。
         androidRustTargets = [ "aarch64-linux-android" "armv7-linux-androideabi" "x86_64-linux-android" ];
@@ -196,6 +196,14 @@
             sha256 = "sha256-zm3dyIY2T414ZRR3EhLOvptzG6gta4WZUcawzMUWtqI=";
           }).rust-std)
           iosRustTargets);
+        # Linux の Rust CI（.github/actions/setup-mold）と合わせて、対象 Linux GNU ターゲットだけ mold を使う。
+        linuxMoldEnv =
+          pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isx86_64) {
+            CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
+          }
+          // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.isLinux && pkgs.stdenv.hostPlatform.isAarch64) {
+            CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
+          };
       in
       {
         formatter = pkgs.nixpkgs-fmt;
@@ -222,24 +230,27 @@
           ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.swift ];
           JAVA_HOME = "${pkgs.jdk21}";
         };
-        android = pkgs.mkShell {
+        android = pkgs.mkShell ({
           name = "zoo2-android";
           nativeBuildInputs = with pkgs; [
             androidToolchain
             # Compose の共有アセット生成で CI Android と同じ Node.js を使う。
             devTools.nodejs
             devTools.pnpm
-            # nixpkgs の版（4.1.2）は CI Android の `cargo install cargo-ndk@4.1.2` と同じ。nixpkgs を上げたら合わせる。
+            # nixpkgs の版（4.1.2）は CI Android の `cargo-ndk` と同じ。nixpkgs を上げたら合わせる。
             cargo-ndk
             gnumake
             jdk21
             androidComposition.androidsdk
+          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+            # CI の .github/actions/setup-mold・infra/Dockerfile-backend-deploy の mold 版（2.42.1）と合わせる。
+            pkgs.mold
           ];
           JAVA_HOME = "${pkgs.jdk21}";
           ANDROID_HOME = "${androidComposition.androidsdk}/libexec/android-sdk";
           ANDROID_NDK_HOME = "${androidComposition.androidsdk}/libexec/android-sdk/ndk/${androidNdkVersion}";
-        };
-        default = pkgs.stdenv.mkDerivation {
+        } // linuxMoldEnv);
+        default = pkgs.stdenv.mkDerivation ({
           name = "rust-env";
           nativeBuildInputs = with pkgs; [
             toolchain
@@ -271,7 +282,11 @@
             # zoo-crypto のテストベクター（crates/zoo-crypto/tests/vectors/gen_secret_storage_v1.py）を、
             # zoo-crypto とは別の実装で計算し直すのに使う
             (python3.withPackages (p: [ p.cryptography ]))
-          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux ([ zooChrome ] ++ linuxDesktopLibs ++ tauriLibs ++ desktopScreenshotTools);
+          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux ([
+            # Linux の Rust CI（.github/actions/setup-mold）と infra/Dockerfile-backend-deploy の mold 版（2.42.1）と合わせる。
+            pkgs.mold
+            zooChrome
+          ] ++ linuxDesktopLibs ++ tauriLibs ++ desktopScreenshotTools);
           RUST_SRC_PATH = "${pkgs.rust.packages.stable.rustPlatform.rustLibSrc}";
           JAVA_HOME = "${pkgs.jdk21}";
           # lavapipe の Vulkan ICD。desktop-bench.sh が VK_ICD_FILENAMES に使う。
@@ -283,7 +298,7 @@
           shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
             export XDG_DATA_DIRS="${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}:${pkgs.gtk3}/share/gsettings-schemas/${pkgs.gtk3.name}:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
           '';
-        };
+        } // linuxMoldEnv);
         # `nix develop .#ios` で iOS 向けの XCFramework を作る（`make crypto-ffi-ios`）。xcodegen は Darwin 専用なので、
         # Linux には公開しない（`nix flake check` が未対応のプラットフォームで止まらないように）。
         # Xcode 本体（xcodebuild・xcrun・iOS SDK）は mac に入れたものを使う。
@@ -298,6 +313,17 @@
               pkgs.xcodegen
               # Homebrewを使う配布準備もローカルで検証できるようにする。
               pkgs.rustup
+            ];
+          };
+          # ZooCrypto XCFramework のキャッシュがヒットした CI 実行では Rust ツールチェインが不要なため、
+          # xcodegen と Node.js だけの軽量シェルを分けて Nix の取得時間を短縮する。
+          ios-xcode = pkgs.mkShell {
+            name = "zoo2-ios-xcode";
+            nativeBuildInputs = [
+              pkgs.gnumake
+              pkgs.git
+              pkgs.nodejs_24
+              pkgs.xcodegen
             ];
           };
         };
