@@ -88,6 +88,46 @@ tui-check:
 	cd client-core && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 	cd tui && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 
+# NSH クライアント（nsh/）。nsh CLI は flake.nix の開発シェルに入っている（nsh v0.12.0）。
+.PHONY: nsh-check nsh-test nsh-tui-test nsh-android-build
+nsh-check:
+	cd nsh && nsh check
+
+nsh-test:
+	cd nsh && nsh test
+
+# NSH のターミナルバックエンド（--target tui）で共通の画面・操作を確認する。
+nsh-tui-test:
+	cd nsh && nsh test App.test.tsx --target tui \
+		--filter "signs in with a dev server and reads a channel" \
+		--filter "signs in with the OIDC device code flow" \
+		--filter "reads messages from Electric and sends optimistically" \
+		--filter "opens a thread, shows replies and sends a reply with parent_id" \
+		--filter "edits, deletes and reacts to messages" \
+		--filter "searches messages and opens the result's channel" \
+		--filter "creates a channel and starts a direct message" \
+		--filter "creates an encrypted channel and an encrypted direct message" \
+		--filter "pins and unpins a channel" \
+		--filter "changes the notification level for a channel" \
+		--filter "translates a message when the Labs feature is enabled" \
+		--filter "translates a plaintext composer draft and restores it with undo" \
+		--filter "shows unread state and a notification inbox" \
+		--filter "caches channels, messages and drafts, and restores them offline" \
+		--filter "inserts standard and custom emoji from the composer picker" \
+		--filter "searches emoji in the composer and message reaction pickers" \
+		--filter "renders MFM spans and opens links" \
+		--filter "renders MFM headings and highlighted code blocks" \
+		--filter "offers encryption setup and keeps the recovery key on screen" \
+		--filter "shows the encryption boundary and warns about plaintext messages after it" \
+		--filter "lists joined threads, loads more, and opens a thread from the sidebar" \
+		--filter "shows the edited indicator with an accessible label and edit time" \
+		--filter "blocks returning a pending send to a non-empty composer" \
+		--filter "shows the Home timeline, posts and deletes a post"
+
+# `nix develop .#android -c make nsh-android-build` で Android SDK と build-tools 35.0.1 を使う。
+nsh-android-build:
+	cd nsh && nsh package --target android --abi arm64-v8a,armeabi-v7a,x86_64
+
 # E2EE の暗号コア（docs/e2ee.md）。CI Crypto と同じく、Web 向けの wasm32 でもビルドする。
 .PHONY: crypto-check
 crypto-check:

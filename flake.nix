@@ -19,6 +19,63 @@
         };
         pkgs = nixpkgs.legacyPackages.${system};
         devTools = import ./dev-tools.nix { inherit pkgs; };
+        # Native Shell (NSH) CLI。Zoo NSH（nsh/）の検証・ビルドに使う。
+        # 版は nsh/nsh.json の "nsh" と合わせる。
+        nshVersion = "0.12.0";
+        nshAsset =
+          {
+            x86_64-linux = {
+              url = "https://github.com/longbridge/nsh/releases/download/v${nshVersion}/nsh-linux-x86_64.tar.gz";
+              hash = "sha256-Ub+sGtSgzaZZFCqnhvuQ3i8UHvJsjJNXE0jBOpppPLA=";
+            };
+            aarch64-linux = {
+              url = "https://github.com/longbridge/nsh/releases/download/v${nshVersion}/nsh-linux-arm64.tar.gz";
+              hash = "sha256-+USwcjghTR5iXUnd56FWUtg491nkRST75io6m6DTy/M=";
+            };
+            x86_64-darwin = {
+              url = "https://github.com/longbridge/nsh/releases/download/v${nshVersion}/nsh-macos-x86_64.tar.gz";
+              hash = "sha256-yRasjuN1n34A21G3t0PkrMNn1jc2MvN+YdmwGdV4oQ8=";
+            };
+            aarch64-darwin = {
+              url = "https://github.com/longbridge/nsh/releases/download/v${nshVersion}/nsh-macos-arm64.tar.gz";
+              hash = "sha256-Ywvxn1pcBWApo9bYcFO6NDJ3Ow1avJNmY8iTLdde1bI=";
+            };
+          }.${system} or (throw "nsh ${nshVersion} has no prebuilt CLI for ${system}");
+        nshCli = pkgs.stdenvNoCC.mkDerivation {
+          pname = "nsh";
+          version = nshVersion;
+          src = pkgs.fetchurl { inherit (nshAsset) url hash; };
+          sourceRoot = "nsh";
+          dontStrip = true;
+          dontPatchELF = true;
+          dontFixup = true;
+          installPhase = ''
+            runHook preInstall
+            mkdir -p $out
+            cp -a . $out/
+            runHook postInstall
+          '';
+          meta = {
+            description = "Native Shell CLI";
+            homepage = "https://nsh.dev";
+            license = pkgs.lib.licenses.asl20;
+            mainProgram = "nsh";
+          };
+        };
+        # Nix のストアは読み取り専用で、`nsh package --target android` が
+        # 実行時に android ランタイムを CLI の隣へ追加できない。利用者の
+        # キャッシュに CLI を複製し、ランタイムを追加できるようにする。
+        nshAndroidCli = pkgs.writeShellScriptBin "nsh" ''
+          set -eu
+          cache="''${XDG_CACHE_HOME:-$HOME/.cache}/zoo2-nsh/${nshVersion}"
+          if [ ! -x "$cache/bin/nsh" ]; then
+            mkdir -p "$cache/bin" "$cache/runtime"
+            cp "${nshCli}/bin/nsh" "$cache/bin/nsh"
+            chmod u+w "$cache/bin/nsh"
+            ln -sfn "${nshCli}/runtime/linux" "$cache/runtime/linux"
+          fi
+          exec "$cache/bin/nsh" "$@"
+        '';
         rustPlatform = pkgs.makeRustPlatform {
           cargo = toolchain;
           rustc = toolchain;
@@ -162,7 +219,8 @@
         androidTestEmulator = system == "x86_64-linux";
         androidComposition = androidPkgs.androidenv.composeAndroidPackages ({
           platformVersions = [ "35" "36" ];
-          buildToolsVersions = [ "35.0.0" ];
+          # 35.0.0 は Compose のビルド用、35.0.1 は NSH の Android パッケージが探す版。
+          buildToolsVersions = [ "35.0.0" "35.0.1" ];
           includeNDK = true;
           ndkVersions = [ androidNdkVersion ];
         } // pkgs.lib.optionalAttrs androidTestEmulator {
@@ -233,11 +291,38 @@
             cargo-ndk
             gnumake
             jdk21
+            nshAndroidCli
             androidComposition.androidsdk
-          ];
+          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (with pkgs; [
+            # NSH の Android パッケージはビルド時にホストの describe バイナリを動かし、
+            # それが nsh-secure-storage の Linux バックエンド（GTK 4）をリンクする。
+            pkg-config
+            gtk4
+            graphene
+            harfbuzz
+            libepoxy
+            cairo
+            pango
+            gdk-pixbuf
+            glib
+            vulkan-loader
+          ]);
           JAVA_HOME = "${pkgs.jdk21}";
           ANDROID_HOME = "${androidComposition.androidsdk}/libexec/android-sdk";
           ANDROID_NDK_HOME = "${androidComposition.androidsdk}/libexec/android-sdk/ndk/${androidNdkVersion}";
+          LD_LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux (
+            pkgs.lib.makeLibraryPath (with pkgs; [
+              gtk4
+              graphene
+              harfbuzz
+              libepoxy
+              cairo
+              pango
+              gdk-pixbuf
+              glib
+              vulkan-loader
+            ])
+          );
         };
         default = pkgs.stdenv.mkDerivation {
           name = "rust-env";
@@ -268,16 +353,22 @@
             # 通話の AI ノイズ除去（高品質）の配信物を作る crates/zoo-deepfilter-wasm/build.sh が、
             # 固定した版の上流ファイルを取るのに使う
             curl
+            # NSH（nsh/）の CLI。Linux の実行には GTK 4 などのライブラリも LD_LIBRARY_PATH に入れる
+            nshCli
             # zoo-crypto のテストベクター（crates/zoo-crypto/tests/vectors/gen_secret_storage_v1.py）を、
             # zoo-crypto とは別の実装で計算し直すのに使う
             (python3.withPackages (p: [ p.cryptography ]))
-          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux ([ zooChrome ] ++ linuxDesktopLibs ++ tauriLibs ++ desktopScreenshotTools);
+          ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux ([ zooChrome ] ++ linuxDesktopLibs ++ tauriLibs ++ desktopScreenshotTools ++ (with pkgs; [ gtk4 graphene harfbuzz libepoxy llvmPackages.clang-unwrapped llvmPackages.llvm ]));
           RUST_SRC_PATH = "${pkgs.rust.packages.stable.rustPlatform.rustLibSrc}";
           JAVA_HOME = "${pkgs.jdk21}";
           # lavapipe の Vulkan ICD。desktop-bench.sh が VK_ICD_FILENAMES に使う。
           ZOO_LVP_ICD = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${pkgs.mesa}/share/vulkan/icd.d/lvp_icd.${pkgs.stdenv.hostPlatform.uname.processor}.json";
           CHROME_BIN = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${zooChrome}/bin/zoo-chrome";
-          LD_LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux (pkgs.lib.makeLibraryPath (linuxDesktopLibs ++ tauriLibs));
+          # nsh の wasm ビルドでは cc-rs が zstd-sys などをコンパイルする。devShell の CC=gcc を拾わないよう、
+          # wasm32 向けの C コンパイラーとアーカイバーを明示する。
+          CC_wasm32_unknown_unknown = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+          AR_wasm32_unknown_unknown = "${pkgs.llvmPackages.llvm}/bin/llvm-ar";
+          LD_LIBRARY_PATH = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux (pkgs.lib.makeLibraryPath (linuxDesktopLibs ++ tauriLibs ++ (with pkgs; [ gtk4 graphene harfbuzz libepoxy ])));
           # WebKitGTK の TLS（glib-networking）と、GTK のファイル選択などが使う schema。
           GIO_MODULE_DIR = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${pkgs.glib-networking}/lib/gio/modules";
           shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''

@@ -26,5 +26,17 @@
   } catch {
     // BroadcastChannel がない環境では postMessage だけを使う。
   }
+  // NSH クライアントは BroadcastChannel を購読できないので、同じオリジンの localStorage
+  // （NSH の Storage が使う nsh:<app id>: の領域）に一度だけ置く。NSH 側が読んだら消す。
+  try {
+    if (message.state) {
+      localStorage.setItem(
+        "nsh:works.zli.zoo.nsh:zoo.nsh.reauth." + message.state,
+        JSON.stringify(message),
+      );
+    }
+  } catch {
+    // localStorage が使えない環境では上の postMessage / BroadcastChannel に任せる。
+  }
   window.close();
 })();

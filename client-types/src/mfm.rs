@@ -135,6 +135,8 @@ pub struct Style {
     pub crossed_out: bool,
     pub dim: bool,
     pub reversed: bool,
+    /// `center` の中央寄せ（`<center>...</center>`）。
+    pub center: bool,
 }
 
 impl Default for Style {
@@ -153,6 +155,7 @@ impl Style {
             crossed_out: false,
             dim: false,
             reversed: false,
+            center: false,
         }
     }
 
@@ -191,6 +194,11 @@ impl Style {
         self
     }
 
+    pub const fn center(mut self) -> Self {
+        self.center = true;
+        self
+    }
+
     pub const fn patch(mut self, other: Self) -> Self {
         if !matches!(other.tone, Tone::Default) {
             self.tone = other.tone;
@@ -201,8 +209,22 @@ impl Style {
         self.crossed_out |= other.crossed_out;
         self.dim |= other.dim;
         self.reversed |= other.reversed;
+        self.center |= other.center;
         self
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FunctionEffect {
+    pub id: u32,
+    pub name: String,
+    pub args: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeBlockInfo {
+    pub id: u32,
+    pub language: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -218,6 +240,18 @@ pub struct Span {
     pub silent: bool,
     pub avatar_url: Option<String>,
     pub avatar_fallback: Option<String>,
+    /// AuthZ アカウント名 (`:@name:` とプロフィール解決済みメンションのアイコン)。
+    pub account_name: Option<String>,
+    /// `\[...\]` のブロック数式か。
+    pub math_block: bool,
+    /// `$[ruby base reading]` の親文字スパンに付く読み。
+    pub ruby_reading: Option<String>,
+    /// 同じ読みを持つ親文字スパンの先頭か。
+    pub ruby_start: bool,
+    /// このスパンを包む `$[fn ...]` の外側から内側への並び。画像対応クライアント向け。
+    pub effects: Vec<FunctionEffect>,
+    /// `$[unixtime 秒]` の元の Unix 秒。日時の表示形式はクライアントに任せる。
+    pub unix_time: Option<i64>,
 }
 
 impl Span {
@@ -230,6 +264,12 @@ impl Span {
             silent: false,
             avatar_url: None,
             avatar_fallback: None,
+            account_name: None,
+            math_block: false,
+            ruby_reading: None,
+            ruby_start: false,
+            effects: Vec::new(),
+            unix_time: None,
         }
     }
 
@@ -242,6 +282,12 @@ impl Span {
             silent: false,
             avatar_url: None,
             avatar_fallback: None,
+            account_name: None,
+            math_block: false,
+            ruby_reading: None,
+            ruby_start: false,
+            effects: Vec::new(),
+            unix_time: None,
         }
     }
 }
@@ -249,11 +295,19 @@ impl Span {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub spans: Vec<Span>,
+    /// `# 見出し` の段階。画像対応クライアント向け。
+    pub heading: Option<u8>,
+    /// コードブロックの行の情報。画像対応クライアント向け。
+    pub code_block: Option<CodeBlockInfo>,
 }
 
 impl Line {
     pub fn from_spans(spans: Vec<Span>) -> Self {
-        Self { spans }
+        Self {
+            spans,
+            heading: None,
+            code_block: None,
+        }
     }
 }
 
@@ -298,6 +352,34 @@ pub fn parse_with_user_names(
         profiles,
         dotted_names,
         link_urls: true,
+        preserve_kitchen: false,
+        rich: false,
+        next_effect_id: std::cell::Cell::new(1),
+    }
+    .lines(content)
+}
+
+/// Image-capable clients keep `:kitchen_...:` tokens as text spans so they can draw
+/// the shared Emoji Kitchen image and use the two-glyph label as a fallback.
+pub fn parse_preserving_kitchen(content: &str, me: Option<&str>) -> Vec<Line> {
+    parse_rich_with_accounts(content, me, &crate::accounts::AccountProfiles::new())
+}
+
+/// Image-capable clients also need block math, ruby readings and AuthZ account profiles.
+/// Text-only clients keep [`parse`] so their output does not change.
+pub fn parse_rich_with_accounts(
+    content: &str,
+    me: Option<&str>,
+    profiles: &crate::accounts::AccountProfiles,
+) -> Vec<Line> {
+    Inline {
+        me,
+        profiles,
+        dotted_names: None,
+        link_urls: true,
+        preserve_kitchen: true,
+        rich: true,
+        next_effect_id: std::cell::Cell::new(1),
     }
     .lines(content)
 }
@@ -309,6 +391,9 @@ pub(crate) fn parse_without_link_urls(content: &str) -> Vec<Line> {
         profiles: &Default::default(),
         dotted_names: None,
         link_urls: false,
+        preserve_kitchen: false,
+        rich: false,
+        next_effect_id: std::cell::Cell::new(1),
     }
     .lines(content)
 }
@@ -321,6 +406,9 @@ pub(crate) fn inline_text(text: &str) -> String {
         profiles: &Default::default(),
         dotted_names: None,
         link_urls: false,
+        preserve_kitchen: false,
+        rich: false,
+        next_effect_id: std::cell::Cell::new(1),
     };
     inline.parse(text, Style::new(), 0, &mut spans);
     spans.into_iter().map(|span| span.content).collect()
@@ -336,7 +424,38 @@ struct Inline<'a> {
     dotted_names: Option<&'a std::collections::HashSet<String>>,
     /// `[文字](URL)` の後ろに行き先を添えるか。
     link_urls: bool,
+    /// Keep valid `:kitchen_pair_pair:` shortcodes as tokens instead of their text label.
+    preserve_kitchen: bool,
+    /// Preserve ruby readings, effects, headings and code blocks for native rich renderers.
+    rich: bool,
+    /// Unique id for each function effect in this parse.
+    next_effect_id: std::cell::Cell<u32>,
 }
+
+const EFFECT_FUNCTIONS: &[&str] = &[
+    "tada",
+    "jelly",
+    "twitch",
+    "shake",
+    "spin",
+    "jump",
+    "bounce",
+    "flip",
+    "x2",
+    "x3",
+    "x4",
+    "scale",
+    "position",
+    "fg",
+    "bg",
+    "border",
+    "font",
+    "blur",
+    "rainbow",
+    "sparkle",
+    "rotate",
+    "clickable",
+];
 
 /// 囲み記法。開きと閉じの間を `style` で再帰的に解析する。
 const WRAPPERS: &[(&str, &str, Style)] = &[
@@ -346,15 +465,21 @@ const WRAPPERS: &[(&str, &str, Style)] = &[
     ("<i>", "</i>", Style::new().italic()),
     ("<s>", "</s>", Style::new().crossed_out()),
     ("<small>", "</small>", Style::new().dim()),
-    ("<center>", "</center>", Style::new()),
+    ("<center>", "</center>", Style::new().center()),
 ];
 
 impl Inline<'_> {
     fn lines(&self, content: &str) -> Vec<Line> {
         let mut lines = Vec::new();
         let mut in_code = false;
+        let mut code_block: Option<CodeBlockInfo> = None;
+        let mut code_has_content = false;
+        let mut next_code_block_id = 0u32;
         // 行をまたぐ `<plain>` の中か。
         let mut in_plain = false;
+        // 行をまたぐ `<center>` の中か。
+        let mut center_open = false;
+        let has_center_close = content.contains("</center>");
         // `</plain>` がある最後の行。これより前の行の閉じない `<plain>` は、行をまたいで開く。
         let last_close = content
             .contains("</plain>")
@@ -373,6 +498,7 @@ impl Inline<'_> {
             let line = &*crate::text::sanitize_display(line);
             let closes_later = last_close.is_some_and(|last| index < last);
             let continued = in_plain;
+            let mut heading_level = None;
             let mut spans = Vec::new();
             if in_plain {
                 // 終了タグまでは文字のまま出し、後ろは解析する。
@@ -387,26 +513,114 @@ impl Inline<'_> {
                     in_plain = self.top_level(after, Style::new(), closes_later, &mut spans);
                 }
             } else if line.trim_start().starts_with("```") {
-                in_code = !in_code;
+                if in_code {
+                    if !code_has_content && let Some(info) = code_block.clone() {
+                        let mut empty = Line::from_spans(vec![Span::styled(String::new(), CODE)]);
+                        empty.code_block = Some(info);
+                        lines.push(empty);
+                    }
+                    in_code = false;
+                    code_block = None;
+                    code_has_content = false;
+                } else {
+                    let info = line.trim_start().strip_prefix("```").unwrap_or("");
+                    let language = info.split_whitespace().next().unwrap_or("").to_string();
+                    next_code_block_id += 1;
+                    code_block = Some(CodeBlockInfo {
+                        id: next_code_block_id,
+                        language,
+                    });
+                    in_code = true;
+                    code_has_content = false;
+                }
                 continue;
             } else if in_code {
-                lines.push(Line::from_spans(vec![Span::styled(line.to_string(), CODE)]));
+                let mut out = Line::from_spans(vec![Span::styled(line.to_string(), CODE)]);
+                out.code_block = code_block.clone();
+                lines.push(out);
+                code_has_content = true;
                 continue;
             } else {
-                let (body, base) = match line.strip_prefix('>') {
-                    Some(rest) => {
-                        spans.push(Span::styled("│ ".to_string(), QUOTE));
-                        (rest.strip_prefix(' ').unwrap_or(rest), QUOTE)
+                let mut skip_center_line = false;
+                let (body, base) = if center_open {
+                    (line, Style::new())
+                } else {
+                    match line.strip_prefix('>') {
+                        Some(rest) => {
+                            spans.push(Span::styled("│ ".to_string(), QUOTE));
+                            (rest.strip_prefix(' ').unwrap_or(rest), QUOTE)
+                        }
+                        None => {
+                            if self.rich
+                                && let Some((level, content)) = heading_line(line)
+                            {
+                                heading_level = Some(level);
+                                (content, Style::new())
+                            } else {
+                                (line, Style::new())
+                            }
+                        }
                     }
-                    None => (line, Style::new()),
                 };
-                in_plain = self.top_level(body, base, closes_later, &mut spans);
+                if center_open {
+                    let normal_base = base;
+                    let base = base.center();
+                    if let Some((inside, after)) = body.split_once("</center>") {
+                        center_open = false;
+                        if !inside.is_empty() {
+                            in_plain = self.top_level(inside, base, closes_later, &mut spans);
+                        }
+                        if !after.is_empty() {
+                            in_plain =
+                                self.top_level(after, normal_base, closes_later, &mut spans);
+                        }
+                        skip_center_line = spans.is_empty();
+                    } else {
+                        in_plain = self.top_level(body, base, closes_later, &mut spans);
+                    }
+                } else if has_center_close
+                    && let Some(rest) = body.strip_prefix("<center>")
+                {
+                    let normal_base = base;
+                    let base = base.center();
+                    if let Some((inside, after)) = rest.split_once("</center>") {
+                        if !inside.is_empty() {
+                            in_plain = self.top_level(inside, base, closes_later, &mut spans);
+                        }
+                        if !after.is_empty() {
+                            in_plain =
+                                self.top_level(after, normal_base, closes_later, &mut spans);
+                        }
+                        skip_center_line = spans.is_empty();
+                    } else if rest.is_empty() {
+                        center_open = true;
+                        skip_center_line = true;
+                    } else {
+                        center_open = true;
+                        in_plain = self.top_level(rest, base, closes_later, &mut spans);
+                    }
+                } else {
+                    in_plain = self.top_level(body, base, closes_later, &mut spans);
+                }
+                if skip_center_line {
+                    continue;
+                }
             }
             // 行をまたぐ `<plain>` のタグだけの行は出さない。
             if spans.is_empty() && !line.is_empty() && (continued || in_plain) {
                 continue;
             }
-            lines.push(Line::from_spans(spans));
+            let mut out = Line::from_spans(spans);
+            out.heading = heading_level;
+            lines.push(out);
+        }
+        if in_code
+            && !code_has_content
+            && let Some(info) = code_block
+        {
+            let mut empty = Line::from_spans(vec![Span::styled(String::new(), CODE)]);
+            empty.code_block = Some(info);
+            lines.push(empty);
         }
         lines
     }
@@ -502,6 +716,11 @@ impl Inline<'_> {
                 vec![Span::styled(inner.to_string(), base.patch(MATH))],
             ));
         }
+        if let Some(inner) = scan.between(i, "\\[", "\\]") {
+            let mut span = Span::styled(inner.trim().to_string(), base.patch(MATH));
+            span.math_block = true;
+            return Some((inner.len() + 4, vec![span]));
+        }
         if nestable && rest.starts_with("$[") {
             return self.function(scan, i, base, depth);
         }
@@ -538,14 +757,16 @@ impl Inline<'_> {
             if let Some(name) = scan
                 .between(i, ":", ":")
                 .and_then(|name| name.strip_prefix('@'))
+                && !is_broadcast_account(name)
                 && let Some(profile) = self.profiles.get(name)
             {
                 let mut span = Span::styled(format!(":@{name}:"), base);
                 span.avatar_url = profile.avatar_url.clone();
                 span.avatar_fallback = Some(account_initial(profile));
+                span.account_name = Some(name.to_owned());
                 return Some((name.len() + 3, vec![span]));
             }
-            return shortcode(scan, i, base);
+            return shortcode(scan, i, base, self.preserve_kitchen);
         }
         None
     }
@@ -561,16 +782,68 @@ impl Inline<'_> {
         let end = scan.closing_bracket(i + 1)? - i;
         let rest = &scan.text[i..];
         let inner = &rest[2..end];
-        let (name, body) = inner.split_once(' ').unwrap_or((inner, ""));
+        let (header, body) = match inner.find(char::is_whitespace) {
+            Some(index) => {
+                let whitespace = inner[index..].chars().next().expect("whitespace");
+                (&inner[..index], &inner[index + whitespace.len_utf8()..])
+            }
+            None => (inner, ""),
+        };
+        let (name, raw_args) = header.split_once('.').unwrap_or((header, ""));
         if name.is_empty() {
             return None;
         }
-        if name.split('.').next() == Some("unixtime") {
+        if name == "unixtime" {
             return Some((end + 1, unixtime(body, base)));
+        }
+        if self.rich && name == "ruby" {
+            return Some((end + 1, self.ruby(body, base, depth)));
+        }
+        if self.rich {
+            if !EFFECT_FUNCTIONS.contains(&name) {
+                return Some((end + 1, vec![Span::styled(format!("$[{inner}]"), base)]));
+            }
+            let id = self.next_effect_id.get();
+            self.next_effect_id.set(id + 1);
+            let effect = FunctionEffect {
+                id,
+                name: name.to_string(),
+                args: parse_function_args(raw_args),
+            };
+            let mut spans = Vec::new();
+            self.parse(body, base, depth + 1, &mut spans);
+            for span in &mut spans {
+                span.effects.insert(0, effect.clone());
+            }
+            return Some((end + 1, spans));
         }
         let mut spans = Vec::new();
         self.parse(body, base, depth + 1, &mut spans);
         Some((end + 1, spans))
+    }
+
+    /// `$[ruby base reading]` の本文を親文字と読みに分け、親文字の各スパンへ読みを付ける。
+    fn ruby(&self, body: &str, base: Style, depth: usize) -> Vec<Span> {
+        let mut spans = Vec::new();
+        self.parse(body, base, depth + 1, &mut spans);
+        let Some(last) = spans.last_mut() else {
+            return spans;
+        };
+        let Some(space) = last.content.find(char::is_whitespace) else {
+            return spans;
+        };
+        let reading = last.content[space..].trim().to_string();
+        last.content.truncate(space);
+        if last.content.is_empty() {
+            spans.pop();
+        }
+        if !reading.is_empty() {
+            for (index, span) in spans.iter_mut().enumerate() {
+                span.ruby_reading = Some(reading.clone());
+                span.ruby_start = index == 0;
+            }
+        }
+        spans
     }
 
     fn mention(&self, rest: &str, base: Style) -> Option<(usize, Vec<Span>)> {
@@ -616,10 +889,13 @@ impl Inline<'_> {
         } else {
             base.patch(MENTION)
         };
-        let spans = if let Some(profile) = self.profiles.get(name) {
+        let spans = if !is_broadcast_account(name)
+            && let Some(profile) = self.profiles.get(name)
+        {
             let mut icon = Span::styled("◉".to_owned(), style);
             icon.avatar_url = profile.avatar_url.clone();
             icon.avatar_fallback = Some(account_initial(profile));
+            icon.account_name = Some(name.to_owned());
             vec![
                 icon,
                 Span::styled(
@@ -640,6 +916,58 @@ impl Inline<'_> {
         };
         Some((name.len() + prefix.len(), spans))
     }
+}
+
+fn parse_function_args(raw: &str) -> Vec<(String, String)> {
+    raw.split(',')
+        .filter(|arg| !arg.is_empty())
+        .filter_map(|arg| match arg.split_once('=') {
+            Some((key, _)) if key.is_empty() => None,
+            Some((key, value)) => Some((key.to_string(), value.to_string())),
+            None => Some((arg.to_string(), "true".to_string())),
+        })
+        .collect()
+}
+
+/// `# 見出し` の行から段階と本文を取り出す。見出しにならない行は `None`。
+fn heading_line(line: &str) -> Option<(u8, &str)> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && i < 3 && bytes[i] == b' ' {
+        i += 1;
+    }
+    let hash_start = i;
+    while i < bytes.len() && bytes[i] == b'#' && i - hash_start < 6 {
+        i += 1;
+    }
+    let level = i - hash_start;
+    if level == 0 || i == bytes.len() || !matches!(bytes[i], b' ' | b'\t') {
+        return None;
+    }
+    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+        i += 1;
+    }
+    let content = &line[i..];
+    if content.trim().is_empty() {
+        return None;
+    }
+    Some((level as u8, strip_heading_closing(content)))
+}
+
+fn strip_heading_closing(content: &str) -> &str {
+    let trimmed = content.trim_end_matches([' ', '\t']);
+    let without_hashes = trimmed.trim_end_matches('#');
+    if without_hashes.len() == trimmed.len() {
+        return content;
+    }
+    if without_hashes.ends_with([' ', '\t']) {
+        return without_hashes.trim_end_matches([' ', '\t']);
+    }
+    content
+}
+
+fn is_broadcast_account(name: &str) -> bool {
+    name.eq_ignore_ascii_case("channel") || name.eq_ignore_ascii_case("here")
 }
 
 fn account_initial(profile: &crate::accounts::AccountProfile) -> String {
@@ -864,7 +1192,12 @@ fn link(scan: &mut Scan, i: usize, base: Style, show_url: bool) -> Option<(usize
     Some((consumed, spans))
 }
 
-fn shortcode(scan: &mut Scan, i: usize, base: Style) -> Option<(usize, Vec<Span>)> {
+fn shortcode(
+    scan: &mut Scan,
+    i: usize,
+    base: Style,
+    preserve_kitchen: bool,
+) -> Option<(usize, Vec<Span>)> {
     let name = scan.between(i, ":", ":")?;
     if name.is_empty()
         || !name
@@ -872,6 +1205,9 @@ fn shortcode(scan: &mut Scan, i: usize, base: Style) -> Option<(usize, Vec<Span>
             .all(|c| c.is_ascii_alphanumeric() || "_+-".contains(c))
     {
         return None;
+    }
+    if preserve_kitchen && name.starts_with("kitchen_") && kitchen_shortcode_label(name).is_some() {
+        return Some((name.len() + 2, shortcode_spans(&format!(":{name}:"), base)));
     }
     // 辞書の値も、サーバーから届いた文字列として無害化する。
     let emoji = unicode_shortcode(name)?;
@@ -886,19 +1222,27 @@ fn shortcode_spans(emoji: &str, base: Style) -> Vec<Span> {
 }
 
 fn unixtime(body: &str, base: Style) -> Vec<Span> {
-    let text = body
+    let parsed = body
         .trim()
         .parse::<i64>()
         .ok()
-        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
-        .map(|timestamp| {
-            timestamp
-                .to_zoned(jiff::tz::TimeZone::system())
-                .strftime("%Y-%m-%d %H:%M")
-                .to_string()
-        })
-        .unwrap_or_else(|| body.to_string());
-    vec![Span::styled(text, base)]
+        .and_then(|seconds| {
+            jiff::Timestamp::from_second(seconds).ok().map(|timestamp| {
+                let text = timestamp
+                    .to_zoned(jiff::tz::TimeZone::system())
+                    .strftime("%Y-%m-%d %H:%M")
+                    .to_string();
+                (seconds, text)
+            })
+        });
+    let mut span = Span::styled(
+        parsed
+            .as_ref()
+            .map_or_else(|| body.to_string(), |(_, text)| text.clone()),
+        base,
+    );
+    span.unix_time = parsed.map(|(seconds, _)| seconds);
+    vec![span]
 }
 
 #[cfg(test)]
@@ -1287,10 +1631,212 @@ mod tests {
             None
         );
     }
+
+    #[test]
+    fn rich_clients_get_math_block_ruby_and_account_metadata() {
+        let profiles = [(
+            "alice".to_owned(),
+            crate::accounts::AccountProfile {
+                username: "alice".to_owned(),
+                display_name: "AuthZ Name".to_owned(),
+                avatar_url: Some("https://emoji.example/avatar".to_owned()),
+            },
+        )]
+        .into_iter()
+        .collect();
+        let lines = parse_rich_with_accounts(
+            "\\(x^2\\) \\[\\frac{a}{b}\\] $[ruby **漢字** かんじ] :@alice: @alice `\\(x\\)` <plain>$[ruby 漢字 かんじ]</plain>",
+            Some("alice"),
+            &profiles,
+        );
+        let spans: Vec<_> = lines.into_iter().flat_map(|line| line.spans).collect();
+        let math: Vec<_> = spans
+            .iter()
+            .filter(|span| span.style.tone == Tone::Math)
+            .collect();
+        assert_eq!(math.len(), 2);
+        assert_eq!(math[0].content, "x^2");
+        assert!(!math[0].math_block);
+        assert_eq!(math[1].content, "\\frac{a}{b}");
+        assert!(math[1].math_block);
+        assert!(
+            spans
+                .iter()
+                .filter(|span| span.style.tone != Tone::Code)
+                .all(|span| !span.content.contains("\\("))
+        );
+
+        let ruby: Vec<_> = spans
+            .iter()
+            .filter(|span| span.ruby_reading.as_deref() == Some("かんじ"))
+            .collect();
+        assert_eq!(ruby.len(), 1);
+        assert_eq!(ruby[0].content, "漢字");
+        assert!(ruby[0].style.bold);
+        // Text-only clients keep the previous ruby text without metadata.
+        let tui = parse("$[ruby **漢字** かんじ]", None);
+        assert_eq!(tui[0].to_string(), "漢字 かんじ");
+        assert!(tui[0].spans.iter().all(|span| span.ruby_reading.is_none()));
+
+        let accounts: Vec<_> = spans
+            .iter()
+            .filter(|span| span.account_name.is_some())
+            .collect();
+        assert_eq!(accounts.len(), 2);
+        assert!(
+            accounts
+                .iter()
+                .all(|span| span.account_name.as_deref() == Some("alice"))
+        );
+        // Code and plain never resolve accounts or math.
+        assert!(spans.iter().any(|span| span.content == "\\(x\\)"));
+        assert!(
+            spans
+                .iter()
+                .any(|span| span.content == "$[ruby 漢字 かんじ]")
+        );
+    }
+
+    #[test]
+    fn rich_clients_get_function_effects_headings_and_code_blocks() {
+        let lines = parse_rich_with_accounts(
+            "# 見出し #\n## **小見出し**\n> # 引用内は見出しにしない\n$[jelly.speed=2s,alternate **hi**] $[x2 $[fg.color=00f blue]] $[unknown.foo=1 raw]\n```rust\nfn main() {}\n\n```\n```\n```",
+            None,
+            &Default::default(),
+        );
+
+        assert_eq!(lines[0].heading, Some(1));
+        assert_eq!(lines[0].to_string(), "見出し");
+        assert_eq!(lines[1].heading, Some(2));
+        assert_eq!(lines[1].spans[0].content, "小見出し");
+        assert!(lines[1].spans[0].style.bold);
+        assert_eq!(lines[2].heading, None);
+        assert!(lines[2].to_string().contains("# 引用内は見出しにしない"));
+
+        let effects: Vec<_> = lines[3]
+            .spans
+            .iter()
+            .filter(|span| !span.effects.is_empty())
+            .collect();
+        let jelly = effects
+            .iter()
+            .find(|span| span.content == "hi")
+            .expect("jelly span");
+        assert_eq!(jelly.effects.len(), 1);
+        assert_eq!(jelly.effects[0].name, "jelly");
+        assert_eq!(
+            jelly.effects[0].args,
+            vec![
+                ("speed".to_owned(), "2s".to_owned()),
+                ("alternate".to_owned(), "true".to_owned())
+            ]
+        );
+        let blue = effects
+            .iter()
+            .find(|span| span.content == "blue")
+            .expect("blue span");
+        assert_eq!(
+            blue.effects
+                .iter()
+                .map(|effect| effect.name.as_str())
+                .collect::<Vec<_>>(),
+            ["x2", "fg"]
+        );
+        // Unknown functions show their source in rich clients.
+        assert!(
+            lines[3]
+                .spans
+                .iter()
+                .any(|span| span.content == "$[unknown.foo=1 raw]" && span.effects.is_empty())
+        );
+        // Text-only clients still see the function body without metadata.
+        let tui = parse("$[jelly.speed=2s **hi**]", None);
+        assert_eq!(tui[0].to_string(), "hi");
+        assert!(tui[0].spans.iter().all(|span| span.effects.is_empty()));
+        let tui_heading = parse("# 見出し", None);
+        assert_eq!(tui_heading[0].heading, None);
+        assert_eq!(tui_heading[0].to_string(), "# 見出し");
+
+        let code: Vec<_> = lines
+            .iter()
+            .filter_map(|line| line.code_block.as_ref().map(|info| (line, info)))
+            .collect();
+        assert_eq!(code.len(), 3);
+        assert!(
+            code[..2]
+                .iter()
+                .all(|(_, info)| info.id == 1 && info.language == "rust")
+        );
+        assert_eq!(code[0].0.to_string(), "fn main() {}");
+        assert_eq!(code[1].0.to_string(), "");
+        // Empty fenced block is kept as one empty line with its block metadata.
+        assert_eq!(lines.last().unwrap().code_block.as_ref().unwrap().id, 2);
+        assert_eq!(
+            lines.last().unwrap().code_block.as_ref().unwrap().language,
+            ""
+        );
+        assert_eq!(lines.last().unwrap().to_string(), "");
+    }
+
+    #[test]
+    fn rich_clients_get_center_and_unixtime_metadata() {
+        let lines = parse_rich_with_accounts(
+            "<center>one line</center> after\n<center>first\nsecond</center>\n<center>\nmultiline\n</center>\n$[unixtime 0] $[unixtime invalid] $[clickable.ev=ping open]",
+            None,
+            &Default::default(),
+        );
+        let text: Vec<_> = lines.iter().map(|line| line.to_string()).collect();
+        assert_eq!(text.len(), 5);
+        assert_eq!(text[..4], ["one line after", "first", "second", "multiline"]);
+        assert!(text[4].contains("open") && !text[4].contains("$[unixtime"));
+        let first = &lines[0].spans;
+        assert!(first.iter().any(|span| span.content == "one line" && span.style.center));
+        assert!(first.iter().any(|span| span.content == " after" && !span.style.center));
+        assert!(lines[1].spans.iter().all(|span| span.style.center));
+        assert!(lines[2].spans.iter().all(|span| span.style.center));
+        assert!(lines[3].spans.iter().all(|span| span.style.center));
+
+        let last = &lines.last().unwrap().spans;
+        let timestamp = last
+            .iter()
+            .find(|span| span.unix_time == Some(0))
+            .expect("unixtime span");
+        assert!(timestamp.content.contains("1970") || timestamp.content.contains("1969"));
+        let invalid = last
+            .iter()
+            .find(|span| span.content == "invalid")
+            .expect("invalid unixtime");
+        assert_eq!(invalid.unix_time, None);
+        let clickable = last
+            .iter()
+            .find(|span| span.content == "open")
+            .expect("clickable span");
+        assert_eq!(clickable.effects[0].name, "clickable");
+        assert_eq!(clickable.effects[0].args[0], ("ev".to_owned(), "ping".to_owned()));
+
+        // Text-only clients keep the previous plain text, including center tags stripped.
+        let tui = parse("<center>中央</center> $[unixtime 0]", None);
+        assert_eq!(tui[0].spans[0].content, "中央");
+        assert!(tui[0].spans[0].style.center);
+        assert!(tui[0].spans.iter().any(|span| span.unix_time == Some(0)));
+    }
 }
 
 #[cfg(test)]
 mod kitchen_shortcode_tests {
+    use super::*;
+    #[test]
+    fn preserving_kitchen_keeps_image_shortcode_tokens() {
+        let plain = parse("Hello :kitchen_1f431_1f600:", None);
+        assert_eq!(plain[0].to_string(), "Hello 🐱 + 😀");
+        // Known glyph pair: 1f431 is a cat and 1f600 is a grinning face.
+        let rich = parse_preserving_kitchen("Hello :kitchen_1f431_1f600:", None);
+        assert_eq!(rich[0].to_string(), "Hello :kitchen_1f431_1f600:");
+        let code = parse_preserving_kitchen("`:kitchen_1f431_1f600:`", None);
+        assert_eq!(code[0].to_string(), ":kitchen_1f431_1f600:");
+        let plain_block = parse_preserving_kitchen("<plain>:kitchen_1f431_1f600:</plain>", None);
+        assert_eq!(plain_block[0].to_string(), ":kitchen_1f431_1f600:");
+    }
     use super::*;
     #[test]
     fn image_shortcodes_have_readable_text_fallbacks() {
