@@ -1,0 +1,291 @@
+import { fetchDiscovery, refreshAccessToken, trimBaseUrl } from "../auth";
+import type { StoredAuth } from "../auth";
+import { CallController } from "../call";
+import { NativePushController } from "../nativePush";
+import { decodeNotificationKeywordsResponse } from "../rpc";
+import type { NotificationKeyword, User } from "../types";
+import { ApiError } from "./contract";
+import type { Phase, SendResult, Session } from "./contract";
+import { t } from "nsh/i18n";
+import type { Signal } from "nsh";
+import type { SessionMutableState } from "./state";
+
+export interface NetworkRuntimeDeps {
+  auth: Signal<StoredAuth | null>;
+  getCallController: () => CallController;
+  cancelPendingLogin: () => void;
+  getClearCachedState: () => (removeStorage: boolean) => void;
+  getNativePushController: () => NativePushController;
+  getStopSubscriptions: () => () => void;
+  isCurrent: () => boolean;
+  me: Signal<User | null>;
+  notice: Signal<string | null>;
+  notificationKeywords: Signal<NotificationKeyword[]>;
+  phase: Signal<Phase>;
+  saveAuth: (next: StoredAuth | null) => Promise<void>;
+  sessionState: SessionMutableState;
+}
+
+export interface NetworkRuntime {
+  headersForShape: () => Promise<Record<string, string>>;
+  authHeaders: () => Promise<Record<string, string>>;
+  ensureAccessToken: () => Promise<string>;
+  refreshCurrentAuth: () => Promise<boolean>;
+  handleUnauthorized: () => Promise<boolean>;
+  expireSession: (message: string) => Promise<void>;
+  parseApiError: (status: number, body: string) => ApiError;
+  encryptChannelErrorMessage: (error: unknown) => string;
+  apiFetch: (path: string, init?: RequestInit, retry?: boolean) => Promise<Response>;
+  keywordRpc: (method: "GetNotificationKeywords" | "UpdateNotificationKeyword", body: Uint8Array) => Promise<NotificationKeyword[]>;
+  updateNotificationKeywordsRpc: (method: "GetNotificationKeywords" | "UpdateNotificationKeyword", body: Uint8Array) => Promise<SendResult>;
+}
+
+export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
+  const {
+    auth,
+    getCallController,
+    cancelPendingLogin,
+    getClearCachedState,
+    getNativePushController,
+    getStopSubscriptions,
+    isCurrent,
+    me,
+    notice,
+    notificationKeywords,
+    phase,
+    saveAuth,
+    sessionState,
+  } = deps;
+
+
+
+  function headersForShape(): Promise<Record<string, string>> {
+    return authHeaders();
+  }
+
+  async function authHeaders(): Promise<Record<string, string>> {
+    const current = auth();
+    if (!current) throw new Error("Not signed in");
+    if (current.mode === "dev") {
+      return { "X-Dev-User": current.devUserId };
+    }
+    try {
+      const token = await ensureAccessToken();
+      return { Authorization: `Bearer ${token}` };
+    } catch {
+      const refreshed = await refreshCurrentAuth();
+      const next = auth();
+      if (refreshed && next && next.mode === "oidc") {
+        return { Authorization: `Bearer ${next.tokens.access_token}` };
+      }
+      await expireSession("Your session expired. Please sign in again.");
+      throw new Error("Session expired");
+    }
+  }
+
+  async function ensureAccessToken(): Promise<string> {
+    const current = auth();
+    if (!current || current.mode !== "oidc") throw new Error("Not signed in");
+    const now = Math.floor(Date.now() / 1000);
+    if (current.tokens.access_token && current.tokens.expires_at > now + 60) {
+      return current.tokens.access_token;
+    }
+    if (!current.tokens.refresh_token) {
+      throw new ApiError("Session expired", 401);
+    }
+    const refreshed = await refreshCurrentAuth();
+    const next = auth();
+    if (!refreshed || !next || next.mode !== "oidc") {
+      throw new ApiError("Session expired", 401);
+    }
+    return next.tokens.access_token;
+  }
+
+  async function refreshCurrentAuth(): Promise<boolean> {
+    const current = auth();
+    if (!current || current.mode !== "oidc") return false;
+    if (sessionState.refreshPromise) return sessionState.refreshPromise;
+    const task = (async () => {
+      try {
+        let ep = sessionState.discovery;
+        if (!ep || sessionState.discoveryIssuer !== current.issuer) {
+          ep = await fetchDiscovery(current.issuer);
+          sessionState.discovery = ep;
+          sessionState.discoveryIssuer = current.issuer;
+        }
+        const result = await refreshAccessToken(current, ep);
+        if (!isCurrent()) return false;
+        auth.set(result.auth);
+        sessionState.discovery = result.discovery;
+        sessionState.discoveryIssuer = current.issuer;
+        await saveAuth(result.auth);
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    sessionState.refreshPromise = task;
+    try {
+      return await task;
+    } finally {
+      if (sessionState.refreshPromise === task) sessionState.refreshPromise = null;
+    }
+  }
+
+  async function handleUnauthorized(): Promise<boolean> {
+    const current = auth();
+    if (!current) return false;
+    if (current.mode === "dev") {
+      await expireSession("Development server rejected the user");
+      return false;
+    }
+    const refreshed = await refreshCurrentAuth();
+    if (refreshed) return true;
+    await expireSession("Your session expired. Please sign in again.");
+    return false;
+  }
+
+  async function expireSession(message: string) {
+    if (!isCurrent()) return;
+    void getCallController().leave();
+    getStopSubscriptions()();
+    getClearCachedState()(true);
+    me.set(null);
+    auth.set(null);
+    void getNativePushController().setAccount(null);
+    await saveAuth(null);
+    cancelPendingLogin();
+    phase.set("login");
+    notice.set(message);
+  }
+
+  function parseApiError(status: number, body: string): ApiError {
+    let message = body.trim() || `HTTP ${status}`;
+    let code: string | undefined;
+    let objectBody: Record<string, unknown> | undefined;
+    try {
+      const parsed: unknown = JSON.parse(body);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const object = parsed as Record<string, unknown>;
+        objectBody = object;
+        if (typeof object.error === "string" && object.error) message = object.error;
+        else if (typeof object.message === "string" && object.message) message = object.message;
+        if (typeof object.code === "string") code = object.code;
+      }
+    } catch {
+      // Keep the body text.
+    }
+    return new ApiError(message, status, code, objectBody);
+  }
+
+  function encryptChannelErrorMessage(error: unknown): string {
+    if (error instanceof ApiError) {
+      if (error.code === "E2EE_CONVERSION_BLOCKED") {
+        const raw = Array.isArray(error.body?.blockers) ? error.body!.blockers : [];
+        const labels: Record<string, string> = {
+          apps: t("e2ee.convert.blockers.apps"),
+          webhooks: t("e2ee.convert.blockers.webhooks"),
+          encrypted_dm: t("e2ee.convert.blockers.encrypted_dm"),
+          channel_notes: t("e2ee.convert.blockers.channel_notes"),
+        };
+        const blockers = Object.keys(labels).filter((name) => raw.includes(name));
+        if (blockers.length > 0) {
+          return blockers.map((name) => labels[name]).join(" ");
+        }
+      }
+      if (error.code === "E2EE_PUBLIC_FORBIDDEN") return t("e2ee.convert.errors.public");
+      if (error.code === "E2EE_DISABLED") return t("e2ee.convert.errors.disabled");
+      if (error.code === "E2EE_LIMIT_EXCEEDED") return t("e2ee.convert.errors.tooManyMembers");
+      if (error.status === 403) return t("e2ee.convert.errors.forbidden");
+      if (error.status === 404) return t("e2ee.convert.errors.notFound");
+      if (error.status === 409) return t("e2ee.convert.errors.retry");
+      if (error.status === 400 && /archiv/i.test(error.message)) {
+        return t("e2ee.convert.errors.archived");
+      }
+      if (error.status === 400) return t("e2ee.convert.errors.retry");
+      return t("e2ee.convert.errors.failed");
+    }
+    return error instanceof Error && error.message ? error.message : t("common.error");
+  }
+
+  async function apiFetch(
+    path: string,
+    init: RequestInit = {},
+    retry = true,
+  ): Promise<Response> {
+    const current = auth();
+    if (!current) throw new Error("Not signed in");
+    const base = trimBaseUrl(current.apiBaseUrl);
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      ...(init.headers as Record<string, string> | undefined),
+    };
+    if (init.body !== undefined && !headers["Content-Type"]) {
+      headers["Content-Type"] = "application/json";
+    }
+    Object.assign(headers, await authHeaders());
+    const response = await fetch(`${base}${path}`, {
+      ...init,
+      headers,
+    });
+    if (response.status === 401 && retry) {
+      const refreshed = await handleUnauthorized();
+      if (refreshed) return apiFetch(path, init, false);
+    }
+    if (response.status === 401) {
+      await expireSession("Your session expired. Please sign in again.");
+    }
+    if (!response.ok) {
+      const body = await response.text().catch(() => "");
+      throw parseApiError(response.status, body);
+    }
+    return response;
+  }
+
+  async function keywordRpc(
+    method: "GetNotificationKeywords" | "UpdateNotificationKeyword",
+    body: Uint8Array,
+  ): Promise<NotificationKeyword[]> {
+    const response = await apiFetch(
+      `/api/rpc/zoo.keywords.v1.KeywordService/${method}`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/proto",
+          Accept: "application/proto",
+          "Connect-Protocol-Version": "1",
+        },
+        body,
+      },
+    );
+    return decodeNotificationKeywordsResponse(new Uint8Array(await response.arrayBuffer()));
+  }
+
+  async function updateNotificationKeywordsRpc(
+    method: "GetNotificationKeywords" | "UpdateNotificationKeyword",
+    body: Uint8Array,
+  ): Promise<SendResult> {
+    try {
+      const keywords = await keywordRpc(method, body);
+      if (!isCurrent()) return { ok: false, error: "Signed out" };
+      notificationKeywords.set(keywords);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  return {
+    headersForShape,
+    authHeaders,
+    ensureAccessToken,
+    refreshCurrentAuth,
+    handleUnauthorized,
+    expireSession,
+    parseApiError,
+    encryptChannelErrorMessage,
+    apiFetch,
+    keywordRpc,
+    updateNotificationKeywordsRpc,
+  };
+}
