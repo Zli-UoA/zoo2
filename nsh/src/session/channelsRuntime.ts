@@ -5,7 +5,7 @@ import { trimBaseUrl } from "../auth";
 import type { StoredAuth } from "../auth";
 import type { CallInvite } from "../call";
 import { NativePushController } from "../nativePush";
-import { normalizeReadState } from "../types";
+import { normalizeReadState, parseJsonObject } from "../types";
 import type { Channel, Message, NotificationItem, PendingSend, ReadState, User } from "../types";
 import { messageOrder } from "./contract";
 import type { Signal } from "nsh";
@@ -172,8 +172,18 @@ export function createChannelsRuntime(deps: ChannelsRuntimeDeps): ChannelsRuntim
     }
   }
 
-  function maybeMarkRead(channelId: string, generation: number) {
-    if (sessionState.markReadGeneration === generation) return;
+  function applyReadState(channelId: string, state: ReadState | null) {
+    if (!state || state.channel_id !== channelId) return;
+    sessionState.readStateRows = {
+      ...sessionState.readStateRows,
+      [channelId]: state,
+    };
+    readStates.set({ ...sessionState.readStateRows });
+    schedulePersist();
+  }
+
+  function maybeMarkRead(channelId: string, _generation: number) {
+    if (!isCurrent() || activeChannelId() !== channelId) return;
     const current = auth();
     const currentMe = me();
     if (!current || !currentMe) return;
@@ -188,13 +198,35 @@ export function createChannelsRuntime(deps: ChannelsRuntimeDeps): ChannelsRuntim
       .sort((a, b) => messageOrder(b) - messageOrder(a))[0];
     if (!latest) return;
     if (memberships()[`${channelId}:${currentMe.id}`] !== true) return;
-    sessionState.markReadGeneration = generation;
-    void apiFetch(`/api/channels/${encodeURIComponent(channelId)}/read-state`, {
-      method: "POST",
-      body: JSON.stringify({ message_id: latest.id }),
-    }).catch(() => {
-      // Read-state updates are best-effort.
-    });
+    if (
+      sessionState.markedReadChannelId === channelId &&
+      sessionState.markedReadMessageId === latest.id
+    ) {
+      return;
+    }
+    sessionState.markedReadChannelId = channelId;
+    sessionState.markedReadMessageId = latest.id;
+    void (async () => {
+      try {
+        const response = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/read-state`, {
+          method: "POST",
+          body: JSON.stringify({ message_id: latest.id }),
+        });
+        const raw: unknown = await response.json().catch(() => null);
+        const envelope = parseJsonObject(raw);
+        const data = parseJsonObject(envelope?.data) ?? envelope;
+        const state = normalizeReadState(data);
+        if (isCurrent()) applyReadState(channelId, state);
+      } catch {
+        if (
+          sessionState.markedReadChannelId === channelId &&
+          sessionState.markedReadMessageId === latest.id
+        ) {
+          sessionState.markedReadMessageId = null;
+        }
+        // Read-state updates are best-effort; allow the next batch to retry.
+      }
+    })();
   }
 
   function clearLinkedLoadingForChannel(channelId: string) {
@@ -214,6 +246,8 @@ export function createChannelsRuntime(deps: ChannelsRuntimeDeps): ChannelsRuntim
     captureActiveMessages();
     sessionState.messageGeneration += 1;
     sessionState.markReadGeneration = sessionState.messageGeneration;
+    sessionState.markedReadChannelId = null;
+    sessionState.markedReadMessageId = null;
     if (sessionState.messageAbort) {
       sessionState.messageAbort.abort();
       sessionState.messageAbort = null;
@@ -248,7 +282,6 @@ export function createChannelsRuntime(deps: ChannelsRuntimeDeps): ChannelsRuntim
     const generation = sessionState.messageGeneration;
     const abort = new AbortController();
     sessionState.messageAbort = abort;
-    sessionState.markReadGeneration = generation - 1;
     getSpawnShape()(
       "messages",
       `${trimBaseUrl(current.apiBaseUrl)}/api/shapes/messages`,

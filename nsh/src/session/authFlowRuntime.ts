@@ -138,6 +138,12 @@ export function createAuthFlowRuntime(deps: AuthFlowRuntimeDeps): AuthFlowRuntim
       const record: Record<string, User> = {};
       for (const [id, value] of userRows) record[id] = value;
       users.set(record);
+      if (next.mode === "oidc" && next.userId !== user.id) {
+        const confirmed: StoredAuth = { ...next, userId: user.id };
+        auth.set(confirmed);
+        await saveAuth(confirmed);
+        if (!isCurrent()) return;
+      }
       phase.set("ready");
       syncNativePushAccount();
       startGlobalShapes(trimBaseUrl(next.apiBaseUrl));

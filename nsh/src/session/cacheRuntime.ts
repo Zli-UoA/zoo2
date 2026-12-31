@@ -4,7 +4,7 @@ import type { ThemeTopic } from "../admin";
 import type { StoredAuth } from "../auth";
 import { asString, displayNameOf, normalizeDisplayData, normalizeNotification, normalizeReadState, parseJsonObject } from "../types";
 import type { Channel, Message, NotificationItem, PendingSend, PendingSendStatus, ReadState, RecoveredSend, Row, User } from "../types";
-import { CACHE_KEY, CACHE_VERSION, MAX_CACHED_CHANNELS, MAX_CACHED_MESSAGES, messageOrder } from "./contract";
+import { CACHE_VERSION, LEGACY_CACHE_KEY, MAX_CACHED_CHANNELS, MAX_CACHED_MESSAGES, cacheStorageKey, knownAuthUserId, messageOrder } from "./contract";
 import type { CacheData } from "./contract";
 import type { SessionMutableState } from "./state";
 import type { Signal } from "nsh";
@@ -199,7 +199,7 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
     const channelId = asString(object.channel_id);
     const key = asString(object.key);
     const text = asString(object.text);
-    if (!id || !channelId || !key || !text) return null;
+    if (!id || !channelId || !key || text === null) return null;
     const status: PendingSendStatus =
       object.status === "failed"
         ? "failed"
@@ -207,6 +207,7 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
           ? "unconfirmed"
           : "sending";
     const attachments = normalizeDisplayData({ attachments: object.attachments }).attachments ?? [];
+    if (text === "" && attachments.length === 0) return null;
     return {
       id,
       channel_id: channelId,
@@ -409,6 +410,8 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
   }
 
   function clearCachedState(removeStorage: boolean) {
+    const currentAuth = auth();
+    const cachedUserId = sessionState.cacheUserId;
     if (sessionState.persistTimer !== null) {
       clearTimeout(sessionState.persistTimer);
       sessionState.persistTimer = null;
@@ -426,7 +429,10 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
     setDeviceBadge(0);
     if (removeStorage) {
       try {
-        void Storage.removeItem(CACHE_KEY);
+        if (currentAuth && cachedUserId) {
+          void Storage.removeItem(cacheStorageKey(currentAuth, cachedUserId));
+        }
+        void Storage.removeItem(LEGACY_CACHE_KEY);
       } catch {
         // Ignore storage failures during sign-out.
       }
@@ -662,14 +668,29 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
     if (!isCurrent()) return;
     captureActiveMessages();
     const currentMe = me();
-    if (!currentMe || !sessionState.cacheUserId || !auth()) return;
+    const currentAuth = auth();
+    const cacheUserId = sessionState.cacheUserId;
+    if (
+      !currentMe ||
+      !cacheUserId ||
+      !currentAuth ||
+      currentMe.id !== cacheUserId ||
+      knownAuthUserId(currentAuth) !== cacheUserId
+    ) {
+      return;
+    }
     const savedDrafts: Record<string, string> = {};
     for (const [key, value] of Object.entries(drafts())) {
       if (value !== "" && isPersistableDraftKey(key)) savedDrafts[key] = value;
     }
     const savedPending: PendingSend[] = [];
     for (const pending of Object.values(pendingSends())) {
-      if (pending.text === "" || !isPersistableDraftKey(pending.key)) continue;
+      if (
+        (pending.text === "" && pending.attachments.length === 0) ||
+        !isPersistableDraftKey(pending.key)
+      ) {
+        continue;
+      }
       savedPending.push({
         ...pending,
         status: pending.status === "failed" ? "failed" : "sending",
@@ -700,7 +721,7 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
     }
     const data: CacheData = {
       version: CACHE_VERSION,
-      userId: sessionState.cacheUserId,
+      userId: cacheUserId,
       me: currentMe,
       channels: [...channelRows.values()],
       users: [...userRows.values()],
@@ -717,7 +738,7 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
       savedAt: Date.now(),
     };
     try {
-      await Storage.setItem(CACHE_KEY, JSON.stringify(data));
+      await Storage.setItem(cacheStorageKey(currentAuth, cacheUserId), JSON.stringify(data));
     } catch {
       if (!trimmed) await persistCache(true);
     }

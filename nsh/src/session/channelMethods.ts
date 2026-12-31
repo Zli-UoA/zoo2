@@ -5,7 +5,7 @@ import type { CallSoundKind } from "../callSounds";
 import { NativePushController } from "../nativePush";
 import type { RtcMediaEngine } from "../rtcMedia";
 import { SipController } from "../sip";
-import { displayNameOf, parseOneToOneDmIds } from "../types";
+import { displayNameOf, normalizeReadState, parseJsonObject, parseOneToOneDmIds } from "../types";
 import type { Channel, PendingSend, ReadState, RecoveredSend, User } from "../types";
 import type { Session } from "./contract";
 import { t } from "nsh/i18n";
@@ -90,28 +90,44 @@ export function createChannelMethods(deps: ChannelMethodsDeps): Pick<Session, "j
 
     async markChannelRead(channelId, messageId) {
       try {
-        await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/read-state`, {
+        const response = await apiFetch(`/api/channels/${encodeURIComponent(channelId)}/read-state`, {
           method: "POST",
           body: JSON.stringify({ message_id: messageId }),
         });
-        const existing = sessionState.readStateRows[channelId] ?? {
-          channel_id: channelId,
-          has_unread: false,
-          last_read_at: null,
-          unread_count: null,
-          unread_count_truncated: false,
-          first_unread_at: null,
-        };
-        sessionState.readStateRows = {
-          ...sessionState.readStateRows,
-          [channelId]: {
-            ...existing,
+        let state: ReadState | null = null;
+        try {
+          const raw: unknown = await response.json();
+          const envelope = parseJsonObject(raw);
+          const data = parseJsonObject(envelope?.data) ?? envelope;
+          state = normalizeReadState(data);
+        } catch {
+          state = null;
+        }
+        if (state && state.channel_id === channelId) {
+          sessionState.readStateRows = {
+            ...sessionState.readStateRows,
+            [channelId]: state,
+          };
+        } else {
+          const existing = sessionState.readStateRows[channelId] ?? {
+            channel_id: channelId,
             has_unread: false,
-            unread_count: 0,
+            last_read_at: null,
+            unread_count: null,
             unread_count_truncated: false,
             first_unread_at: null,
-          },
-        };
+          };
+          sessionState.readStateRows = {
+            ...sessionState.readStateRows,
+            [channelId]: {
+              ...existing,
+              has_unread: false,
+              unread_count: 0,
+              unread_count_truncated: false,
+              first_unread_at: null,
+            },
+          };
+        }
         readStates.set({ ...sessionState.readStateRows });
         schedulePersist();
       } catch {

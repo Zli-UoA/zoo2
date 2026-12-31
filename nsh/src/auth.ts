@@ -35,6 +35,8 @@ export interface StoredTokens {
 export interface OidcStoredAuth extends OidcSettings {
   mode: "oidc";
   tokens: StoredTokens;
+  /** 最後に /api/users/me で確認したユーザー ID（オフラインキャッシュの分離に使う）。 */
+  userId?: string;
 }
 
 export interface DevStoredAuth extends DevSettings {
@@ -80,7 +82,18 @@ export class OidcTokenError extends Error {
 
 export type TokenResult =
   | { ok: true; tokens: TokenResponse }
-  | { ok: false; error: string; description: string | null };
+  | { ok: false; error: string; description: string | null; status?: number };
+
+/** トークン更新の失敗。通信障害などの一時的な失敗と、更新の拒否（失効）を区別する。 */
+export class AccessTokenRefreshError extends Error {
+  constructor(
+    message: string,
+    readonly transient: boolean,
+  ) {
+    super(message);
+    this.name = "AccessTokenRefreshError";
+  }
+}
 
 export function isSecureTransport(value: string): boolean {
   try {
@@ -311,7 +324,7 @@ export async function createAuthorizationRequest(
         : "Sign-in redirect URI is not configured",
     );
   }
-  const state = randomToken(16);
+  const state = `nsh_${randomToken(16)}`;
   const nonce = randomToken(16);
   const verifier = randomToken(32);
   const digest = await crypto.subtle.digest(
@@ -506,7 +519,7 @@ export async function tokenRequest(
   } catch {
     description = text.trim() || null;
   }
-  return { ok: false, error, description };
+  return { ok: false, error, description, status: response.status };
 }
 
 export function tokensFromResponse(response: TokenResponse, nowSeconds = Math.floor(Date.now() / 1000)): StoredTokens {
@@ -521,23 +534,50 @@ export function tokensFromResponse(response: TokenResponse, nowSeconds = Math.fl
   };
 }
 
+function transientDiscoveryFailure(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/OIDC discovery failed: HTTP (5\d\d|429)\b/.test(message)) return true;
+  if (/OIDC endpoint must be HTTPS|OIDC discovery response is invalid|issuer does not match/.test(message)) {
+    return false;
+  }
+  if (error instanceof TypeError) return true;
+  return /fetch|network|timed? ?out|abort|connect|socket/i.test(message);
+}
+
 export async function refreshAccessToken(
   auth: OidcStoredAuth,
   discovery?: Discovery,
 ): Promise<{ auth: OidcStoredAuth; discovery: Discovery }> {
   if (!auth.tokens.refresh_token) {
-    throw new Error("No refresh token is available");
+    throw new AccessTokenRefreshError("No refresh token is available", false);
   }
-  const ep = discovery ?? (await fetchDiscovery(auth.issuer));
+  let ep: Discovery;
+  try {
+    ep = discovery ?? (await fetchDiscovery(auth.issuer));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new AccessTokenRefreshError(message, transientDiscoveryFailure(error));
+  }
   const form = new URLSearchParams();
   form.set("grant_type", "refresh_token");
   form.set("refresh_token", auth.tokens.refresh_token);
-  const result = await tokenRequest(ep, auth, form);
+  let result: TokenResult;
+  try {
+    result = await tokenRequest(ep, auth, form);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new AccessTokenRefreshError(message, true);
+  }
   if (!result.ok) {
     if (result.error === "invalid_grant") {
-      throw new Error("Refresh token expired. Please sign in again.");
+      throw new AccessTokenRefreshError("Refresh token expired. Please sign in again.", false);
     }
-    throw new Error(`Token refresh failed: ${result.error}`);
+    const transient =
+      (result.status !== undefined && (result.status >= 500 || result.status === 429)) ||
+      result.error === "temporarily_unavailable" ||
+      result.error === "server_error" ||
+      /^http_(5\d\d|429)$/.test(result.error);
+    throw new AccessTokenRefreshError(`Token refresh failed: ${result.error}`, transient);
   }
   const tokens = tokensFromResponse(result.tokens);
   if (!tokens.refresh_token) tokens.refresh_token = auth.tokens.refresh_token;
@@ -603,6 +643,7 @@ export function parseStoredAuth(raw: string | null): StoredAuth | null {
         clientId: object.clientId,
         resource: object.resource,
         scope: object.scope,
+        ...(typeof object.userId === "string" && object.userId ? { userId: object.userId } : {}),
         ...(typeof object.reauthRedirectUri === "string" && object.reauthRedirectUri.trim()
           ? { reauthRedirectUri: object.reauthRedirectUri.trim() }
           : {}),

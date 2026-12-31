@@ -1,4 +1,4 @@
-import { fetchDiscovery, refreshAccessToken, trimBaseUrl } from "../auth";
+import { AccessTokenRefreshError, fetchDiscovery, refreshAccessToken, trimBaseUrl } from "../auth";
 import type { StoredAuth } from "../auth";
 import { CallController } from "../call";
 import { NativePushController } from "../nativePush";
@@ -9,6 +9,15 @@ import type { Phase, SendResult, Session } from "./contract";
 import { t } from "nsh/i18n";
 import type { Signal } from "nsh";
 import type { SessionMutableState } from "./state";
+
+export class TransientAuthError extends Error {
+  constructor(message = "Could not refresh the session") {
+    super(message);
+    this.name = "TransientAuthError";
+  }
+}
+
+type RefreshOutcome = "ok" | "expired" | "transient";
 
 export interface NetworkRuntimeDeps {
   auth: Signal<StoredAuth | null>;
@@ -72,12 +81,8 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     try {
       const token = await ensureAccessToken();
       return { Authorization: `Bearer ${token}` };
-    } catch {
-      const refreshed = await refreshCurrentAuth();
-      const next = auth();
-      if (refreshed && next && next.mode === "oidc") {
-        return { Authorization: `Bearer ${next.tokens.access_token}` };
-      }
+    } catch (error) {
+      if (error instanceof TransientAuthError) throw error;
       await expireSession("Your session expired. Please sign in again.");
       throw new Error("Session expired");
     }
@@ -93,19 +98,22 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     if (!current.tokens.refresh_token) {
       throw new ApiError("Session expired", 401);
     }
-    const refreshed = await refreshCurrentAuth();
+    const outcome = await refreshCurrentAuthOutcome();
     const next = auth();
-    if (!refreshed || !next || next.mode !== "oidc") {
-      throw new ApiError("Session expired", 401);
+    if (outcome === "ok" && next && next.mode === "oidc") {
+      return next.tokens.access_token;
     }
-    return next.tokens.access_token;
+    if (outcome === "transient") {
+      throw new TransientAuthError();
+    }
+    throw new ApiError("Session expired", 401);
   }
 
-  async function refreshCurrentAuth(): Promise<boolean> {
+  async function refreshCurrentAuthOutcome(): Promise<RefreshOutcome> {
     const current = auth();
-    if (!current || current.mode !== "oidc") return false;
+    if (!current || current.mode !== "oidc") return "expired";
     if (sessionState.refreshPromise) return sessionState.refreshPromise;
-    const task = (async () => {
+    const task = (async (): Promise<RefreshOutcome> => {
       try {
         let ep = sessionState.discovery;
         if (!ep || sessionState.discoveryIssuer !== current.issuer) {
@@ -114,14 +122,17 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
           sessionState.discoveryIssuer = current.issuer;
         }
         const result = await refreshAccessToken(current, ep);
-        if (!isCurrent()) return false;
+        if (!isCurrent()) return "expired";
         auth.set(result.auth);
         sessionState.discovery = result.discovery;
         sessionState.discoveryIssuer = current.issuer;
         await saveAuth(result.auth);
-        return true;
-      } catch {
-        return false;
+        return "ok";
+      } catch (error) {
+        if (error instanceof AccessTokenRefreshError && !error.transient) {
+          return "expired";
+        }
+        return "transient";
       }
     })();
     sessionState.refreshPromise = task;
@@ -132,6 +143,10 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     }
   }
 
+  async function refreshCurrentAuth(): Promise<boolean> {
+    return (await refreshCurrentAuthOutcome()) === "ok";
+  }
+
   async function handleUnauthorized(): Promise<boolean> {
     const current = auth();
     if (!current) return false;
@@ -139,8 +154,11 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
       await expireSession("Development server rejected the user");
       return false;
     }
-    const refreshed = await refreshCurrentAuth();
-    if (refreshed) return true;
+    const outcome = await refreshCurrentAuthOutcome();
+    if (outcome === "ok") return true;
+    if (outcome === "transient") {
+      throw new TransientAuthError();
+    }
     await expireSession("Your session expired. Please sign in again.");
     return false;
   }
@@ -231,8 +249,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     if (response.status === 401 && retry) {
       const refreshed = await handleUnauthorized();
       if (refreshed) return apiFetch(path, init, false);
-    }
-    if (response.status === 401) {
+    } else if (response.status === 401) {
       await expireSession("Your session expired. Please sign in again.");
     }
     if (!response.ok) {

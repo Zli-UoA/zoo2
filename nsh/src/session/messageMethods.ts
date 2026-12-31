@@ -42,6 +42,7 @@ export interface MessageMethodsDeps {
   selectChannelInternal: (channelId: string | null) => void;
   sessionState: SessionMutableState;
   syncPendingRows: () => void;
+  updatePendingStatus: (id: string, status: "sending" | "failed" | "unconfirmed") => void;
 }
 
 export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "editMessage" | "deleteMessage" | "toggleReaction" | "sendMessage" | "createChannel" | "createDm" | "encryptChannel"> {
@@ -79,6 +80,7 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
     selectChannelInternal,
     sessionState,
     syncPendingRows,
+    updatePendingStatus,
   } = deps;
 
   return {
@@ -481,12 +483,12 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
         const message = error instanceof Error ? error.message : String(error);
         notice.set(message);
         if (knownHttp) {
-          removePendingRecord(id, true);
-          let restoredDraft = false;
-          if (
+          const composerFree =
             (drafts()[key] ?? "") === "" &&
-            (composerAttachmentCounts.get(key) ?? 0) === 0
-          ) {
+            (composerAttachmentCounts.get(key) ?? 0) === 0;
+          let restoredDraft = false;
+          if (composerFree) {
+            removePendingRecord(id, true);
             restoredDraft = true;
             if (text !== "") drafts.set({ ...drafts(), [key]: text });
             recoveredSends.set({
@@ -500,6 +502,9 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
                   : {}),
               },
             });
+          } else {
+            // 入力欄が使用中でも失敗した投稿を失わない。後から「下書きに戻す」で復元できるよう行を残す。
+            updatePendingStatus(id, "failed");
           }
           syncPendingRows();
           await persistCache();

@@ -9,7 +9,7 @@ import { secretStore } from "../secureStore";
 import { SipController } from "../sip";
 import { asString, parseJsonObject } from "../types";
 import type { Channel, PendingSend, User } from "../types";
-import { CACHE_KEY, DEVICE_NOTIFICATIONS_KEY, PREFS_KEY, TRANSLATION_KEY, loadPendingE2eeDeletions, parsePrefs, savePendingE2eeDeletions } from "./contract";
+import { DEVICE_NOTIFICATIONS_KEY, LEGACY_CACHE_KEY, PREFS_KEY, TRANSLATION_KEY, cacheStorageKey, knownAuthUserId, loadPendingE2eeDeletions, parsePrefs, savePendingE2eeDeletions } from "./contract";
 import type { CacheData, DeviceFlowState, LoginPrefs, Phase, Session } from "./contract";
 import { t } from "nsh/i18n";
 import type { Signal } from "nsh";
@@ -109,7 +109,6 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
       void (async () => {
         let prefsRaw: string | null = null;
         let authRaw: string | null = null;
-        let cacheRaw: string | null = null;
         let translationRaw: string | null = null;
         let notificationsRaw: string | null = null;
         let callSoundsRaw: string | null = null;
@@ -118,7 +117,6 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
         try {
           prefsRaw = await Storage.getItem(PREFS_KEY);
           authRaw = await secretStore().read(authStorageKey());
-          cacheRaw = await Storage.getItem(CACHE_KEY);
           translationRaw = await Storage.getItem(TRANSLATION_KEY);
           notificationsRaw = await Storage.getItem(DEVICE_NOTIFICATIONS_KEY);
           callSoundsRaw = await Storage.getItem(CALL_SOUNDS_KEY);
@@ -158,11 +156,30 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
           return;
         }
         if (callSoundsEnabled()) void ensureCallSoundsLoaded();
+        const expectedUserId = knownAuthUserId(stored);
+        let cacheRaw: string | null = null;
+        if (expectedUserId) {
+          try {
+            cacheRaw = await Storage.getItem(cacheStorageKey(stored, expectedUserId));
+            if (!cacheRaw) {
+              // 旧形式の全ユーザー共通キャッシュは、同じ開発ユーザーと確認できるときだけ移行する。
+              const legacy = parseCache(await Storage.getItem(LEGACY_CACHE_KEY));
+              if (legacy && legacy.userId === expectedUserId) cacheRaw = JSON.stringify(legacy);
+            }
+          } catch {
+            cacheRaw = null;
+          }
+        }
+        if (!isCurrent()) return;
         const cached = parseCache(cacheRaw);
-        if (cached && cached.me) {
-          restoreCache(cached);
+        const verifiedCache =
+          cached && cached.me && expectedUserId && cached.userId === expectedUserId
+            ? cached
+            : null;
+        if (verifiedCache) {
+          restoreCache(verifiedCache);
           auth.set(stored);
-          sessionState.cacheUserId = cached.userId;
+          sessionState.cacheUserId = verifiedCache.userId;
           deviceFlow.set(null);
           browserLoginUrl.set(null);
           loginBusy.set(false);
@@ -171,8 +188,8 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
           syncNativePushAccount();
           startGlobalShapes(trimBaseUrl(stored.apiBaseUrl));
           void startE2ee();
-          if (cached.activeChannelId && channelRows.has(cached.activeChannelId)) {
-            selectChannelInternal(cached.activeChannelId);
+          if (verifiedCache.activeChannelId && channelRows.has(verifiedCache.activeChannelId)) {
+            selectChannelInternal(verifiedCache.activeChannelId);
           }
           flushPendingNotificationPress();
           if (Object.keys(pendingSends()).length > 0 && !sessionState.confirmingPendingSends) {

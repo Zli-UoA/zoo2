@@ -15,7 +15,9 @@ export interface SessionMutableState {
   loginAbort: AbortController | null;
   messageGeneration: number;
   markReadGeneration: number;
-  refreshPromise: Promise<boolean> | null;
+  markedReadChannelId: string | null;
+  markedReadMessageId: string | null;
+  refreshPromise: Promise<"ok" | "expired" | "transient"> | null;
   discovery: Discovery | null;
   discoveryIssuer: string | null;
   cacheUserId: string | null;
@@ -94,6 +96,8 @@ export function createSessionMutableState(initialCallState: CallState): SessionM
     loginAbort: null,
     messageGeneration: 0,
     markReadGeneration: 0,
+    markedReadChannelId: null,
+    markedReadMessageId: null,
     refreshPromise: null,
     discovery: null,
     discoveryIssuer: null,

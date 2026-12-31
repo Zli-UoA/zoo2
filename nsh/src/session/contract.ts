@@ -1,7 +1,7 @@
 import { signal, Storage, type NotificationPermission, type Signal } from "nsh";
 import { type E2eeKeySlot, type E2eeStatus, type RevocationScope, type RevocationSummary, type SasScanResult, type SasView } from "../e2ee";
 import { type RevocationIntent } from "../revocation";
-import { DEFAULTS, type DevSettings, type OidcSettings, type StoredAuth } from "../auth";
+import { DEFAULTS, trimBaseUrl, type DevSettings, type OidcSettings, type StoredAuth } from "../auth";
 import { ShapeStream } from "../electric";
 import { type ChannelLinkInfo, type ChannelLinkPlan, type ChannelLinkTarget } from "../channelLinks";
 import { type WebPushConfigResult, type WebPushDeleteResult, type WebPushHostStatus, type WebPushSaveResult, type WebPushSubscribeResult, type WebPushSubscription, type WebPushUnsubscribeResult } from "../webPush";
@@ -218,7 +218,26 @@ export interface SasEntry {
 }
 
 export const PREFS_KEY = "zoo.nsh.login";
-export const CACHE_KEY = "zoo.nsh.cache.v1";
+export const CACHE_KEY = "zoo.nsh.cache.v2";
+/** 以前の全ユーザー共通キャッシュ。同じ開発ユーザー・接続のときだけ移行用に読む。 */
+export const LEGACY_CACHE_KEY = "zoo.nsh.cache.v1";
+
+/** 接続先と認証設定を識別する。ユーザー ID と組み合わせて保存先を分ける。 */
+export function cacheAuthScope(auth: StoredAuth): string {
+  if (auth.mode === "dev") {
+    return `dev:${trimBaseUrl(auth.apiBaseUrl)}:${auth.devUserId}`;
+  }
+  return `oidc:${trimBaseUrl(auth.apiBaseUrl)}:${trimBaseUrl(auth.issuer)}:${auth.clientId}:${auth.resource.trim()}`;
+}
+
+export function knownAuthUserId(auth: StoredAuth): string | null {
+  if (auth.mode === "dev") return auth.devUserId;
+  return auth.userId ?? null;
+}
+
+export function cacheStorageKey(auth: StoredAuth, userId: string): string {
+  return `${CACHE_KEY}:${encodeURIComponent(cacheAuthScope(auth))}:${encodeURIComponent(userId)}`;
+}
 export const EMOJI_CACHE_KEY = "zoo.nsh.emojis.v1";
 export const TRANSLATION_KEY = "zoo.nsh.labs.translation";
 export const DEVICE_NOTIFICATIONS_KEY = "zoo.nsh.notifications.enabled";

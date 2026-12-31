@@ -214,6 +214,8 @@ export function createNotificationsRuntime(deps: NotificationsRuntimeDeps): Noti
     stopNotificationWatch();
     sessionState.messageGeneration += 1;
     sessionState.markReadGeneration += 1;
+    sessionState.markedReadChannelId = null;
+    sessionState.markedReadMessageId = null;
     sessionState.e2eeStartSeq += 1;
     if (sessionState.messageAbort) {
       sessionState.messageAbort.abort();
