@@ -1,0 +1,701 @@
+import { expect, open, test } from "nsh/test";
+import { type StubRequest, baseRoutes, channelShape, insert, routesWithoutPostMessages, shapeResponse } from "./harness";
+
+test("caches channels, messages and drafts, and restores them offline", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth },
+    network: baseRoutes(),
+  });
+  await app.waitFor("text:general");
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+  await app.type("id:composer", "unsent draft");
+  await app.wait(600);
+  const storage = app.storage();
+  const saved = JSON.parse(storage["zoo.nsh.cache.v1"] ?? "null") as Record<string, unknown>;
+  expect(saved.userId).toBe("u1");
+  expect(saved.activeChannelId).toBe("c1");
+  const drafts = saved.drafts as Record<string, string>;
+  expect(drafts.c1).toBe("unsent draft");
+  const cachedMessages = (saved.messagesByChannel as Record<string, unknown[]>).c1;
+  expect(cachedMessages.length).toBeGreaterThan(0);
+  app.dispose();
+
+  const offline = await open("../App.tsx", {
+    locale: "en-US",
+    storage,
+    network: {},
+  });
+  await offline.waitFor("text:hello from shape");
+  expect(offline.shows("text:older message")).toBe(true);
+  expect(offline.value("id:composer")).toBe("unsent draft");
+  expect(offline.shows("id:composer")).toBe(true);
+});
+
+test("persists a plaintext pending send, resolves it after restart, and reuses its id", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth },
+    network: routesWithoutPostMessages({
+      "POST https://zoo.test/api/messages": (request: StubRequest) => {
+        const body = JSON.parse(request.body ?? "{}") as Record<string, unknown>;
+        return {
+          status: 200,
+          delay: 60000,
+          body: { data: { id: body.id, channel_id: body.channel_id, content: body.content }, txid: "42" },
+        };
+      },
+    }),
+  });
+  await app.waitFor("text:general");
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+  await app.type("id:composer", "pending hello");
+  await app.press("text:Send");
+  await app.waitUntil(() => app.value("id:composer") === "");
+  expect(app.shows("text:Sending…")).toBe(true);
+  const saved = JSON.parse(app.storage()["zoo.nsh.cache.v1"] ?? "null") as Record<string, unknown>;
+  const pending = saved.pendingSends as Record<string, unknown>[];
+  expect(pending.length).toBe(1);
+  const pendingId = pending[0].id as string;
+  expect(pending[0].text).toBe("pending hello");
+  expect(pending[0].channel_id).toBe("c1");
+  expect(pending[0].thread_root_id).toBeNull();
+  expect(pending[0].key).toBe("c1");
+  expect(pending[0].status).toBe("sending");
+  expect((saved.drafts as Record<string, string>).c1).toBeUndefined();
+  const storage = app.storage();
+  app.dispose();
+
+  let resolveCalls = 0;
+  const reopened = await open("../App.tsx", {
+    locale: "en-US",
+    storage,
+    network: routesWithoutPostMessages({
+      "POST https://zoo.test/api/messages/forwards/resolve": (request: StubRequest) => {
+        resolveCalls += 1;
+        const body = JSON.parse(request.body ?? "{}") as { ids: string[] };
+        expect(body.ids).toContain(pendingId);
+        return {
+          status: 200,
+          body: { data: { items: { [pendingId]: { status: "unavailable" } } } },
+        };
+      },
+      "POST https://zoo.test/api/messages": (request: StubRequest) => {
+        const body = JSON.parse(request.body ?? "{}") as Record<string, unknown>;
+        return {
+          status: 200,
+          body: { data: { id: body.id, channel_id: body.channel_id, content: body.content }, txid: "42" },
+        };
+      },
+    }),
+  });
+  await reopened.waitFor("text:pending hello");
+  await reopened.waitFor(`id:pending-restore-${pendingId}`);
+  expect(reopened.shows(`id:pending-unconfirmed-${pendingId}`)).toBe(true);
+  expect(resolveCalls).toBeGreaterThan(0);
+  await reopened.waitUntil(() => {
+    const cache = JSON.parse(reopened.storage()["zoo.nsh.cache.v1"] ?? "null") as Record<string, unknown>;
+    const list = cache.pendingSends as Record<string, unknown>[];
+    return list.length === 1 && list[0].status === "failed";
+  });
+
+  await reopened.press(`id:pending-restore-${pendingId}`);
+  await reopened.waitFor(`id:message-${pendingId}`, { state: "gone" });
+  await reopened.waitFor("text:general");
+  expect(reopened.value("id:composer")).toBe("pending hello");
+  const recovered = JSON.parse(reopened.storage()["zoo.nsh.cache.v1"] ?? "null") as Record<string, unknown>;
+  expect((recovered.drafts as Record<string, string>).c1).toBe("pending hello");
+  expect((recovered.recoveredSends as Record<string, { id: string }>).c1.id).toBe(pendingId);
+  expect(recovered.pendingSends).toEqual([]);
+
+  await reopened.press("text:Send");
+  await reopened.waitUntil(() =>
+    reopened.requests().some((request) =>
+      request.method === "POST" && request.url.endsWith("/api/messages"),
+    ),
+  );
+  const post = reopened
+    .requests()
+    .find((request) => request.method === "POST" && request.url.endsWith("/api/messages"));
+  expect(JSON.parse(post!.body ?? "{}").id).toBe(pendingId);
+  await reopened.waitFor("text:pending hello");
+  expect(reopened.value("id:composer")).toBe("");
+  await reopened.waitUntil(() => {
+    const cache = JSON.parse(reopened.storage()["zoo.nsh.cache.v1"] ?? "null") as Record<string, unknown>;
+    return (
+      (cache.pendingSends as unknown[]).length === 0 &&
+      !(("c1" in ((cache.recoveredSends as Record<string, unknown>) ?? {})))
+    );
+  });
+});
+
+test("keeps an unconfirmed send on resolve failure, retries, and drops the reused id after editing", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  const makeCache = (pending: Record<string, unknown>) => JSON.stringify({
+    version: 1,
+    userId: "u1",
+    me: { id: "u1", user_name: "alice", display_name: "Alice", avatar_url: null, is_bot: false, is_guest: false },
+    channels: [
+      {
+        id: "c1",
+        channel_name: "general",
+        description: "General chat",
+        is_private: false,
+        is_dm: false,
+        encrypted: false,
+        membership_epoch: 1,
+        archive_at: null,
+        deleted_at: null,
+        created_at: null,
+      },
+    ],
+    users: [],
+    memberships: { "c1:u1": true },
+    messagesByChannel: { c1: [] },
+    activeChannelId: "c1",
+    drafts: {},
+    pendingSends: [pending],
+    recoveredSends: {},
+    savedAt: Date.now(),
+  });
+  let failResolve = true;
+  let resolveCalls = 0;
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: {
+      "zoo.nsh.auth": auth,
+      "zoo.nsh.cache.v1": makeCache({
+        id: "p-retry",
+        channel_id: "c1",
+        thread_root_id: null,
+        key: "c1",
+        text: "retry me",
+        created_at: "2026-12-30 01:02:03.000",
+        status: "sending",
+        attachments: [],
+      }),
+    },
+    network: routesWithoutPostMessages({
+      "POST https://zoo.test/api/messages/forwards/resolve": (request: StubRequest) => {
+        resolveCalls += 1;
+        if (failResolve) return { status: 503, body: { error: "resolve unavailable" } };
+        const body = JSON.parse(request.body ?? "{}") as { ids: string[] };
+        return {
+          status: 200,
+          body: {
+            data: {
+              items: Object.fromEntries(body.ids.map((id) => [id, { status: "ok" }])),
+            },
+          },
+        };
+      },
+    }),
+  });
+  await app.waitFor("text:retry me");
+  await app.waitFor("id:pending-recheck-p-retry");
+  expect(app.shows("id:pending-restore-p-retry")).toBe(false);
+  expect(app.shows("id:pending-unconfirmed-p-retry")).toBe(true);
+  const attempts = resolveCalls;
+  failResolve = false;
+  await app.press("id:pending-recheck-p-retry");
+  await app.waitUntil(() => resolveCalls > attempts);
+  await app.waitFor("id:message-p-retry", { state: "gone" });
+  await app.waitUntil(() => {
+    const cache = JSON.parse(app.storage()["zoo.nsh.cache.v1"] ?? "null") as Record<string, unknown>;
+    return (cache.pendingSends as unknown[]).length === 0;
+  });
+  app.dispose();
+
+  let sentBody: Record<string, unknown> | null = null;
+  const edited = await open("../App.tsx", {
+    locale: "en-US",
+    storage: {
+      "zoo.nsh.auth": auth,
+      "zoo.nsh.cache.v1": makeCache({
+        id: "p-edit",
+        channel_id: "c1",
+        thread_root_id: null,
+        key: "c1",
+        text: "draft body",
+        created_at: "2026-12-30 01:02:03.000",
+        status: "failed",
+        attachments: [],
+      }),
+    },
+    network: routesWithoutPostMessages({
+      "POST https://zoo.test/api/messages/forwards/resolve": (request: StubRequest) => {
+        const body = JSON.parse(request.body ?? "{}") as { ids: string[] };
+        return {
+          status: 200,
+          body: {
+            data: {
+              items: Object.fromEntries(body.ids.map((id) => [id, { status: "unavailable" }])),
+            },
+          },
+        };
+      },
+      "POST https://zoo.test/api/messages": (request: StubRequest) => {
+        sentBody = JSON.parse(request.body ?? "{}") as Record<string, unknown>;
+        return { status: 200, body: { data: { id: sentBody.id }, txid: "42" } };
+      },
+    }),
+  });
+  await edited.waitFor("id:pending-restore-p-edit");
+  await edited.press("id:pending-restore-p-edit");
+  await edited.waitFor("id:message-p-edit", { state: "gone" });
+  expect(edited.value("id:composer")).toBe("draft body");
+  await edited.type("id:composer", " edited");
+  await edited.press("text:Send");
+  await edited.waitUntil(() => sentBody !== null);
+  expect(sentBody!.content).toBe("draft body edited");
+  expect(sentBody!.id).not.toBe("p-edit");
+  await edited.waitFor("text:draft body edited");
+});
+
+test("waits for current connection membership before marking an unavailable send failed", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  const liveWaiters: ((response: unknown) => void)[] = [];
+  let resolveCalls = 0;
+  const cache = {
+    version: 1,
+    userId: "u1",
+    me: { id: "u1", user_name: "alice", display_name: "Alice", avatar_url: null, is_bot: false, is_guest: false },
+    channels: [
+      {
+        id: "c1",
+        channel_name: "general",
+        description: "General chat",
+        is_private: true,
+        is_dm: false,
+        encrypted: false,
+        membership_epoch: 1,
+        archive_at: null,
+        deleted_at: null,
+        created_at: null,
+      },
+    ],
+    users: [],
+    memberships: {},
+    messagesByChannel: { c1: [] },
+    activeChannelId: "c1",
+    drafts: {},
+    pendingSends: [
+      {
+        id: "p-member",
+        channel_id: "c1",
+        thread_root_id: null,
+        key: "c1",
+        text: "member wait",
+        created_at: "2026-12-30 01:02:03.000",
+        status: "sending",
+        attachments: [],
+      },
+    ],
+    recoveredSends: {},
+    savedAt: Date.now(),
+  };
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth, "zoo.nsh.cache.v1": JSON.stringify(cache) },
+    network: routesWithoutPostMessages({
+      "GET https://zoo.test/api/shapes/*": (request: StubRequest) => {
+        const url = new URL(request.url);
+        if (url.pathname === "/api/shapes/channel_users") {
+          if (url.searchParams.get("live") === "true") {
+            return new Promise((resolve) => liveWaiters.push(resolve));
+          }
+          return shapeResponse([insert("c3:u1", { channel_id: "c3", user_id: "u1" })]);
+        }
+        return channelShape(request);
+      },
+      "POST https://zoo.test/api/messages/forwards/resolve": () => {
+        resolveCalls += 1;
+        return {
+          status: 200,
+          body: { data: { items: { "p-member": { status: "unavailable" } } } },
+        };
+      },
+    }),
+  });
+  await app.waitFor("text:member wait");
+  await app.waitFor("id:pending-recheck-p-member");
+  expect(app.shows("id:pending-restore-p-member")).toBe(false);
+  await app.waitUntil(() => liveWaiters.length > 0);
+  const delivered = shapeResponse([insert("c1:u1", { channel_id: "c1", user_id: "u1" })]);
+  liveWaiters.shift()!(delivered);
+  await app.waitFor("id:pending-restore-p-member");
+  expect(resolveCalls).toBeGreaterThanOrEqual(2);
+  expect(app.shows("id:pending-unconfirmed-p-member")).toBe(true);
+});
+
+test("blocks returning a pending send to a non-empty composer", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  const cache = {
+    version: 1,
+    userId: "u1",
+    me: { id: "u1", user_name: "alice", display_name: "Alice", avatar_url: null, is_bot: false, is_guest: false },
+    channels: [
+      {
+        id: "c1",
+        channel_name: "general",
+        description: "General chat",
+        is_private: false,
+        is_dm: false,
+        encrypted: false,
+        membership_epoch: 1,
+        archive_at: null,
+        deleted_at: null,
+        created_at: null,
+      },
+    ],
+    users: [],
+    memberships: { "c1:u1": true },
+    messagesByChannel: { c1: [] },
+    activeChannelId: "c1",
+    drafts: {},
+    pendingSends: [
+      {
+        id: "p-blocked",
+        channel_id: "c1",
+        thread_root_id: null,
+        key: "c1",
+        text: "recover me",
+        created_at: "2026-12-30 01:02:03.000",
+        status: "failed",
+        attachments: [],
+      },
+    ],
+    recoveredSends: {},
+    savedAt: Date.now(),
+  };
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth, "zoo.nsh.cache.v1": JSON.stringify(cache) },
+    network: routesWithoutPostMessages({
+      "POST https://zoo.test/api/messages/forwards/resolve": () => ({
+        status: 200,
+        body: { data: { items: { "p-blocked": { status: "unavailable" } } } },
+      }),
+    }),
+  });
+  await app.waitFor("id:pending-restore-p-blocked");
+  await app.type("id:composer", "typing now");
+  await app.press("id:pending-restore-p-blocked");
+  await app.waitFor("text:Send the draft you're editing first");
+  expect(app.value("id:composer")).toBe("typing now");
+  expect(app.shows("id:pending-restore-p-blocked")).toBe(true);
+  await app.clear("id:composer");
+  await app.press("id:pending-restore-p-blocked");
+  await app.waitFor("id:message-p-blocked", { state: "gone" });
+  await app.waitUntil(() => app.value("id:composer") === "recover me");
+});
+
+test("shows the edited indicator with an accessible label and edit time", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth },
+    network: baseRoutes({
+      "GET https://zoo.test/api/shapes/*": (request: StubRequest) => {
+        const url = new URL(request.url);
+        if (url.pathname !== "/api/shapes/messages") return channelShape(request);
+        if (url.searchParams.get("channel_id") === "c1") {
+          return shapeResponse([
+            insert("m-edited", {
+              id: "m-edited",
+              user_id: "u2",
+              channel_id: "c1",
+              content: "edited text",
+              created_at: "2026-12-30 01:02:03.000",
+              updated_at: "2026-12-30 02:03:04.000",
+              deleted_at: null,
+              parent_id: null,
+              display_data: {
+                author: { id: "u2", user_name: "bob", display_name: "Bob", avatar_url: null },
+              },
+            }),
+            insert("m-plain", {
+              id: "m-plain",
+              user_id: "u2",
+              channel_id: "c1",
+              content: "plain text",
+              created_at: "2026-12-30 01:02:03.000",
+              updated_at: null,
+              deleted_at: null,
+              parent_id: null,
+              display_data: {
+                author: { id: "u2", user_name: "bob", display_name: "Bob", avatar_url: null },
+              },
+            }),
+          ]);
+        }
+        return shapeResponse([]);
+      },
+    }),
+  });
+  await app.waitFor("text:general");
+  await app.press("text:general");
+  await app.waitFor("text:edited text");
+  await app.waitFor("id:edited-m-edited");
+  expect(app.shows("label:Edited")).toBe(true);
+  expect(app.texts("id:edited-m-edited").join("")).toContain("Edited");
+  expect(app.shows("id:edited-m-plain")).toBe(false);
+});
+
+test("removes restored pending sends when resolve reports they were delivered or deleted", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  let releaseResolve: (() => void) | null = null;
+  const resolveGate = new Promise<void>((resolve) => {
+    releaseResolve = resolve;
+  });
+  const cache = {
+    version: 1,
+    userId: "u1",
+    me: { id: "u1", user_name: "alice", display_name: "Alice", avatar_url: null, is_bot: false, is_guest: false },
+    channels: [
+      {
+        id: "c1",
+        channel_name: "general",
+        description: "General chat",
+        is_private: false,
+        is_dm: false,
+        encrypted: false,
+        membership_epoch: 1,
+        archive_at: null,
+        deleted_at: null,
+        created_at: null,
+      },
+    ],
+    users: [],
+    memberships: { "c1:u1": true },
+    messagesByChannel: { c1: [] },
+    activeChannelId: "c1",
+    drafts: {},
+    pendingSends: [
+      {
+        id: "p-ok",
+        channel_id: "c1",
+        thread_root_id: null,
+        key: "c1",
+        text: "delivered somewhere",
+        created_at: "2026-12-30 01:02:03.000",
+        status: "sending",
+        attachments: [],
+      },
+      {
+        id: "p-deleted",
+        channel_id: "c1",
+        thread_root_id: null,
+        key: "c1",
+        text: "deleted elsewhere",
+        created_at: "2026-12-30 01:02:04.000",
+        status: "sending",
+        attachments: [],
+      },
+    ],
+    recoveredSends: {},
+    savedAt: Date.now(),
+  };
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth, "zoo.nsh.cache.v1": JSON.stringify(cache) },
+    network: routesWithoutPostMessages({
+      "POST https://zoo.test/api/messages/forwards/resolve": async (request: StubRequest) => {
+        const body = JSON.parse(request.body ?? "{}") as { ids: string[] };
+        expect(body.ids.slice().sort()).toEqual(["p-deleted", "p-ok"]);
+        await resolveGate;
+        return {
+          status: 200,
+          body: {
+            data: {
+              items: {
+                "p-ok": { status: "ok" },
+                "p-deleted": { status: "deleted" },
+              },
+            },
+          },
+        };
+      },
+    }),
+  });
+  await app.waitFor("text:delivered somewhere");
+  await app.waitFor("text:deleted elsewhere");
+  expect(app.shows("id:pending-restore-p-ok")).toBe(false);
+  releaseResolve!();
+  await app.waitFor("text:delivered somewhere", { state: "gone" });
+  await app.waitFor("text:deleted elsewhere", { state: "gone" });
+  await app.waitUntil(() => {
+    const stored = JSON.parse(app.storage()["zoo.nsh.cache.v1"] ?? "null") as Record<string, unknown>;
+    return (stored.pendingSends as unknown[]).length === 0;
+  });
+  expect(app.value("id:composer")).toBe("");
+});
+
+test("restores pending attachments with the draft and resends them with the original id", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  let sentBody: Record<string, unknown> | null = null;
+  const cache = {
+    version: 1,
+    userId: "u1",
+    me: { id: "u1", user_name: "alice", display_name: "Alice", avatar_url: null, is_bot: false, is_guest: false },
+    channels: [
+      {
+        id: "c1",
+        channel_name: "general",
+        description: "General chat",
+        is_private: false,
+        is_dm: false,
+        encrypted: false,
+        membership_epoch: 1,
+        archive_at: null,
+        deleted_at: null,
+        created_at: null,
+      },
+    ],
+    users: [],
+    memberships: { "c1:u1": true },
+    messagesByChannel: { c1: [] },
+    activeChannelId: "c1",
+    drafts: {},
+    pendingSends: [
+      {
+        id: "p-att",
+        channel_id: "c1",
+        thread_root_id: null,
+        key: "c1",
+        text: "caption",
+        created_at: "2026-12-30 01:02:03.000",
+        status: "failed",
+        attachments: [
+          {
+            id: "att-1",
+            file_name: "photo.png",
+            file_size: 4,
+            content_type: "image/png",
+          },
+        ],
+      },
+    ],
+    recoveredSends: {},
+    savedAt: Date.now(),
+  };
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth, "zoo.nsh.cache.v1": JSON.stringify(cache) },
+    network: routesWithoutPostMessages({
+      "GET https://zoo.test/api/attachments/att-1/url": {
+        status: 200,
+        body: { data: { download_url: "https://files.test/photo.png" } },
+      },
+      "POST https://zoo.test/api/messages/forwards/resolve": () => ({
+        status: 200,
+        body: { data: { items: { "p-att": { status: "unavailable" } } } },
+      }),
+      "POST https://zoo.test/api/messages": (request: StubRequest) => {
+        sentBody = JSON.parse(request.body ?? "{}") as Record<string, unknown>;
+        return { status: 200, body: { data: { id: sentBody.id }, txid: "42" } };
+      },
+    }),
+  });
+  await app.waitFor("id:pending-restore-p-att");
+  await app.press("id:pending-restore-p-att");
+  await app.waitFor("id:message-p-att", { state: "gone" });
+  await app.waitUntil(() => app.value("id:composer") === "caption");
+  await app.waitFor("text:photo.png");
+  await app.press("text:Send");
+  await app.waitUntil(() => sentBody !== null);
+  expect(sentBody!.id).toBe("p-att");
+  expect(sentBody!.content).toBe("caption");
+  expect(sentBody!.attachment_ids).toEqual(["att-1"]);
+});
+
+test("drops stale cached messages when the first shape snapshot arrives", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  const cache = {
+    version: 1,
+    userId: "u1",
+    me: { id: "u1", user_name: "alice", display_name: "Alice", avatar_url: null, is_bot: false, is_guest: false },
+    channels: [
+      {
+        id: "c1",
+        channel_name: "general",
+        description: "General chat",
+        is_private: false,
+        is_dm: false,
+        encrypted: false,
+        archive_at: null,
+        deleted_at: null,
+        created_at: null,
+      },
+    ],
+    users: [],
+    memberships: { "c1:u1": true },
+    messagesByChannel: {
+      c1: [
+        {
+          id: "stale",
+          channel_id: "c1",
+          user_id: "u2",
+          content: "stale cached message",
+          created_at: "2026-12-30 00:00:00.000",
+          updated_at: null,
+          deleted_at: null,
+          parent_id: null,
+          message_kind: "message",
+          ciphertext: null,
+          display_data: {},
+        },
+      ],
+    },
+    activeChannelId: "c1",
+    drafts: {},
+    savedAt: Date.now(),
+  };
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth, "zoo.nsh.cache.v1": JSON.stringify(cache) },
+    network: baseRoutes(),
+  });
+  await app.waitFor("text:hello from shape");
+  expect(app.shows("text:stale cached message")).toBe(false);
+});

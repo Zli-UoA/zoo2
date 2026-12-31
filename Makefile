@@ -98,7 +98,7 @@ nsh-test:
 
 # NSH のターミナルバックエンド（--target tui）で共通の画面・操作を確認する。
 nsh-tui-test:
-	cd nsh && nsh test App.test.tsx --target tui \
+	cd nsh && nsh test test --target tui \
 		--filter "signs in with a dev server and reads a channel" \
 		--filter "signs in with the OIDC device code flow" \
 		--filter "reads messages from Electric and sends optimistically" \

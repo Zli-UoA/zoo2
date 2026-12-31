@@ -1,0 +1,411 @@
+import { expect, open, test } from "nsh/test";
+import { Zoo } from "zoo-native";
+import { DEFAULTS } from "../src/auth";
+import { type StubRequest, baseRoutes, channelShape, sha256Base64Url, unsignedJwt } from "./harness";
+
+test("signs in with a dev server and reads a channel", async () => {
+  const app = await open("../App.tsx", { network: baseRoutes(), locale: "en-US" });
+  await app.waitFor("text:Sign in to Zoo");
+  await app.press("text:Dev server");
+  await app.clear("id:dev-server-url");
+  await app.type("id:dev-server-url", "https://zoo.test");
+  await app.clear("id:dev-user-id");
+  await app.type("id:dev-user-id", "u1");
+  await app.press("text:Sign in");
+  await app.waitFor("text:general");
+  expect(app.shows("text:random")).toBe(false);
+  await app.press("text:Settings");
+  await app.waitFor("text:Alice");
+  await app.press("text:Close");
+  await app.waitFor("text:Alice", { state: "gone" });
+
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+  expect(app.shows("text:older message")).toBe(true);
+  expect(app.shows("text:Bob")).toBe(true);
+
+  const channelRequest = app
+    .requests()
+    .find((request) => request.url.includes("/api/shapes/channels"));
+  expect(channelRequest).toBeDefined();
+  expect(channelRequest!.headers["x-dev-user"]).toBe("u1");
+  const stored = JSON.parse(app.storage()["zoo.nsh.auth"] ?? "null") as Record<string, unknown>;
+  expect(stored.mode).toBe("dev");
+  expect(stored.apiBaseUrl).toBe("https://zoo.test");
+});
+
+test("signs in with the OIDC device code flow", async () => {
+  let tokenCalls = 0;
+  let releaseFirstPoll: (() => void) | null = null;
+  const firstPollGate = new Promise<void>((resolve) => {
+    releaseFirstPoll = resolve;
+  });
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    network: {
+      [`GET https://account.zli.works/api/auth/.well-known/openid-configuration`]: {
+        body: {
+          issuer: "https://account.zli.works/api/auth",
+          token_endpoint: "https://account.zli.works/api/auth/token",
+          device_authorization_endpoint: "https://account.zli.works/api/auth/device",
+        },
+      },
+      "POST https://account.zli.works/api/auth/device": (request: StubRequest) => {
+        const form = new URLSearchParams(request.body ?? "");
+        expect(form.get("client_id")).toBe(DEFAULTS.clientId);
+        expect(form.get("resource")).toBe(DEFAULTS.resource);
+        return {
+          body: {
+            device_code: "dc-1",
+            user_code: "ABCD-EFGH",
+            verification_uri: "https://account.zli.works/device",
+            verification_uri_complete:
+              "https://account.zli.works/device?user_code=ABCD-EFGH",
+            expires_in: 600,
+            interval: 0,
+          },
+        };
+      },
+      "POST https://account.zli.works/api/auth/token": async (request: StubRequest) => {
+        tokenCalls += 1;
+        const form = new URLSearchParams(request.body ?? "");
+        expect(form.get("device_code")).toBe("dc-1");
+        expect(form.get("grant_type")).toBe(
+          "urn:ietf:params:oauth:grant-type:device_code",
+        );
+        if (tokenCalls === 1) {
+          await firstPollGate;
+          return { status: 400, body: { error: "authorization_pending" } };
+        }
+        return {
+          body: {
+            access_token: "access-1",
+            refresh_token: "refresh-1",
+            expires_in: 300,
+            token_type: "Bearer",
+          },
+        };
+      },
+      "GET https://zli.chat/api/users/me": {
+        body: { id: "u1", user_name: "alice", display_name: "Alice" },
+      },
+      "GET https://zli.chat/api/shapes/*": (request: StubRequest) => channelShape(request),
+    },
+  });
+  await app.waitFor("text:Sign in to Zoo");
+  await app.press("id:oidc-device-sign-in");
+  await app.waitFor("text:ABCD-EFGH");
+  expect(app.shows("text:Waiting for approval…")).toBe(true);
+  await app.press("text:Open verification page");
+  expect(app.openedUrls()).toEqual(["https://account.zli.works/device?user_code=ABCD-EFGH"]);
+  releaseFirstPoll!();
+  await app.waitFor("text:general", { timeout: 10_000 });
+  expect(tokenCalls).toBeGreaterThanOrEqual(2);
+  await app.press("text:Settings");
+  await app.waitFor("text:Alice");
+  await app.press("text:Close");
+  const stored = JSON.parse(app.storage()["zoo.nsh.auth"] ?? "null") as Record<string, unknown>;
+  expect(stored.mode).toBe("oidc");
+  const tokens = stored.tokens as Record<string, unknown>;
+  expect(tokens.access_token).toBe("access-1");
+  expect(tokens.refresh_token).toBe("refresh-1");
+});
+
+test("signs in with OIDC authorization code and PKCE through the system browser", async () => {
+  let tokenCalls = 0;
+  let expectedNonce = "";
+  let authorizeChallenge = "";
+  let meAuthorization: string | undefined;
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    network: {
+      "GET https://account.zli.works/api/auth/.well-known/openid-configuration": {
+        body: {
+          issuer: DEFAULTS.issuer,
+          authorization_endpoint: "https://account.zli.works/api/auth/authorize",
+          token_endpoint: "https://account.zli.works/api/auth/token",
+        },
+      },
+      "POST https://account.zli.works/api/auth/token": async (request: StubRequest) => {
+        tokenCalls += 1;
+        const form = new URLSearchParams(request.body ?? "");
+        expect(form.get("grant_type")).toBe("authorization_code");
+        expect(form.get("code")).toBe("browser-code-1");
+        expect(form.get("redirect_uri")).toBe("works.zli.zoo.nsh://oauth/login");
+        expect(form.get("client_id")).toBe(DEFAULTS.clientId);
+        expect(form.get("resource")).toBe(DEFAULTS.resource);
+        const verifier = form.get("code_verifier") ?? "";
+        expect(verifier.length).toBe(43);
+        expect(await sha256Base64Url(verifier)).toBe(authorizeChallenge);
+        return {
+          status: 200,
+          body: {
+            access_token: "browser-access",
+            refresh_token: "browser-refresh",
+            id_token: unsignedJwt({
+              iss: DEFAULTS.issuer,
+              aud: DEFAULTS.clientId,
+              exp: 4102444800,
+              nonce: expectedNonce,
+            }),
+            expires_in: 300,
+            token_type: "Bearer",
+          },
+        };
+      },
+      "GET https://zli.chat/api/users/me": (request: StubRequest) => {
+        meAuthorization = request.headers["authorization"];
+        return { body: { id: "u1", user_name: "alice", display_name: "Alice" } };
+      },
+      "GET https://zli.chat/api/shapes/*": (request: StubRequest) => channelShape(request),
+    },
+  });
+  await app.waitFor("text:Sign in to Zoo");
+  await app.press("text:Advanced settings");
+  await app.type("id:oidc-reauth-redirect", "works.zli.zoo.nsh://oauth/login");
+  await app.press("id:oidc-browser-sign-in");
+  await app.waitUntil(() => app.openedUrls().length > 0);
+  await app.waitFor("id:oidc-browser-login");
+  expect(app.shows("text:Waiting for browser sign-in…")).toBe(true);
+  expect(app.enabled("id:oidc-browser-sign-in")).toBe(false);
+
+  const authorize = new URL(app.openedUrls()[0]);
+  expect(authorize.origin + authorize.pathname).toBe(
+    "https://account.zli.works/api/auth/authorize",
+  );
+  expect(authorize.searchParams.get("response_type")).toBe("code");
+  expect(authorize.searchParams.get("client_id")).toBe(DEFAULTS.clientId);
+  expect(authorize.searchParams.get("redirect_uri")).toBe(
+    "works.zli.zoo.nsh://oauth/login",
+  );
+  expect(authorize.searchParams.get("scope")).toBe(DEFAULTS.scope);
+  expect(authorize.searchParams.get("resource")).toBe(DEFAULTS.resource);
+  expect(authorize.searchParams.get("prompt")).toBe("consent");
+  expect(authorize.searchParams.get("max_age")).toBeNull();
+  expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+  const state = authorize.searchParams.get("state") ?? "";
+  expectedNonce = authorize.searchParams.get("nonce") ?? "";
+  authorizeChallenge = authorize.searchParams.get("code_challenge") ?? "";
+  expect(state).not.toBe("");
+  expect(expectedNonce).not.toBe("");
+  expect(authorizeChallenge).not.toBe("");
+
+  await app.openWithUrl(
+    `works.zli.zoo.nsh://oauth/login?code=wrong-code&state=wrong-state`,
+  );
+  expect(app.shows("text:Waiting for browser sign-in…")).toBe(true);
+  expect(tokenCalls).toBe(0);
+
+  await app.openWithUrl(
+    `works.zli.zoo.nsh://oauth/login?code=browser-code-1&state=${encodeURIComponent(state)}`,
+  );
+  await app.waitFor("text:general");
+  expect(tokenCalls).toBe(1);
+  expect(meAuthorization).toBe("Bearer browser-access");
+  expect(app.shows("id:oidc-browser-login")).toBe(false);
+
+  const stored = JSON.parse(app.storage()["zoo.nsh.auth"] ?? "null") as Record<
+    string,
+    unknown
+  >;
+  expect(stored.mode).toBe("oidc");
+  expect(stored.clientId).toBe(DEFAULTS.clientId);
+  expect(stored.reauthRedirectUri).toBe("works.zli.zoo.nsh://oauth/login");
+  const tokens = stored.tokens as Record<string, unknown>;
+  expect(tokens.access_token).toBe("browser-access");
+  expect(tokens.refresh_token).toBe("browser-refresh");
+  const prefs = JSON.parse(app.storage()["zoo.nsh.login"] ?? "null") as {
+    oidc?: Record<string, unknown>;
+  };
+  expect(prefs.oidc?.reauthRedirectUri).toBe("works.zli.zoo.nsh://oauth/login");
+});
+
+test("rejects a browser sign-in whose ID token nonce does not match", async () => {
+  let tokenCalls = 0;
+  let meCalls = 0;
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    network: {
+      "GET https://account.zli.works/api/auth/.well-known/openid-configuration": {
+        body: {
+          issuer: DEFAULTS.issuer,
+          authorization_endpoint: "https://account.zli.works/api/auth/authorize",
+          token_endpoint: "https://account.zli.works/api/auth/token",
+        },
+      },
+      "POST https://account.zli.works/api/auth/token": (request: StubRequest) => {
+        tokenCalls += 1;
+        const form = new URLSearchParams(request.body ?? "");
+        expect(form.get("grant_type")).toBe("authorization_code");
+        return {
+          status: 200,
+          body: {
+            access_token: "browser-access",
+            refresh_token: "browser-refresh",
+            id_token: unsignedJwt({
+              iss: DEFAULTS.issuer,
+              aud: DEFAULTS.clientId,
+              exp: 4102444800,
+              nonce: "wrong-nonce",
+            }),
+            expires_in: 300,
+            token_type: "Bearer",
+          },
+        };
+      },
+      "GET https://zli.chat/api/users/me": () => {
+        meCalls += 1;
+        return { body: { id: "u1", user_name: "alice", display_name: "Alice" } };
+      },
+    },
+  });
+  await app.waitFor("text:Sign in to Zoo");
+  await app.press("id:oidc-browser-sign-in");
+  await app.waitUntil(() => app.openedUrls().length > 0);
+  const authorize = new URL(app.openedUrls()[0]);
+  const state = authorize.searchParams.get("state") ?? "";
+  await app.openWithUrl(
+    `works.zli.zoo.nsh://oauth/reauth?code=browser-code-1&state=${encodeURIComponent(state)}`,
+  );
+  await app.waitFor("text:Couldn't verify the sign-in response. Try again.");
+  expect(tokenCalls).toBe(1);
+  expect(meCalls).toBe(0);
+  expect(app.storage()["zoo.nsh.auth"]).toBeUndefined();
+  expect(app.enabled("id:oidc-browser-sign-in")).toBe(true);
+});
+
+test("cancels a pending browser sign-in without saving credentials", async () => {
+  let tokenCalls = 0;
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    network: {
+      "GET https://account.zli.works/api/auth/.well-known/openid-configuration": {
+        body: {
+          issuer: DEFAULTS.issuer,
+          authorization_endpoint: "https://account.zli.works/api/auth/authorize",
+          token_endpoint: "https://account.zli.works/api/auth/token",
+        },
+      },
+      "POST https://account.zli.works/api/auth/token": () => {
+        tokenCalls += 1;
+        return { status: 200, body: { error: "should not be called" } };
+      },
+    },
+  });
+  await app.waitFor("text:Sign in to Zoo");
+  await app.press("id:oidc-browser-sign-in");
+  await app.waitUntil(() => app.openedUrls().length > 0);
+  await app.waitFor("id:oidc-browser-login");
+  const authorize = new URL(app.openedUrls()[0]);
+  const state = authorize.searchParams.get("state") ?? "";
+  await app.press("id:oidc-cancel-login");
+  await app.waitFor("id:oidc-browser-login", { state: "gone" });
+  expect(app.enabled("id:oidc-browser-sign-in")).toBe(true);
+  await app.openWithUrl(
+    `works.zli.zoo.nsh://oauth/reauth?code=late-code&state=${encodeURIComponent(state)}`,
+  );
+  await app.waitFor("text:Sign in with browser");
+  expect(app.storage()["zoo.nsh.auth"]).toBeUndefined();
+  expect(
+    app.requests().filter((request) => request.method === "POST" && request.url.endsWith("/token"))
+      .length,
+  ).toBe(0);
+  expect(tokenCalls).toBe(0);
+});
+
+test("reads messages from Electric and sends optimistically", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth },
+    network: baseRoutes(),
+  });
+  await app.waitFor("text:general");
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+
+  await app.type("id:composer", "hi from nsh");
+  await app.press("text:Send");
+  await app.waitFor("text:hi from nsh");
+  const post = app
+    .requests()
+    .find((request) => request.method === "POST" && request.url.endsWith("/api/messages"));
+  expect(post).toBeDefined();
+  const body = JSON.parse(post!.body ?? "{}") as Record<string, unknown>;
+  expect(body.channel_id).toBe("c1");
+  expect(body.content).toBe("hi from nsh");
+  expect(typeof body.id).toBe("string");
+  expect((body.id as string).length).toBeGreaterThan(10);
+  await app.waitFor("text:Sending…", { state: "gone" });
+  expect(app.value("id:composer")).toBe("");
+
+  await app.type("id:composer", "boom");
+  await app.press("text:Send");
+  await app.waitFor("text:server exploded");
+  expect(app.texts().includes("boom")).toBe(false);
+  expect(app.value("id:composer")).toBe("boom");
+});
+
+test("refreshes an expired OIDC token before reading /users/me", async () => {
+  const auth = JSON.stringify({
+    mode: "oidc",
+    apiBaseUrl: "https://zoo.test",
+    issuer: "https://account.zli.works/api/auth",
+    clientId: DEFAULTS.clientId,
+    resource: DEFAULTS.resource,
+    scope: DEFAULTS.scope,
+    tokens: {
+      access_token: "old-access",
+      refresh_token: "refresh-old",
+      expires_at: 1,
+      token_type: "Bearer",
+    },
+  });
+  let meCalls = 0;
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth },
+    network: baseRoutes({
+      "GET https://zoo.test/api/users/me": (request: StubRequest) => {
+        meCalls += 1;
+        const authorization = request.headers["authorization"];
+        if (authorization !== "Bearer new-access") {
+          return { status: 401, body: { error: "unauthorized" } };
+        }
+        return { body: { id: "u1", user_name: "alice", display_name: "Alice" } };
+      },
+      "GET https://account.zli.works/api/auth/.well-known/openid-configuration": {
+        body: {
+          issuer: "https://account.zli.works/api/auth",
+          token_endpoint: "https://account.zli.works/api/auth/token",
+        },
+      },
+      "POST https://account.zli.works/api/auth/token": (request: StubRequest) => {
+        const form = new URLSearchParams(request.body ?? "");
+        expect(form.get("grant_type")).toBe("refresh_token");
+        expect(form.get("refresh_token")).toBe("refresh-old");
+        return {
+          body: {
+            access_token: "new-access",
+            refresh_token: "refresh-new",
+            expires_in: 3600,
+          },
+        };
+      },
+    }),
+  });
+  await app.waitFor("text:general");
+  expect(app.requests().some((request) => request.url.endsWith("/api/auth/token"))).toBe(true);
+  expect(meCalls).toBe(1);
+  await app.press("text:Settings");
+  await app.waitFor("text:Alice");
+  await app.press("text:Close");
+  const stored = JSON.parse(app.storage()["zoo.nsh.auth"] ?? "null") as Record<string, unknown>;
+  const tokens = stored.tokens as Record<string, unknown>;
+  expect(tokens.access_token).toBe("new-access");
+  expect(tokens.refresh_token).toBe("refresh-new");
+});
