@@ -1,8 +1,9 @@
 import { expect, open, test } from "nsh/test";
 import { E2eeStore, Zoo } from "zoo-native";
+import { DEFAULTS } from "../src/auth";
 import { e2eeStorageKeys } from "../src/e2ee";
 import { encryptedAttachmentRoutes, encryptedAttachmentShapes, setupEncryptedAttachmentWorld } from "./encryptedAttachments";
-import { type StubRequest, baseRoutes, insert, shapeResponse } from "./harness";
+import { type StubRequest, baseRoutes, channelShape, insert, shapeResponse } from "./harness";
 
 test("offers encryption setup and keeps the recovery key on screen", async () => {
   const userA = "33333333-3333-4333-8333-333333333333";
@@ -184,6 +185,107 @@ test("deletes the encryption device and clears its local keys on sign out", asyn
   expect(saved[keys.stateKey]).toBeUndefined();
   expect(saved[keys.keyKey]).toBeUndefined();
   expect(saved["zoo.nsh.auth"]).toBeUndefined();
+});
+
+test("signs out when the token is refreshed during encrypted device deletion", async () => {
+  const userId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const store = new E2eeStore(userId, null, null);
+  JSON.parse(store.beginSetup());
+  store.planResume(JSON.stringify({}), JSON.stringify({ versions: [] }));
+  store.completeSetup(1);
+  store.markRegistered();
+  const state = store.stateJson();
+  const storageKey = store.storageKey();
+  const keys = e2eeStorageKeys("https://zoo.test", userId);
+  const now = 1_800_000_000_000;
+  const auth = JSON.stringify({
+    mode: "oidc",
+    apiBaseUrl: "https://zoo.test",
+    issuer: DEFAULTS.issuer,
+    clientId: DEFAULTS.clientId,
+    resource: DEFAULTS.resource,
+    scope: DEFAULTS.scope,
+    userId,
+    tokens: {
+      access_token: "old-access",
+      refresh_token: "refresh-1",
+      expires_at: Math.floor(now / 1000) + 63,
+      token_type: "Bearer",
+    },
+  });
+  let refreshCalls = 0;
+  let deleteAuthorization = "";
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    clock: { time: now },
+    storage: {
+      "zoo.nsh.auth": auth,
+      [keys.stateKey]: state,
+      [keys.keyKey]: storageKey,
+    },
+    network: {
+      ...baseRoutes(),
+      "GET https://zoo.test/api/shapes/*": (request: StubRequest) => {
+        const url = new URL(request.url);
+        if (url.pathname === "/api/shapes/channel_users") {
+          return shapeResponse([
+            insert(`c1:${userId}`, { channel_id: "c1", user_id: userId }),
+          ]);
+        }
+        return channelShape(request);
+      },
+      "GET https://account.zli.works/api/auth/.well-known/openid-configuration": {
+        body: {
+          issuer: DEFAULTS.issuer,
+          token_endpoint: "https://account.zli.works/api/auth/token",
+        },
+      },
+      "POST https://account.zli.works/api/auth/token": (request: StubRequest) => {
+        refreshCalls += 1;
+        const form = new URLSearchParams(request.body ?? "");
+        expect(form.get("grant_type")).toBe("refresh_token");
+        expect(form.get("refresh_token")).toBe("refresh-1");
+        return {
+          body: {
+            access_token: "new-access",
+            refresh_token: "refresh-2",
+            expires_in: 3600,
+            token_type: "Bearer",
+          },
+        };
+      },
+      "GET https://zoo.test/api/users/me": {
+        body: { id: userId, user_name: "alice", display_name: "Alice" },
+      },
+      "POST https://zoo.test/api/e2ee/keys/upload": {
+        status: 200,
+        body: {
+          data: {
+            one_time_key_counts: { signed_curve25519: 50 },
+            unused_fallback_key_types: ["signed_curve25519"],
+          },
+          txid: null,
+        },
+      },
+      "DELETE https://zoo.test/api/e2ee/devices/*": (request: StubRequest) => {
+        deleteAuthorization = request.headers["authorization"] ?? "";
+        return { status: 200, body: { data: {}, txid: "20" } };
+      },
+    },
+  });
+  await app.waitFor("text:general");
+  await app.press("text:Settings");
+  await app.waitFor("text:This device is unlocked");
+  expect(refreshCalls).toBe(0);
+  await app.clock!.fastForward(4000);
+  await app.press("text:Sign out");
+  await app.waitFor("text:Sign in to Zoo");
+  expect(refreshCalls).toBe(1);
+  expect(deleteAuthorization).toBe("Bearer new-access");
+  const saved = app.storage();
+  expect(saved["zoo.nsh.auth"]).toBeUndefined();
+  expect(saved[keys.stateKey]).toBeUndefined();
+  expect(saved[keys.keyKey]).toBeUndefined();
 });
 
 test("uses a single-pane layout on a phone and a split layout on desktop", async () => {

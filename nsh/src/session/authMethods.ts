@@ -306,13 +306,16 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
       void callController.leave();
       stopSubscriptions();
       clearCachedState(true);
+      // 端末削除などの途中でトークンが更新されていれば、最新の認証情報を削除条件に使う。
+      // 別タブで切り替わったアカウントの認証情報は、saveAuth 側の照合で保護される。
+      const logoutAuth = auth() ?? current;
       me.set(null);
       auth.set(null);
       nativePushController.setOpenThread(null);
       await nativePushController.setAccount(null);
       sessionState.discovery = null;
       sessionState.discoveryIssuer = null;
-      if (current) await saveAuth(null, current);
+      if (logoutAuth) await saveAuth(null, logoutAuth);
       notice.set(null);
       phase.set("login");
     },

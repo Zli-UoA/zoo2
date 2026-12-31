@@ -169,10 +169,11 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     void getCallController().leave();
     getStopSubscriptions()();
     getClearCachedState()(true);
+    const logoutAuth = auth() ?? current;
     me.set(null);
     auth.set(null);
     void getNativePushController().setAccount(null);
-    if (current) await saveAuth(null, current);
+    if (logoutAuth) await saveAuth(null, logoutAuth);
     cancelPendingLogin();
     phase.set("login");
     notice.set(message);

@@ -4,7 +4,7 @@ import type { ThemeTopic } from "../admin";
 import type { StoredAuth } from "../auth";
 import { asString, displayNameOf, normalizeDisplayData, normalizeNotification, normalizeReadState, parseJsonObject } from "../types";
 import type { Channel, Message, NotificationItem, PendingSend, PendingSendStatus, ReadState, RecoveredSend, Row, User } from "../types";
-import { CACHE_VERSION, LEGACY_CACHE_KEY, MAX_CACHED_CHANNELS, MAX_CACHED_MESSAGES, cacheStorageKey, knownAuthUserId, messageOrder } from "./contract";
+import { CACHE_VERSION, LEGACY_CACHE_KEY, MAX_CACHED_CHANNELS, MAX_CACHED_MESSAGES, cacheStorageKey, knownAuthUserId, selectCachedMessages } from "./contract";
 import type { CacheData } from "./contract";
 import type { SessionMutableState } from "./state";
 import type { Signal } from "nsh";
@@ -285,9 +285,7 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
             const message = restoreMessage(entry);
             if (message) messages.push(message);
           }
-          messagesByChannel[channelId] = messages
-            .sort((a, b) => messageOrder(b) - messageOrder(a))
-            .slice(0, MAX_CACHED_MESSAGES);
+          messagesByChannel[channelId] = selectCachedMessages(messages);
         }
       }
       const pinnedRestored: Record<string, number> = {};
@@ -446,15 +444,14 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
       channelMessages.delete(channelId);
       return;
     }
-    const list = [...messageRows.values()]
-      .filter(
+    const list = selectCachedMessages(
+      [...messageRows.values()].filter(
         (message) =>
           !message.deleted_at &&
           message.pending === undefined &&
           !sessionState.supplementalMessageIds.has(message.id),
-      )
-      .sort((a, b) => messageOrder(b) - messageOrder(a) || b.id.localeCompare(a.id))
-      .slice(0, MAX_CACHED_MESSAGES);
+      ),
+    );
     if (list.length > 0 || messagesUpToDate()) {
       channelMessages.delete(channelId);
       channelMessages.set(channelId, list);

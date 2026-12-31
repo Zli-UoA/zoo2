@@ -286,6 +286,23 @@ export const EMOJI_ACCOUNTS_TTL = 60 * 1000;
 export const CACHE_VERSION = 1;
 export const MAX_CACHED_CHANNELS = 20;
 export const MAX_CACHED_MESSAGES = 150;
+export const MAX_CACHED_PARENT_MESSAGES = 50;
+export const MAX_CACHED_REPLY_MESSAGES = 100;
+
+/** オフライン用の控えでも、親投稿の枠を返信と分けて残す。 */
+export function selectCachedMessages(messages: Message[]): Message[] {
+  const newest = (a: Message, b: Message) =>
+    messageOrder(b) - messageOrder(a) || b.id.localeCompare(a.id);
+  const parents = messages
+    .filter((message) => !message.parent_id)
+    .sort(newest)
+    .slice(0, MAX_CACHED_PARENT_MESSAGES);
+  const replies = messages
+    .filter((message) => message.parent_id)
+    .sort(newest)
+    .slice(0, MAX_CACHED_REPLY_MESSAGES);
+  return [...parents, ...replies];
+}
 
 export interface EmojiCacheData {
   version: 1;
