@@ -53,11 +53,13 @@ struct OmikujiTests {
             Issue.record("元日の最初の起動でおみくじが開きません")
             return
         }
+        #expect(workspace.omikujiPresented)
         #expect(workspace.omikujiYear == 2027)
         #expect(presentation.year == 2027)
         #expect(presentation.rank == Omikuji.rank(userID: client.currentUser.id, year: 2027))
 
         workspace.presentedSheet = nil
+        #expect(!workspace.omikujiPresented)
         workspace.checkOmikuji(now: newYear, timeZone: timeZone)
         #expect(workspace.presentedSheet == nil)
 

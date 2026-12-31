@@ -322,6 +322,11 @@ final class WorkspaceStore {
     var profileLoadRequest: UUID?
     var profileLoadError: String?
     var presentedSheet: WorkspaceSheet?
+    /// おみくじのシートを開いているか。背後の通知を自動で既読にしないために使う。
+    var omikujiPresented: Bool {
+        if case .omikuji = presentedSheet { return true }
+        return false
+    }
     var attachmentPickerTarget: AttachmentPickerTarget?
     var showingPhotos = false
     var showingFiles = false

@@ -3,6 +3,7 @@ import "../../styles.css";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it } from "vite-plus/test";
+import { page } from "vite-plus/test/browser/context";
 
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { omikujiStorageKey } from "../../lib/omikuji";
@@ -51,6 +52,24 @@ it("keeps a different result per user and hides the feature on other days", asyn
   render(omikuji("alice", () => new Date(2027, 0, 2, 12)));
   expect(screen.queryByRole("button", { name: "おみくじを見る" })).toBeNull();
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("keeps the dialog scrollable in a short landscape viewport", async () => {
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  await page.viewport(800, 360);
+  try {
+    render(omikuji("alice"));
+    const dialog = await screen.findByRole("dialog", { name: "2027年 元旦おみくじ" });
+    expect(getComputedStyle(dialog).overflowY).toBe("auto");
+    expect(dialog.scrollHeight).toBeGreaterThan(dialog.clientHeight);
+    const close = screen.getByRole("button", { name: "閉じる" });
+    close.scrollIntoView();
+    await userEvent.click(close);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  } finally {
+    await page.viewport(width, height);
+  }
 });
 
 it("updates the entrance and opens when the local date changes", async () => {

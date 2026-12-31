@@ -19,6 +19,7 @@ import {
 import { readStorageValue, writeStorageValue } from "../../lib/storage";
 import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../ui/dialog";
+import { OmikujiOpenContext } from "./omikuji-context";
 
 const OmikujiContext = createContext<(() => void) | null>(null);
 
@@ -186,13 +187,16 @@ export function OmikujiProvider({
     () => (year !== null && rank !== null ? () => setOpen(true) : null),
     [year, rank],
   );
+  const dialogOpen = open && year !== null && rank !== null;
 
   return (
     <OmikujiContext.Provider value={replay}>
-      {children}
-      {year !== null && rank !== null ? (
-        <OmikujiDialog year={year} rank={rank} open={open} onOpenChange={setOpen} />
-      ) : null}
+      <OmikujiOpenContext.Provider value={dialogOpen}>
+        {children}
+        {dialogOpen ? (
+          <OmikujiDialog year={year} rank={rank} open={open} onOpenChange={setOpen} />
+        ) : null}
+      </OmikujiOpenContext.Provider>
     </OmikujiContext.Provider>
   );
 }
@@ -212,7 +216,7 @@ export function OmikujiDialog({
   const zodiac = omikujiZodiacEmoji(year);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="gap-0 overflow-hidden p-0 sm:max-w-md" showCloseButton={false}>
+      <DialogContent className="gap-0 p-0 sm:max-w-md" showCloseButton={false}>
         <div className="relative overflow-hidden rounded-xl bg-omikuji-sky">
           <SunriseBackdrop />
 

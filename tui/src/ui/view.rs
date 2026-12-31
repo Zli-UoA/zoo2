@@ -139,8 +139,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     match &app.mode {
         Mode::Omikuji => draw_omikuji(frame, app),
         Mode::Help { scroll } => {
+            let scroll = *scroll;
+            let show_omikuji = app.omikuji_year.is_some();
             app.mode = Mode::Help {
-                scroll: draw_help(frame, *scroll),
+                scroll: draw_help(frame, scroll, show_omikuji),
             }
         }
         Mode::Inbox { index } => draw_inbox(frame, app, *index),
@@ -2306,16 +2308,19 @@ const HELP: &[(&str, &str)] = &[
     ("R", "送れなかった本文を入力欄に戻す"),
     ("E", "暗号化（初回設定・解錠）"),
     ("D", "端末と検証（失効・再検証・絵文字の検証）"),
-    ("O", "元旦のおみくじを見る"),
-    ("q / Ctrl+C", "終了"),
 ];
 
-fn draw_help(frame: &mut Frame, scroll: usize) -> usize {
+const OMIKUJI_HELP: (&str, &str) = ("O", "元旦のおみくじを見る");
+const HELP_END: &[(&str, &str)] = &[("q / Ctrl+C", "終了")];
+
+fn draw_help(frame: &mut Frame, scroll: usize, show_omikuji: bool) -> usize {
     // 折り返した後の行で移動し、端末の高さが変わった時も末尾を越えないようにする。
     let width = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2)).max(1);
     let room = usize::from(frame.area().height.saturating_sub(2)).max(1);
     let lines: Vec<_> = HELP
         .iter()
+        .chain(show_omikuji.then_some(&OMIKUJI_HELP))
+        .chain(HELP_END.iter())
         .flat_map(|(key, action)| {
             let line = Line::from(vec![
                 Span::styled(format!("{key:<16}"), Style::new().fg(ACCENT)),
@@ -7030,6 +7035,20 @@ mod tests {
         assert!(render(&mut app).contains("検索: sec"));
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.current.as_deref(), Some("c2"));
+    }
+
+    #[tokio::test]
+    async fn help_shows_the_omikuji_shortcut_only_on_new_years_day() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::End);
+        assert!(!render_sized(&mut app, 100, 40).contains("元旦のおみくじを見る"));
+        press(&mut app, KeyCode::Esc);
+
+        app.omikuji_year = Some(2027);
+        press(&mut app, KeyCode::Char('?'));
+        press(&mut app, KeyCode::End);
+        assert!(render_sized(&mut app, 100, 40).contains("元旦のおみくじを見る"));
     }
 
     #[tokio::test]

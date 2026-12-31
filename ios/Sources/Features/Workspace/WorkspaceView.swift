@@ -257,7 +257,7 @@ struct WorkspaceView: View {
                 NavigationStack {
                     InboxView(store: workspace.inbox, workspace: workspace,
                               isActive: workspace.selectedTab == .notifications && workspace.profileTab != .notifications
-                                  && scenePhase == .active,
+                                  && !workspace.omikujiPresented && scenePhase == .active,
                               openChat: workspace.openInboxMessage)
                         .modifier(profileEntry(.notifications))
                         .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }

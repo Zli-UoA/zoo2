@@ -28,7 +28,8 @@ struct TabletWorkspaceView: View {
                 GlobalSearchScreen(workspace: workspace)
             case .notifications:
                 NavigationStack {
-                    InboxView(store: workspace.inbox, workspace: workspace, isActive: scenePhase == .active,
+                    InboxView(store: workspace.inbox, workspace: workspace,
+                              isActive: scenePhase == .active && !workspace.omikujiPresented,
                               openChat: workspace.openInboxMessage)
                         .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
                 }

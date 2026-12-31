@@ -109,14 +109,6 @@ fun ConnectedScreens(
     var omikujiOpen by rememberSaveable(session.config.apiBaseUrl, session.config.userId) {
         mutableStateOf(false)
     }
-    LaunchedEffect(session, omikujiYear) {
-        if (omikujiYear == null) {
-            omikujiOpen = false
-            return@LaunchedEffect
-        }
-        val seen = runCatching { platform.omikujiSeenYear() }.getOrNull()
-        if (Omikuji.shouldAutoOpen(omikujiYear, seen)) omikujiOpen = true
-    }
     val openOmikuji: (() -> Unit)? = if (omikujiYear != null) ({ omikujiOpen = true }) else null
     var firstFrame by remember(state) {
         mutableStateOf(startupFrame?.forVisit(session, navigation.visitId))
@@ -242,6 +234,16 @@ fun ConnectedScreens(
     val call = calls.call
     val callScreen = calls.screen
     val showFullCall = calls.showFull
+    // 全画面の通話中は、おみくじの表示と表示済みの記録を保留し、通話が終わってから自動で開く。
+    LaunchedEffect(session, omikujiYear, showFullCall) {
+        if (omikujiYear == null || showFullCall) {
+            omikujiOpen = false
+            return@LaunchedEffect
+        }
+        val seen = runCatching { platform.omikujiSeenYear() }.getOrNull()
+        if (Omikuji.shouldAutoOpen(omikujiYear, seen)) omikujiOpen = true
+    }
+    val omikujiShownYear = omikujiYear?.takeIf { omikujiOpen && !showFullCall }
     val homeOpen = route == "/home" && state.overlay == null && !showFullCall && !zap.visible && state.previews.documentPreview == null
     val homeStartup = rememberHomeStartup(state, session, platform, savedHomeDisplay?.home, restoredHomeImages,
         homeOpen, !showFullCall && !channelDenied && !zap.visible && state.previews.documentPreview == null,
@@ -349,8 +351,8 @@ fun ConnectedScreens(
             else EncryptionRoute(session, platform, ::back, state::navigateTab, visible = env.visible)
         }
     }
-    if (omikujiOpen && omikujiYear != null) {
-        val year = omikujiYear
+    if (omikujiShownYear != null) {
+        val year = omikujiShownYear
         LaunchedEffect(year) { runCatching { platform.saveOmikujiSeenYear(year) } }
         CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
             OmikujiDialog(
@@ -618,8 +620,8 @@ fun ConnectedScreens(
                 ) {
                     ForwardRoute(session, state, env, channel, catalog.channels, linkLists, catalog.members,
                         conversation.rowsById, conversation::canForward)
-                    // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
-                    AndroidScreens(visibleScreen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
+                    // PDF やおみくじが覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
+                    AndroidScreens(visibleScreen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering && omikujiShownYear == null, channelListState = channelListState,
                         backGesture = backGesture, backPreview = ::backPreview, searchPosition = searchPosition,
                         notificationScroll = notificationScroll,
                         historyEntryIds = navigation.entryIds,
