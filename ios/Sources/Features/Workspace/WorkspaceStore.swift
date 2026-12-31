@@ -69,6 +69,7 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
     var pendingCapture: String?
     var captureZapCatalog = false
     var captureNotificationKeywords = false
+    var captureWarmMention = false
 
     private func openCaptureScreen() {
         guard let screen = pendingCapture else { return }
@@ -87,7 +88,7 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
             channelPath = [.channel(channel.id)]
             if screen == "04-channel-details" { presentedSheet = .channelDetails(channel) }
             if screen == "23-warm-mention" {
-                // 撮影時はキーボードの起動速度に左右されず、実際の候補一覧を表示する。
+                captureWarmMention = true
                 conversation(for: channel).composer.send(action: .change("@aoi @@sak", parentID: nil))
                 composerFocusRequest = ComposerFocusRequest(channelID: channel.id, parentID: nil)
             }

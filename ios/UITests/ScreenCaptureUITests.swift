@@ -137,6 +137,7 @@ final class ScreenCaptureUITests: XCTestCase {
                 XCTAssertEqual(app.switches["home-visible-toggle"].value as? String, "1")
             }
             try capture(app, name: name)
+            if name == "23-warm-mention" { XCTAssertTrue(ready(app).exists) }
             if name == "14-call-video-zoom" {
                 // 以降の画面を縦向きで撮る。
                 XCUIDevice.shared.orientation = .portrait
