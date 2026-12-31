@@ -754,3 +754,70 @@ test("keeps input placeholders visible in dark mode and centers single-line fiel
   await app.setColorScheme("dark");
   expect(app.viewStyle("id:composer")?.backgroundColor).toBe(darkBackground);
 });
+
+test("removes rows deleted with an Electric key that differs from the row id", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  let channelRequests = 0;
+  let releaseDelete: (() => void) | null = null;
+  const deleteGate = new Promise<void>((resolve) => {
+    releaseDelete = resolve;
+  });
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth },
+    network: baseRoutes({
+      "GET https://zoo.test/api/shapes/*": async (request: StubRequest) => {
+        const url = new URL(request.url);
+        if (url.pathname === "/api/shapes/channels") {
+          channelRequests += 1;
+          if (channelRequests === 1) {
+            return shapeResponse([
+              insert("public.channels:c1", {
+                id: "c1",
+                channel_name: "general",
+                description: null,
+                is_private: "f",
+                is_dm: "f",
+                encrypted: "f",
+                deleted_at: null,
+                archive_at: null,
+              }),
+              insert("public.channels:c2", {
+                id: "c2",
+                channel_name: "temporary",
+                description: null,
+                is_private: "f",
+                is_dm: "f",
+                encrypted: "f",
+                deleted_at: null,
+                archive_at: null,
+              }),
+            ]);
+          }
+          if (channelRequests === 2) {
+            await deleteGate;
+            return shapeResponse([
+              { headers: { operation: "delete" }, key: "public.channels:c2" },
+            ]);
+          }
+          return { status: 204, delay: 60000 };
+        }
+        if (url.pathname === "/api/shapes/channel_users") {
+          return shapeResponse([
+            insert("c1:u1", { channel_id: "c1", user_id: "u1" }),
+            insert("c2:u1", { channel_id: "c2", user_id: "u1" }),
+          ]);
+        }
+        return baseRoutes()["GET https://zoo.test/api/shapes/*"](request);
+      },
+    }),
+  });
+  await app.waitFor("text:temporary");
+  releaseDelete!();
+  await app.waitUntil(() => !app.shows("id:channel-c2"));
+  expect(app.shows("text:temporary")).toBe(false);
+});

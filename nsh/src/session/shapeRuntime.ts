@@ -59,7 +59,7 @@ export interface ShapeRuntime {
       | "notifications"
       | "userPinnedChannels"
       | "channelNotificationSettings"
-      | "callInvites", batch: ShapeBatch, seen: Set<string>, prune: boolean, channelId?: string, generation?: number) => void;
+      | "callInvites", batch: ShapeBatch, seen: Set<string>, prune: boolean, channelId?: string, generation?: number, keys?: Map<string, string>) => void;
   spawnShape: (kind: | "channels"
       | "users"
       | "channelUsers"
@@ -131,9 +131,11 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     prune: boolean,
     channelId?: string,
     generation?: number,
+    keys: Map<string, string> = new Map(),
   ) {
     if (!isCurrent()) return;
     if (channelId !== undefined && generation !== sessionState.messageGeneration) return;
+    if (batch.reset) keys.clear();
     let changed = false;
     if (kind === "channels") {
       if (batch.reset) {
@@ -144,16 +146,21 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       for (const change of batch.changes) {
         changed = true;
         if (change.op === "delete") {
-          channelRows.delete(change.key);
-          seen.delete(change.key);
+          const id = keys.get(change.key) ?? change.key;
+          keys.delete(change.key);
+          channelRows.delete(id);
+          seen.delete(id);
         } else if (change.row) {
           const channel = normalizeChannel(change.row);
           if (channel) {
             channelRows.set(channel.id, channel);
             seen.add(channel.id);
+            keys.set(change.key, channel.id);
           } else {
-            channelRows.delete(change.key);
-            seen.delete(change.key);
+            const id = keys.get(change.key) ?? change.key;
+            keys.delete(change.key);
+            channelRows.delete(id);
+            seen.delete(id);
           }
         }
       }
@@ -183,13 +190,16 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       for (const change of batch.changes) {
         changed = true;
         if (change.op === "delete") {
-          userRows.delete(change.key);
-          seen.delete(change.key);
+          const id = keys.get(change.key) ?? change.key;
+          keys.delete(change.key);
+          userRows.delete(id);
+          seen.delete(id);
         } else if (change.row) {
           const user = normalizeUser(change.row);
           if (user) {
             userRows.set(user.id, user);
             seen.add(user.id);
+            keys.set(change.key, user.id);
           }
         }
       }
@@ -220,8 +230,10 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
         changed = true;
         const key = change.key;
         if (change.op === "delete") {
-          delete next[key];
-          seen.delete(key);
+          const mapKey = keys.get(key) ?? key;
+          keys.delete(key);
+          delete next[mapKey];
+          seen.delete(mapKey);
           membershipChanged = true;
           continue;
         }
@@ -233,6 +245,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
           const mapKey = `${channelIdValue}:${userId}`;
           next[mapKey] = true;
           seen.add(mapKey);
+          keys.set(key, mapKey);
           membershipChanged = true;
         }
       }
@@ -269,13 +282,16 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       for (const change of batch.changes) {
         changed = true;
         if (change.op === "delete") {
-          notificationRows.delete(change.key);
-          seen.delete(change.key);
+          const id = keys.get(change.key) ?? change.key;
+          keys.delete(change.key);
+          notificationRows.delete(id);
+          seen.delete(id);
         } else if (change.row) {
           const notification = normalizeNotification(change.row);
           if (notification) {
             notificationRows.set(notification.id, notification);
             seen.add(notification.id);
+            keys.set(change.key, notification.id);
           }
         }
       }
@@ -308,8 +324,10 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       for (const change of batch.changes) {
         changed = true;
         if (change.op === "delete") {
-          delete sessionState.pinnedPositions[change.key];
-          seen.delete(change.key);
+          const channelId = keys.get(change.key) ?? change.key;
+          keys.delete(change.key);
+          delete sessionState.pinnedPositions[channelId];
+          seen.delete(channelId);
         } else if (change.row) {
           const channelId = asString(change.row.channel_id);
           const position =
@@ -319,6 +337,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
           if (channelId) {
             sessionState.pinnedPositions[channelId] = Number.isFinite(position) ? position : 0;
             seen.add(channelId);
+            keys.set(change.key, channelId);
           }
         }
       }
@@ -340,17 +359,22 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       for (const change of batch.changes) {
         changed = true;
         if (change.op === "delete") {
-          notificationSettingRows.delete(change.key);
-          seen.delete(change.key);
+          const mapKey = keys.get(change.key) ?? change.key;
+          keys.delete(change.key);
+          notificationSettingRows.delete(mapKey);
+          seen.delete(mapKey);
         } else if (change.row) {
           const channelId = asString(change.row.channel_id);
           const level = normalizeNotificationLevel(change.row.notification_level);
           if (channelId && level) {
             notificationSettingRows.set(change.key, { channelId, level });
             seen.add(change.key);
+            keys.set(change.key, change.key);
           } else {
-            notificationSettingRows.delete(change.key);
-            seen.delete(change.key);
+            const mapKey = keys.get(change.key) ?? change.key;
+            keys.delete(change.key);
+            notificationSettingRows.delete(mapKey);
+            seen.delete(mapKey);
           }
         }
       }
@@ -374,16 +398,21 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       for (const change of batch.changes) {
         changed = true;
         if (change.op === "delete") {
-          callInviteRows.delete(change.key);
-          seen.delete(change.key);
+          const id = keys.get(change.key) ?? change.key;
+          keys.delete(change.key);
+          callInviteRows.delete(id);
+          seen.delete(id);
         } else if (change.row) {
           const invite = normalizeCallInvite(change.row);
           if (invite) {
             callInviteRows.set(invite.id, invite);
             seen.add(invite.id);
+            keys.set(change.key, invite.id);
           } else {
-            callInviteRows.delete(change.key);
-            seen.delete(change.key);
+            const id = keys.get(change.key) ?? change.key;
+            keys.delete(change.key);
+            callInviteRows.delete(id);
+            seen.delete(id);
           }
         }
       }
@@ -417,12 +446,23 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     generation?: number,
   ) {
     const seen = new Set<string>();
+    const keys = new Map<string, string>();
     let pruned = false;
     const stream = new ShapeStream({
       url,
       params,
       headers: headersForShape,
       signal: signalForStream,
+      ...(kind === "messages"
+        ? {
+            changesOnly: true,
+            snapshot: {
+              where: "deleted_at IS NULL",
+              orderBy: "created_at DESC, id DESC",
+              limit: 50,
+            },
+          }
+        : {}),
       onBatch: (batch) => {
         if (!isCurrent()) return;
         if (kind === "messages") {
@@ -438,6 +478,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
               optimisticIds.add(message.id);
             }
             seen.clear();
+            keys.clear();
             pruned = false;
           }
           let changed = batch.reset;
@@ -445,11 +486,13 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
           for (const change of batch.changes) {
             changed = true;
             if (change.op === "delete") {
-              messageRows.delete(change.key);
-              optimisticIds.delete(change.key);
-              seen.delete(change.key);
-              if (pendingSends()[change.key]) {
-                removePendingRecord(change.key, false);
+              const messageId = keys.get(change.key) ?? change.key;
+              keys.delete(change.key);
+              messageRows.delete(messageId);
+              optimisticIds.delete(messageId);
+              seen.delete(messageId);
+              if (pendingSends()[messageId]) {
+                removePendingRecord(messageId, false);
                 pendingChanged = true;
               }
             } else if (change.row) {
@@ -458,6 +501,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
                 optimisticIds.delete(message.id);
                 messageRows.set(message.id, message);
                 seen.add(message.id);
+                keys.set(change.key, message.id);
                 if (pendingSends()[message.id]) {
                   removePendingRecord(message.id, false);
                   pendingChanged = true;
@@ -489,7 +533,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
             pruned = false;
           }
           const shouldPrune = batch.upToDate && !pruned;
-          applyShapeBatch(kind, batch, seen, shouldPrune, channelId, generation);
+          applyShapeBatch(kind, batch, seen, shouldPrune, channelId, generation, keys);
           if (batch.upToDate) pruned = true;
           if (kind === "notifications" && (batch.changes.length > 0 || batch.reset)) {
             void refreshReadStates();

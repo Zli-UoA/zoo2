@@ -29,6 +29,13 @@ export type ElectricFetch = (
   },
 ) => Promise<ElectricFetchResponse>;
 
+export interface ShapeSnapshotOptions {
+  where: string;
+  params?: Record<string, string>;
+  orderBy: string;
+  limit: number;
+}
+
 export interface ShapeStreamOptions {
   url: string;
   params?: Record<string, string>;
@@ -40,6 +47,8 @@ export interface ShapeStreamOptions {
   signal: AbortSignal;
   /** Starts at `offset=now` with `log=changes_only`: only later changes, and updates include rows not yet held. */
   changesOnly?: boolean;
+  /** Fetches the latest bounded window with a subset snapshot before following live changes. */
+  snapshot?: ShapeSnapshotOptions;
   /** Transport override for tests. */
   fetch?: ElectricFetch;
 }
@@ -144,6 +153,7 @@ export class ShapeStream {
     }
     let backoff = 500;
     let delayNext = false;
+    let snapshotPending = this.options.snapshot !== undefined;
     while (!signal.aborted) {
       if (delayNext) {
         await sleep(40, signal);
@@ -151,8 +161,21 @@ export class ShapeStream {
       }
       delayNext = true;
       try {
+        if (snapshotPending && this.options.snapshot) {
+          const batch = await this.nextSnapshot(this.options.snapshot);
+          if (batch.reset) {
+            this.options.onBatch(batch);
+            continue;
+          }
+          snapshotPending = false;
+          backoff = 500;
+          this.settleReady();
+          this.options.onBatch(batch);
+          continue;
+        }
         const batch = await this.nextBatch();
         backoff = 500;
+        if (batch.reset && this.options.snapshot) snapshotPending = true;
         this.options.onBatch(batch);
       } catch (error) {
         if (signal.aborted) {
@@ -160,11 +183,24 @@ export class ShapeStream {
           return;
         }
         if (error instanceof UnauthorizedShapeError) {
-          const refreshed = await this.options.onUnauthorized();
-          if (refreshed) continue;
-          this.settleReady(error);
-          this.options.onFatalError?.("unauthorized", "Authentication expired");
-          return;
+          try {
+            const refreshed = await this.options.onUnauthorized();
+            if (refreshed) continue;
+            this.settleReady(error);
+            this.options.onFatalError?.("unauthorized", "Authentication expired");
+            return;
+          } catch (refreshError) {
+            if (signal.aborted) {
+              this.settleReady(new Error("aborted"));
+              return;
+            }
+            const message =
+              refreshError instanceof Error ? refreshError.message : String(refreshError);
+            this.options.onRecoverableError?.(message);
+            await sleep(backoff, signal);
+            backoff = Math.min(backoff * 2, 30_000);
+            continue;
+          }
         }
         if (error instanceof FatalShapeError) {
           this.settleReady(error);
@@ -178,6 +214,48 @@ export class ShapeStream {
       }
     }
     this.settleReady(new Error("aborted"));
+  }
+
+  private async nextSnapshot(snapshot: ShapeSnapshotOptions): Promise<ShapeBatch> {
+    const query = new URLSearchParams(this.options.params ?? {});
+    query.set("log", "changes_only");
+    query.set("offset", "-1");
+    query.set("subset__where", snapshot.where);
+    if (snapshot.params) query.set("subset__params", JSON.stringify(snapshot.params));
+    query.set("subset__order_by", snapshot.orderBy);
+    query.set("subset__limit", String(snapshot.limit));
+    if (this.state.handle) query.set("handle", this.state.handle);
+    if (this.state.cacheBuster) query.set("cache-buster", this.state.cacheBuster);
+    const url = `${this.options.url}?${query.toString()}`;
+    const response = await this.fetchImpl(url, {
+      method: "GET",
+      headers: {
+        Accept: "application/json",
+        ...(await this.options.headers()),
+      },
+      signal: this.options.signal,
+    });
+    if (response.status === 401) throw new UnauthorizedShapeError();
+    if (response.status === 409) {
+      this.state.restart(response.headers.get("electric-handle"));
+      return { reset: true, changes: [], upToDate: false };
+    }
+    if (!response.ok) {
+      const body = await response.text().catch(() => "");
+      const message = errorMessageFromBody(body);
+      const messageText = `HTTP ${response.status}${message ? `: ${message}` : ""}`;
+      if (response.status >= 400 && response.status < 500 && response.status !== 429) {
+        throw new FatalShapeError(messageText, response.status);
+      }
+      throw new Error(messageText);
+    }
+    const text = await response.text();
+    const messages =
+      text.trim() === ""
+        ? []
+        : parseElectricMessages(JSON.parse(text) as unknown);
+    const { batch } = this.state.receive(response.status, response.headers, messages);
+    return batch;
   }
 
   private async nextBatch(): Promise<ShapeBatch> {

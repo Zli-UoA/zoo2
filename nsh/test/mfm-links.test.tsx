@@ -548,12 +548,15 @@ test("embeds channel links from shared data and navigates inside the app without
         if (url.pathname !== "/api/shapes/messages") return channelShape(request);
         if (url.searchParams.get("live") === "true") return { status: 204, delay: 60000 };
         const channelId = url.searchParams.get("channel_id");
-        if (url.searchParams.has("subset__where")) {
+        if (url.searchParams.has("subset__where") && url.searchParams.get("subset__where") !== "deleted_at IS NULL") {
           const id = JSON.parse(url.searchParams.get("subset__params") ?? "{}")["1"];
           const row = id === "tgt" ? c2Target : null;
           return shapeResponse(row ? [insert(id, row)] : []);
         }
-        if (url.searchParams.get("log") === "changes_only") {
+        if (
+          url.searchParams.get("log") === "changes_only" &&
+          url.searchParams.get("subset__where") !== "deleted_at IS NULL"
+        ) {
           return shapeResponse([]);
         }
         if (channelId === "c1") return shapeResponse([insert("src", source)]);
@@ -596,7 +599,7 @@ test("embeds channel links from shared data and navigates inside the app without
         (request) =>
           request.url.includes("/api/shapes/messages") &&
           request.url.includes("channel_id=c2") &&
-          !request.url.includes("subset__where"),
+          !request.url.includes("subset__where=id+%3D+%241"),
       ),
   ).toBe(true);
 });
@@ -705,12 +708,12 @@ test("renders channel link states, unavailable destinations, encrypted and app m
         const url = new URL(request.url);
         if (url.pathname !== "/api/shapes/messages") return channelShape(request);
         if (url.searchParams.get("live") === "true") return { status: 204, delay: 60000 };
-        if (url.searchParams.has("subset__where")) {
+        if (url.searchParams.has("subset__where") && url.searchParams.get("subset__where") !== "deleted_at IS NULL") {
           const id = JSON.parse(url.searchParams.get("subset__params") ?? "{}")["1"];
           const row = targetById[id];
           return shapeResponse(row ? [insert(id, row as Record<string, unknown>)] : []);
         }
-        if (url.searchParams.get("log") === "changes_only") return shapeResponse([]);
+        if (url.searchParams.get("log") === "changes_only" && url.searchParams.get("subset__where") !== "deleted_at IS NULL") return shapeResponse([]);
         if (url.searchParams.get("channel_id") === "c1") {
           return shapeResponse(sources.map((row) => insert(row.id, row)));
         }
@@ -768,7 +771,7 @@ test("opens channel link threads and replies in the active channel without extra
       "GET https://zoo.test/api/shapes/*": (request: StubRequest) => {
         const url = new URL(request.url);
         if (url.pathname !== "/api/shapes/messages") return channelShape(request);
-        if (url.searchParams.get("channel_id") === "c1" && !url.searchParams.has("subset__where")) {
+        if (url.searchParams.get("channel_id") === "c1" && (!url.searchParams.has("subset__where") || url.searchParams.get("subset__where") === "deleted_at IS NULL")) {
           return shapeResponse(rows.map((row) => insert(row.id, row)));
         }
         return shapeResponse([]);
@@ -784,7 +787,7 @@ test("opens channel link threads and replies in the active channel without extra
   await app.waitFor("text:thread reply");
   expect(app.shows("id:thread-list")).toBe(true);
   expect(
-    app.requests().some((request) => request.url.includes("subset__where")),
+    app.requests().some((request) => request.url.includes("subset__where=id+%3D+%241")),
   ).toBe(false);
   await app.press("text:Close");
   await app.waitFor("id:channel-link-card-c1-r1");
@@ -792,7 +795,7 @@ test("opens channel link threads and replies in the active channel without extra
   await app.waitFor("id:message-r1-thread");
   await app.waitFor("text:thread reply");
   expect(
-    app.requests().some((request) => request.url.includes("subset__where")),
+    app.requests().some((request) => request.url.includes("subset__where=id+%3D+%241")),
   ).toBe(false);
 });
 
@@ -867,7 +870,7 @@ test("shows link loading timeout and recovers when the linked message arrives", 
         const url = new URL(request.url);
         if (url.pathname !== "/api/shapes/messages") return channelShape(request);
         if (url.searchParams.get("live") === "true") return { status: 204, delay: 60000 };
-        if (url.searchParams.has("subset__where")) {
+        if (url.searchParams.has("subset__where") && url.searchParams.get("subset__where") !== "deleted_at IS NULL") {
           return {
             status: 200,
             headers: {
@@ -893,7 +896,7 @@ test("shows link loading timeout and recovers when the linked message arrives", 
             delay: 15_000,
           };
         }
-        if (url.searchParams.get("log") === "changes_only") return shapeResponse([]);
+        if (url.searchParams.get("log") === "changes_only" && url.searchParams.get("subset__where") !== "deleted_at IS NULL") return shapeResponse([]);
         if (url.searchParams.get("channel_id") === "c1") {
           return shapeResponse([
             insert("slow-src", {
@@ -940,11 +943,11 @@ test("a permanent link fetch error is shown without waiting for the timeout", as
         const url = new URL(request.url);
         if (url.pathname !== "/api/shapes/messages") return channelShape(request);
         if (url.searchParams.get("live") === "true") return { status: 204, delay: 60000 };
-        if (url.searchParams.has("subset__where")) {
+        if (url.searchParams.has("subset__where") && url.searchParams.get("subset__where") !== "deleted_at IS NULL") {
           subsetRequests += 1;
           return { status: 403, body: { error: "not allowed" } };
         }
-        if (url.searchParams.get("log") === "changes_only") return shapeResponse([]);
+        if (url.searchParams.get("log") === "changes_only" && url.searchParams.get("subset__where") !== "deleted_at IS NULL") return shapeResponse([]);
         if (url.searchParams.get("channel_id") === "c1") {
           return shapeResponse([
             insert("denied-src", {
@@ -1022,11 +1025,11 @@ test("opens a channel link card from Home in the channels pane", async () => {
         const url = new URL(request.url);
         if (url.pathname !== "/api/shapes/messages") return channelShape(request);
         if (url.searchParams.get("live") === "true") return { status: 204, delay: 60000 };
-        if (url.searchParams.has("subset__where")) {
+        if (url.searchParams.has("subset__where") && url.searchParams.get("subset__where") !== "deleted_at IS NULL") {
           const id = JSON.parse(url.searchParams.get("subset__params") ?? "{}")["1"];
           return shapeResponse(id === "home-target" ? [insert(id, target)] : []);
         }
-        if (url.searchParams.get("log") === "changes_only") return shapeResponse([]);
+        if (url.searchParams.get("log") === "changes_only" && url.searchParams.get("subset__where") !== "deleted_at IS NULL") return shapeResponse([]);
         if (url.searchParams.get("channel_id") === "c2") {
           return shapeResponse([insert("home-target", target)]);
         }
@@ -1227,11 +1230,11 @@ test("updates and deletes a hidden-channel link card from its changes-only subsc
         if (channelId === "c2" && url.searchParams.get("live") === "true") {
           return liveResponse();
         }
-        if (url.searchParams.has("subset__where")) {
+        if (url.searchParams.has("subset__where") && url.searchParams.get("subset__where") !== "deleted_at IS NULL") {
           const id = JSON.parse(url.searchParams.get("subset__params") ?? "{}")["1"];
           return shapeResponse(id === "live-target" ? [insert("key-live", targetRow)] : []);
         }
-        if (url.searchParams.get("log") === "changes_only") return shapeResponse([]);
+        if (url.searchParams.get("log") === "changes_only" && url.searchParams.get("subset__where") !== "deleted_at IS NULL") return shapeResponse([]);
         if (channelId === "c1") return shapeResponse([insert("live-source", source)]);
         if (channelId === "c2") return shapeResponse([insert("live-target", targetRow)]);
         return shapeResponse([]);
@@ -1329,11 +1332,11 @@ test("a fatal hidden-channel subscription error hides the cached link card", asy
         if (channelId === "c2" && url.searchParams.get("live") === "true") {
           return liveResponse();
         }
-        if (url.searchParams.has("subset__where")) {
+        if (url.searchParams.has("subset__where") && url.searchParams.get("subset__where") !== "deleted_at IS NULL") {
           const id = JSON.parse(url.searchParams.get("subset__params") ?? "{}")["1"];
           return shapeResponse(id === "fatal-target" ? [insert("key-fatal", targetRow)] : []);
         }
-        if (url.searchParams.get("log") === "changes_only") return shapeResponse([]);
+        if (url.searchParams.get("log") === "changes_only" && url.searchParams.get("subset__where") !== "deleted_at IS NULL") return shapeResponse([]);
         if (channelId === "c1") return shapeResponse([insert("fatal-source", source)]);
         if (channelId === "c2") return shapeResponse([insert("fatal-target", targetRow)]);
         return shapeResponse([]);

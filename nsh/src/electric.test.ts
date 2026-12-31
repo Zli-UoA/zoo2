@@ -328,3 +328,70 @@ test("ShapeStream reports recoverable errors and aborts cleanly", async () => {
   expect(errors).toEqual(["HTTP 500: temporary outage"]);
   await expect(stream.waitReady()).rejects.toThrow("aborted");
 });
+
+test("ShapeStream loads a bounded subset snapshot before following changes", async () => {
+  const controller = new AbortController();
+  const calls: string[] = [];
+  const batches: ShapeBatch[] = [];
+  const fetchImpl: ElectricFetch = async (url) => {
+    calls.push(url);
+    if (calls.length === 1) {
+      return fakeResponse(200, {
+        headers: {
+          "electric-handle": "snap-handle",
+          "electric-offset": "123_0",
+          "electric-up-to-date": "",
+        },
+        body: {
+          metadata: { xmin: "1", xmax: "1", xip_list: [] },
+          data: [
+            {
+              key: "public.messages:m1",
+              value: { id: "m1", channel_id: "c1", content: "latest" },
+              headers: { operation: "insert" },
+            },
+          ],
+        },
+      });
+    }
+    return fakeResponse(204, {
+      headers: { "electric-handle": "snap-handle", "electric-offset": "124_0" },
+    });
+  };
+  const stream = new ShapeStream({
+    url: "https://zoo.test/api/shapes/messages",
+    params: { channel_id: "c1" },
+    headers: async () => ({}),
+    fetch: fetchImpl,
+    changesOnly: true,
+    snapshot: {
+      where: "deleted_at IS NULL",
+      orderBy: "created_at DESC, id DESC",
+      limit: 50,
+    },
+    onBatch: (batch) => {
+      batches.push(batch);
+      if (batches.length === 2) controller.abort();
+    },
+    onUnauthorized: async () => false,
+    signal: controller.signal,
+  });
+  await stream.run();
+  const snapshotUrl = new URL(calls[0]!);
+  expect(snapshotUrl.searchParams.get("channel_id")).toBe("c1");
+  expect(snapshotUrl.searchParams.get("log")).toBe("changes_only");
+  expect(snapshotUrl.searchParams.get("offset")).toBe("-1");
+  expect(snapshotUrl.searchParams.get("subset__where")).toBe("deleted_at IS NULL");
+  expect(snapshotUrl.searchParams.get("subset__order_by")).toBe("created_at DESC, id DESC");
+  expect(snapshotUrl.searchParams.get("subset__limit")).toBe("50");
+  expect(batches[0]?.changes[0]?.row).toEqual({
+    id: "m1",
+    channel_id: "c1",
+    content: "latest",
+  });
+  const liveUrl = new URL(calls[1]!);
+  expect(liveUrl.searchParams.get("handle")).toBe("snap-handle");
+  expect(liveUrl.searchParams.get("offset")).toBe("123_0");
+  expect(liveUrl.searchParams.get("log")).toBe("changes_only");
+  expect(liveUrl.searchParams.get("subset__where")).toBeNull();
+});

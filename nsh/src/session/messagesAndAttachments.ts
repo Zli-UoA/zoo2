@@ -269,7 +269,12 @@ export function createMessagesAndAttachments(deps: MessagesAndAttachmentsDeps): 
   }
 
   function ensureAttachmentUrls() {
-    for (const message of messageRows.values()) {
+    const targets = new Map<string, Message>();
+    for (const message of messages()) targets.set(message.id, message);
+    const root = threadRoot();
+    if (root) targets.set(root.id, root);
+    for (const reply of threadReplies()) targets.set(reply.id, reply);
+    for (const message of targets.values()) {
       if (isChannelEncryptedById(message.channel_id)) continue;
       for (const attachment of message.display_data.attachments ?? []) {
         const id = attachment.id;

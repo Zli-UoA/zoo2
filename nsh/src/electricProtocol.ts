@@ -139,6 +139,15 @@ export function parseElectricMessages(raw: unknown): ElectricMessage[] {
       .map(parseElectricMessage)
       .filter((message): message is ElectricMessage => message !== null);
   }
+  // subset snapshot: { metadata, data: [{ key, value, headers }] }
+  if (raw && typeof raw === "object") {
+    const data = (raw as Record<string, unknown>).data;
+    if (Array.isArray(data)) {
+      return data
+        .map(parseElectricMessage)
+        .filter((message): message is ElectricMessage => message !== null);
+    }
+  }
   const single = parseElectricMessage(raw);
   return single ? [single] : [];
 }
