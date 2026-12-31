@@ -213,34 +213,45 @@ Zoo2 の Native Shell (NSH) クライアントの検証実装です。既存の 
 - Android のネイティブ Push（FCM）。NSH の `Push` は Android では push サービス SDK の provider binding が必要で、`nsh-firebase-native` は crates.io に公開されておらず、Firebase プロジェクトの設定（`google-services.json` など）も未整備。iOS の APNs は対応済み
 - APNs / Web Push の E2EE 通知の本文復号（iOS は Notification Service Extension がなく、Web の Service Worker は NSH Storage の鍵を読めないため、サーバーの汎用文面を表示する）
 - シークレットストア（Keychain / Keystore など）の実機検証。`nsh-secure-storage` を組み込んだが、実機での保存・移行・ロック中の挙動は未検証。headless Linux では利用不可のため NSH Storage にフォールバックする
+- 自動アップデート。NSH 標準の updater を使う方針とプラットフォーム別の扱いを [docs/nsh-updater.md](../docs/nsh-updater.md) にまとめたが、このリポジトリでは未実装
 
 ## 構成
 
 ```text
 nsh/
   App.tsx         エントリー（Window と App の mount）
-  AppView.tsx     画面本体。NSH のシグナル、List、Sheet、Avatar と nsh/i18n で組み、共通コントロールを ui/controls.tsx から使う
+  AppView.tsx     画面シェル（読み込み・ルーティング・レイアウト。各画面は下のディレクトリへ分割）
+  app/
+    Shell.tsx       ログイン後・前のシェルとルーティング
+    LoginScreen.tsx ログイン画面
+    Notices.tsx / MediaHosts.tsx 通知・確認・メディアのホスト
+    prelude.ts      画面共通の読み込み・テーマ定義
+  admin/AdminPanels.tsx 管理者向け設定（メンバー・既定チャンネル・テーマトピック・LTL・Slack・統合など）
+  apps/           App 管理（一覧・詳細・編集・認証情報・配信・コラボレーター・Webhook・履歴・Slack）
+  attachments/    AttachmentViews.tsx 添付の表示・再生・プレビュー
+  calls/          CallBar.tsx 通話バーと音声・映像設定、IncomingCallPrompt.tsx 着信
+  chat/           ChannelSidebar / ChannelRow / ChannelBrowserSheet / CreateSheet / Conversation / Composer
+  e2ee/           SasVerificationSheet.tsx 他のユーザーの検証 UI
+  emojis/         EmojiPickerSheet.tsx 検索付きの絵文字・リアクション・Kitchen シート
+  home/           HomePane / HomeParts（タイムライン・投稿・詳細・プロフィール・検索）
+  links/          Links.tsx チャンネル・メッセージリンクのカード
+  messages/       MessageRow / Reactions
+  mfm/            MfmContent.tsx MFM の描画
+  notes/          ChannelNotesSheet.tsx チャンネルノート・Zeee 取り込み
+  notifications/  NotificationsPane / notificationLogic
+  search/         SearchPane.tsx メッセージ検索
+  settings/       SettingsSheet / EncryptionSettingsPanel / EmojiSettingsPanel / NotificationKeywordsPanel
+  sip/            SipPanel.tsx SIP 回線の管理・接続・着信・DTMF と設定画面
   ui/
-    controls.tsx   UiButton / TextField / CheckboxField / UiSwitch / SwitchRow / SegmentedTabs / SheetHeader と共通のヘッダー・Sheet クラス
-    confirm.tsx    確認ダイアログ（OS の AlertDialog、端末ではアプリ内 Sheet にフォールバック）
-  emojis/
-    EmojiPickerSheet.tsx  NSH EmojiPicker を使った検索付きの絵文字・リアクション・Kitchen シート
-  chat/
-    ChannelSidebar.tsx チャンネル一覧（Pinned / テーマトピックのフォルダ / DMs、All / Unread / Threads、開閉状態の保存）
-    ChannelRow.tsx     チャンネル行（未読・ピン・暗号化・非公開の表示）
-    ChannelBrowserSheet.tsx チャンネルを探す（検索・並び替え・メンバー数・アーカイブ・参加・表示）
-    CreateSheet.tsx    チャンネル・DM の作成
-  calls/
-    CallBar.tsx        通話バーと音声・映像設定
-    IncomingCallPrompt.tsx 着信の応答・拒否
-  sip/
-    SipPanel.tsx       SIP 回線の管理・接続・着信・DTMF と設定画面
+    controls.tsx     UiButton / TextField / CheckboxField / UiSwitch / SwitchRow / SegmentedTabs / SheetHeader と共通のヘッダー・Sheet クラス
+    confirm.tsx      確認ダイアログ（OS の AlertDialog、端末ではアプリ内 Sheet にフォールバック）
   host.js         Web のホスト（Web Push の購読操作、`mfm.click` の橋渡し、カメラ QR の取得・フレーム送信）と module Service Worker（app shell の precache・更新・オフライン復帰・Web Push の表示/クリック）
   icon.svg        Web / 各プラットフォームのアプリアイコン（Zoo ロゴ）
   src/
     auth.ts       OIDC discovery、認可コード + PKCE の要求・トークン交換・ID トークン検証、デバイスコード認証、トークン更新、保存形式
     browserAuth.ts ログインと再認証で共有するシステムブラウザー認証（リダイレクト URI、カスタムスキーム / Web callback、キャンセル、10 分の期限）
-    electric.ts   Shape プロキシの購読クライアント
+    electric.ts   Shape プロキシの購読通信ループ（live / offset / cursor・409 再取得・認証更新・可視性・バッチ）
+    electricProtocol.ts Shape の行プロトコル処理（境界・部分マージ・changes_only・seed / must-refetch・move-in / move-out）
     homeLive.ts   Home の WebSocket 接続・最初のフレーム認証・refresh の合流・再試行/再接続
     homeTimeline.ts Home タイムラインの新着件数と、履歴を残す先頭ウィンドウのマージ
     channelLinks.ts チャンネル・メッセージリンクの型・JSON 解析・プレビュー変換
@@ -254,32 +265,40 @@ nsh/
     reauth.ts     E2EE の直前の再認証（共有ブラウザー認証経路に `max_age=0` を足し、ID トークン取得）
     revocation.ts 端末の失効の手順（鍵の差し替え、署名、鍵バックアップの移行、読み直しの確認、再開）
     attachments.ts 添付の種類・名前・MIME の判定と表示規則（暗号化添付の受信検証とメモリキャッシュのキーを含む）
-    session.ts    セッション状態（シグナル）、購読管理、REST 書き込み、一次キャッシュ、テーマトピックの取得、スレッド一覧、平文送信の送信待ち・元の ID 照合・下書き復元、端末通知の許可・DND・バッジ・タップ遷移、ActivityPub 通知の取得・既読・フォロー申請応答、E2EE と暗号化添付・端末管理・失効・リセットの統合
+    session.ts    公開エントリー（`session/contract` と `session/createSession` の再エクスポート）
+    session/
+      contract.ts Session インターフェース・公開型・定数
+      createSession.ts シグナルと機能別モジュールを組み立てるセッションの入口
+      state.ts      可変セッション状態（タイマー・AbortController・キャッシュ用の可変値）
+      linkRuntime.ts / networkRuntime.ts / cacheRuntime.ts / notificationsRuntime.ts / shapeRuntime.ts / channelsRuntime.ts / e2eeRuntime.ts / authFlowRuntime.ts / nativePushRuntime.ts / callSoundRuntime.ts / messagesAndAttachments.ts / emojiRuntime.ts / previewRuntime.ts / loginAndPrefs.ts / identityRuntime.ts / apiHelpers.ts
+      authMethods.ts / attachmentMethods.ts / messageMethods.ts / apubNotificationMethods.ts / apubApiMethods.ts / channelMethods.ts / deviceNotificationMethods.ts / pinMethods.ts と adminApi.ts / appsApi.ts / homeApi.ts / notesApi.ts / translationApi.ts / e2eeApi.ts / callMethods.ts / sipApiMethods.ts
     deviceNotifications.ts 端末通知を出すかの判定（許可・初回同期・DND・表示中チャンネル・通知レベル・アプリ内限定）とタイトル・本文・宛先入り通知 ID の組み立て
     webPush.ts   Web Push の購読・公開鍵・クリック URL/通知タグの検証
     secureStore.ts OS シークレットストア（`nsh-secure-storage`）の利用、旧 NSH Storage エントリの移行、利用不可時のフォールバック
     nativePush.ts APNs 登録・失効・トークン/アカウント切替・テスト通知・通知解析と `NativePushController`
     rtcMedia.ts  WebView 内の音声 WebRTC ページ、WebView/ブラウザーのメディアエンジン、シグナル検証
+    mediaPages/
+      rtcPage.ts    SIP/音声通話用 WebView ページの HTML/JS
+      meshCallPage.ts mesh / SFU 通話用 WebView ページの HTML/JS
     adaptiveMedia.ts 回線統計からの送信段階・音声保護（LinkQuality）、受信健康状態による自動一時停止（ReceiveHealth）、映像エンコーディング計画
     denoise.ts    AI ノイズ除去（RNNoise / DeepFilterNet3）の Web Audio パイプライン、配信物の検証・取得、WebView 用アセットの変換
     sfu.ts         SFU 大人数通話（Cloudflare Realtime アダプター、SFU 応答・トラックイベント検証、Opus DTX）
-    meshMedia.ts WebView/ブラウザーの複数ピア mesh 通話エンジンと Cloudflare SFU メディアエンジン、VP8・deflate-raw の映像ネゴシエーション、カメラ・画面共有の送信と受信映像タイル描画、映像送信品質・適応制御と video_pause
+    meshMedia.ts WebView の複数ピア mesh 通話エンジンと Cloudflare SFU メディアエンジン、映像ネゴシエーション、カメラ・画面共有、映像送信品質・適応制御
+    meshBrowserEngine.ts ブラウザーの mesh / SFU メディアエンジン（`BrowserMeshMediaEngine`）
     call.ts      通話参加者・招待・状態の正規化と、招待の期限、CallController（SSE 参加・mesh シグナリング・Cloudflare SFU 参加・heartbeat・ミュート・退出）
     callSounds.ts 通話効果音の WAV 合成と、入退室効果音・設定値の判定
     qrScanner.ts WebView 内の QR ライブカメラページとフレームの検証（Web の host カメラフレームのデコードを含む）
+    admin.ts / apps.ts / sip.ts / types.ts 管理者向け API の正規化、App 管理の正規化・判定、SIP の状態機械、Shape 行の正規化・DM 名・時刻表示
   vendor/denoise/
     rnnoiseWorklet.js / rnnoise.wasm / rnnoise_simd.wasm  RNNoise の worklet と wasm（`@sapphi-red/web-noise-suppressor` 0.4.2・MIT / RNNoise wasm は Apache-2.0、LICENSE-web-noise-suppressor を同梱）
-    admin.ts     管理者向け API の型・レスポンス正規化、テーマトピック検証、Slack 取り込みの対応付け・一覧分割・一括操作
-    apps.ts      App 一覧・詳細・Manifest・イベントカタログ・認証情報・配信・コラボレーター・履歴・監査ログ・Webhook の正規化、一覧の分類、管理権限、Scope 要件、編集下書きと保存本文、承認時の警告・差分・URL 検証の判定、コラボレーター候補と Webhook 対象の絞り込み
-    sip.ts       SIP 回線・電話機・接続情報の正規化と検証、SSE 解析、回線登録・着信・拒否/終了・DTMF の状態機械、WebRTC SIP ドライバー
-    types.ts      Shape 行の正規化、DM 名、時刻表示
-  locales/        en.yml / ja.yml
-  ext/zoo-native/ Rust nshm（client-types の MFM パーサーと zoo-crypto の E2EE ストアを TSX に公開）
-  App.test.tsx    アプリ全体のヘッドレステスト
+  locales/        en.yml / ja.yml（キーとプレースホルダーの一致を src/locales.test.ts で確認）
+  ext/zoo-native/ Rust nshm（client-types の MFM パーサーと zoo-crypto の E2EE ストアを TSX に公開。src/e2ee.rs は e2ee/{sas,megolm,revocation,tests}.rs に分割）
+  test/           ドメイン別のヘッドレス UI テスト（activitypub / admin / apps / apps-extra / calls-sip-push / channels-ui / chat / content / custom-emoji / e2ee-* / home / home-media-profile / login / mfm-links / notifications / offline-pending / web-push / zeee-notes）と共通 fixture / helper（harness.ts / encryptedAttachments.ts / HomeLiveFixture.tsx）
   HomeLiveUi.test.tsx Home のライブ更新のヘッドレス UI テスト
-  test/HomeLiveFixture.tsx ライブ更新の UI テスト用に HomePane だけを動かすフィクスチャー
   src/homeLive.test.ts / src/homeTimeline.test.ts 接続とマージの単体テスト
   src/channelList.test.ts チャンネル一覧のセクション・フォルダ・探索候補・並び替え・スレッド応答の単体テスト
+  src/electric.test.ts 409 / 再取得・ライブ更新・可視性・部分マージ・changes_only・認証更新・失敗時処理の Electric テスト
+  src/meshMedia.test.ts / src/meshMedia.browser.test.ts / src/rtcMedia.test.ts メディアページと WebView / ブラウザーエンジンのテスト
 ```
 
 画面ごとに別の Shape を作らず、`createSession()` が 1 つのセッション状態として購読と書き込みを管理します。UI は既存の React / Compose / SwiftUI の見た目を写さず、NSH のネイティブな部品とテーマトークンで組んでいます。MFM は `ext/zoo-native` として Rust の共有パーサーを nshm で読み込み、TSX で NSH の `Text`（装飾・ルビ・絵文字）・`View` / `Animated`（関数の変形・アニメーション）・`TextView`（数式・コードブロック）・`Avatar`（アカウント画像）として描画します。関数の引数検証は [src/mfmEffects.ts](src/mfmEffects.ts) にまとめ、アカウント画像の一覧はセッションの共有経路で60秒キャッシュします。E2EE の鍵・暗号処理は TSX に書かず、`ext/zoo-native` の `E2eeStore` が `crates/zoo-crypto` を呼び出します。状態と保存鍵（`zoo.nsh.e2ee.<baseUrl のハッシュ>.<userId>.state` / `.key`）と認証トークンは `SecretStore` 経由で保存し、実機では OS のシークレットストア、利用できない環境では NSH Storage にフォールバックします。
@@ -302,7 +321,7 @@ cargo test
 nix develop -c make nsh-tui-test
 ```
 
-`App.test.tsx` と `HomeLiveUi.test.tsx` は実際のアプリ（または HomePane のフィクスチャー）をヘッドレスで開き、スタブした backend に対して次を確認します。`src/homeLive.test.ts` と `src/homeTimeline.test.ts` は接続クライアントとタイムラインのマージを単体テストします。
+`test/` のドメイン別テストと `HomeLiveUi.test.tsx` は実際のアプリ（または HomePane のフィクスチャー）をヘッドレスで開き、スタブした backend に対して次を確認します。`src/homeLive.test.ts` と `src/homeTimeline.test.ts` は接続クライアントとタイムラインのマージを単体テストします。
 
 - 開発用サーバーでのログインとチャンネル・メッセージ表示
 - OIDC 認可コードログイン: システムブラウザーで開く認可 URL（`response_type=code`、PKCE S256、`state`・`nonce`・`prompt=consent`、`max_age` なし）、カスタムリダイレクト URI の設定と保存、`state` が違うコールバックを無視すること、認可コードと PKCE verifier のトークン交換、ID トークンの `iss`・`aud`・`exp`・`nonce` 検証、アクセストークンの `Authorization` 付与、トークンと設定の保存
@@ -342,7 +361,7 @@ nix develop -c make nsh-tui-test
 - ネイティブ Push: APNs config/receipt/通知ペイロードの検証、登録・トークン/アカウント切替/無効化時の失効・テスト通知・権限要求・未設定サーバー（`src/nativePush.test.ts`）、設定画面からの登録・テスト通知送信・無効化時の失効（ヘッドレス UI）
 - シークレットストア: OS シークレットストアの利用と旧 Storage からの移行、利用不可時のフォールバック（`src/secureStore.test.ts`）
 - WebRTC メディアと SIP 音声: シグナル検証、WebView メディアエンジンの ready 待ちキューとイベント配送、ブラウザーの WebRTC 未対応、WebRTC SIP ドライバーの発信 SDP/ICE 交換・着信応答・accepted と connected の両立・DTMF・切断（`src/rtcMedia.test.ts` / `src/sip.test.ts`）
-- QR ライブカメラ: カメラページのメッセージ検証（base64 フレーム、エラー種別、上限）、背面カメラ要求・フレーム縮小・トラック停止（`src/qrScanner.test.ts`）、Web の host カメラ取得・フレーム送信・エラー・停止（`src/webHost.test.ts`）、NSH Web のカメラ読み取り UI（`camera.startQr` / `camera.stopQr` の送信、フレーム処理、権限拒否の表示、中止: `App.test.tsx`）
+- QR ライブカメラ: カメラページのメッセージ検証（base64 フレーム、エラー種別、上限）、背面カメラ要求・フレーム縮小・トラック停止（`src/qrScanner.test.ts`）、Web の host カメラ取得・フレーム送信・エラー・停止（`src/webHost.test.ts`）、NSH Web のカメラ読み取り UI（`camera.startQr` / `camera.stopQr` の送信、フレーム処理、権限拒否の表示、中止: `test/`）
 - 通話効果音: 6 種類の WAV のヘッダー・長さ・波形、設定値（既定オン・オフ）、他参加者の入退室で鳴らすかの判定（`src/callSounds.test.ts`）、NSH のヘッドレス UI（着信音の再生・応答/拒否での停止、入室・ミュート・退出音、設定をオフにしたときに鳴らさないことと設定の保存）
 - mesh 通話の映像: 圧縮 offer / answer（`z` と `mids`）・`video_declined`・`video_pause`・camera / screen 状態・video-active のメッセージ検証、`probeVideo()` と `supportsScreenShare()`、画面共有の開始・停止とエラー、映像品質の `setParameters` 値、受信一時停止の切り替え（`src/meshMedia.test.ts`、9件。fake `BrowserRuntime` によるブラウザーエンジンの映像ネゴシエーション・カメラ/画面共有送受信・DOM 映像ステージ・品質設定・`video_pause`・停止時解放、Cloudflare SFU の参加・publish/pull/answer・音声要素・スピーカー切替・トラック更新・失敗時解放を含む）、`CallController` の画面共有・映像品質・受信一時停止（`src/call.test.ts`）、`probeVideo()` の capability 待ち、WebView エンジンのカメラ操作とキュー（`src/meshMedia.test.ts`）、`CallController` の `video=1` 付与、参加者の `video_capable` による transceiver 選択、カメラ切替、`is_video_on` の state 送信、映像状態の反映（`src/call.test.ts`）、WebView 通話ページのスクリプトを疑似 `RTCPeerConnection` で実行した VP8 トランスシーバ・deflate-raw の offer/answer 往復・ローカルプレビュー/相手カメラ/画面共有タイル描画・`video_declined` の音声フォールバック・停止時のカメラと接続の解放の確認
 - チャンネル/DM 通話: 参加者・通話状態・招待の正規化と期限切れ、`CallController` の SSE 参加、room_state / participant_joined / participant_updated / participant_left、offer/answer/candidate の送受信、ミュート、heartbeat、退出、チャンネル切替時の退出、満員・アーカイブ・404・再接続中・SFU 接続失敗・マイク拒否・切断のエラー（`src/call.test.ts`）、mesh 通話ページと WebView/ブラウザーエンジンのキュー・イベント・複数ピア（`src/meshMedia.test.ts`）、NSH のヘッドレス UI（チャンネルヘッダーからの参加、参加者表示、ミュート、メンバー招待の選択と送信、呼び出し中表示と取り消し、退出、着信 Sheet の応答から参加、拒否）
@@ -386,7 +405,7 @@ nsh package --target web
 
 Android の application ID は `works.zli.zoo.nsh`、表示名は `Zoo NSH` です。既存アプリ `works.zli.zoo` と並存できます。
 
-Web は同じ `App.tsx` から静的サイトとして出力できます（`nsh package --target web`、出力は `nsh/.nsh/out/Zoo NSH/`、16.2 MB）。`nsh.json` の `icon.svg` から favicon・apple-touch-icon・manifest の 192/512 アイコンを生成し、`web.host` の `host.js` を `host.<digest>.js` として出力します。ブラウザーでは HTML/CSS と WASM の NSH ランタイムで動くため、配信元では `script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self'; img-src 'self' blob: data: https://www.gstatic.com https://emoji.zli.works https://avater.zliusercontent.com; connect-src 'self' https://<API のオリジン>; worker-src 'self' blob:` を CSP に許可してください（AI ノイズ除去の AudioWorklet を Blob URL で読み込みます。高品質の DeepFilterNet3 は API オリジンの `/denoise/dfn/` から取得し、取得できない環境では軽量の RNNoise にフォールバックします）（`https://www.gstatic.com` は Emoji Kitchen、`https://emoji.zli.works` と `https://avater.zliusercontent.com` は AuthZ アカウント絵文字の画像表示用。`worker-src 'self'` は Service Worker の登録に必要で、`script-src 'self'` だけでもフォールバックで許可されますが、`default-src` などを絞る場合は明示してください）。API と Shape はブラウザーから直接呼ぶので、別オリジンに配信する場合は backend の `CORS_ALLOWED_ORIGINS` にそのオリジンを追加するか、同じオリジンからリバースプロキシで配信します。`index.html` と `manifest.webmanifest` は `Cache-Control: no-cache`、それ以外の content-hash 付きファイルは `public, max-age=31536000, immutable`、`.wasm` は `application/wasm` で配信します。`host.<digest>.js` はパッケージ済みサイト（secure context）でのみ module Service Worker として登録され、オフライン再読み込み用に静的 app shell を Cache Storage に precache します。サイトをサブディレクトリに置く場合も相対 URL と既定 scope で動きます。`/api/`・`/auth/`・`/android/` はキャッシュせず、チャットデータのオフライン表示はユーザー別の NSH Storage キャッシュを使います。Web Push にも対応しています。設定の「プッシュ通知（Web）」から有効にし、backend の `VAPID_PUBLIC_KEY` が未設定のサーバーでは「未設定」と表示します（VAPID 鍵と配信の設定は docs/pwa-and-push.md）。E2EE チャンネルの Push は Service Worker が NSH の保存鍵を読めないため、サーバーの汎用文面で表示します。トークンと E2EE の状態・保存鍵は `SecretStore` 経由で保存し、ブラウザーでは `nsh-secure-storage` の WebCrypto+IndexedDB バックエンド、利用できない場合は NSH Storage（localStorage、`nsh:<app id>:<key>`）にフォールバックします。`nsh.json` の `capabilities` では、利用者が接続先を設定するため `network.hosts` を `*`、インライン PDF 用の `webview`（`localhost` と QR 読み取り・通話の `microphone` / `camera`）、デスクトップのウィンドウとステータスバー、クリップボード、ファイル・写真ピッカー、音声再生、外部 URL を開く操作、端末通知、埋め込みホストへの `mfm.click` 通知と Web Push の購読操作（`host` の `mfm.click` / `push.status` / `push.subscribe` / `push.unsubscribe` / `camera.startQr` / `camera.stopQr`）を許可しています。
+Web は同じ `App.tsx` から静的サイトとして出力できます（`nsh package --target web`、出力は `nsh/.nsh/out/Zoo NSH/`、16.3 MB）。`nsh.json` の `icon.svg` から favicon・apple-touch-icon・manifest の 192/512 アイコンを生成し、`web.host` の `host.js` を `host.<digest>.js` として出力します。ブラウザーでは HTML/CSS と WASM の NSH ランタイムで動くため、配信元では `script-src 'self' 'wasm-unsafe-eval' blob:; style-src 'self'; img-src 'self' blob: data: https://www.gstatic.com https://emoji.zli.works https://avater.zliusercontent.com; connect-src 'self' https://<API のオリジン>; worker-src 'self' blob:` を CSP に許可してください（AI ノイズ除去の AudioWorklet を Blob URL で読み込みます。高品質の DeepFilterNet3 は API オリジンの `/denoise/dfn/` から取得し、取得できない環境では軽量の RNNoise にフォールバックします）（`https://www.gstatic.com` は Emoji Kitchen、`https://emoji.zli.works` と `https://avater.zliusercontent.com` は AuthZ アカウント絵文字の画像表示用。`worker-src 'self'` は Service Worker の登録に必要で、`script-src 'self'` だけでもフォールバックで許可されますが、`default-src` などを絞る場合は明示してください）。API と Shape はブラウザーから直接呼ぶので、別オリジンに配信する場合は backend の `CORS_ALLOWED_ORIGINS` にそのオリジンを追加するか、同じオリジンからリバースプロキシで配信します。`index.html` と `manifest.webmanifest` は `Cache-Control: no-cache`、それ以外の content-hash 付きファイルは `public, max-age=31536000, immutable`、`.wasm` は `application/wasm` で配信します。`host.<digest>.js` はパッケージ済みサイト（secure context）でのみ module Service Worker として登録され、オフライン再読み込み用に静的 app shell を Cache Storage に precache します。サイトをサブディレクトリに置く場合も相対 URL と既定 scope で動きます。`/api/`・`/auth/`・`/android/` はキャッシュせず、チャットデータのオフライン表示はユーザー別の NSH Storage キャッシュを使います。Web Push にも対応しています。設定の「プッシュ通知（Web）」から有効にし、backend の `VAPID_PUBLIC_KEY` が未設定のサーバーでは「未設定」と表示します（VAPID 鍵と配信の設定は docs/pwa-and-push.md）。E2EE チャンネルの Push は Service Worker が NSH の保存鍵を読めないため、サーバーの汎用文面で表示します。トークンと E2EE の状態・保存鍵は `SecretStore` 経由で保存し、ブラウザーでは `nsh-secure-storage` の WebCrypto+IndexedDB バックエンド、利用できない場合は NSH Storage（localStorage、`nsh:<app id>:<key>`）にフォールバックします。`nsh.json` の `capabilities` では、利用者が接続先を設定するため `network.hosts` を `*`、インライン PDF 用の `webview`（`localhost` と QR 読み取り・通話の `microphone` / `camera`）、デスクトップのウィンドウとステータスバー、クリップボード、ファイル・写真ピッカー、音声再生、外部 URL を開く操作、端末通知、埋め込みホストへの `mfm.click` 通知と Web Push の購読操作（`host` の `mfm.click` / `push.status` / `push.subscribe` / `push.unsubscribe` / `camera.startQr` / `camera.stopQr`）を許可しています。
 
 `nsh package` の Android ビルドは既定で平文 HTTP を許可しません。開発用サーバーへ HTTP でつなぐ場合は、`nsh run --target android` の開発ホストを使うか、`android.usesCleartextTraffic` を明示的に有効にした検証用ビルドを作ってください（本番用ビルドでは有効にしない）。
 
@@ -402,11 +421,20 @@ Nix 開発シェル（`nix develop`）には `nsh` CLI v0.12.0 と wasm ビル�
 | resource | `https://zli.chat/api` |
 | scope | `openid profile offline_access` |
 
-## 検証結果（2026-12-31）
+## 検証結果（2027-01-01）
 
-- `nsh check`: 型エラーなし
-- `nsh test`: 240 テストすべて成功。チャンネル一覧のセクション・テーマトピックのフォルダ・探索候補・並び替え・メンバー数・スレッド応答の単体テスト（[src/channelList.test.ts](src/channelList.test.ts)、7件）と、NSH のヘッドレス UI（Pinned / テーマトピックの最長プレフィックスのフォルダ / DMs の並び・開閉状態の端末保存と再起動後の復元、All / Unread / Threads の切り替え、スレッド一覧の続きの読み込みとチャンネル・スレッドを開く操作、チャンネルブラウザーの検索・並び替え・メンバー数・アーカイブ表示・参加・失敗表示・開いて閲覧）を含む。`ext/zoo-native` の `cargo test` は 5 テストすべて成功、`client-types` 全体は 95 件成功（MFM 23 件・リンク 19 件を含む）。MFM の数式・ルビ・アカウント絵文字・見出し・コード色付け・関数の装飾/アニメーションは、共有パーサーのテスト、関数の引数・キーフレームの単体テスト（[src/mfmEffects.test.ts](src/mfmEffects.test.ts)）、NSH のヘッドレス UI（不正な数式のフォールバック、ルビの読みの位置、60秒キャッシュの更新と失敗時のクリア、画像失敗時の頭文字、見出しのアクセシビリティ、コードの構文色、関数のスタイル・累積拡大上限・未知関数の原文・コード/plain の除外）で確認した。MFM の中央寄せ・`$[unixtime]`・`$[clickable]` は、共有パーサーのテスト（`center` 属性・行をまたぐ中央寄せ・`unix_time` メタデータ・TUI の従来テキスト）、[src/mfmEffects.test.ts](src/mfmEffects.test.ts) の日時ラベル・UTC ISO・不正値の検証、NSH のヘッドレス UI（中央揃えのレイアウト、枠線付きタイムゾーン付き日時バッジと読み上げの UTC ISO 説明、不正値の原文、ボタンのアクセシビリティと `mfm.click` の host post、ノートのプレビューでボタンにしないこと）で確認した。チャンネル・メッセージリンクは、共有 Rust パーサーのリンク計画・要約・ノート URL 除外、NSH のヘッドレス UI（短縮表示、カードの各種表示、見られない行き先、スレッド/返信への移動、Home からの移動、Summaly 非送信、タイムアウト後の回復、4xx の即時失敗、開いているチャンネルでは追加取得しないこと、非表示チャンネルの 1 本の changes_only 購読による編集・削除の反映と購読 4xx での非表示）で確認した。BlurHash は、Rust の PNG デコードと不正値の拒否（`ext/zoo-native`）、キャッシュ付き変換（[src/blurhash.test.ts](src/blurhash.test.ts)）、NSH のヘッドレス UI（チャンネルのセンシティブ画像と Home 画像の覆いに有効な BlurHash を表示し、再表示で戻り、不正値は従来の覆いへフォールバックすること）で確認した。チャンネルノートは、入力検証・一覧カーソル（[src/notes.test.ts](src/notes.test.ts)）、NSH のヘッドレス UI（Zeee の AuthZ 連携、前面復帰後の候補取得、検索・続きの読み込み、同期中のページの無効化、Zeee ページの取り込みと詳細表示、Zeee を開く操作、確認後の同期解除、アカウント連携解除の `expected_revision` と失効警告、非公開チャンネルでの同期停止表示、全ページ取得による並べ替えの移動・元に戻す・保存・409 競合の再読み込み）で確認した。下書きの送信 ID 解決と編集済み表示は、NSH のヘッドレス UI（平文送信の要求前の送信待ち保存と再起動後の照合、`ok` / `deleted` / `unavailable` の反映、照合失敗後の再確認、参加情報の live 更新を待ってからの失敗確定、入力欄が使用中の下書き復元の抑止、添付付き送信の復元と元の ID での再送、本文編集による元の ID の破棄、編集済み表示のアクセシビリティラベルと編集時刻）で確認した。端末通知は、判定・タイトル・本文・宛先入り通知 ID の単体テスト（[src/deviceNotifications.test.ts](src/deviceNotifications.test.ts)）と、NSH のヘッドレス UI（新着未読だけの表示、表示中チャンネル・`in_app_only` の抑止、通知レベル、既読・削除での取り消し、未読バッジ、設定の許可要求とオン・オフ、キーワードの端末通知オフ、おやすみモード）で確認した。Web Push は、購読・公開鍵・クリック先と通知 ID の単体テスト（[src/webPush.test.ts](src/webPush.test.ts)）と、NSH のヘッドレス UI（設定の「プッシュ通知（Web）」のオン・オフと `POST` / `DELETE /api/push/subscriptions`、別アカウントの購読 409 での購読解除、`push.click` イベントでの会話・メッセージ移動と既読）で確認した。Web のカメラ QR は host カメラの取得・フレーム送信・停止と NSH Web の QR カメラ UI で確認し、ブラウザー映像は fake `BrowserRuntime` の単体テストで確認した
-- SFU の大人数通話は、応答・トラック一覧の検証、Opus DTX の SDP 書き換え、ブリッジトラック名の話者変換、Cloudflare Realtime アダプターの publish・pull・answer 再交渉・音声配信・ミュート・マイク差し替え・一覧更新による購読解除・409 など結果不明の pull 失敗でのセッション失敗・切断時解放（[src/sfu.test.ts](src/sfu.test.ts)、2件）、`CallController` の `sfu=1` 付与・`/call/sfu/join` の `cloudflare_only`・publish/pull/answer の中継・`sfu_tracks` の版管理・`sfu_reassign` の無視・`mode_changed` での切替・SFU 失敗時のエラーと退出・遅延 join の破棄（[src/call.test.ts](src/call.test.ts)、10件）、WebView エンジンの `sfu-start` / `sfu-tracks` / `sfu-request`・`sfu-reply` ブリッジとエラー応答、ブラウザーエンジンの SFU 参加・音声要素・スピーカー切替・マイク差し替え・トラック更新・失敗時解放（[src/meshMedia.test.ts](src/meshMedia.test.ts)、9件）、通話バーの SFU 接続状態と映像ボタン非表示、SFU join 失敗のエラー表示（`App.test.tsx`）で確認した。WebView 通話ページの SFU スクリプトも Node の疑似 `RTCPeerConnection` / DOM ハーネスで publish・pull・answer・DTX・音声要素・ミュート・マイク差し替え・停止・失敗表示を確認した。実際の Cloudflare Realtime への接続と実機・ブラウザーでの SFU 音声通話は未検証
+- `nsh check`: 型エラーなし（自前の Rust nshm の doc comment 警告なし）
+- `nsh test`: 249 テストすべて成功（ヘッドレス。Electric 8・ロケール一致 1 を含む）
+- `make nsh-tui-test`: 24 テストすべて成功（`--target tui`）。`make tui-check`: 成功
+- `ext/zoo-native` の `cargo test`: 5 テストすべて成功
+- `nsh package --target web`: 成功。16.3 MB、アプリ JS 1,268,527 bytes（1,239.0 KB）、`host.42f8313fa5.js`
+- `nsh package --target android --abi arm64-v8a,armeabi-v7a,x86_64`: 成功。APK 55,620,852 bytes（SHA-256 `f489b4635dde47d2f5363ce8e2afdd7dc298fce0d858289e64f44c103c4f8b0e`）、アプリ JS 1,268,527 bytes
+- 検証の詳細と未検証事項は [docs/nsh-verification.md](../docs/nsh-verification.md)、自動アップデートは未実装で設計メモのみ [docs/nsh-updater.md](../docs/nsh-updater.md)
+
+### 機能ごとの検証結果
+
+- `nsh test`: 249 テストすべて成功（Electric 8・ロケール一致 1 を含む）。チャンネル一覧のセクション・テーマトピックのフォルダ・探索候補・並び替え・メンバー数・スレッド応答の単体テスト（[src/channelList.test.ts](src/channelList.test.ts)、7件）と、NSH のヘッドレス UI（Pinned / テーマトピックの最長プレフィックスのフォルダ / DMs の並び・開閉状態の端末保存と再起動後の復元、All / Unread / Threads の切り替え、スレッド一覧の続きの読み込みとチャンネル・スレッドを開く操作、チャンネルブラウザーの検索・並び替え・メンバー数・アーカイブ表示・参加・失敗表示・開いて閲覧）を含む。`ext/zoo-native` の `cargo test` は 5 テストすべて成功、`client-types` 全体は 95 件成功（MFM 23 件・リンク 19 件を含む）。MFM の数式・ルビ・アカウント絵文字・見出し・コード色付け・関数の装飾/アニメーションは、共有パーサーのテスト、関数の引数・キーフレームの単体テスト（[src/mfmEffects.test.ts](src/mfmEffects.test.ts)）、NSH のヘッドレス UI（不正な数式のフォールバック、ルビの読みの位置、60秒キャッシュの更新と失敗時のクリア、画像失敗時の頭文字、見出しのアクセシビリティ、コードの構文色、関数のスタイル・累積拡大上限・未知関数の原文・コード/plain の除外）で確認した。MFM の中央寄せ・`$[unixtime]`・`$[clickable]` は、共有パーサーのテスト（`center` 属性・行をまたぐ中央寄せ・`unix_time` メタデータ・TUI の従来テキスト）、[src/mfmEffects.test.ts](src/mfmEffects.test.ts) の日時ラベル・UTC ISO・不正値の検証、NSH のヘッドレス UI（中央揃えのレイアウト、枠線付きタイムゾーン付き日時バッジと読み上げの UTC ISO 説明、不正値の原文、ボタンのアクセシビリティと `mfm.click` の host post、ノートのプレビューでボタンにしないこと）で確認した。チャンネル・メッセージリンクは、共有 Rust パーサーのリンク計画・要約・ノート URL 除外、NSH のヘッドレス UI（短縮表示、カードの各種表示、見られない行き先、スレッド/返信への移動、Home からの移動、Summaly 非送信、タイムアウト後の回復、4xx の即時失敗、開いているチャンネルでは追加取得しないこと、非表示チャンネルの 1 本の changes_only 購読による編集・削除の反映と購読 4xx での非表示）で確認した。BlurHash は、Rust の PNG デコードと不正値の拒否（`ext/zoo-native`）、キャッシュ付き変換（[src/blurhash.test.ts](src/blurhash.test.ts)）、NSH のヘッドレス UI（チャンネルのセンシティブ画像と Home 画像の覆いに有効な BlurHash を表示し、再表示で戻り、不正値は従来の覆いへフォールバックすること）で確認した。チャンネルノートは、入力検証・一覧カーソル（[src/notes.test.ts](src/notes.test.ts)）、NSH のヘッドレス UI（Zeee の AuthZ 連携、前面復帰後の候補取得、検索・続きの読み込み、同期中のページの無効化、Zeee ページの取り込みと詳細表示、Zeee を開く操作、確認後の同期解除、アカウント連携解除の `expected_revision` と失効警告、非公開チャンネルでの同期停止表示、全ページ取得による並べ替えの移動・元に戻す・保存・409 競合の再読み込み）で確認した。下書きの送信 ID 解決と編集済み表示は、NSH のヘッドレス UI（平文送信の要求前の送信待ち保存と再起動後の照合、`ok` / `deleted` / `unavailable` の反映、照合失敗後の再確認、参加情報の live 更新を待ってからの失敗確定、入力欄が使用中の下書き復元の抑止、添付付き送信の復元と元の ID での再送、本文編集による元の ID の破棄、編集済み表示のアクセシビリティラベルと編集時刻）で確認した。端末通知は、判定・タイトル・本文・宛先入り通知 ID の単体テスト（[src/deviceNotifications.test.ts](src/deviceNotifications.test.ts)）と、NSH のヘッドレス UI（新着未読だけの表示、表示中チャンネル・`in_app_only` の抑止、通知レベル、既読・削除での取り消し、未読バッジ、設定の許可要求とオン・オフ、キーワードの端末通知オフ、おやすみモード）で確認した。Web Push は、購読・公開鍵・クリック先と通知 ID の単体テスト（[src/webPush.test.ts](src/webPush.test.ts)）と、NSH のヘッドレス UI（設定の「プッシュ通知（Web）」のオン・オフと `POST` / `DELETE /api/push/subscriptions`、別アカウントの購読 409 での購読解除、`push.click` イベントでの会話・メッセージ移動と既読）で確認した。Web のカメラ QR は host カメラの取得・フレーム送信・停止と NSH Web の QR カメラ UI で確認し、ブラウザー映像は fake `BrowserRuntime` の単体テストで確認した
+- SFU の大人数通話は、応答・トラック一覧の検証、Opus DTX の SDP 書き換え、ブリッジトラック名の話者変換、Cloudflare Realtime アダプターの publish・pull・answer 再交渉・音声配信・ミュート・マイク差し替え・一覧更新による購読解除・409 など結果不明の pull 失敗でのセッション失敗・切断時解放（[src/sfu.test.ts](src/sfu.test.ts)、2件）、`CallController` の `sfu=1` 付与・`/call/sfu/join` の `cloudflare_only`・publish/pull/answer の中継・`sfu_tracks` の版管理・`sfu_reassign` の無視・`mode_changed` での切替・SFU 失敗時のエラーと退出・遅延 join の破棄（[src/call.test.ts](src/call.test.ts)、10件）、WebView エンジンの `sfu-start` / `sfu-tracks` / `sfu-request`・`sfu-reply` ブリッジとエラー応答、ブラウザーエンジンの SFU 参加・音声要素・スピーカー切替・マイク差し替え・トラック更新・失敗時解放（[src/meshMedia.test.ts](src/meshMedia.test.ts)、9件）、通話バーの SFU 接続状態と映像ボタン非表示、SFU join 失敗のエラー表示（`test/`）で確認した。WebView 通話ページの SFU スクリプトも Node の疑似 `RTCPeerConnection` / DOM ハーネスで publish・pull・answer・DTX・音声要素・ミュート・マイク差し替え・停止・失敗表示を確認した。実際の Cloudflare Realtime への接続と実機・ブラウザーでの SFU 音声通話は未検証
 - 下書きの翻訳は、NSH のヘッドレス UI（平文チャンネルで翻訳ボタンの有効化、英語への翻訳と `channel_id` / `text` / `target_lang` の送信、翻訳後の下書き置き換えと「元に戻す」、日本語の敬体指定 `form: "polite"`）で確認した
 - UI の共通化と操作性は、NSH のヘッドレス UI（絵文字ピッカーとリアクション追加の検索・挿入・送信、サイドバーと会話ヘッダーの高さ一致・会話ヘッダーだけにチャンネル名があること・同期中表示がないこと、ソフトウェアキーボード表示時に composer がキーボードより上に収まること、ダークモードでの入力欄の背景切替とプレースホルダー表示・単一行入力欄の高さ 44 px、Android の戻る操作）で確認した
 - 管理者向け設定は、レスポンス正規化・テーマトピック検証・Slack 対応付け/一覧分割/一括操作の単体テスト（[src/admin.test.ts](src/admin.test.ts)、5件）と、NSH のヘッドレス UI（非管理者で入口を出さないこと、メンバー権限の付与・剥奪・確認ダイアログ・最後の管理者の 409・検索、既定チャンネルの選択と `default_channel_unavailable` での再読み込み・選択の復元、テーマトピックの追加・不正値の拒否・保存、LTL ルールの 400 後の再試行と保存、App 投稿設定の切り替え、統合の状態の失敗後再試行と表示、Slack ZIP の選択・presigned PUT・解析依頼・対応付け・開始・進捗、ZIP 削除の確認、添付再取得、403 の表示）で確認した
@@ -422,8 +450,8 @@ Nix 開発シェル（`nix develop`）には `nsh` CLI v0.12.0 と wasm ビル�
 - チャンネル/DM の音声通話は、参加者・状態・招待の正規化と `CallController` の単体テスト（[src/call.test.ts](src/call.test.ts)、10件。オーディオデバイス一覧・マイク/スピーカー切り替え・既定マイクへのフォールバック・出力非対応時の解除を含む）、mesh ページと WebView/ブラウザーエンジンの単体テスト（[src/meshMedia.test.ts](src/meshMedia.test.ts)、9件）、NSH のヘッドレス UI（チャンネルヘッダーからの参加、room_state の参加者表示、ミュートの state 送信、音声設定シートの保存済み設定の読み込みと切り替え・保存、既定マイクの既定選択とスピーカー非対応の表示、メンバー招待と取り消し、退出、着信招待の応答→参加、拒否）で確認した。WebView ページのスクリプトを疑似 `RTCPeerConnection` で実行し、offer / answer / candidate 交換・複数ピア・ミュート・停止時のトラック解放も確認した。WebView 内の実際の WebRTC 音声通話・複数人通話・実機のマイク権限は未検証
 - QR ライブカメラは、WebView 用のカメラページとメッセージ検証・Web の host カメラフレームのデコードの単体テスト（[src/qrScanner.test.ts](src/qrScanner.test.ts)、3件）、Web の host カメラ取得・フレーム送信・エラー・停止のテスト（[src/webHost.test.ts](src/webHost.test.ts)、1件）、NSH の Web カメラ読み取り UI（`camera.startQr` / `camera.stopQr`、フレーム処理、権限拒否の表示、中止）で確認した。実機・エミュレーター・ブラウザーでの実際のカメラ許可と QR 読み取りは未検証
 - ネイティブ Push とシークレットストアは、`src/nativePush.test.ts`（3件）・`src/secureStore.test.ts`（2件）・`src/rtcMedia.test.ts`（3件）の単体テストと、NSH のヘッドレス UI（iOS の設定画面での APNs 登録・テスト通知送信・無効化時の失効と receipt の削除）で確認した。実機の APNs 配送・権限ダイアログと iOS Keychain は未検証。Android 17.0 エミュレーターでは Dev server ログイン後に `no_backup/nsh-secure-storage` の暗号化ファイルへ `zoo.nsh.auth` が保存され、WebView/NSH Storage に平文が残らないことを確認した（[docs/nsh-verification.md](../docs/nsh-verification.md)）。画面ロック中の挙動・生体認証・実機での確認は未実施
-- `nix develop .#android` から `nsh package --target android --abi arm64-v8a,armeabi-v7a,x86_64` が成功。APK 約 55.6 MB（55,612,660 bytes。arm64-v8a / armeabi-v7a / x86_64 と `icon.svg` から生成したランチャーアイコンを含み、`aapt2 dump permissions` で `android.permission.CAMERA`・`android.permission.RECORD_AUDIO`・`android.permission.MODIFY_AUDIO_SETTINGS` などを確認した。アプリ本体の JS バンドル 1,228,538 bytes（1,199.7 KB）、bytecode 約 1.6 MB。絵文字カタログ 1,850,567 bytes を含む。NSH 0.11.1 の 53,507,316 bytes から約 2.1 MB 増えた）
-- `nix develop` から追加の環境変数なしで `nsh package --target web` が成功し、`.nsh/out/Zoo NSH/`（16.2 MB、WASM ランタイムと初回表示時に読み込む数式モジュール・フォント込み、アプリの JS は 1,228,538 bytes（1,199.7 KB）、`icon.svg` から生成した 32/180/192/512 のアイコンと `host.<digest>.js` を含む）を生成。`manifest.webmanifest` は `display: standalone`、相対 `start_url` / `scope`、192/512 アイコンの PNG を持ち、`index.html` には favicon と apple-touch-icon の link が入る。`nsh.json` のカスタムスキームは Web では使わず、同じオリジンの `/auth/reauth-callback.html` をログインと再認証の戻り先に使う。`nsh test --target web` ではブラウザー上で暗号化未設定の画面まで表示され、wasm の乱数バックエンドと E2EE の初期化が動くことを確認した（ブラウザーの既定ロケールが日本語のため、英語文言を待つテストは一致しない）
+- `nix develop .#android` から `nsh package --target android --abi arm64-v8a,armeabi-v7a,x86_64` が成功。APK 約 55.6 MB（55,620,852 bytes。arm64-v8a / armeabi-v7a / x86_64 と `icon.svg` から生成したランチャーアイコンを含み、`aapt2 dump permissions` で `android.permission.CAMERA`・`android.permission.RECORD_AUDIO`・`android.permission.MODIFY_AUDIO_SETTINGS` などを確認した。アプリ本体の JS バンドル 1,268,527 bytes（1,239.0 KB）、bytecode 約 1.6 MB。絵文字カタログ 1,850,567 bytes を含む。NSH 0.11.1 の 53,507,316 bytes から約 2.1 MB 増えた）
+- `nix develop` から追加の環境変数なしで `nsh package --target web` が成功し、`.nsh/out/Zoo NSH/`（16.3 MB、WASM ランタイムと初回表示時に読み込む数式モジュール・フォント込み、アプリの JS は 1,268,527 bytes（1,239.0 KB）、`icon.svg` から生成した 32/180/192/512 のアイコンと `host.<digest>.js` を含む）を生成。`manifest.webmanifest` は `display: standalone`、相対 `start_url` / `scope`、192/512 アイコンの PNG を持ち、`index.html` には favicon と apple-touch-icon の link が入る。`nsh.json` のカスタムスキームは Web では使わず、同じオリジンの `/auth/reauth-callback.html` をログインと再認証の戻り先に使う。`nsh test --target web` ではブラウザー上で暗号化未設定の画面まで表示され、wasm の乱数バックエンドと E2EE の初期化が動くことを確認した（ブラウザーの既定ロケールが日本語のため、英語文言を待つテストは一致しない）
 - 実際のブラウザーと Android エミュレーターでの確認: [docs/nsh-verification.md](../docs/nsh-verification.md) に手順と結果をまとめた。Firefox 159（headless、fake media）でパッケージ済み Web 版をモック backend に対して動かし、Dev server ログイン、SFU の join（`cloudflare_only`）、publish（Opus + `usedtx=1` + candidates）、pull（`t1` → `t2` の `sfu_tracks` 更新）、`sfu-connected` の表示、ミュートの `/call/state`、退出の `/call/leave` を確認した。Android 17.0 エミュレーター（`emulator-5554`）に APK を入れて同じモック backend に接続し、ログイン・チャンネル表示・マイク権限の許可・Android WebView からの `/call/sfu/cf/publish`（Opus + `usedtx=1` + candidates）・失敗時の通話エラーと退出を確認した。この検証で Android WebView の `getUserMedia` に `MODIFY_AUDIO_SETTINGS` が必須と分かったため `nsh.json` の `android.permissions` に追加した。実 Cloudflare Realtime・実機の音声通話・APNs・FCM・カメラ QR は引き続き未検証
 - `make tui-check`: client-core と TUI の fmt・clippy・テストが成功。共有パーサーに追加した `center` / `unix_time` は TUI のテキスト表示を変えず、`center` は `<center>` のタグを外した文字列のまま
 - メッセージ・ノート・ホーム等の MFM の中央寄せ・`$[unixtime]`・`$[clickable]` は、パッケージした Web サイトを Chromium で開いても確認した。中央寄せは外側ブロック 640px の中で内側の 96px テキストが 272px 右に置かれ、`$[clickable.ev=ping]` の `role="button"` を押すと `mfm-click` DOM イベント（detail `ping`）が発火し、`$[unixtime 0]` は `1970/1/1 9:00:00 JST` のラベルと UTC ISO の読み上げ説明を表示した
