@@ -17,7 +17,7 @@ export interface SessionMutableState {
   markReadGeneration: number;
   markedReadChannelId: string | null;
   markedReadMessageId: string | null;
-  refreshPromise: Promise<"ok" | "expired" | "transient"> | null;
+  refreshPromise: Promise<"ok" | "expired" | "transient" | "stale"> | null;
   discovery: Discovery | null;
   discoveryIssuer: string | null;
   cacheUserId: string | null;

@@ -1,4 +1,4 @@
-import { AccessTokenRefreshError, fetchDiscovery, refreshAccessToken, trimBaseUrl } from "../auth";
+import { AccessTokenRefreshError, fetchDiscovery, refreshAccessToken, sameAuthSession, trimBaseUrl } from "../auth";
 import type { StoredAuth } from "../auth";
 import { CallController } from "../call";
 import { NativePushController } from "../nativePush";
@@ -17,7 +17,7 @@ export class TransientAuthError extends Error {
   }
 }
 
-type RefreshOutcome = "ok" | "expired" | "transient";
+type RefreshOutcome = "ok" | "expired" | "transient" | "stale";
 
 export interface NetworkRuntimeDeps {
   auth: Signal<StoredAuth | null>;
@@ -103,7 +103,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     if (outcome === "ok" && next && next.mode === "oidc") {
       return next.tokens.access_token;
     }
-    if (outcome === "transient") {
+    if (outcome === "transient" || outcome === "stale") {
       throw new TransientAuthError();
     }
     throw new ApiError("Session expired", 401);
@@ -123,12 +123,21 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
         }
         const result = await refreshAccessToken(current, ep);
         if (!isCurrent()) return "expired";
+        const latest = auth();
+        if (!latest || latest.mode !== "oidc" || !sameAuthSession(latest, current)) {
+          return "stale";
+        }
         auth.set(result.auth);
         sessionState.discovery = result.discovery;
         sessionState.discoveryIssuer = current.issuer;
         await saveAuth(result.auth, current);
         return "ok";
       } catch (error) {
+        if (!isCurrent()) return "expired";
+        const latest = auth();
+        if (!latest || latest.mode !== "oidc" || !sameAuthSession(latest, current)) {
+          return "stale";
+        }
         if (error instanceof AccessTokenRefreshError && !error.transient) {
           return "expired";
         }
@@ -156,6 +165,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     }
     const outcome = await refreshCurrentAuthOutcome();
     if (outcome === "ok") return true;
+    if (outcome === "stale") return false;
     if (outcome === "transient") {
       throw new TransientAuthError();
     }

@@ -415,3 +415,96 @@ test("refreshes an expired OIDC token before reading /users/me", async () => {
   expect(tokens.access_token).toBe("new-access");
   expect(tokens.refresh_token).toBe("refresh-new");
 });
+
+test("does not apply an old token refresh after logout and another login", async () => {
+  const now = 1_800_000_000_000;
+  const auth = JSON.stringify({
+    mode: "oidc",
+    apiBaseUrl: "https://zoo.test",
+    issuer: DEFAULTS.issuer,
+    clientId: DEFAULTS.clientId,
+    resource: DEFAULTS.resource,
+    scope: DEFAULTS.scope,
+    userId: "u1",
+    tokens: {
+      access_token: "old-access",
+      refresh_token: "refresh-1",
+      expires_at: Math.floor(now / 1000) + 63,
+      token_type: "Bearer",
+    },
+  });
+  let refreshStarted = false;
+  let releaseRefresh: ((value: unknown) => void) | null = null;
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    clock: { time: now },
+    storage: { "zoo.nsh.auth": auth },
+    network: baseRoutes({
+      "GET https://account.zli.works/api/auth/.well-known/openid-configuration": {
+        body: {
+          issuer: DEFAULTS.issuer,
+          token_endpoint: "https://account.zli.works/api/auth/token",
+        },
+      },
+      "POST https://account.zli.works/api/auth/token": () => {
+        refreshStarted = true;
+        return new Promise((resolve) => {
+          releaseRefresh = resolve;
+        });
+      },
+      "GET https://zoo.test/api/users/me": (request: StubRequest) => {
+        if (request.headers["x-dev-user"] === "u2") {
+          return { body: { id: "u2", user_name: "bob", display_name: "Bob" } };
+        }
+        return { body: { id: "u1", user_name: "alice", display_name: "Alice" } };
+      },
+      "GET https://zoo.test/api/activitypub/profile": {
+        body: {
+          display_name: "",
+          default_display_name: "Alice",
+          summary: "",
+          federation_enabled: false,
+        },
+      },
+    }),
+  });
+  await app.waitFor("text:general");
+  await app.clock!.fastForward(4000);
+  await app.press("text:general");
+  await app.waitUntil(() => refreshStarted);
+  await app.press("text:Settings");
+  await app.press("text:Sign out");
+  await app.waitFor("text:Sign in to Zoo");
+  await app.press("text:Dev server");
+  await app.clear("id:dev-server-url");
+  await app.type("id:dev-server-url", "https://zoo.test");
+  await app.clear("id:dev-user-id");
+  await app.type("id:dev-user-id", "u2");
+  await app.press("text:Sign in");
+  await app.waitFor("text:general");
+  releaseRefresh!({
+    body: {
+      access_token: "old-new-access",
+      refresh_token: "refresh-2",
+      expires_in: 3600,
+      token_type: "Bearer",
+    },
+  });
+  await app.wait(100);
+  const stored = JSON.parse(app.storage()["zoo.nsh.auth"] ?? "null") as Record<
+    string,
+    unknown
+  >;
+  expect(stored.mode).toBe("dev");
+  expect(stored.devUserId).toBe("u2");
+  const requestCount = app.requests().length;
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+  const messageRequest = app
+    .requests()
+    .slice(requestCount)
+    .find((request) => request.url.includes("/api/shapes/messages"));
+  expect(messageRequest).toBeDefined();
+  expect(messageRequest!.headers["x-dev-user"]).toBe("u2");
+  expect(messageRequest!.headers["authorization"]).toBeUndefined();
+});
