@@ -1,5 +1,13 @@
 import { expect, open, test } from "nsh/test";
-import { type StubRequest, baseRoutes, channelShape, expectConfirmDialog, insert, shapeResponse } from "./harness";
+import {
+  type StubRequest,
+  baseRoutes,
+  channelShape,
+  expectConfirmDialog,
+  insert,
+  routesWithoutPostMessages,
+  shapeResponse,
+} from "./harness";
 
 test("opens a thread, shows replies and sends a reply with parent_id", async () => {
   const auth = JSON.stringify({
@@ -929,4 +937,89 @@ test("stops uploading attachments after switching channels on a wide layout", as
           request.method === "PUT" && request.url.startsWith("https://upload.test/"),
       ).length,
   ).toBe(1);
+});
+
+test("does not restore a removed attachment after switching channels", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  let postCount = 0;
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    width: 1080,
+    height: 800,
+    storage: { "zoo.nsh.auth": auth },
+    network: routesWithoutPostMessages({
+      "GET https://zoo.test/api/shapes/*": (request: StubRequest) => {
+        const url = new URL(request.url);
+        if (url.pathname === "/api/shapes/channel_users") {
+          return shapeResponse([
+            insert("c1:u1", { channel_id: "c1", user_id: "u1" }),
+            insert("c2:u1", { channel_id: "c2", user_id: "u1" }),
+            insert("c3:u1", { channel_id: "c3", user_id: "u1" }),
+            insert("dm1:u1", { channel_id: "dm1", user_id: "u1" }),
+          ]);
+        }
+        return channelShape(request);
+      },
+      "POST https://zoo.test/api/attachments/presign": (request: StubRequest) => {
+        const body = JSON.parse(request.body ?? "{}") as Record<string, unknown>;
+        return {
+          status: 200,
+          body: {
+            data: {
+              attachment_id: "att-removed",
+              upload_url: "https://upload.test/att-removed",
+              storage_key: `attachments/c1/${String(body.file_name)}`,
+            },
+            txid: null,
+          },
+        };
+      },
+      "PUT https://upload.test/att-removed": { status: 200, body: "" },
+      "POST https://zoo.test/api/messages": () => {
+        postCount += 1;
+        return { status: 500, body: { error: "server exploded" } };
+      },
+    }),
+  });
+  await app.waitFor("text:general");
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+  app.onPick(() => [
+    { name: "removed.txt", type: "text/plain", data: new Uint8Array([1, 2, 3]) },
+  ]);
+  await app.press("id:conversation-composer >> label:Attach files");
+  await app.waitFor("text:removed.txt");
+  await app.type("id:conversation-composer >> id:composer", "failed with file");
+  await app.press("id:conversation-composer >> text:Send");
+  await app.waitUntil(() => postCount === 1);
+  await app.waitFor("text:server exploded");
+  await app.waitUntil(
+    () => app.value("id:conversation-composer >> id:composer") === "failed with file",
+  );
+  await app.waitFor("text:removed.txt");
+
+  await app.press("id:conversation-composer >> label:Remove attachment");
+  await app.waitFor("text:removed.txt", { state: "gone" });
+  await app.press("text:random");
+  await app.waitFor("text:random message");
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+  expect(app.shows("text:removed.txt")).toBe(false);
+  expect(app.value("id:conversation-composer >> id:composer")).toBe("failed with file");
+
+  await app.press("id:conversation-composer >> text:Send");
+  await app.waitUntil(() => postCount === 2);
+  const posts = app
+    .requests()
+    .filter(
+      (request) =>
+        request.method === "POST" && request.url.endsWith("/api/messages"),
+    );
+  const body = JSON.parse(posts[1].body ?? "{}") as Record<string, unknown>;
+  expect(body.attachment_ids).toBeUndefined();
+  expect(body.content).toBe("failed with file");
 });

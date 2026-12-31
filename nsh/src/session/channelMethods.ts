@@ -7,7 +7,7 @@ import type { RtcMediaEngine } from "../rtcMedia";
 import { SipController } from "../sip";
 import { displayNameOf, normalizeReadState, parseJsonObject, parseOneToOneDmIds } from "../types";
 import type { Channel, PendingSend, ReadState, RecoveredSend, User } from "../types";
-import type { Session } from "./contract";
+import { newId, type Session } from "./contract";
 import { t } from "nsh/i18n";
 import type { Signal } from "nsh";
 import type { SessionMutableState } from "./state";
@@ -42,7 +42,7 @@ export interface ChannelMethodsDeps {
   users: Signal<Record<string, User>>;
 }
 
-export function createChannelMethods(deps: ChannelMethodsDeps): Pick<Session, "joinChannel" | "markChannelRead" | "getDraft" | "setDraft" | "clearDraft" | "setComposerAttachmentCount" | "recheckPendingSends" | "recoverPendingSend" | "isMember" | "joinedChannels" | "publicChannels" | "channelTitle" | "channelDescription" | "dispose"> {
+export function createChannelMethods(deps: ChannelMethodsDeps): Pick<Session, "joinChannel" | "markChannelRead" | "getDraft" | "setDraft" | "clearDraft" | "setComposerAttachmentCount" | "removeRecoveredAttachment" | "recheckPendingSends" | "recoverPendingSend" | "isMember" | "joinedChannels" | "publicChannels" | "channelTitle" | "channelDescription" | "dispose"> {
   const {
     apiFetch,
     auth,
@@ -176,6 +176,36 @@ export function createChannelMethods(deps: ChannelMethodsDeps): Pick<Session, "j
     setComposerAttachmentCount(key, count) {
       if (count <= 0) composerAttachmentCounts.delete(key);
       else composerAttachmentCounts.set(key, count);
+    },
+
+    removeRecoveredAttachment(key, attachmentId) {
+      const recovered = recoveredSends();
+      const entry = recovered[key];
+      if (!entry) return;
+      const remainingAttachments = (entry.attachments ?? []).filter(
+        (attachment) => attachment.id !== attachmentId,
+      );
+      const remainingIds = entry.attachment_ids.filter((id) => id !== attachmentId);
+      if (
+        remainingAttachments.length === (entry.attachments?.length ?? 0) &&
+        remainingIds.length === entry.attachment_ids.length
+      ) {
+        return;
+      }
+      const nextRecovered = { ...recovered };
+      if (entry.text === "" && remainingAttachments.length === 0) {
+        delete nextRecovered[key];
+      } else {
+        nextRecovered[key] = {
+          // 添付を変えたら、戻した送信とは別の内容として元の送信 ID は使わない。
+          id: newId(),
+          text: entry.text,
+          attachment_ids: remainingIds,
+          ...(remainingAttachments.length > 0 ? { attachments: remainingAttachments } : {}),
+        };
+      }
+      recoveredSends.set(nextRecovered);
+      schedulePersist();
     },
 
     recheckPendingSends() {

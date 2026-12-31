@@ -478,11 +478,16 @@ export function Composer(props: {
                     <UiButton
                       variant="ghost"
                       size="iconSm"
-                      onPress={() =>
+                      onPress={() => {
+                        const attachmentId = attachment().id;
                         pendingAttachments.update((list) =>
-                          list.filter((item) => item.id !== attachment().id),
-                        )
-                      }
+                          list.filter((item) => item.id !== attachmentId),
+                        );
+                        const currentKey = key();
+                        if (currentKey) {
+                          session.removeRecoveredAttachment(currentKey, attachmentId);
+                        }
+                      }}
                       accessibilityLabel={t("chat.removeAttachment")}
                       class="rounded-full"
                     >

@@ -951,6 +951,7 @@ export interface Session {
   setDraft(key: string, value: string): void;
   clearDraft(key: string): void;
   setComposerAttachmentCount(key: string, count: number): void;
+  removeRecoveredAttachment(key: string, attachmentId: string): void;
   recheckPendingSends(): void;
   recoverPendingSend(id: string): Promise<SendResult>;
   isMember(channelId: string, userId?: string | null): boolean;
