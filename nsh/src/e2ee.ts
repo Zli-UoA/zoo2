@@ -232,14 +232,10 @@ export class E2eeManager {
   static async open(callbacks: E2eeCallbacks, baseUrl: string): Promise<E2eeManager> {
     const userId = callbacks.userId();
     const storage = e2eeStorageKeys(baseUrl, userId);
-    let stateJson: string | null = null;
-    let storageKey: string | null = null;
-    try {
-      stateJson = await secretStore().read(storage.stateKey);
-      storageKey = await secretStore().read(storage.keyKey);
-    } catch {
-      // Storage failure behaves like a new device; the session will surface the error.
-    }
+    // 読み取り失敗は「未登録」として扱わない。既存の鍵を空の状態で上書きしないよう、
+    // 呼び出し側（startE2ee）へエラーを伝える。
+    const stateJson = await secretStore().read(storage.stateKey);
+    const storageKey = await secretStore().read(storage.keyKey);
     let store: E2eeStore;
     try {
       store = new E2eeStore(userId, stateJson, storageKey);
@@ -260,12 +256,9 @@ export class E2eeManager {
   async save(): Promise<void> {
     const state = this.store.stateJson();
     const key = this.store.storageKey();
-    try {
-      await secretStore().write(this.storage.keyKey, key);
-      await secretStore().write(this.storage.stateKey, state);
-    } catch {
-      // The state is still live in memory; the next operation retries persisting it.
-    }
+    // 保存に失敗した状態のまま受信確認（ack）や完了表示へ進まないよう、例外を呼び出し側へ返す。
+    await secretStore().write(this.storage.keyKey, key);
+    await secretStore().write(this.storage.stateKey, state);
   }
 
   async clearStorage(): Promise<void> {

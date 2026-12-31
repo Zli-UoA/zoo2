@@ -48,3 +48,47 @@ test("secret store falls back when the platform secret store is unavailable", as
   await store.remove("zoo.nsh.auth");
   expect(legacy.values["zoo.nsh.auth"]).toBeUndefined();
 });
+
+test("secret store does not treat read failures as missing entries", async () => {
+  const locked = {
+    read: async () => {
+      const error = new Error("locked") as Error & { code: string };
+      error.code = "ERR_SECURE_STORAGE_LOCKED";
+      throw error;
+    },
+    write: async () => {},
+    delete: async () => {},
+    containsKey: async () => false,
+    readAll: async () => ({}),
+    deleteAll: async () => {},
+    isProtectedDataAvailable: async () => true,
+    protectedDataAvailable: () => true,
+    onProtectedDataChange: () => () => {},
+  };
+  const legacy = memoryFallback({ "zoo.nsh.auth": "legacy" });
+  const store = new SecretStore(locked as unknown as SecureStorage, legacy.fallback);
+  let failed = false;
+  try {
+    await store.read("zoo.nsh.auth");
+  } catch {
+    failed = true;
+  }
+  expect(failed).toBe(true);
+  expect(legacy.values["zoo.nsh.auth"]).toBe("legacy");
+
+  const failingFallback: SecretFallback = {
+    read: async () => {
+      throw new Error("storage unavailable");
+    },
+    write: async () => {},
+    delete: async () => {},
+  };
+  const fallbackOnly = new SecretStore(null, failingFallback);
+  let fallbackFailed = false;
+  try {
+    await fallbackOnly.read("zoo.nsh.auth");
+  } catch {
+    fallbackFailed = true;
+  }
+  expect(fallbackFailed).toBe(true);
+});

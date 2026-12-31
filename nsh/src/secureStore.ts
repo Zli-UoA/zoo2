@@ -64,13 +64,11 @@ export class SecretStore {
         if (value !== null) return value;
       } catch (error) {
         if (unavailable(error)) this.secureUnavailable = true;
+        else throw error;
       }
     }
-    try {
-      legacy = await this.fallback.read(key);
-    } catch {
-      return null;
-    }
+    // 読み取り失敗は「未登録」と区別する。空の状態で上書きしないよう、呼び出し側へ伝える。
+    legacy = await this.fallback.read(key);
     if (legacy === null || !this.secure || this.secureUnavailable) return legacy;
     // Migrate the legacy plaintext entry once the secret store accepts writes.
     try {
