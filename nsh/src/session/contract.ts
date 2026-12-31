@@ -531,11 +531,11 @@ export interface Session {
   uploadAttachment(
     channelId: string,
     file: File,
-  ): Promise<{ ok: boolean; attachment?: AttachmentDisplay; error?: string }>;
+  ): Promise<{ ok: boolean; attachment?: AttachmentDisplay; error?: string; sessionChanged?: boolean }>;
   uploadEncryptedAttachment(
     channelId: string,
     file: File,
-  ): Promise<{ ok: boolean; attachment?: EncryptedAttachmentInfo; error?: string }>;
+  ): Promise<{ ok: boolean; attachment?: EncryptedAttachmentInfo; error?: string; sessionChanged?: boolean }>;
   attachmentUrl(attachmentId: string): string | null;
   loadAttachmentBytes(
     attachmentId: string,

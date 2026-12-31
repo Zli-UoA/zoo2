@@ -250,6 +250,11 @@ export function Composer(props: {
   const attach = async () => {
     const channelId = session.activeChannelId();
     if (!channelId || uploading() || editing()) return;
+    const authAtPick = session.auth();
+    const sessionUnchanged = () => {
+      const latest = session.auth();
+      return authAtPick !== null && latest !== null && sameAuthIdentity(latest, authAtPick);
+    };
     let picked;
     try {
       picked = await Picker.pickFiles({
@@ -261,10 +266,11 @@ export function Composer(props: {
       session.notice.set(error instanceof Error ? error.message : String(error));
       return;
     }
-    if (picked.length === 0) return;
+    if (picked.length === 0 || !sessionUnchanged()) return;
     uploading.set(true);
     const encryptedChannel = encrypted();
     for (const entry of picked) {
+      if (!sessionUnchanged()) break;
       if (pendingAttachments().length >= MAX_ATTACHMENTS_PER_MESSAGE) break;
       if (entry.status !== "read" || !entry.file) {
         session.notice.set(t("chat.attachmentTooLarge", { name: entry.name }));
@@ -272,6 +278,7 @@ export function Composer(props: {
       }
       if (encryptedChannel) {
         const result = await session.uploadEncryptedAttachment(channelId, entry.file);
+        if (!sessionUnchanged() || result.sessionChanged) break;
         if (result.ok && result.attachment) {
           const attachment = result.attachment;
           pendingAttachments.update((list) => [
@@ -281,6 +288,7 @@ export function Composer(props: {
         }
       } else {
         const result = await session.uploadAttachment(channelId, entry.file);
+        if (!sessionUnchanged() || result.sessionChanged) break;
         if (result.ok && result.attachment) {
           const attachment = result.attachment;
           pendingAttachments.update((list) => [

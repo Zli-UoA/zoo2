@@ -1,5 +1,6 @@
 import { openUrl, signal } from "nsh";
 import { ENCRYPTED_ATTACHMENT_CONTENT_TYPE, ENCRYPTED_ATTACHMENT_FILE_NAME, MAX_ATTACHMENT_FILE_SIZE, MAX_PDF_PREVIEW_BYTES, attachmentFileName, encryptedAttachmentCacheKey, isBlockedAttachment, resolveAttachmentContentType } from "../attachments";
+import { sameAuthIdentity, type StoredAuth } from "../auth";
 import type { E2eeStatus } from "../e2ee";
 import { asString } from "../types";
 import type { AttachmentDisplay, EncryptedAttachmentInfo } from "../types";
@@ -11,6 +12,7 @@ import type { SessionMutableState } from "./state";
 export interface AttachmentMethodsDeps {
   loadEncryptedAttachment: (info: EncryptedAttachmentInfo, options?: { retry?: boolean }) => Promise<EncryptedAttachmentLoadResult>;
   apiFetch: (path: string, init?: RequestInit, retry?: boolean) => Promise<Response>;
+  auth: Signal<StoredAuth | null>;
   attachmentUrls: Signal<Record<string, string>>;
   e2eeStatus: Signal<E2eeStatus>;
   encryptedAttachmentFailures: Map<string, EncryptedAttachmentLoadCode>;
@@ -29,6 +31,7 @@ export function createAttachmentMethods(deps: AttachmentMethodsDeps): Pick<Sessi
   const {
     loadEncryptedAttachment,
     apiFetch,
+    auth,
     attachmentUrls,
     e2eeStatus,
     encryptedAttachmentFailures,
@@ -45,6 +48,13 @@ export function createAttachmentMethods(deps: AttachmentMethodsDeps): Pick<Sessi
 
   return {
     async uploadAttachment(channelId, file) {
+      const session = auth();
+      if (!session) return { ok: false, error: "Not signed in", sessionChanged: true };
+      const sessionIsCurrent = () => {
+        const latest = auth();
+        return latest !== null && sameAuthIdentity(latest, session);
+      };
+      const sessionChanged = () => !sessionIsCurrent();
       if (isChannelEncryptedById(channelId)) {
         const message = t("e2ee.errors.plaintextAttachment");
         notice.set(message);
@@ -52,6 +62,9 @@ export function createAttachmentMethods(deps: AttachmentMethodsDeps): Pick<Sessi
       }
       const contentType = file.type.trim() || "application/octet-stream";
       try {
+        if (sessionChanged()) {
+          return { ok: false, error: "Session changed", sessionChanged: true };
+        }
         const presignResponse = await apiFetch("/api/attachments/presign", {
           method: "POST",
           body: JSON.stringify({
@@ -61,6 +74,9 @@ export function createAttachmentMethods(deps: AttachmentMethodsDeps): Pick<Sessi
             content_type: contentType,
           }),
         });
+        if (sessionChanged()) {
+          return { ok: false, error: "Session changed", sessionChanged: true };
+        }
         const raw: unknown = await presignResponse.json();
         const envelope =
           raw && typeof raw === "object" && !Array.isArray(raw)
@@ -75,6 +91,9 @@ export function createAttachmentMethods(deps: AttachmentMethodsDeps): Pick<Sessi
         if (!attachmentId || !uploadUrl) {
           throw new Error("Invalid presign response");
         }
+        if (sessionChanged()) {
+          return { ok: false, error: "Session changed", sessionChanged: true };
+        }
         const response = await fetch(uploadUrl, {
           method: "PUT",
           headers: { "Content-Type": contentType },
@@ -83,6 +102,9 @@ export function createAttachmentMethods(deps: AttachmentMethodsDeps): Pick<Sessi
         if (!response.ok) {
           const detail = await response.text().catch(() => "");
           throw new Error(`Upload failed: HTTP ${response.status}${detail ? ` ${detail}` : ""}`);
+        }
+        if (sessionChanged()) {
+          return { ok: false, error: "Session changed", sessionChanged: true };
         }
         const attachment: AttachmentDisplay = {
           id: attachmentId,
@@ -93,12 +115,22 @@ export function createAttachmentMethods(deps: AttachmentMethodsDeps): Pick<Sessi
         return { ok: true, attachment };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        if (sessionChanged()) {
+          return { ok: false, error: message, sessionChanged: true };
+        }
         notice.set(message);
         return { ok: false, error: message };
       }
     },
 
     async uploadEncryptedAttachment(channelId, file) {
+      const session = auth();
+      if (!session) return { ok: false, error: "Not signed in", sessionChanged: true };
+      const sessionIsCurrent = () => {
+        const latest = auth();
+        return latest !== null && sameAuthIdentity(latest, session);
+      };
+      const sessionChanged = () => !sessionIsCurrent();
       if (!isChannelEncryptedById(channelId)) {
         const message = t("e2ee.errors.encryptedAttachmentOnly");
         notice.set(message);
@@ -139,9 +171,15 @@ export function createAttachmentMethods(deps: AttachmentMethodsDeps): Pick<Sessi
         return { ok: false, error: message };
       }
       try {
+        if (sessionChanged()) {
+          return { ok: false, error: "Session changed", sessionChanged: true };
+        }
         const name = attachmentFileName(file, contentType);
         const plaintext = new Uint8Array(await file.arrayBuffer());
         const dimensions = await readAttachmentImageSize(file, contentType);
+        if (sessionChanged()) {
+          return { ok: false, error: "Session changed", sessionChanged: true };
+        }
         const encrypted = manager.encryptAttachment(plaintext);
         const ciphertext = encrypted.ciphertext;
         const presignResponse = await apiFetch("/api/attachments/presign", {
@@ -153,6 +191,9 @@ export function createAttachmentMethods(deps: AttachmentMethodsDeps): Pick<Sessi
             content_type: ENCRYPTED_ATTACHMENT_CONTENT_TYPE,
           }),
         });
+        if (sessionChanged()) {
+          return { ok: false, error: "Session changed", sessionChanged: true };
+        }
         const raw: unknown = await presignResponse.json();
         const envelope =
           raw && typeof raw === "object" && !Array.isArray(raw)
@@ -167,6 +208,9 @@ export function createAttachmentMethods(deps: AttachmentMethodsDeps): Pick<Sessi
         if (!attachmentId || !uploadUrl) {
           throw new Error("Invalid presign response");
         }
+        if (sessionChanged()) {
+          return { ok: false, error: "Session changed", sessionChanged: true };
+        }
         const response = await fetch(uploadUrl, {
           method: "PUT",
           headers: { "Content-Type": ENCRYPTED_ATTACHMENT_CONTENT_TYPE },
@@ -175,6 +219,9 @@ export function createAttachmentMethods(deps: AttachmentMethodsDeps): Pick<Sessi
         if (!response.ok) {
           const detail = await response.text().catch(() => "");
           throw new Error(`Upload failed: HTTP ${response.status}${detail ? ` ${detail}` : ""}`);
+        }
+        if (sessionChanged()) {
+          return { ok: false, error: "Session changed", sessionChanged: true };
         }
         const attachment: EncryptedAttachmentInfo = {
           attachment_id: attachmentId,
@@ -187,6 +234,9 @@ export function createAttachmentMethods(deps: AttachmentMethodsDeps): Pick<Sessi
         return { ok: true, attachment };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        if (sessionChanged()) {
+          return { ok: false, error: message, sessionChanged: true };
+        }
         notice.set(message);
         return { ok: false, error: message };
       }

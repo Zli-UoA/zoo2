@@ -701,3 +701,81 @@ test("keeps parent posts when recent channel messages are replies and loads the 
   await app.press("text:Close");
   await app.waitFor("text:older parent post");
 });
+
+test("stops uploading remaining picked files after switching accounts", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  let presignCount = 0;
+  const presignedNames: string[] = [];
+  let putStarted = false;
+  let releasePut: (() => void) | null = null;
+  const putGate = new Promise<{ status: number; body: string }>((resolve) => {
+    releasePut = () => resolve({ status: 200, body: "" });
+  });
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth },
+    network: baseRoutes({
+      "GET https://zoo.test/api/users/me": (request: StubRequest) => {
+        if (request.headers["x-dev-user"] === "u2") {
+          return { body: { id: "u2", user_name: "bob", display_name: "Bob" } };
+        }
+        return { body: { id: "u1", user_name: "alice", display_name: "Alice" } };
+      },
+      "POST https://zoo.test/api/attachments/presign": (request: StubRequest) => {
+        const body = JSON.parse(request.body ?? "{}") as Record<string, unknown>;
+        presignCount += 1;
+        presignedNames.push(String(body.file_name));
+        return {
+          status: 200,
+          body: {
+            data: {
+              attachment_id: `att-${presignCount}`,
+              upload_url: `https://upload.test/att-${presignCount}`,
+              storage_key: `attachments/c1/${String(body.file_name)}`,
+            },
+            txid: null,
+          },
+        };
+      },
+      "PUT https://upload.test/att-1": () => {
+        putStarted = true;
+        return putGate;
+      },
+      "PUT https://upload.test/att-2": { status: 200, body: "" },
+    }),
+  });
+  await app.waitFor("text:general");
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+  app.onPick(() => [
+    { name: "first.txt", type: "text/plain", data: new Uint8Array([1, 2, 3]) },
+    { name: "second.txt", type: "text/plain", data: new Uint8Array([4, 5, 6]) },
+  ]);
+  await app.press("label:Attach files");
+  await app.waitUntil(() => putStarted);
+  await app.press("text:Settings");
+  await app.waitFor("text:Sign out");
+  await app.press("text:Sign out");
+  await app.waitFor("text:Sign in to Zoo");
+  await app.press("text:Dev server");
+  await app.clear("id:dev-server-url");
+  await app.type("id:dev-server-url", "https://zoo.test");
+  await app.clear("id:dev-user-id");
+  await app.type("id:dev-user-id", "u2");
+  await app.press("text:Sign in");
+  await app.waitFor("text:general");
+  releasePut!();
+  await app.wait(300);
+  expect(presignCount).toBe(1);
+  expect(presignedNames).toEqual(["first.txt"]);
+  expect(
+    app
+      .requests()
+      .filter((request) => request.method === "PUT" && request.url.startsWith("https://upload.test/"))
+      .length,
+  ).toBe(1);
+});

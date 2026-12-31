@@ -1115,6 +1115,7 @@ export function createSession(): Session {
     }),
     ...createAttachmentMethods({
       apiFetch,
+      auth,
       attachmentUrls,
       e2eeStatus,
       encryptedAttachmentFailures,
