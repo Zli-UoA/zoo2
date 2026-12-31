@@ -12,6 +12,8 @@ enum WorkspaceSheet: Identifiable {
     case messageActions(MessageActionSheet)
     /// アプリのモーダル（`AppSurfaces`）。
     case appModal(String)
+    /// 元旦のおみくじ。
+    case omikuji(OmikujiPresentation)
 
     var id: String {
         switch self {
@@ -25,6 +27,7 @@ enum WorkspaceSheet: Identifiable {
         case .channelDetails(let channel): "details-\(channel.id)"
         case .messageActions(let sheet): sheet.id.uuidString
         case .appModal(let id): "app-modal-\(id)"
+        case .omikuji: "omikuji"
         }
     }
 }
@@ -77,6 +80,10 @@ final class WorkspaceStore {
     let linkedMessages: LinkedMessages
     let forwardedMessages: ForwardedMessages
     let recentEmojis: RecentEmojiStore
+    /// おみくじを最後に自動で開いた年を、アカウントごとに端末へ保存する。
+    @ObservationIgnored private let omikujiDefaults: UserDefaults?
+    /// 現在おみくじを開ける日（元日）の年。日付が変わると checkOmikuji で更新する。
+    private(set) var omikujiYear: Int?
     #if DEBUG
     var pendingCapture: String?
     var captureZapCatalog = false
@@ -118,10 +125,49 @@ final class WorkspaceStore {
         case "16-encrypt-dm-confirm":
             selectedTab = .directMessages
             presentedSheet = .createDirectMessage
+        case "24-omikuji":
+            selectedTab = .channels
+            omikujiYear = 2027
+            presentedSheet = .omikuji(
+                OmikujiPresentation(year: 2027, rank: Omikuji.rank(userID: user.id, year: 2027))
+            )
         default: preconditionFailure("Unknown capture screen: \(screen)")
         }
     }
     #endif
+
+    /// 元日の最初の起動で、その年にまだ見ていなければおみくじを開く。
+    /// 別のシートが開いている間は開かず、そのシートを閉じたあとに確かめ直す。
+    func checkOmikuji(now: Date = Date(), timeZone: TimeZone = .current) {
+        let year = Omikuji.newYear(for: now, timeZone: timeZone)
+        omikujiYear = year
+        guard let year else {
+            if case .omikuji = presentedSheet { presentedSheet = nil }
+            return
+        }
+        guard presentedSheet == nil, let defaults = omikujiDefaults else { return }
+        let key = Omikuji.seenKey(server: client.serverURL, userID: user.id)
+        if defaults.string(forKey: key) == String(year) { return }
+        defaults.set(String(year), forKey: key)
+        presentedSheet = .omikuji(
+            OmikujiPresentation(year: year, rank: Omikuji.rank(userID: user.id, year: year))
+        )
+    }
+
+    /// ヘッダーのボタンから開く。元日なら何度でも開ける。
+    func openOmikuji(now: Date = Date(), timeZone: TimeZone = .current) {
+        guard let year = Omikuji.newYear(for: now, timeZone: timeZone), presentedSheet == nil else {
+            return
+        }
+        omikujiYear = year
+        if let defaults = omikujiDefaults {
+            let key = Omikuji.seenKey(server: client.serverURL, userID: user.id)
+            defaults.set(String(year), forKey: key)
+        }
+        presentedSheet = .omikuji(
+            OmikujiPresentation(year: year, rank: Omikuji.rank(userID: user.id, year: year))
+        )
+    }
 
     private(set) var channels: [Channel] = []
     private(set) var people: [String: Person] = [:]
@@ -328,6 +374,7 @@ final class WorkspaceStore {
         self.linkedMessages = LinkedMessages(client: client)
         self.forwardedMessages = ForwardedMessages(resolve: client.resolveForwards)
         self.user = user
+        omikujiDefaults = recentEmojiDefaults
         images = RemoteImageStore(namespace: client.serverURL + "|" + user.id, disk: imageDisk, session: imageSession)
         self.calls = calls ?? CallStore(client: client, userID: user.id)
         recentEmojis = RecentEmojiStore(server: client.serverURL, userID: user.id, defaults: recentEmojiDefaults)

@@ -41,6 +41,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("18-home", { $0.staticTexts["あなたさんがリノート"] }),
             ("19-home-hidden", { $0.buttons["channel-11111111-1111-4111-8111-111111111111"] }),
             ("20-home-setting", { $0.switches["home-visible-toggle"] }),
+            ("24-omikuji", { $0.staticTexts["2027年 元旦おみくじ"] }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {

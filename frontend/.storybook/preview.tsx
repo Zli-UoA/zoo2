@@ -46,6 +46,8 @@ const preview: Preview = {
       }
       // 「ホームを表示」をオフにした Story の選択を、ほかの Story に持ち込まない。
       localStorage.removeItem(HOME_VISIBLE_STORAGE_KEY);
+      // 元日に撮る Story でも、おみくじの確認専用の Story 以外は自動でダイアログを開かない。
+      localStorage.setItem("zoo:omikuji:v1:user-alice", String(new Date().getFullYear()));
     } catch {
       // localStorage を使えない環境では、覚えてもいない。
     }

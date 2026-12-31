@@ -1,3 +1,4 @@
+import { OmikujiButton } from "./OmikujiDialog";
 import { OnboardingButton } from "./OnboardingTour";
 import { useShell } from "./shell-context";
 import { useTranslation } from "react-i18next";
@@ -59,6 +60,7 @@ export function LeftRail() {
         notifications={<NotificationsButton />}
         catchUp={<CatchUpButton />}
         update={<AppUpdateButton />}
+        omikuji={<OmikujiButton />}
         onboarding={<OnboardingButton />}
         account={
           profileUrl ? (

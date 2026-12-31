@@ -137,6 +137,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     match &app.mode {
+        Mode::Omikuji => draw_omikuji(frame, app),
         Mode::Help { scroll } => {
             app.mode = Mode::Help {
                 scroll: draw_help(frame, *scroll),
@@ -962,6 +963,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
     // タイムラインを読んだことにしない（既読を進めない）。
     if app.mode != Mode::GlobalSearch
         && app.mode != Mode::Devices
+        && app.mode != Mode::Omikuji
         && !matches!(
             app.mode,
             Mode::Links { .. } | Mode::Forward(_) | Mode::ConfirmEncryptDm(_)
@@ -2206,6 +2208,12 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
                 Style::new().fg(ACCENT),
             ));
         }
+        if app.omikuji_year.is_some() {
+            spans.push(Span::styled(
+                "  O: おみくじ",
+                Style::new().fg(Color::Yellow),
+            ));
+        }
         if app.store.invalid_rows > 0 {
             spans.push(Span::styled(
                 format!("  読めない行: {}", app.store.invalid_rows),
@@ -2233,6 +2241,34 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
         Line::from(spans)
     };
     frame.render_widget(Paragraph::new(line), area);
+}
+
+fn draw_omikuji(frame: &mut Frame, app: &App) {
+    let Some(year) = app.omikuji_year else {
+        return;
+    };
+    let rank = zoo2_client_core::omikuji::rank(&app.me.id, year);
+    let red = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
+    let gold = Style::new().fg(Color::Yellow);
+    draw_popup(
+        frame,
+        "元旦おみくじ",
+        vec![
+            Line::styled("          ＼  │  ／", gold),
+            Line::styled("       ───  ☀  ───", gold.add_modifier(Modifier::BOLD)),
+            Line::styled("          ／  │  ＼", gold),
+            Line::from(""),
+            Line::styled(format!("   {year}年 元旦おみくじ"), red),
+            Line::styled("   今年の運勢を占いました。何度でも見られます。", DIM),
+            Line::from(""),
+            Line::styled(format!("        ──  {}  ──", rank.label()), red),
+            Line::from(""),
+            Line::from(format!("   {}", rank.message())),
+            Line::from(""),
+            Line::styled("   今年もよい一年になりますように", DIM),
+            Line::styled("   Enter / Esc: とじる", DIM),
+        ],
+    );
 }
 
 const HELP: &[(&str, &str)] = &[
@@ -2270,6 +2306,7 @@ const HELP: &[(&str, &str)] = &[
     ("R", "送れなかった本文を入力欄に戻す"),
     ("E", "暗号化（初回設定・解錠）"),
     ("D", "端末と検証（失効・再検証・絵文字の検証）"),
+    ("O", "元旦のおみくじを見る"),
     ("q / Ctrl+C", "終了"),
 ];
 
@@ -4449,6 +4486,20 @@ mod tests {
         ));
         assert_eq!(app.selected, None);
         assert_eq!(notice(&app), Some("メッセージが見つかりません"));
+    }
+
+    #[tokio::test]
+    async fn the_omikuji_popup_does_not_mark_the_timeline_as_read() {
+        let mut app = app();
+        press(&mut app, KeyCode::Enter);
+        app.omikuji_year = Some(2027);
+        app.mode = Mode::Omikuji;
+        app.newest_shown = None;
+        render(&mut app);
+        assert_eq!(app.newest_shown, None, "the popup covers the timeline");
+        app.mode = Mode::Normal;
+        render(&mut app);
+        assert!(app.newest_shown.is_some());
     }
 
     #[tokio::test]

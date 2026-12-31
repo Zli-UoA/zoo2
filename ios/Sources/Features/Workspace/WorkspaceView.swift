@@ -78,6 +78,7 @@ struct WorkspaceView: View {
         // 別のシートを開いていて見送った検証の要求は、そのシートを閉じたときに出す。
         // 検証のシート自身を閉じたときは、同じ要求で開き直さない（応答するか、期限が切れるまで、要求は残る）。
         .onChange(of: workspace.presentedSheet?.id) { old, id in
+            if id == nil, !AppSession.isUITesting { workspace.checkOmikuji() }
             if id == nil, old != "verification" { presentPendingVerification() }
             // 開いていたモーダルを、送信以外（閉じる・スワイプ）で閉じたときは、すぐ「閉じる途中」にして出し直さず、サーバーの画面も消す。
             if let shown = shownModalID, id != "app-modal-\(shown)" {
@@ -135,6 +136,8 @@ struct WorkspaceView: View {
                         workspace.publicProfile = updated
                     }
                 }
+            case .omikuji(let presentation):
+                OmikujiView(presentation: presentation)
             }
         }
         .fileImporter(isPresented: $workspace.showingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
@@ -184,9 +187,32 @@ struct WorkspaceView: View {
         .task(id: scenePhase) {
             if scenePhase == .active { await workspace.inbox.run() }
         }
+        // 前面のまま日付が変わったときも、元日のおみくじを判定し直す。
+        .task(id: scenePhase) {
+            guard scenePhase == .active, !AppSession.isUITesting else { return }
+            while !Task.isCancelled {
+                let now = Date()
+                var calendar = Calendar(identifier: .gregorian)
+                calendar.timeZone = .current
+                let nextMidnight = calendar.nextDate(
+                    after: now,
+                    matching: DateComponents(hour: 0, minute: 0, second: 1),
+                    matchingPolicy: .nextTime
+                ) ?? now.addingTimeInterval(60)
+                let seconds = max(1, nextMidnight.timeIntervalSince(now))
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                if Task.isCancelled { break }
+                await MainActor.run { workspace.checkOmikuji() }
+            }
+        }
         // アプリの画面（モーダル・一時の返信）は、前面にいる間だけ取る。
         .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase == .active { workspace.appSurfaces.resume() } else { workspace.appSurfaces.suspend() }
+            if phase == .active {
+                workspace.appSurfaces.resume()
+                if !AppSession.isUITesting { workspace.checkOmikuji() }
+            } else {
+                workspace.appSurfaces.suspend()
+            }
         }
     }
 
@@ -257,7 +283,15 @@ private struct CompactProfileEntry: ViewModifier {
     func body(content: Content) -> some View {
         content
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if !AppSession.isUITesting, workspace.omikujiYear != nil {
+                        Button { workspace.openOmikuji() } label: {
+                            Image(systemName: "sparkles")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("おみくじを見る")
+                        .accessibilityIdentifier("workspace-omikuji")
+                    }
                     Button { workspace.profileTab = tab } label: {
                         AvatarView(name: me.name, url: me.avatarURL, dimension: 30)
                     }

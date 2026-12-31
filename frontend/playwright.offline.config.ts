@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import { omikujiSeenState } from "./e2e/omikuji-state";
 
 const baseURL = process.env.E2E_OFFLINE_BASE_URL ?? "http://localhost:5173";
 const apiBaseUrl = process.env.VITE_API_BASE_URL ?? "http://localhost:8000";
@@ -21,6 +22,7 @@ export default defineConfig({
   use: {
     baseURL,
     trace: "on-first-retry",
+    storageState: omikujiSeenState(baseURL, [devUserId]),
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: {

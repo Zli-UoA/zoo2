@@ -17,6 +17,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import io.ktor.http.*
 import kotlinx.coroutines.*
@@ -40,6 +42,33 @@ import zoo.android.ui.ComposerFormatToolbarState
 import zoo.android.ui.LocalComposerFormatToolbar
 import zoo.android.update.UpdatePreferences
 import zoo.android.update.UpdateScheduler
+
+/** 元日ならその年。復帰時と、次のローカル0時を越えたときに更新する。 */
+@Composable
+private fun rememberOmikujiYear(): Int? {
+    val owner = LocalLifecycleOwner.current
+    var year by remember { mutableStateOf(zoo.Omikuji.currentNewYear()) }
+    var schedule by remember { mutableIntStateOf(0) }
+    DisposableEffect(owner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                year = zoo.Omikuji.currentNewYear()
+                schedule += 1
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(schedule) {
+        while (isActive) {
+            val now = java.time.ZonedDateTime.now()
+            val next = now.toLocalDate().plusDays(1).atStartOfDay(now.zone).plusSeconds(1)
+            delay(java.time.Duration.between(now, next).toMillis().coerceAtLeast(1_000))
+            year = zoo.Omikuji.currentNewYear()
+        }
+    }
+    return year
+}
 
 /** 鍵バックアップに送れていない鍵があるときの、ログアウトの確認（#359）。 */
 private class UnbackedKeysPrompt(val count: Int, val answer: CompletableDeferred<Boolean>)
@@ -525,6 +554,7 @@ class MainActivity : ConversationHostActivity() {
                 openPictureInPicture = if (packageManager.hasSystemFeature(
                     android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE,
                 )) { id -> PhonePictureInPictureActivity.open(this@MainActivity, current.phone, id) } else null,
+                omikujiYear = rememberOmikujiYear(),
             )
             unbackedKeysPrompt?.let { prompt ->
                 UnbackedKeysDialog(current.session, current.platform.env.dark, prompt.count) { prompt.answer.complete(it) }

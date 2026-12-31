@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { omikujiSeenInitScript } from "./omikuji-state";
 
 test.use({ locale: "ja-JP" });
 
@@ -50,6 +51,7 @@ async function readShape(page: Page, url: string, bearer: string): Promise<strin
  * （`playwright.oidc.config.ts` のコメント参照）。既定のスモークとは別設定。
  */
 test("OIDC PKCE ログイン後に API と Shape が Bearer で通る", async ({ page }, testInfo) => {
+  await page.context().addInitScript(omikujiSeenInitScript);
   const bearerRequests: string[] = [];
   page.on("request", (request) => {
     if (request.url().includes("/api/")) {
