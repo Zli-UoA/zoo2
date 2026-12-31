@@ -3,6 +3,10 @@
 //! 仕様は `docs/e2ee.md`。暗号と判定は `zoo-crypto` に任せ、ここでは
 //! 端末の登録、Olm の to-device、Megolm の配布・送受信、鍵の保存形式を扱う。
 
+mod megolm;
+mod revocation;
+mod sas;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use base64::Engine as _;
@@ -369,7 +373,6 @@ struct PendingDistribution {
 #[derive(Deserialize)]
 struct ToDeviceInput {
     id: String,
-    sender_user_id: String,
     #[serde(rename = "type")]
     event_type: String,
     content: Value,
@@ -581,34 +584,42 @@ impl E2eeStore {
         })
     }
 
+    /// 保存しているユーザー ID を返す。
     pub(crate) fn user_id(&self) -> String {
         self.user_id.clone()
     }
 
+    /// この端末の ID を返す。
     pub(crate) fn device_id(&self) -> String {
         self.device_id.clone()
     }
 
+    /// 状態を暗号化する保存鍵を base64 で返す。
     pub(crate) fn storage_key(&self) -> String {
         base64_encode(&self.storage_key)
     }
 
+    /// 端末がサーバーに登録済みかを返す。
     pub(crate) fn is_registered(&self) -> bool {
         self.state.registered
     }
 
+    /// アップロード済みの端末鍵を保持しているかを返す。
     pub(crate) fn has_own_keys(&self) -> bool {
         self.state.own_keys.is_some()
     }
 
+    /// 鍵バックアップを解錠する必要があるかを返す。
     pub(crate) fn needs_unlock(&self) -> bool {
         self.has_own_keys() && self.state.secrets_revision.is_none()
     }
 
+    /// Secret Storage の版を返す。
     pub(crate) fn secrets_revision(&self) -> Option<u64> {
         self.state.secrets_revision
     }
 
+    /// 登録用の端末鍵を JSON で返す。
     pub(crate) fn device_keys(&self) -> String {
         self.account.device_keys().to_string()
     }
@@ -634,6 +645,7 @@ impl E2eeStore {
         serde_json::to_string(&self.state).map_err(error_text)
     }
 
+    /// 端末登録のためのリクエスト本文を返す。
     pub(crate) fn registration_request(&self) -> String {
         json!({
             "device_keys": self.account.device_keys(),
@@ -643,6 +655,7 @@ impl E2eeStore {
         .to_string()
     }
 
+    /// 端末登録が完了したことを記録する。
     pub(crate) fn mark_registered(&mut self) -> Result<(), String> {
         self.account.mark_keys_as_published();
         self.state.account = self.account.pickle(&self.storage_key);
@@ -650,6 +663,7 @@ impl E2eeStore {
         Ok(())
     }
 
+    /// ワンタイム鍵のアップロード本文を準備する。
     pub(crate) fn prepare_key_upload(
         &mut self,
         one_time_key_count: i64,
@@ -685,6 +699,7 @@ impl E2eeStore {
         ))
     }
 
+    /// ワンタイム鍵がサーバーに公開されたことを記録する。
     pub(crate) fn mark_keys_published(&mut self) -> Result<(), String> {
         self.account.mark_keys_as_published();
         self.state.account = self.account.pickle(&self.storage_key);
@@ -734,6 +749,7 @@ impl E2eeStore {
         self.setup = None;
     }
 
+    /// リカバリーキーで鍵バックアップを解錠する。
     pub(crate) fn unlock_with_recovery_key(
         &mut self,
         secret_storage_json: String,
@@ -1165,6 +1181,7 @@ impl E2eeStore {
         Ok(response)
     }
 
+    /// 鍵バックアップのアップロード成功を記録する。
     pub(crate) fn backup_upload_succeeded(&mut self, upload_id: u64) -> Result<(), String> {
         let Some(pending) = self.pending_backup_uploads.remove(&upload_id) else {
             return Ok(());
@@ -1180,6 +1197,7 @@ impl E2eeStore {
         Ok(())
     }
 
+    /// 鍵バックアップのアップロード失敗を記録する。
     pub(crate) fn backup_upload_failed(
         &mut self,
         upload_id: u64,
@@ -1418,274 +1436,74 @@ impl E2eeStore {
         keys_query_json: String,
         now_ms: i64,
     ) -> Result<String, String> {
-        let now = u64::try_from(now_ms).map_err(|_| "時刻が正しくありません".to_owned())?;
-        let query: Value = serde_json::from_str(&keys_query_json).map_err(error_text)?;
-        let snapshot = KeySnapshot::from_json(&query).map_err(verification_error)?;
-        let identity = self.verification_identity()?;
-        let (verification, outgoing) =
-            SasVerification::request(identity, &snapshot, &their_user_id, now)
-                .map_err(verification_error)?;
-        let transaction_id = verification.transaction_id().to_owned();
-        self.sas.insert(transaction_id.clone(), verification);
-        Ok(self
-            .sas_update_json(&transaction_id, vec![outgoing])
-            .to_string())
+        self.sas_request_impl(their_user_id, keys_query_json, now_ms)
     }
-
+    /// 進行中の SAS 検証の表示用 JSON を返す。
     pub(crate) fn sas_views(&self) -> String {
-        serde_json::to_string(&self.sas.values().map(sas_view_json).collect::<Vec<_>>())
-            .unwrap_or_else(|_| "[]".to_owned())
+        self.sas_views_impl()
     }
-
+    /// SAS 検証の要求を受け入れる。
     pub(crate) fn sas_accept(&mut self, transaction_id: String) -> Result<String, String> {
-        if self.needs_unlock() {
-            return Err(coded_error("SasNeedsUnlock", "解錠していません"));
-        }
-        let outgoing = self
-            .sas
-            .get_mut(&transaction_id)
-            .ok_or_else(sas_unknown)?
-            .accept()
-            .map_err(verification_error)?;
-        Ok(self.sas_update_json(&transaction_id, outgoing).to_string())
+        self.sas_accept_impl(transaction_id)
     }
-
+    /// SAS の絵文字比較を開始する。
     pub(crate) fn sas_start_sas(&mut self, transaction_id: String) -> Result<String, String> {
-        let outgoing = self
-            .sas
-            .get_mut(&transaction_id)
-            .ok_or_else(sas_unknown)?
-            .start_sas()
-            .map_err(verification_error)?;
-        Ok(self.sas_update_json(&transaction_id, outgoing).to_string())
+        self.sas_start_sas_impl(transaction_id)
     }
-
+    /// SAS の一致を確認する。
     pub(crate) fn sas_confirm(&mut self, transaction_id: String) -> Result<String, String> {
-        let outgoing = self
-            .sas
-            .get_mut(&transaction_id)
-            .ok_or_else(sas_unknown)?
-            .confirm()
-            .map_err(verification_error)?;
-        Ok(self.sas_update_json(&transaction_id, outgoing).to_string())
+        self.sas_confirm_impl(transaction_id)
     }
-
+    /// QR コードの一致を確認する。
     pub(crate) fn sas_confirm_qr(&mut self, transaction_id: String) -> Result<String, String> {
-        let outgoing = self
-            .sas
-            .get_mut(&transaction_id)
-            .ok_or_else(sas_unknown)?
-            .confirm_qr_scanned()
-            .map_err(verification_error)?;
-        Ok(self.sas_update_json(&transaction_id, outgoing).to_string())
+        self.sas_confirm_qr_impl(transaction_id)
     }
-
+    /// SAS の不一致を記録して検証を止める。
     pub(crate) fn sas_mismatch(&mut self, transaction_id: String) -> Result<String, String> {
-        let outgoing = self
-            .sas
-            .get_mut(&transaction_id)
-            .ok_or_else(sas_unknown)?
-            .mismatch();
-        Ok(self.sas_update_json(&transaction_id, outgoing).to_string())
+        self.sas_mismatch_impl(transaction_id)
     }
-
+    /// SAS 検証をキャンセルする。
     pub(crate) fn sas_cancel(&mut self, transaction_id: String) -> Result<String, String> {
-        let outgoing = self
-            .sas
-            .get_mut(&transaction_id)
-            .ok_or_else(sas_unknown)?
-            .cancel();
-        Ok(self.sas_update_json(&transaction_id, outgoing).to_string())
+        self.sas_cancel_impl(transaction_id)
     }
-
+    /// 終わった SAS 検証の状態を破棄する。
     pub(crate) fn sas_forget(&mut self, transaction_id: String) {
-        self.sas.remove(&transaction_id);
+        self.sas_forget_impl(transaction_id)
     }
-
+    /// 期限切れの SAS 検証を整理する。
     pub(crate) fn sas_expire(&mut self, now_ms: i64) -> Result<String, String> {
-        let now = u64::try_from(now_ms).map_err(|_| "時刻が正しくありません".to_owned())?;
-        let ids: Vec<String> = self.sas.keys().cloned().collect();
-        let mut updates = Vec::new();
-        for transaction_id in ids {
-            let outgoing = self
-                .sas
-                .get_mut(&transaction_id)
-                .map(|verification| verification.expire(now))
-                .unwrap_or_default();
-            if !outgoing.is_empty() {
-                updates.push(self.sas_update_json(&transaction_id, outgoing));
-            }
-        }
-        serde_json::to_string(&updates).map_err(error_text)
+        self.sas_expire_impl(now_ms)
     }
-
+    /// 受信した QR コードの内容を使って検証を進める。
     pub(crate) fn sas_scan_qr(
         &mut self,
         transaction_id: String,
         bytes: Vec<u8>,
     ) -> Result<String, String> {
-        let outgoing = self
-            .sas
-            .get_mut(&transaction_id)
-            .ok_or_else(sas_unknown)?
-            .scan_qr_code(&bytes)
-            .map_err(|error| match error {
-                CryptoError::InvalidPayload(_) | CryptoError::Verification(_) => {
-                    coded_error("SasRetry", "この QR コードは今の検証のものではありません")
-                }
-                other => verification_error(other),
-            })?;
-        Ok(self.sas_update_json(&transaction_id, outgoing).to_string())
+        self.sas_scan_qr_impl(transaction_id, bytes)
     }
-
+    /// 検証メッセージを Olm で暗号化する。
     pub(crate) fn sas_encrypt(
         &mut self,
         outgoing_json: String,
         claimed_json: String,
     ) -> Result<String, String> {
-        let outgoing: Value = serde_json::from_str(&outgoing_json).map_err(error_text)?;
-        let event_type = outgoing
-            .get("type")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "検証のメッセージの type がありません".to_owned())?;
-        let content = outgoing
-            .get("content")
-            .cloned()
-            .ok_or_else(|| "検証のメッセージの content がありません".to_owned())?;
-        let device_values = outgoing
-            .get("devices")
-            .and_then(Value::as_array)
-            .ok_or_else(|| "検証のメッセージの宛先がありません".to_owned())?;
-        let devices: Vec<DeviceKeys> = device_values
-            .iter()
-            .map(parse_device_keys)
-            .collect::<Result<_, _>>()?;
-        let claimed_value: Value = serde_json::from_str(&claimed_json).map_err(error_text)?;
-        let claimed = if claimed_value.is_null() {
-            None
-        } else {
-            Some(claimed_value.as_object().cloned().unwrap_or_default())
-        };
-        let mut claim: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for device in &devices {
-            let identity = device.curve25519.to_base64();
-            if self.state.outbound_olm.contains_key(&identity) {
-                continue;
-            }
-            let has_claimed = claimed
-                .as_ref()
-                .and_then(|map| map.get(&device.user_id))
-                .and_then(Value::as_object)
-                .and_then(|devices| devices.get(&device.device_id))
-                .and_then(Value::as_object)
-                .is_some_and(|keys| !keys.is_empty());
-            if !has_claimed {
-                claim
-                    .entry(device.user_id.clone())
-                    .or_default()
-                    .push(device.device_id.clone());
-            }
-        }
-        if claimed.is_none() && !claim.is_empty() {
-            return Ok(json!({
-                "batches": [],
-                "claim": claim,
-                "missing": [],
-            })
-            .to_string());
-        }
-        let mut sessions: BTreeMap<String, String> = BTreeMap::new();
-        let mut batch: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
-        let mut missing = Vec::new();
-        for device in &devices {
-            let identity = device.curve25519.to_base64();
-            let stored = sessions
-                .get(&identity)
-                .or_else(|| self.state.outbound_olm.get(&identity));
-            let mut olm = match stored {
-                Some(pickle) => OlmSession::from_pickle(pickle, &self.account, &self.storage_key)
-                    .map_err(error_text)?,
-                None => {
-                    let one_time_key = claimed
-                        .as_ref()
-                        .and_then(|map| map.get(&device.user_id))
-                        .and_then(Value::as_object)
-                        .and_then(|devices| devices.get(&device.device_id))
-                        .and_then(Value::as_object)
-                        .and_then(|keys| keys.values().next());
-                    let Some(one_time_key) = one_time_key else {
-                        missing.push(json!({
-                            "userId": device.user_id,
-                            "deviceId": device.device_id,
-                        }));
-                        continue;
-                    };
-                    match self
-                        .account
-                        .create_outbound_olm_session(device, one_time_key)
-                    {
-                        Ok(olm) => olm,
-                        Err(_) => {
-                            missing.push(json!({
-                                "userId": device.user_id,
-                                "deviceId": device.device_id,
-                            }));
-                            continue;
-                        }
-                    }
-                }
-            };
-            let encrypted = self
-                .account
-                .encrypt_verification(&mut olm, device, event_type, &content)
-                .map_err(error_text)?;
-            batch
-                .entry(device.user_id.clone())
-                .or_default()
-                .insert(device.device_id.clone(), encrypted);
-            sessions.insert(identity, olm.pickle(&self.account, &self.storage_key));
-        }
-        self.state.outbound_olm.extend(sessions);
-        Ok(json!({
-            "batches": if batch.is_empty() { Vec::new() } else { vec![batch] },
-            "claim": {},
-            "missing": missing,
-        })
-        .to_string())
+        self.sas_encrypt_impl(outgoing_json, claimed_json)
     }
-
+    /// 検証済みの相手のマスター鍵に署名する。
     pub(crate) fn sas_sign_master_key(
         &mut self,
         transaction_id: String,
         master_key_json: String,
     ) -> Result<String, String> {
-        if self.needs_unlock() {
-            return Err(coded_error("SasNeedsUnlock", "解錠していません"));
-        }
-        let master_key: Value = serde_json::from_str(&master_key_json).map_err(error_text)?;
-        let own = self
-            .own_keys()?
-            .ok_or_else(|| coded_error("SasNeedsUnlock", "解錠していません"))?;
-        let accepted = self
-            .sas
-            .get(&transaction_id)
-            .ok_or_else(sas_unknown)?
-            .sign_master_key(&mut self.trust, &own.user_signing, &master_key)
-            .map_err(verification_error)?;
-        Ok(json!({
-            "target_user_id": accepted.target_user_id,
-            "master_key": accepted.master_key,
-            "pin": accepted.pin,
-            "signature": serde_json::to_value(&accepted.signature).map_err(error_text)?,
-        })
-        .to_string())
+        self.sas_sign_master_key_impl(transaction_id, master_key_json)
     }
-
+    /// 相手の検証完了を記録する。
     pub(crate) fn sas_confirm_accepted(&mut self, target_user_id: String, master_key: String) {
-        self.trust
-            .confirm_accepted_master_key(&target_user_id, &master_key);
+        self.sas_confirm_accepted_impl(target_user_id, master_key)
     }
 
+    /// 処理済みの to-device イベント ID を消す。
     pub(crate) fn acknowledged(&mut self, ids_json: String) -> Result<(), String> {
         let ids: Vec<String> = serde_json::from_str(&ids_json).map_err(error_text)?;
         for id in ids {
@@ -1797,507 +1615,135 @@ impl E2eeStore {
         }
     }
 
+    /// 受信 Megolm セッションの世代番号を返す。
     pub(crate) fn inbound_generation(&self) -> u64 {
         self.inbound_generation
     }
 
+    /// 暗号化チャンネルとして記憶する。
     pub(crate) fn remember_encrypted_channel(&mut self, channel_id: String) -> Result<(), String> {
         self.state.encrypted_channels.insert(channel_id);
         Ok(())
     }
 
+    /// 暗号化チャンネル ID の一覧を返す。
     pub(crate) fn encrypted_channels(&self) -> String {
         serde_json::to_string(&self.state.encrypted_channels).unwrap_or_else(|_| "[]".to_owned())
     }
 
+    /// Megolm のスナップショットが必要かを返す。
     pub(crate) fn megolm_needs_snapshot(
         &mut self,
         channel_id: String,
         epoch: u64,
         now_ms: u64,
     ) -> bool {
-        let Some(current) = self.outbound.get(&channel_id) else {
-            return true;
-        };
-        if current.session.needs_rotation(now_ms, epoch) {
-            self.outbound.remove(&channel_id);
-            self.pending.remove(&channel_id);
-            return true;
-        }
-        false
+        self.megolm_needs_snapshot_impl(channel_id, epoch, now_ms)
     }
-
+    /// 配布先の端末鍵を評価してピンを更新する。
     pub(crate) fn megolm_evaluate(
         &mut self,
         channel_id: String,
         pages_json: String,
     ) -> Result<String, String> {
-        let pages: Vec<Value> = serde_json::from_str(&pages_json).map_err(error_text)?;
-        let (first, rest) = pages
-            .split_first()
-            .ok_or_else(|| "配布先のスナップショットがありません".to_owned())?;
-        if !self.has_own_keys() || self.needs_unlock() {
-            return Err("needs_unlock".to_owned());
-        }
-        let own = self.own_keys()?.ok_or_else(|| "needs_unlock".to_owned())?;
-        let epoch = json_u64(first.get("membership_epoch"))
-            .ok_or_else(|| "配布先に membership_epoch がありません".to_owned())?;
-        let mut snapshot = KeySnapshot::from_json(first).map_err(error_text)?;
-        for page in rest {
-            snapshot.extend(KeySnapshot::from_json(page).map_err(error_text)?);
-        }
-        let distribution = self
-            .trust
-            .evaluate(&snapshot, &self.device_id, Some(&own.user_signing));
-        let mut undeliverable = Vec::new();
-        for (user_id, user) in &distribution.users {
-            let reason = match user.state {
-                UserState::Trusted(_) | UserState::NeedsUnlock => None,
-                UserState::NoCrossSigningKeys => Some("not_set_up"),
-                UserState::InvalidCrossSigningKeys => Some("invalid_keys"),
-                UserState::NeedsReverification(_) => Some("needs_reverification"),
-                UserState::PinPending => Some("pin_pending"),
-                UserState::Blocked => Some("blocked"),
-            };
-            if let Some(reason) = reason {
-                undeliverable.push(json!({"userId": user_id, "reason": reason}));
-            }
-        }
-        let user_ids: Vec<String> = distribution.users.keys().cloned().collect();
-        let user_count = user_ids.len().saturating_sub(undeliverable.len());
-        let device_count = distribution.devices.len();
-        self.pending.insert(
-            channel_id.clone(),
-            PendingDistribution {
-                epoch,
-                devices: distribution.devices,
-            },
-        );
-        Ok(json!({
-            "epoch": epoch,
-            "newPins": distribution.new_pins.iter().map(pin_to_json).collect::<Vec<_>>(),
-            "undeliverable": undeliverable,
-            "deviceCount": device_count,
-            "userCount": user_count,
-            "userIds": user_ids,
-        })
-        .to_string())
+        self.megolm_evaluate_impl(channel_id, pages_json)
     }
-
+    /// 新しい TOFU ピンを保存する。
     pub(crate) fn megolm_settle_pins(
         &mut self,
         confirmed_json: String,
         discarded_json: String,
     ) -> Result<(), String> {
-        let confirmed: Vec<Value> = serde_json::from_str(&confirmed_json).map_err(error_text)?;
-        let discarded: Vec<Value> = serde_json::from_str(&discarded_json).map_err(error_text)?;
-        for value in confirmed {
-            let pin = pin_from_json(&value)?;
-            self.trust.confirm_tofu_pin(&pin);
-        }
-        for value in discarded {
-            let pin = pin_from_json(&value)?;
-            self.trust.discard_tofu_pin(&pin);
-        }
-        Ok(())
+        self.megolm_settle_pins_impl(confirmed_json, discarded_json)
     }
-
+    /// 送信可能な端末を記録する。
     pub(crate) fn megolm_note_recipients(
         &mut self,
         channel_id: String,
         user_ids_json: String,
     ) -> Result<String, String> {
-        let mut next: Vec<String> = serde_json::from_str(&user_ids_json).map_err(error_text)?;
-        next.sort();
-        next.dedup();
-        let previous = self.state.recipients.get(&channel_id).cloned();
-        if previous.as_ref() != Some(&next) {
-            self.state
-                .recipients
-                .insert(channel_id.clone(), next.clone());
-        }
-        let Some(previous) = previous else {
-            return Ok("[]".to_owned());
-        };
-        let known: BTreeSet<&String> = previous.iter().collect();
-        let added: Vec<String> = next.into_iter().filter(|id| !known.contains(id)).collect();
-        Ok(serde_json::to_string(&added).map_err(error_text)?)
+        self.megolm_note_recipients_impl(channel_id, user_ids_json)
     }
-
+    /// Megolm の送信セッションを開始する。
     pub(crate) fn megolm_start(
         &mut self,
         channel_id: String,
         now_ms: u64,
     ) -> Result<String, String> {
-        let epoch = self
-            .pending
-            .get(&channel_id)
-            .ok_or_else(|| "no_snapshot".to_owned())?
-            .epoch;
-        if self
-            .outbound
-            .get(&channel_id)
-            .is_some_and(|current| current.session.epoch() != epoch)
-        {
-            self.outbound.remove(&channel_id);
-        }
-        let mut created = false;
-        if !self.outbound.contains_key(&channel_id) {
-            let session = OutboundSession::new(&channel_id, epoch, now_ms);
-            let session_ref = SessionRef {
-                channel_id: channel_id.clone(),
-                sender_key: self.account.identity_keys().curve25519.to_base64(),
-                session_id: session.session_id(),
-            };
-            let key = inbound_key(&session_ref);
-            self.load_inbound(&key)?;
-            self.inbound.add_outbound(&self.account, &session);
-            if let Some(pickle) =
-                self.inbound
-                    .pickle_session(&session_ref, &self.account, &self.storage_key)
-            {
-                self.state.inbound_sessions.insert(key.clone(), pickle);
-                self.state.pending_backup_sessions.insert(key);
-            }
-            self.inbound_generation += 1;
-            self.outbound.insert(
-                channel_id.clone(),
-                Outbound {
-                    session,
-                    shared: BTreeSet::new(),
-                },
-            );
-            created = true;
-        }
-        let current = self
-            .outbound
-            .get(&channel_id)
-            .ok_or_else(|| "no_outbound_session".to_owned())?;
-        let pending = self
-            .pending
-            .get(&channel_id)
-            .ok_or_else(|| "no_snapshot".to_owned())?;
-        let mut claim: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        let mut pending_count = 0usize;
-        for device in &pending.devices {
-            if current
-                .shared
-                .contains(&(device.user_id.clone(), device.device_id.clone()))
-            {
-                continue;
-            }
-            pending_count += 1;
-            if !self
-                .state
-                .outbound_olm
-                .contains_key(&device.curve25519.to_base64())
-            {
-                claim
-                    .entry(device.user_id.clone())
-                    .or_default()
-                    .push(device.device_id.clone());
-            }
-        }
-        Ok(json!({
-            "created": created,
-            "pending": pending_count,
-            "claim": claim,
-        })
-        .to_string())
+        self.megolm_start_impl(channel_id, now_ms)
     }
-
+    /// Megolm のセッション鍵を相手端末へ配布する。
     pub(crate) fn megolm_share(
         &mut self,
         channel_id: String,
         claimed_json: String,
     ) -> Result<String, String> {
-        let claimed: Value = serde_json::from_str(&claimed_json)
-            .map_err(|e| format!("keys/claim を読めません: {e}"))?;
-        let claimed = claimed.as_object().cloned().unwrap_or_default();
-        let (Some(pending), Some(current)) = (
-            self.pending.get(&channel_id),
-            self.outbound.get(&channel_id),
-        ) else {
-            return Err("no_outbound_session".to_owned());
-        };
-        let room_key = current.session.room_key();
-        let mut messages: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
-        let mut missing = Vec::new();
-        let mut sessions: BTreeMap<String, String> = BTreeMap::new();
-        for device in &pending.devices {
-            if current
-                .shared
-                .contains(&(device.user_id.clone(), device.device_id.clone()))
-            {
-                continue;
-            }
-            let identity = device.curve25519.to_base64();
-            let stored = sessions
-                .get(&identity)
-                .or_else(|| self.state.outbound_olm.get(&identity));
-            let mut olm = match stored {
-                Some(pickle) => OlmSession::from_pickle(pickle, &self.account, &self.storage_key)
-                    .map_err(error_text)?,
-                None => {
-                    let one_time_key = claimed
-                        .get(&device.user_id)
-                        .and_then(|devices| devices.get(&device.device_id))
-                        .and_then(Value::as_object)
-                        .and_then(|keys| keys.values().next());
-                    let Some(one_time_key) = one_time_key else {
-                        missing.push(json!({
-                            "user_id": device.user_id,
-                            "device_id": device.device_id,
-                        }));
-                        continue;
-                    };
-                    match self
-                        .account
-                        .create_outbound_olm_session(device, one_time_key)
-                    {
-                        Ok(olm) => olm,
-                        Err(_) => {
-                            missing.push(json!({
-                                "user_id": device.user_id,
-                                "device_id": device.device_id,
-                            }));
-                            continue;
-                        }
-                    }
-                }
-            };
-            let content = self
-                .account
-                .encrypt_room_key(&mut olm, device, &room_key)
-                .map_err(error_text)?;
-            messages
-                .entry(device.user_id.clone())
-                .or_default()
-                .insert(device.device_id.clone(), content);
-            sessions.insert(identity, olm.pickle(&self.account, &self.storage_key));
-        }
-        self.state.outbound_olm.extend(sessions);
-        Ok(json!({
-            "messages": messages,
-            "missing": missing,
-        })
-        .to_string())
+        self.megolm_share_impl(channel_id, claimed_json)
     }
-
+    /// セッション鍵の配布完了を記録する。
     pub(crate) fn megolm_mark_shared(
         &mut self,
         channel_id: String,
         targets_json: String,
     ) -> Result<(), String> {
-        let targets: Vec<Value> = serde_json::from_str(&targets_json).map_err(error_text)?;
-        let Some(current) = self.outbound.get_mut(&channel_id) else {
-            return Ok(());
-        };
-        for target in targets {
-            let user_id = target
-                .get("user_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let device_id = target
-                .get("device_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            if !user_id.is_empty() && !device_id.is_empty() {
-                current.shared.insert((user_id, device_id));
-            }
-        }
-        Ok(())
+        self.megolm_mark_shared_impl(channel_id, targets_json)
     }
-
+    /// Megolm の送信セッションを破棄する。
     pub(crate) fn megolm_discard(&mut self, channel_id: String) {
-        self.outbound.remove(&channel_id);
+        self.megolm_discard_impl(channel_id)
     }
-
     /// 平文を AES-256-CTR で暗号化し、暗号文と `EncryptedFile` の JSON を返す。
     pub(crate) fn encrypt_attachment(
         &self,
         plaintext: Vec<u8>,
     ) -> Result<EncryptedAttachmentData, String> {
-        let encrypted = zoo_crypto::encrypt_attachment(&plaintext);
-        Ok(EncryptedAttachmentData {
-            ciphertext: encrypted.ciphertext,
-            file: serde_json::to_string(&encrypted.file).map_err(error_text)?,
-        })
+        self.encrypt_attachment_impl(plaintext)
     }
-
     /// `file` の形式と暗号文の SHA-256 を確かめてから復号する。
     pub(crate) fn decrypt_attachment(
         &self,
         file_json: String,
         ciphertext: Vec<u8>,
     ) -> Result<Vec<u8>, String> {
-        let file: EncryptedFile = serde_json::from_str(&file_json).map_err(error_text)?;
-        zoo_crypto::decrypt_attachment(&file, &ciphertext).map_err(error_text)
+        self.decrypt_attachment_impl(file_json, ciphertext)
     }
-
+    /// メッセージを Megolm で暗号化する。
     pub(crate) fn megolm_encrypt(
         &mut self,
         channel_id: String,
         message_json: String,
     ) -> Result<String, String> {
-        let message: Value = serde_json::from_str(&message_json).map_err(error_text)?;
-        let message_id = message
-            .get("message_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "message_id がありません".to_owned())?
-            .to_owned();
-        let parent_id = message
-            .get("parent_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let revision = message.get("revision").and_then(Value::as_u64).unwrap_or(0);
-        let body = message
-            .get("body")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "body がありません".to_owned())?
-            .to_owned();
-        let kind = message
-            .get("kind")
-            .and_then(Value::as_str)
-            .unwrap_or("message")
-            .to_owned();
-        let mentions_value = message.get("mentions").cloned().unwrap_or(Value::Null);
-        let attachments: Vec<AttachmentInfo> = match message.get("attachments") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(value @ Value::Array(_)) => serde_json::from_value(value.clone())
-                .map_err(|error| format!("attachments を読めません: {error}"))?,
-            Some(_) => return Err("attachments は配列にしてください".to_owned()),
-        };
-        let string_list = |field: &str| -> Vec<String> {
-            mentions_value
-                .get(field)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|item| item.as_str().map(str::to_owned))
-                .collect()
-        };
-        let mentions = CryptoMentions {
-            user_ids: string_list("user_ids"),
-            channel: mentions_value
-                .get("channel")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            here: mentions_value
-                .get("here")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        };
-        let outgoing = OutgoingMessage {
-            message_id,
-            parent_id,
-            revision,
-            content: MessageContent {
-                body,
-                format: "mfm".to_owned(),
-                kind,
-            },
-            mentions,
-            attachments,
-        };
-        let current = self
-            .outbound
-            .get_mut(&channel_id)
-            .ok_or_else(|| "no_outbound_session".to_owned())?;
-        let ciphertext = current
-            .session
-            .encrypt(&self.account, &outgoing)
-            .map_err(error_text)?;
-        Ok(json!({
-            "ciphertext": ciphertext,
-            "epoch": current.session.epoch(),
-        })
-        .to_string())
-    }
-
-    // ------------------------------------------------------------------
-    // 端末の失効（docs/e2ee.md の「失効の手順」。#362）
-
-    fn stored_revocation_state(&self) -> Result<Option<RevocationState>, String> {
-        self.state
-            .revocation
-            .as_deref()
-            .map(|sealed| {
-                RevocationState::from_pickle(sealed, &self.account, &self.storage_key)
-                    .map_err(error_text)
-            })
-            .transpose()
-    }
-
-    fn unlock_secret_storage_for_revocation(
-        &self,
-        secret_storage_json: &str,
-        recovery_key: &str,
-    ) -> Result<UnlockedSecretStorage, String> {
-        let response: Value = serde_json::from_str(secret_storage_json).map_err(error_text)?;
-        let storage = SecretStorage::from_json(&self.user_id, &response)
-            .map_err(error_text)?
-            .ok_or_else(|| "Secret Storage がありません".to_owned())?;
-        let recovery = RecoveryKey::parse(recovery_key).map_err(error_text)?;
-        storage
-            .unlock_with_recovery_key(&recovery)
-            .map_err(error_text)
-    }
-
-    fn store_revocation_sealed(&mut self) -> Result<(), String> {
-        let revocation = self
-            .revocation
-            .as_ref()
-            .ok_or_else(|| "失効を始めていません".to_owned())?;
-        let sealed = revocation.state().pickle(&self.account, &self.storage_key);
-        self.state.revocation = Some(sealed);
-        Ok(())
+        self.megolm_encrypt_impl(channel_id, message_json)
     }
 
     /// 保存した失効の進み具合（なければ `null`）。
     pub(crate) fn revocation_status(&self) -> Result<String, String> {
-        Ok(self
-            .stored_revocation_state()?
-            .map(|state| revocation_summary(&state).to_string())
-            .unwrap_or_else(|| "null".to_owned()))
+        self.revocation_status_impl()
     }
-
     /// 端末を削除したあと、失効の記録を保存する前に止まったときの範囲と端末（なければ `null`）。
     pub(crate) fn revocation_intent(&self) -> String {
-        self.state
-            .revocation_intent
-            .clone()
-            .unwrap_or_else(|| "null".to_owned())
+        self.revocation_intent_impl()
     }
-
+    /// 端末失効の意図を保存する。
     pub(crate) fn save_revocation_intent(&mut self, intent_json: String) -> Result<(), String> {
-        let _: Value = serde_json::from_str(&intent_json).map_err(error_text)?;
-        self.state.revocation_intent = Some(intent_json);
-        Ok(())
+        self.save_revocation_intent_impl(intent_json)
     }
-
+    /// 端末失効の意図を消す。
     pub(crate) fn clear_revocation_intent(&mut self) {
-        self.state.revocation_intent = None;
+        self.clear_revocation_intent_impl()
     }
-
     /// 失効を始める前に、リカバリーキーが今の SSSS のスロットで開けるか確かめる。
     pub(crate) fn check_recovery_key(
         &self,
         secret_storage_json: String,
         recovery_key: String,
     ) -> Result<(), String> {
-        self.unlock_secret_storage_for_revocation(&secret_storage_json, &recovery_key)
-            .map(|_| ())
+        self.check_recovery_key_impl(secret_storage_json, recovery_key)
     }
-
     /// 記録がある相手（失効で署名し直す候補を集めるため）。
     pub(crate) fn trust_recorded_users(&self) -> String {
-        let users: Vec<&String> = self.trust.records().map(|(user, _)| user).collect();
-        serde_json::to_string(&users).unwrap_or_else(|_| "[]".to_owned())
+        self.trust_recorded_users_impl()
     }
-
     /// 失効を始める。SSSS をリカバリーキーで開け直し、署名し直す一覧を集めて新しい鍵を作る。
     pub(crate) fn revocation_begin(
         &mut self,
@@ -2305,56 +1751,8 @@ impl E2eeStore {
         secret_storage_json: String,
         input_json: String,
     ) -> Result<String, String> {
-        let input: RevocationBeginInput = serde_json::from_str(&input_json).map_err(error_text)?;
-        if let Some(existing) = self.stored_revocation_state()? {
-            let allowed = input
-                .replacing
-                .as_deref()
-                .is_some_and(|id| id == revocation_id(&existing));
-            if !allowed {
-                return Err(coded_error(
-                    "RevocationPending",
-                    "終わっていない失効があります",
-                ));
-            }
-        }
-        let scope = parse_revocation_scope(&input.scope)?;
-        let server = ServerKeyState::from_json(&self.user_id, &input.keys_query, &input.versions)
-            .map_err(error_text)?;
-        let signatures: Vec<KeySignature> = match input.targets_query.get("signatures") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(value) => serde_json::from_value(value.clone()).map_err(error_text)?,
-        };
-        let master_keys: BTreeMap<String, Value> = match input.targets_query.get("master_keys") {
-            None | Some(Value::Null) => BTreeMap::new(),
-            Some(value) => serde_json::from_value(value.clone()).map_err(error_text)?,
-        };
-        let unlocked =
-            self.unlock_secret_storage_for_revocation(&secret_storage_json, &recovery_key)?;
-        let own = self.own_keys()?;
-        let revocation = Revocation::begin(RevocationInput {
-            scope,
-            unlocked: &unlocked,
-            trust: &self.trust,
-            server: &server,
-            pins: &input.pins,
-            signatures: &signatures,
-            master_keys: &master_keys,
-            local_backup_key: own.as_ref().map(|keys| &keys.backup_key),
-            old_user_signing: own.as_ref().map(|keys| &keys.user_signing),
-            deleted_devices: input.deleted_devices,
-        })
-        .map_err(revocation_error)?;
-        let summary = revocation_summary(revocation.state()).to_string();
-        let sealed = revocation.state().pickle(&self.account, &self.storage_key);
-        self.state.revocation = Some(sealed);
-        self.state.revocation_intent = None;
-        self.revocation = Some(revocation);
-        self.revocation_slots.clear();
-        self.revocation_migration.clear();
-        Ok(summary)
+        self.revocation_begin_impl(recovery_key, secret_storage_json, input_json)
     }
-
     /// 止まった失効を、リカバリーキーで開け直した SSSS で続ける。
     pub(crate) fn revocation_resume(
         &mut self,
@@ -2362,583 +1760,94 @@ impl E2eeStore {
         secret_storage_json: String,
         expected_id: Option<String>,
     ) -> Result<String, String> {
-        let state = self
-            .stored_revocation_state()?
-            .ok_or_else(|| "続ける失効がありません".to_owned())?;
-        if let Some(expected) = expected_id.as_deref()
-            && revocation_id(&state) != expected
-        {
-            return Err(coded_error(
-                "RevocationChanged",
-                "続けようとした失効が別の失効に置き換わりました",
-            ));
-        }
-        let unlocked =
-            self.unlock_secret_storage_for_revocation(&secret_storage_json, &recovery_key)?;
-        let revocation = Revocation::resume(state, &unlocked).map_err(revocation_error)?;
-        let summary = revocation_summary(revocation.state()).to_string();
-        self.revocation = Some(revocation);
-        self.revocation_slots.clear();
-        self.revocation_migration.clear();
-        Ok(summary)
+        self.revocation_resume_impl(recovery_key, secret_storage_json, expected_id)
     }
-
     /// 失効の記録を捨てる（やり直すとき、終えたとき）。
     pub(crate) fn revocation_abandon(&mut self, expected_id: Option<String>) -> Result<(), String> {
-        if let Some(expected) = expected_id.as_deref()
-            && let Some(state) = self.stored_revocation_state()?
-            && revocation_id(&state) != expected
-        {
-            return Err(coded_error(
-                "RevocationChanged",
-                "捨てようとした失効が別の失効に置き換わりました",
-            ));
-        }
-        self.state.revocation = None;
-        self.state.revocation_intent = None;
-        self.revocation = None;
-        self.revocation_slots.clear();
-        self.revocation_migration.clear();
-        Ok(())
+        self.revocation_abandon_impl(expected_id)
     }
-
     /// 2〜5 の新しい SSSS 鍵のリカバリーキーを作り、スロットを覚える。
     pub(crate) fn revocation_new_recovery(&mut self) -> Result<String, String> {
-        let revocation = self
-            .revocation
-            .as_ref()
-            .ok_or_else(|| "失効を始めていません".to_owned())?;
-        let recovery = RecoveryKey::generate();
-        let slot = KeySlot::new_recovery(&self.user_id, revocation.ssss_key(), &recovery)
-            .map_err(error_text)?;
-        let recovery_display = recovery.to_display().as_str().to_owned();
-        self.revocation_slots
-            .retain(|existing| existing.kind != SlotKind::Recovery);
-        self.revocation_slots.push(slot);
-        Ok(recovery_display)
+        self.revocation_new_recovery_impl()
     }
-
     /// SSSS の保存の要求（2〜5 は `POST /api/e2ee/secret_storage/keys`、端末だけは `.../secrets`）。
     pub(crate) fn revocation_secret_storage_request(&self) -> Result<String, String> {
-        let revocation = self
-            .revocation
-            .as_ref()
-            .ok_or_else(|| "失効を始めていません".to_owned())?;
-        let body = revocation
-            .secret_storage_request(&self.revocation_slots)
-            .map_err(error_text)?;
-        Ok(body.to_string())
+        self.revocation_secret_storage_request_impl()
     }
-
+    /// 新しい Secret Storage の保存を記録する。
     pub(crate) fn revocation_secret_storage_saved(
         &mut self,
         secrets_revision: Option<u64>,
     ) -> Result<String, String> {
-        let (summary, scope) = {
-            let revocation = self
-                .revocation
-                .as_mut()
-                .ok_or_else(|| "失効を始めていません".to_owned())?;
-            revocation.secret_storage_saved(secrets_revision);
-            (
-                revocation_summary(revocation.state()).to_string(),
-                revocation.state().scope,
-            )
-        };
-        self.store_revocation_sealed()?;
-        if scope == RevocationScope::Full {
-            self.setup = None;
-        }
-        Ok(summary)
+        self.revocation_secret_storage_saved_impl(secrets_revision)
     }
-
+    /// クロス署名鍵の作成要求を返す。
     pub(crate) fn revocation_cross_signing_request(&self) -> Result<String, String> {
-        let revocation = self
-            .revocation
-            .as_ref()
-            .ok_or_else(|| "失効を始めていません".to_owned())?;
-        Ok(revocation.cross_signing_request().to_string())
+        self.revocation_cross_signing_request_impl()
     }
-
+    /// クロス署名鍵の保存を記録する。
     pub(crate) fn revocation_cross_signing_saved(
         &mut self,
         secrets_revision: Option<u64>,
     ) -> Result<String, String> {
-        let mut trust =
-            TrustStore::from_json(&self.trust.to_json(), &self.user_id).map_err(error_text)?;
-        let (summary, sealed, own_keys, trust_store) = {
-            let revocation = self
-                .revocation
-                .as_mut()
-                .ok_or_else(|| "失効を始めていません".to_owned())?;
-            revocation.advance(RevocationStage::CrossSigningSaved);
-            let keys = &revocation.secrets().cross_signing;
-            trust
-                .apply_revocation(&keys.master, &keys.user_signing, &revocation.state().resign)
-                .map_err(error_text)?;
-            let own_keys = revocation
-                .secrets()
-                .own_keys()
-                .pickle(&self.account, &self.storage_key);
-            let trust_store = trust.pickle(&self.account, &self.storage_key);
-            let summary = revocation_summary(revocation.state()).to_string();
-            let sealed = revocation.state().pickle(&self.account, &self.storage_key);
-            (summary, sealed, own_keys, trust_store)
-        };
-        self.state.own_keys = Some(own_keys);
-        self.state.secrets_revision = secrets_revision;
-        self.state.trust_store = Some(trust_store);
-        self.state.revocation = Some(sealed);
-        self.trust = trust;
-        if let Some(backup) = &mut self.backup_state {
-            backup.set_secrets_revision(secrets_revision);
-            backup.suspend();
-        }
-        Ok(summary)
+        self.revocation_cross_signing_saved_impl(secrets_revision)
     }
-
+    /// 端末鍵への署名を返す。
     pub(crate) fn revocation_signatures(&self) -> Result<String, String> {
-        let revocation = self
-            .revocation
-            .as_ref()
-            .ok_or_else(|| "失効を始めていません".to_owned())?;
-        let signatures = revocation
-            .signatures(&self.account.device_keys())
-            .map_err(error_text)?;
-        Ok(json!({
-            "device": signatures.device,
-            "master_keys": signatures.master_keys,
-            "pins": signatures.pins,
-        })
-        .to_string())
+        self.revocation_signatures_impl()
     }
-
+    /// 古いマスター鍵を捨てる。
     pub(crate) fn revocation_drop_stale_master_keys(
         &mut self,
         master_keys_json: String,
     ) -> Result<String, String> {
-        let master_keys: BTreeMap<String, Value> =
-            serde_json::from_str(&master_keys_json).map_err(error_text)?;
-        let dropped = {
-            let revocation = self
-                .revocation
-                .as_mut()
-                .ok_or_else(|| "失効を始めていません".to_owned())?;
-            revocation.drop_stale_master_keys(&master_keys)
-        };
-        if !dropped.is_empty() {
-            self.store_revocation_sealed()?;
-        }
-        Ok(serde_json::to_string(&dropped).unwrap_or_else(|_| "[]".to_owned()))
+        self.revocation_drop_stale_master_keys_impl(master_keys_json)
     }
-
+    /// 失効手順の段階を進める。
     pub(crate) fn revocation_advance(&mut self, stage: String) -> Result<String, String> {
-        let target = match stage.as_str() {
-            "signatures_saved" => RevocationStage::SignaturesSaved,
-            "migrated" => RevocationStage::Migrated,
-            _ => return Err(format!("進められない段です: {stage}")),
-        };
-        let summary = {
-            let revocation = self
-                .revocation
-                .as_mut()
-                .ok_or_else(|| "失効を始めていません".to_owned())?;
-            revocation.advance(target);
-            revocation_summary(revocation.state()).to_string()
-        };
-        self.store_revocation_sealed()?;
-        Ok(summary)
+        self.revocation_advance_impl(stage)
     }
-
+    /// 新しいバックアップ版の要求を返す。
     pub(crate) fn revocation_backup_version_request(&self) -> Result<String, String> {
-        let revocation = self
-            .revocation
-            .as_ref()
-            .ok_or_else(|| "失効を始めていません".to_owned())?;
-        Ok(revocation
-            .backup_version_request()
-            .map_err(error_text)?
-            .to_string())
+        self.revocation_backup_version_request_impl()
     }
-
+    /// 新しいバックアップ版の作成を記録する。
     pub(crate) fn revocation_backup_created(&mut self, version: String) -> Result<String, String> {
-        let summary = {
-            let revocation = self
-                .revocation
-                .as_mut()
-                .ok_or_else(|| "失効を始めていません".to_owned())?;
-            revocation.backup_created(version);
-            revocation_summary(revocation.state()).to_string()
-        };
-        self.store_revocation_sealed()?;
-        Ok(summary)
+        self.revocation_backup_created_impl(version)
     }
-
+    /// 移行するバックアップ版の一覧を返す。
     pub(crate) fn revocation_versions_to_migrate(
         &mut self,
         versions_json: String,
     ) -> Result<String, String> {
-        let versions: Value = serde_json::from_str(&versions_json).map_err(error_text)?;
-        let server =
-            ServerKeyState::from_json(&self.user_id, &json!({}), &versions).map_err(error_text)?;
-        let revocation = self
-            .revocation
-            .as_ref()
-            .ok_or_else(|| "失効を始めていません".to_owned())?;
-        let pairs = revocation.versions_to_migrate(&server.backup_versions);
-        self.revocation_migration.clear();
-        let mut names = Vec::with_capacity(pairs.len());
-        for (version, key) in pairs {
-            names.push(version.clone());
-            self.revocation_migration.insert(version, key);
-        }
-        Ok(serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_owned()))
+        self.revocation_versions_to_migrate_impl(versions_json)
     }
-
+    /// バックアップの行を新しい版へ再暗号化する。
     pub(crate) fn revocation_reencrypt(
         &mut self,
         version: String,
         rows_json: String,
     ) -> Result<String, String> {
-        let values: Vec<Value> = serde_json::from_str(&rows_json).map_err(error_text)?;
-        let mut rows = Vec::with_capacity(values.len());
-        for value in values {
-            let row: BackupRow = match value {
-                Value::String(text) => serde_json::from_str(&text).map_err(error_text)?,
-                other => serde_json::from_value(other).map_err(error_text)?,
-            };
-            rows.push(row);
-        }
-        let old_key = self
-            .revocation_migration
-            .get(&version)
-            .cloned()
-            .ok_or_else(|| format!("版 {version} の鍵がありません"))?;
-        let (out, dropped) = {
-            let revocation = self
-                .revocation
-                .as_mut()
-                .ok_or_else(|| "失効を始めていません".to_owned())?;
-            let (out, dropped) = revocation.reencrypt_rows(&old_key, &rows);
-            revocation.record_dropped(&version, dropped);
-            (out, dropped)
-        };
-        self.store_revocation_sealed()?;
-        Ok(json!({
-            "rows": out,
-            "dropped": dropped,
-        })
-        .to_string())
+        self.revocation_reencrypt_impl(version, rows_json)
     }
-
+    /// バックアップ移行の証明を返す。
     pub(crate) fn revocation_upload_proof(
         &self,
         upload_key: String,
         version: String,
     ) -> Result<String, String> {
-        let revocation = self
-            .revocation
-            .as_ref()
-            .ok_or_else(|| "失効を始めていません".to_owned())?;
-        let upload_key = Curve25519PublicKey::from_base64(&upload_key).map_err(error_text)?;
-        revocation
-            .secrets()
-            .backup_key
-            .upload_proof(&upload_key, &self.user_id, &version)
-            .map_err(error_text)
+        self.revocation_upload_proof_impl(upload_key, version)
     }
-
+    /// 失効後のバックアップを検証する。
     pub(crate) fn revocation_verify(
         &mut self,
         secret_storage_json: String,
         keys_query_json: String,
         current_version_json: String,
     ) -> Result<(), String> {
-        let secret_storage: Value =
-            serde_json::from_str(&secret_storage_json).map_err(error_text)?;
-        let keys_query: Value = serde_json::from_str(&keys_query_json).map_err(error_text)?;
-        let current_version: Value =
-            serde_json::from_str(&current_version_json).map_err(error_text)?;
-        let revocation = self
-            .revocation
-            .as_ref()
-            .ok_or_else(|| "失効を始めていません".to_owned())?;
-        revocation
-            .verify(&secret_storage, &keys_query, &current_version)
-            .map_err(|error| revocation_error(error))?;
-        self.state.revocation = None;
-        self.state.revocation_intent = None;
-        self.revocation = None;
-        self.revocation_slots.clear();
-        self.revocation_migration.clear();
-        self.setup = None;
-        Ok(())
+        self.revocation_verify_impl(secret_storage_json, keys_query_json, current_version_json)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct TestDevice {
-        store: E2eeStore,
-        device: Value,
-        cross: Value,
-        signature: Value,
-        one_time_keys: Value,
-    }
-
-    fn setup_device(user_id: &str) -> TestDevice {
-        let mut store = E2eeStore::new(user_id.to_owned(), None, None).expect("new store");
-        let begin: Value = serde_json::from_str(&store.begin_setup().unwrap()).unwrap();
-        assert!(begin["recoveryKey"].is_string());
-        let plan: Value = serde_json::from_str(
-            &store
-                .plan_resume("{}".to_owned(), json!({"versions": []}).to_string())
-                .unwrap(),
-        )
-        .unwrap();
-        store.complete_setup(Some(1)).unwrap();
-        let registration: Value = serde_json::from_str(&store.registration_request()).unwrap();
-        TestDevice {
-            device: serde_json::from_str(&store.device_keys()).unwrap(),
-            cross: plan["crossSigning"].clone(),
-            signature: plan["deviceSignature"].clone(),
-            one_time_keys: registration["one_time_keys"].clone(),
-            store,
-        }
-    }
-
-    fn server_signature(user_id: &str, signature: &Value) -> Value {
-        json!({
-            "signer_user_id": user_id,
-            "signer_key_id": signature["signer_key_id"],
-            "target_user_id": signature["target_user_id"],
-            "target_key_id": signature["target_key_id"],
-            "signature": signature["signature"],
-        })
-    }
-
-    fn claimed_for(user_id: &str, device_id: &str, one_time_keys: &Value) -> Value {
-        let key_id = one_time_keys
-            .as_object()
-            .and_then(|map| map.keys().next())
-            .expect("one-time key");
-        json!({
-            user_id: {
-                device_id: {
-                    key_id.clone(): one_time_keys[key_id].clone(),
-                },
-            },
-        })
-    }
-
-    fn relay(
-        from: &mut E2eeStore,
-        to: &mut E2eeStore,
-        from_id: &str,
-        to_id: &str,
-        from_claimed: &Value,
-        to_claimed: &Value,
-        query: &Value,
-        outgoing: &[Value],
-        counter: &mut usize,
-        now: i64,
-    ) {
-        for item in outgoing {
-            let mut encrypted: Value = serde_json::from_str(
-                &from
-                    .sas_encrypt(item.to_string(), "null".to_owned())
-                    .unwrap(),
-            )
-            .unwrap();
-            if encrypted["batches"].as_array().is_none_or(Vec::is_empty) {
-                encrypted = serde_json::from_str(
-                    &from
-                        .sas_encrypt(item.to_string(), to_claimed.to_string())
-                        .unwrap(),
-                )
-                .unwrap();
-            }
-            assert!(encrypted["missing"].as_array().unwrap().is_empty());
-            for batch in encrypted["batches"].as_array().unwrap() {
-                let content = batch
-                    .as_object()
-                    .and_then(|map| map.values().next())
-                    .and_then(Value::as_object)
-                    .and_then(|map| map.values().next())
-                    .expect("encrypted content")
-                    .clone();
-                let rows = json!([{
-                    "id": format!("td-{}", *counter),
-                    "sender_user_id": from_id,
-                    "type": "m.room.encrypted",
-                    "content": content,
-                }]);
-                *counter += 1;
-                let processed: Value = serde_json::from_str(
-                    &to.process_to_device(rows.to_string(), query.to_string(), Some(now))
-                        .unwrap(),
-                )
-                .unwrap();
-                for update in processed["verificationUpdates"].as_array().unwrap() {
-                    let reply = update["outgoing"].as_array().cloned().unwrap_or_default();
-                    if !reply.is_empty() {
-                        relay(
-                            to,
-                            from,
-                            to_id,
-                            from_id,
-                            to_claimed,
-                            from_claimed,
-                            query,
-                            &reply,
-                            counter,
-                            now,
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    fn view_of(store: &E2eeStore) -> Value {
-        let mut views: Value = serde_json::from_str(&store.sas_views()).unwrap();
-        views.as_array_mut().unwrap().remove(0)
-    }
-
-    #[test]
-    fn verifies_a_user_with_qr_code_and_saves_the_signature() {
-        let user_a = "11111111-1111-4111-8111-111111111111";
-        let user_b = "22222222-2222-4222-8222-222222222222";
-        let mut a = setup_device(user_a);
-        let mut b = setup_device(user_b);
-        let device_a = a.store.device_id();
-        let device_b = b.store.device_id();
-        let query = json!({
-            "device_keys": {
-                user_a: { device_a.clone(): a.device },
-                user_b: { device_b.clone(): b.device },
-            },
-            "master_keys": { user_a: a.cross["master_key"], user_b: b.cross["master_key"] },
-            "self_signing_keys": {
-                user_a: a.cross["self_signing_key"],
-                user_b: b.cross["self_signing_key"],
-            },
-            "user_signing_keys": {
-                user_a: a.cross["user_signing_key"],
-                user_b: b.cross["user_signing_key"],
-            },
-            "signatures": [
-                server_signature(user_a, &a.signature),
-                server_signature(user_b, &b.signature),
-            ],
-            "tofu_pins": {},
-        });
-        let claimed_a = claimed_for(user_a, &device_a, &a.one_time_keys);
-        let claimed_b = claimed_for(user_b, &device_b, &b.one_time_keys);
-        let now = 1_700_000_000_000i64;
-        let mut counter = 0usize;
-
-        let request: Value = serde_json::from_str(
-            &a.store
-                .sas_request(user_b.to_owned(), query.to_string(), now)
-                .unwrap(),
-        )
-        .unwrap();
-        let txn = request["view"]["transaction_id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        assert_eq!(request["view"]["phase"], "requested");
-        assert!(request["view"]["qr"]["rows"].is_array());
-        relay(
-            &mut a.store,
-            &mut b.store,
-            user_a,
-            user_b,
-            &claimed_a,
-            &claimed_b,
-            &query,
-            request["outgoing"].as_array().unwrap(),
-            &mut counter,
-            now,
-        );
-        assert_eq!(view_of(&b.store)["phase"], "incoming");
-
-        let accept: Value =
-            serde_json::from_str(&b.store.sas_accept(txn.clone()).unwrap()).unwrap();
-        relay(
-            &mut b.store,
-            &mut a.store,
-            user_b,
-            user_a,
-            &claimed_b,
-            &claimed_a,
-            &query,
-            accept["outgoing"].as_array().unwrap(),
-            &mut counter,
-            now,
-        );
-        let a_view = view_of(&a.store);
-        assert_eq!(a_view["phase"], "choose_method");
-
-        let qr_bytes = a.store.sas.get(&txn).unwrap().qr_code().expect("QR");
-        let scan: Value =
-            serde_json::from_str(&b.store.sas_scan_qr(txn.clone(), qr_bytes).unwrap()).unwrap();
-        assert_eq!(scan["view"]["phase"], "qr_scanned");
-        relay(
-            &mut b.store,
-            &mut a.store,
-            user_b,
-            user_a,
-            &claimed_b,
-            &claimed_a,
-            &query,
-            scan["outgoing"].as_array().unwrap(),
-            &mut counter,
-            now,
-        );
-        assert_eq!(view_of(&a.store)["phase"], "qr_confirm");
-
-        let confirm: Value =
-            serde_json::from_str(&a.store.sas_confirm_qr(txn.clone()).unwrap()).unwrap();
-        assert_eq!(confirm["view"]["phase"], "done");
-        relay(
-            &mut a.store,
-            &mut b.store,
-            user_a,
-            user_b,
-            &claimed_a,
-            &claimed_b,
-            &query,
-            confirm["outgoing"].as_array().unwrap(),
-            &mut counter,
-            now,
-        );
-        let b_done = view_of(&b.store);
-        assert_eq!(b_done["phase"], "done");
-        let expected = a.cross["master_key"]["keys"]
-            .as_object()
-            .unwrap()
-            .values()
-            .next()
-            .unwrap()
-            .as_str()
-            .unwrap();
-        assert_eq!(b_done["verified_master_key"], expected);
-        let accepted: Value = serde_json::from_str(
-            &b.store
-                .sas_sign_master_key(txn.clone(), a.cross["master_key"].to_string())
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(accepted["target_user_id"], user_a);
-        assert_eq!(accepted["pin"]["target_user_id"], user_a);
-        b.store.sas_confirm_accepted(
-            user_a.to_owned(),
-            accepted["master_key"].as_str().unwrap().to_owned(),
-        );
-        assert_eq!(view_of(&a.store)["phase"], "done");
-    }
-}
+mod tests;
