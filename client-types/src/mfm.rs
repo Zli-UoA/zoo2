@@ -918,7 +918,7 @@ fn parse_function_args(raw: &str) -> Vec<(String, String)> {
     raw.split(',')
         .filter(|arg| !arg.is_empty())
         .filter_map(|arg| match arg.split_once('=') {
-            Some((key, _)) if key.is_empty() => None,
+            Some(("", _)) => None,
             Some((key, value)) => Some((key.to_string(), value.to_string())),
             None => Some((arg.to_string(), "true".to_string())),
         })
@@ -1843,7 +1843,6 @@ mod kitchen_shortcode_tests {
         let plain_block = parse_preserving_kitchen("<plain>:kitchen_1f431_1f600:</plain>", None);
         assert_eq!(plain_block[0].to_string(), ":kitchen_1f431_1f600:");
     }
-    use super::*;
     #[test]
     fn image_shortcodes_have_readable_text_fallbacks() {
         assert_eq!(
