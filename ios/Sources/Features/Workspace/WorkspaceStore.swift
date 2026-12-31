@@ -86,6 +86,11 @@ final class WorkspaceStore: WorkspaceHost, DirectoryHost {
             selectedTab = .channels
             channelPath = [.channel(channel.id)]
             if screen == "04-channel-details" { presentedSheet = .channelDetails(channel) }
+            if screen == "23-warm-mention" {
+                // 撮影時はキーボードの起動速度に左右されず、実際の候補一覧を表示する。
+                conversation(for: channel).composer.send(action: .change("@aoi @@sak", parentID: nil))
+                composerFocusRequest = ComposerFocusRequest(channelID: channel.id, parentID: nil)
+            }
         case "05-direct-messages": selectedTab = .directMessages
         case "06-notifications": selectedTab = .notifications
         case "07-profile": selectedTab = .profile
