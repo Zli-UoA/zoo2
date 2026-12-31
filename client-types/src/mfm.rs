@@ -571,16 +571,13 @@ impl Inline<'_> {
                             in_plain = self.top_level(inside, base, closes_later, &mut spans);
                         }
                         if !after.is_empty() {
-                            in_plain =
-                                self.top_level(after, normal_base, closes_later, &mut spans);
+                            in_plain = self.top_level(after, normal_base, closes_later, &mut spans);
                         }
                         skip_center_line = spans.is_empty();
                     } else {
                         in_plain = self.top_level(body, base, closes_later, &mut spans);
                     }
-                } else if has_center_close
-                    && let Some(rest) = body.strip_prefix("<center>")
-                {
+                } else if has_center_close && let Some(rest) = body.strip_prefix("<center>") {
                     let normal_base = base;
                     let base = base.center();
                     if let Some((inside, after)) = rest.split_once("</center>") {
@@ -588,8 +585,7 @@ impl Inline<'_> {
                             in_plain = self.top_level(inside, base, closes_later, &mut spans);
                         }
                         if !after.is_empty() {
-                            in_plain =
-                                self.top_level(after, normal_base, closes_later, &mut spans);
+                            in_plain = self.top_level(after, normal_base, closes_later, &mut spans);
                         }
                         skip_center_line = spans.is_empty();
                     } else if rest.is_empty() {
@@ -1222,19 +1218,15 @@ fn shortcode_spans(emoji: &str, base: Style) -> Vec<Span> {
 }
 
 fn unixtime(body: &str, base: Style) -> Vec<Span> {
-    let parsed = body
-        .trim()
-        .parse::<i64>()
-        .ok()
-        .and_then(|seconds| {
-            jiff::Timestamp::from_second(seconds).ok().map(|timestamp| {
-                let text = timestamp
-                    .to_zoned(jiff::tz::TimeZone::system())
-                    .strftime("%Y-%m-%d %H:%M")
-                    .to_string();
-                (seconds, text)
-            })
-        });
+    let parsed = body.trim().parse::<i64>().ok().and_then(|seconds| {
+        jiff::Timestamp::from_second(seconds).ok().map(|timestamp| {
+            let text = timestamp
+                .to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string();
+            (seconds, text)
+        })
+    });
     let mut span = Span::styled(
         parsed
             .as_ref()
@@ -1787,11 +1779,22 @@ mod tests {
         );
         let text: Vec<_> = lines.iter().map(|line| line.to_string()).collect();
         assert_eq!(text.len(), 5);
-        assert_eq!(text[..4], ["one line after", "first", "second", "multiline"]);
+        assert_eq!(
+            text[..4],
+            ["one line after", "first", "second", "multiline"]
+        );
         assert!(text[4].contains("open") && !text[4].contains("$[unixtime"));
         let first = &lines[0].spans;
-        assert!(first.iter().any(|span| span.content == "one line" && span.style.center));
-        assert!(first.iter().any(|span| span.content == " after" && !span.style.center));
+        assert!(
+            first
+                .iter()
+                .any(|span| span.content == "one line" && span.style.center)
+        );
+        assert!(
+            first
+                .iter()
+                .any(|span| span.content == " after" && !span.style.center)
+        );
         assert!(lines[1].spans.iter().all(|span| span.style.center));
         assert!(lines[2].spans.iter().all(|span| span.style.center));
         assert!(lines[3].spans.iter().all(|span| span.style.center));
@@ -1812,7 +1815,10 @@ mod tests {
             .find(|span| span.content == "open")
             .expect("clickable span");
         assert_eq!(clickable.effects[0].name, "clickable");
-        assert_eq!(clickable.effects[0].args[0], ("ev".to_owned(), "ping".to_owned()));
+        assert_eq!(
+            clickable.effects[0].args[0],
+            ("ev".to_owned(), "ping".to_owned())
+        );
 
         // Text-only clients keep the previous plain text, including center tags stripped.
         let tui = parse("<center>中央</center> $[unixtime 0]", None);
