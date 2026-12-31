@@ -6,7 +6,7 @@ import { CallController } from "../call";
 import { SipController } from "../sip";
 import { normalizeUser } from "../types";
 import type { Row, User } from "../types";
-import type { DeviceFlowState, Phase } from "./contract";
+import { newId, type DeviceFlowState, type Phase } from "./contract";
 import type { SessionMutableState } from "./state";
 import type { Signal } from "nsh";
 
@@ -190,6 +190,7 @@ export function createAuthFlowRuntime(deps: AuthFlowRuntimeDeps): AuthFlowRuntim
       const stored: OidcStoredAuth = {
         mode: "oidc",
         ...settings,
+        sessionId: newId(),
         tokens: exchanged.tokens,
       };
       if (sessionState.loginAbort === abort) sessionState.loginAbort = null;
@@ -255,6 +256,7 @@ export function createAuthFlowRuntime(deps: AuthFlowRuntimeDeps): AuthFlowRuntim
           const stored: OidcStoredAuth = {
             mode: "oidc",
             ...settings,
+            sessionId: newId(),
             tokens: tokensFromResponse(result.tokens),
           };
           if (sessionState.loginAbort === abort) sessionState.loginAbort = null;

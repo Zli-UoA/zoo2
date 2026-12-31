@@ -1132,6 +1132,7 @@ export function createSession(): Session {
     ...createMessageMethods({
       activeChannelId,
       apiFetch,
+      auth,
       channelRows,
       channels,
       composerAttachmentCounts,

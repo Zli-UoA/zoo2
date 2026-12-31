@@ -35,12 +35,16 @@ export interface StoredTokens {
 export interface OidcStoredAuth extends OidcSettings {
   mode: "oidc";
   tokens: StoredTokens;
+  /** ログインごとに作るセッション識別子。トークン更新でも変わらない。 */
+  sessionId?: string;
   /** 最後に /api/users/me で確認したユーザー ID（オフラインキャッシュの分離に使う）。 */
   userId?: string;
 }
 
 export interface DevStoredAuth extends DevSettings {
   mode: "dev";
+  /** ログインごとに作るセッション識別子。 */
+  sessionId?: string;
 }
 
 export type StoredAuth = OidcStoredAuth | DevStoredAuth;
@@ -611,6 +615,9 @@ export function parseStoredAuth(raw: string | null): StoredAuth | null {
         mode: "dev",
         apiBaseUrl: trimBaseUrl(object.apiBaseUrl),
         devUserId: object.devUserId,
+        ...(typeof object.sessionId === "string" && object.sessionId
+          ? { sessionId: object.sessionId }
+          : {}),
       };
     }
     if (object.mode === "oidc") {
@@ -644,6 +651,9 @@ export function parseStoredAuth(raw: string | null): StoredAuth | null {
         clientId: object.clientId,
         resource: object.resource,
         scope: object.scope,
+        ...(typeof object.sessionId === "string" && object.sessionId
+          ? { sessionId: object.sessionId }
+          : {}),
         ...(typeof object.userId === "string" && object.userId ? { userId: object.userId } : {}),
         ...(typeof object.reauthRedirectUri === "string" && object.reauthRedirectUri.trim()
           ? { reauthRedirectUri: object.reauthRedirectUri.trim() }
@@ -692,4 +702,28 @@ export function sameAuthSession(saved: StoredAuth, expected: StoredAuth): boolea
     return saved.tokens.refresh_token === expected.tokens.refresh_token;
   }
   return saved.tokens.access_token === expected.tokens.access_token;
+}
+
+/**
+ * メモリー上の認証情報が同じログインセッションのものかを確かめる。
+ * トークン更新で変わるアクセストークン・期限・ローテーション後の refresh_token は無視し、
+ * 別アカウントへの切替やログアウト後の再ログインを検出する。
+ */
+export function sameAuthIdentity(saved: StoredAuth, expected: StoredAuth): boolean {
+  if (saved.sessionId || expected.sessionId) {
+    return saved.sessionId === expected.sessionId;
+  }
+  if (saved.mode !== expected.mode) return false;
+  if (trimBaseUrl(saved.apiBaseUrl) !== trimBaseUrl(expected.apiBaseUrl)) return false;
+  if (saved.mode === "dev" && expected.mode === "dev") {
+    return saved.devUserId === expected.devUserId;
+  }
+  if (saved.mode !== "oidc" || expected.mode !== "oidc") return false;
+  return (
+    trimBaseUrl(saved.issuer) === trimBaseUrl(expected.issuer) &&
+    saved.clientId.trim() === expected.clientId.trim() &&
+    saved.resource.trim() === expected.resource.trim() &&
+    saved.scope.trim() === expected.scope.trim() &&
+    saved.userId === expected.userId
+  );
 }

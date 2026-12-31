@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import { Zoo } from "zoo-native";
 import { DEFAULTS } from "../src/auth";
-import { type StubRequest, baseRoutes, channelShape, sha256Base64Url, unsignedJwt } from "./harness";
+import { type StubRequest, baseRoutes, channelShape, insert, routesWithoutPostMessages, shapeResponse, sha256Base64Url, unsignedJwt } from "./harness";
 
 test("signs in with a dev server and reads a channel", async () => {
   const app = await open("../App.tsx", { network: baseRoutes(), locale: "en-US" });
@@ -507,4 +507,183 @@ test("does not apply an old token refresh after logout and another login", async
   expect(messageRequest).toBeDefined();
   expect(messageRequest!.headers["x-dev-user"]).toBe("u2");
   expect(messageRequest!.headers["authorization"]).toBeUndefined();
+});
+
+test("does not retry an old account's post with the next account's session", async () => {
+  const userId = "u-alice";
+  const oidc = {
+    mode: "oidc",
+    apiBaseUrl: "https://zoo.test",
+    issuer: DEFAULTS.issuer,
+    clientId: DEFAULTS.clientId,
+    resource: DEFAULTS.resource,
+    scope: DEFAULTS.scope,
+    userId,
+    tokens: {
+      access_token: "alice-access",
+      refresh_token: "alice-refresh",
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      token_type: "Bearer",
+    },
+  };
+  let postCount = 0;
+  const postHeaders: Record<string, string>[] = [];
+  let releaseUnauthorized: ((value: unknown) => void) | null = null;
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": JSON.stringify(oidc) },
+    network: routesWithoutPostMessages({
+      "GET https://zoo.test/api/users/me": (request: StubRequest) => {
+        if (request.headers["x-dev-user"] === "u2") {
+          return { body: { id: "u2", user_name: "bob", display_name: "Bob" } };
+        }
+        return { body: { id: userId, user_name: "alice", display_name: "Alice" } };
+      },
+      "GET https://zoo.test/api/shapes/*": (request: StubRequest) => {
+        const url = new URL(request.url);
+        if (url.pathname === "/api/shapes/channel_users") {
+          return shapeResponse([
+            insert("c1:u-alice", { channel_id: "c1", user_id: "u-alice" }),
+            insert("c1:u2", { channel_id: "c1", user_id: "u2" }),
+          ]);
+        }
+        return channelShape(request);
+      },
+      "POST https://zoo.test/api/messages": (request: StubRequest) => {
+        postCount += 1;
+        postHeaders.push(request.headers);
+        return new Promise((resolve) => {
+          releaseUnauthorized = resolve;
+        });
+      },
+    }),
+  });
+  await app.waitFor("text:general");
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+  await app.type("id:composer", "from alice");
+  await app.press("text:Send");
+  await app.waitUntil(() => postCount === 1);
+  await app.press("text:Settings");
+  await app.waitFor("text:Sign out");
+  await app.press("text:Sign out");
+  await app.waitFor("text:Sign in to Zoo");
+  await app.press("text:Dev server");
+  await app.clear("id:dev-server-url");
+  await app.type("id:dev-server-url", "https://zoo.test");
+  await app.clear("id:dev-user-id");
+  await app.type("id:dev-user-id", "u2");
+  await app.press("text:Sign in");
+  await app.waitFor("text:general");
+  releaseUnauthorized!({ status: 401, body: { error: "unauthorized" } });
+  await app.wait(150);
+  const stored = JSON.parse(app.storage()["zoo.nsh.auth"] ?? "null") as Record<
+    string,
+    unknown
+  >;
+  expect(stored.mode).toBe("dev");
+  expect(stored.devUserId).toBe("u2");
+  expect(postCount).toBe(1);
+  expect(postHeaders[0]["x-dev-user"]).toBeUndefined();
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+  expect(app.value("id:composer")).toBe("");
+  expect(JSON.stringify(app.storage())).not.toContain("from alice");
+});
+
+test("does not restore an old account's draft when token refresh is superseded by another login", async () => {
+  const userId = "u-alice";
+  const oidc = {
+    mode: "oidc",
+    apiBaseUrl: "https://zoo.test",
+    issuer: DEFAULTS.issuer,
+    clientId: DEFAULTS.clientId,
+    resource: DEFAULTS.resource,
+    scope: DEFAULTS.scope,
+    userId,
+    tokens: {
+      access_token: "alice-access",
+      refresh_token: "alice-refresh",
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      token_type: "Bearer",
+    },
+  };
+  let postCount = 0;
+  let refreshStarted = false;
+  let releaseRefresh: ((value: unknown) => void) | null = null;
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": JSON.stringify(oidc) },
+    network: routesWithoutPostMessages({
+      "GET https://account.zli.works/api/auth/.well-known/openid-configuration": {
+        body: {
+          issuer: DEFAULTS.issuer,
+          token_endpoint: "https://account.zli.works/api/auth/token",
+        },
+      },
+      "POST https://account.zli.works/api/auth/token": () => {
+        refreshStarted = true;
+        return new Promise((resolve) => {
+          releaseRefresh = resolve;
+        });
+      },
+      "GET https://zoo.test/api/users/me": (request: StubRequest) => {
+        if (request.headers["x-dev-user"] === "u2") {
+          return { body: { id: "u2", user_name: "bob", display_name: "Bob" } };
+        }
+        return { body: { id: userId, user_name: "alice", display_name: "Alice" } };
+      },
+      "GET https://zoo.test/api/shapes/*": (request: StubRequest) => {
+        const url = new URL(request.url);
+        if (url.pathname === "/api/shapes/channel_users") {
+          return shapeResponse([
+            insert("c1:u-alice", { channel_id: "c1", user_id: "u-alice" }),
+            insert("c1:u2", { channel_id: "c1", user_id: "u2" }),
+          ]);
+        }
+        return channelShape(request);
+      },
+      "POST https://zoo.test/api/messages": () => {
+        postCount += 1;
+        return { status: 401, body: { error: "unauthorized" } };
+      },
+    }),
+  });
+  await app.waitFor("text:general");
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+  await app.type("id:composer", "from alice");
+  await app.press("text:Send");
+  await app.waitUntil(() => refreshStarted);
+  await app.press("text:Settings");
+  await app.waitFor("text:Sign out");
+  await app.press("text:Sign out");
+  await app.waitFor("text:Sign in to Zoo");
+  await app.press("text:Dev server");
+  await app.clear("id:dev-server-url");
+  await app.type("id:dev-server-url", "https://zoo.test");
+  await app.clear("id:dev-user-id");
+  await app.type("id:dev-user-id", "u2");
+  await app.press("text:Sign in");
+  await app.waitFor("text:general");
+  releaseRefresh!({
+    body: {
+      access_token: "alice-new-access",
+      refresh_token: "alice-new-refresh",
+      expires_in: 3600,
+      token_type: "Bearer",
+    },
+  });
+  await app.wait(150);
+  const stored = JSON.parse(app.storage()["zoo.nsh.auth"] ?? "null") as Record<
+    string,
+    unknown
+  >;
+  expect(stored.mode).toBe("dev");
+  expect(stored.devUserId).toBe("u2");
+  expect(postCount).toBe(1);
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+  expect(app.value("id:composer")).toBe("");
+  expect(JSON.stringify(app.storage())).not.toContain("from alice");
 });

@@ -1,4 +1,5 @@
 import { MAX_ATTACHMENTS_PER_MESSAGE } from "../attachments";
+import { sameAuthIdentity, type StoredAuth } from "../auth";
 import type { E2eeStatus } from "../e2ee";
 import { asString, displayNameOf, parseJsonObject } from "../types";
 import type { AttachmentDisplay, Channel, DecryptedMessage, Message, PendingSend, RecoveredSend, User } from "../types";
@@ -11,6 +12,7 @@ import type { SessionMutableState } from "./state";
 export interface MessageMethodsDeps {
   activeChannelId: Signal<string | null>;
   apiFetch: (path: string, init?: RequestInit, retry?: boolean) => Promise<Response>;
+  auth: Signal<StoredAuth | null>;
   channelRows: Map<string, Channel>;
   channels: Signal<Channel[]>;
   composerAttachmentCounts: Map<string, number>;
@@ -49,6 +51,7 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
   const {
     activeChannelId,
     apiFetch,
+    auth,
     channelRows,
     channels,
     composerAttachmentCounts,
@@ -284,7 +287,13 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
     async sendMessage(content, parentId, attachments, encryptedAttachments) {
       const active = activeChannelId();
       const currentMe = me();
+      const session = auth();
       if (!active || !currentMe) return { ok: false, error: "No channel selected" };
+      if (!session) return { ok: false, error: "Not signed in" };
+      const sessionActive = () => {
+        const latest = auth();
+        return latest !== null && sameAuthIdentity(latest, session);
+      };
       const channel = channelRows.get(active);
       const encryptedChannel = isChannelEncrypted(channel);
       const text = content.trim();
@@ -399,6 +408,7 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
             mentions: encryptedMentionsFor(text, currentMe),
             attachments: encryptedUploaded,
           });
+          if (!sessionActive()) return { ok: false, error: "Session changed" };
           if (optimisticIds.has(id)) {
             optimisticIds.delete(id);
             const row = messageRows.get(id);
@@ -411,6 +421,8 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
           }
           return { ok: true };
         } catch (error) {
+          const errorMessage = error instanceof Error ? error.message : String(error);
+          if (!sessionActive()) return { ok: false, error: errorMessage };
           if (optimisticIds.has(id)) {
             optimisticIds.delete(id);
             messageRows.delete(id);
@@ -456,6 +468,7 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
       rebuildMessages();
       // 要求を始める前に、送信待ちを端末へ書き終える。
       await persistCache();
+      if (!sessionActive()) return { ok: false, error: "Session changed", draftManaged: true };
       try {
         await apiFetch("/api/messages", {
           method: "POST",
@@ -467,6 +480,7 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
             ...(uploaded.length > 0 ? { attachment_ids: uploadedIds } : {}),
           }),
         });
+        if (!sessionActive()) return { ok: false, error: "Session changed", draftManaged: true };
         const existing = pendingSends()[id];
         const row = messageRows.get(id);
         if (existing) removePendingRecord(id, false);
@@ -481,6 +495,9 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
       } catch (error) {
         const knownHttp = error instanceof ApiError;
         const message = error instanceof Error ? error.message : String(error);
+        if (!sessionActive()) {
+          return { ok: false, error: message, draftManaged: true };
+        }
         notice.set(message);
         if (knownHttp) {
           const composerFree =

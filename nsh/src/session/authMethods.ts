@@ -9,7 +9,7 @@ import { secretStore } from "../secureStore";
 import { SipController } from "../sip";
 import { asString, parseJsonObject } from "../types";
 import type { Channel, PendingSend, User } from "../types";
-import { DEVICE_NOTIFICATIONS_KEY, LEGACY_CACHE_KEY, PREFS_KEY, TRANSLATION_KEY, cacheStorageKey, knownAuthUserId, loadPendingE2eeDeletions, parsePrefs, savePendingE2eeDeletions } from "./contract";
+import { DEVICE_NOTIFICATIONS_KEY, LEGACY_CACHE_KEY, PREFS_KEY, TRANSLATION_KEY, cacheStorageKey, knownAuthUserId, loadPendingE2eeDeletions, newId, parsePrefs, savePendingE2eeDeletions } from "./contract";
 import type { CacheData, DeviceFlowState, LoginPrefs, Phase, Session } from "./contract";
 import { t } from "nsh/i18n";
 import type { Signal } from "nsh";
@@ -224,7 +224,7 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
       cancelPendingLogin();
       loginPrefs.update((prefs) => ({ ...prefs, mode: "dev", dev: clean }));
       void savePrefs();
-      const stored: StoredAuth = { mode: "dev", ...clean };
+      const stored: StoredAuth = { mode: "dev", ...clean, sessionId: newId() };
       await saveAuth(stored);
       await connectWithAuth(stored);
     },

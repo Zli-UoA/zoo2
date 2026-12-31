@@ -1,4 +1,4 @@
-import { AccessTokenRefreshError, fetchDiscovery, refreshAccessToken, sameAuthSession, trimBaseUrl } from "../auth";
+import { AccessTokenRefreshError, fetchDiscovery, refreshAccessToken, sameAuthIdentity, sameAuthSession, trimBaseUrl } from "../auth";
 import type { StoredAuth } from "../auth";
 import { CallController } from "../call";
 import { NativePushController } from "../nativePush";
@@ -14,6 +14,13 @@ export class TransientAuthError extends Error {
   constructor(message = "Could not refresh the session") {
     super(message);
     this.name = "TransientAuthError";
+  }
+}
+
+class SessionChangedError extends Error {
+  constructor() {
+    super("Session changed");
+    this.name = "SessionChangedError";
   }
 }
 
@@ -243,9 +250,13 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     init: RequestInit = {},
     retry = true,
   ): Promise<Response> {
-    const current = auth();
-    if (!current) throw new Error("Not signed in");
-    const base = trimBaseUrl(current.apiBaseUrl);
+    const session = auth();
+    if (!session) throw new Error("Not signed in");
+    const base = trimBaseUrl(session.apiBaseUrl);
+    const sessionIsCurrent = () => {
+      const latest = auth();
+      return latest !== null && sameAuthIdentity(latest, session);
+    };
     const headers: Record<string, string> = {
       Accept: "application/json",
       ...(init.headers as Record<string, string> | undefined),
@@ -253,14 +264,21 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     if (init.body !== undefined && !headers["Content-Type"]) {
       headers["Content-Type"] = "application/json";
     }
+    if (!sessionIsCurrent()) throw new SessionChangedError();
     Object.assign(headers, await authHeaders());
+    if (!sessionIsCurrent()) throw new SessionChangedError();
     const response = await fetch(`${base}${path}`, {
       ...init,
       headers,
     });
+    if (!sessionIsCurrent()) throw new SessionChangedError();
     if (response.status === 401 && retry) {
       const refreshed = await handleUnauthorized();
-      if (refreshed) return apiFetch(path, init, false);
+      const latest = auth();
+      if (latest && !sameAuthIdentity(latest, session)) {
+        throw new SessionChangedError();
+      }
+      if (refreshed && latest) return apiFetch(path, init, false);
     } else if (response.status === 401) {
       await expireSession("Your session expired. Please sign in again.");
     }
