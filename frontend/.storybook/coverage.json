@@ -10,6 +10,10 @@
       "states": ["FirstVisit", "CompleteAndReplay", "Mobile", "SlackSetup"]
     },
     {
+      "file": "src/components/layout/OmikujiDialog.stories.tsx",
+      "states": ["FirstOpen", "ReopenFromButton", "NotNewYear"]
+    },
+    {
       "file": "src/components/layout/AppPostingSettings.stories.tsx",
       "states": ["TurnOff", "Stopped", "SaveError"]
     },
@@ -511,6 +515,7 @@
       "file": "src/components/layout/AppShell.stories.tsx",
       "states": [
         "HomeHidden",
+        "NewYearOmikuji",
         "Startup",
         "MobileStartup",
         "StartupSnapshot",
@@ -919,6 +924,10 @@
     {
       "file": "src/components/layout/OnboardingTour.tsx",
       "story": "src/components/layout/OnboardingTour.stories.tsx"
+    },
+    {
+      "file": "src/components/layout/OmikujiDialog.tsx",
+      "story": "src/components/layout/OmikujiDialog.stories.tsx"
     },
     {
       "file": "src/components/layout/AppPostingSettings.tsx",

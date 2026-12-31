@@ -118,7 +118,10 @@ fun SettingsFrame(
                         UiIconButton(UiIcon.Back, androidLabel("home.back", "戻る"), colors.foreground, onBack)
                     }
                 },
-                actions = actions,
+                actions = {
+                    OmikujiHeaderAction(colors)
+                    actions()
+                },
                 windowInsets = WindowInsets(0, 0, 0, 0),
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = colors.settingsBackground,

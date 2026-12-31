@@ -139,6 +139,7 @@ export function RailNavigation({
   notifications,
   catchUp,
   update,
+  omikuji,
   onboarding,
   account,
 }: {
@@ -149,6 +150,8 @@ export function RailNavigation({
   catchUp: ReactNode;
   /** 新しい版があるときだけ出すアイコン。ツアーの上に置く。 */
   update?: ReactNode;
+  /** 元日だけボタンを置く。他の日は呼び出し側が何も返さない。 */
+  omikuji?: ReactNode;
   onboarding: ReactNode;
   account: ReactNode;
 }) {
@@ -198,6 +201,7 @@ export function RailNavigation({
 
       <div className="mt-auto flex flex-col items-center gap-2">
         {update}
+        {omikuji}
         {onboarding}
         <RailLink
           to="/settings"

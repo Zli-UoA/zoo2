@@ -35,4 +35,8 @@ interface ScreenPlatform : Platform, DraftStorage, ConversationStorage {
     fun toast(text: String)
     fun attachments(source: ActivityActions? = null): AttachmentActions
     suspend fun registerFiles(selected: List<Uri>, mediaStoreId: String? = null): String
+
+    /** そのアカウントでおみくじを自動で開いた年。端末だけの記録。 */
+    fun omikujiSeenYear(): String? = null
+    fun saveOmikujiSeenYear(year: Int) {}
 }

@@ -104,6 +104,13 @@ class AndroidColors(internal val dark: Boolean) {
     /** Search terms in results (Web's `--highlight`): a paler yellow than [accent], readable on both themes. */
     val searchHighlight = if (dark) Color(0xff5c4a00) else Color(0xffffe680)
     val searchHighlightText = if (dark) Color.White else Color.Black
+    // 元旦のおみくじ。初日の出の空・和紙・朱印の色（Web の omikuji-* トークンと同じ）。
+    val omikujiSky = if (dark) Color(0xff17203a) else Color(0xffffe8c2)
+    val omikujiSun = if (dark) Color(0xffffb65c) else Color(0xfff59e3d)
+    val omikujiMountain = if (dark) Color(0xff0b1120) else Color(0xffc58f63)
+    val omikujiPaper = Color(0xfffffbf2)
+    val omikujiPaperForeground = Color(0xff2c1c10)
+    val omikujiVermilion = Color(0xffb9382d)
 }
 
 val entryTextSize = 16.sp
@@ -327,6 +334,7 @@ fun PageHeader(
             androidLabel("android.channel.openSettings", "チャンネル設定を開く"), Modifier.weight(1f),
             topLevel = topLevel, titleWeight = titleWeight, compactTitle = compactTitle)
         // 48dp の操作領域自体に余白があるので、タブ間でボタンの間隔を変えない。
+        OmikujiHeaderAction(colors, foreground)
         if (topLevel) Row(verticalAlignment = Alignment.CenterVertically, content = actions) else actions()
     }
 }

@@ -13,6 +13,7 @@ pub mod links;
 pub mod mentions;
 pub mod mfm;
 pub mod notify;
+pub mod omikuji;
 pub mod rows;
 pub mod shape;
 pub mod store;

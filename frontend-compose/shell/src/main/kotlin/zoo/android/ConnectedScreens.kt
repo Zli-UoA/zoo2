@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
@@ -72,6 +73,8 @@ fun ConnectedScreens(
     channelListFilterState: MutableState<ChannelListFilter>? = null,
     collapsedThreadSections: MutableState<ArrayList<String>>? = null,
     reducedMotion: Boolean = platform.env.reducedMotion,
+    /** 元日ならその年。本番の入口からだけ渡し、テストでは既定の null のままにする。 */
+    omikujiYear: Int? = null,
 ) {
     val deniedChannels by session.repo.channelsWithoutAccess.collectChannelState()
     val activityContext = androidx.compose.ui.platform.LocalContext.current
@@ -103,6 +106,10 @@ fun ConnectedScreens(
         state to initial
     }
     val account = remember(session) { ShareAccount(session.config.apiBaseUrl, session.config.userId) }
+    var omikujiOpen by rememberSaveable(session.config.apiBaseUrl, session.config.userId) {
+        mutableStateOf(false)
+    }
+    val openOmikuji: (() -> Unit)? = if (omikujiYear != null) ({ omikujiOpen = true }) else null
     var firstFrame by remember(state) {
         mutableStateOf(startupFrame?.forVisit(session, navigation.visitId))
     }
@@ -227,6 +234,16 @@ fun ConnectedScreens(
     val call = calls.call
     val callScreen = calls.screen
     val showFullCall = calls.showFull
+    // 全画面の通話中は、おみくじの表示と表示済みの記録を保留し、通話が終わってから自動で開く。
+    LaunchedEffect(session, omikujiYear, showFullCall) {
+        if (omikujiYear == null || showFullCall) {
+            omikujiOpen = false
+            return@LaunchedEffect
+        }
+        val seen = runCatching { platform.omikujiSeenYear() }.getOrNull()
+        if (Omikuji.shouldAutoOpen(omikujiYear, seen)) omikujiOpen = true
+    }
+    val omikujiShownYear = omikujiYear?.takeIf { omikujiOpen && !showFullCall }
     val homeOpen = route == "/home" && state.overlay == null && !showFullCall && !zap.visible && state.previews.documentPreview == null
     val homeStartup = rememberHomeStartup(state, session, platform, savedHomeDisplay?.home, restoredHomeImages,
         homeOpen, !showFullCall && !channelDenied && !zap.visible && state.previews.documentPreview == null,
@@ -316,10 +333,12 @@ fun ConnectedScreens(
         if (channelDenied || showFullCall || (page == null && route != "/settings")) return
         key(state) {
             SessionTranslation(session) {
-                val visit = page?.let { SettingsVisit(state).copy(page = it) }
-                SettingsLayer(visit, state.overlay, backGesture, reducedMotion, env.dark, env.locale, settingsPositions,
-                    { id -> state.category(id, env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex()) },
-                    content)
+                CompositionLocalProvider(LocalOmikujiAction provides openOmikuji) {
+                    val visit = page?.let { SettingsVisit(state).copy(page = it) }
+                    SettingsLayer(visit, state.overlay, backGesture, reducedMotion, env.dark, env.locale, settingsPositions,
+                        { id -> state.category(id, env, fullScreenAllowed) ?: AndroidScreen.Settings(state.settingsIndex()) },
+                        content)
+                }
             }
         }
     }
@@ -330,6 +349,17 @@ fun ConnectedScreens(
         pageState.SaveableStateProvider(checkNotNull(visit.page)) {
             if (visit.page == "app-update") SettingsUpdateRoute(state, visit, env.copy(visible = active && settingsVisible), ::back)
             else EncryptionRoute(session, platform, ::back, state::navigateTab, visible = env.visible)
+        }
+    }
+    if (omikujiShownYear != null) {
+        val year = omikujiShownYear
+        LaunchedEffect(year) { runCatching { platform.saveOmikujiSeenYear(year) } }
+        CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
+            OmikujiDialog(
+                AndroidColors(env.dark),
+                year,
+                Omikuji.rank(session.config.userId, year),
+            ) { omikujiOpen = false }
         }
     }
     if (devicePage != null) return
@@ -559,8 +589,10 @@ fun ConnectedScreens(
             if (channelDenied && !showFullCall) {
                 // 拒否前の本文を画面遷移のアニメーションにも残さない。
                 SessionTranslation(session) {
-                    AndroidScreens(screen, env.dark, env.visible, dispatch = dispatch,
-                        language = env.locale) { _, _ -> }
+                    CompositionLocalProvider(LocalOmikujiAction provides openOmikuji) {
+                        AndroidScreens(screen, env.dark, env.visible, dispatch = dispatch,
+                            language = env.locale) { _, _ -> }
+                    }
                 }
             } else if (servicePage == null) {
                 CompositionLocalProvider(
@@ -572,6 +604,7 @@ fun ConnectedScreens(
                     LocalCachedTimelineImage provides remember(session, homeStartup.onCachedMediaDrawn != null) { { media -> cachedTimelineImage(session, media) } },
                     LocalKitchenReactionImage provides emojiCatalog::kitchenReaction,
                     LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
+                    LocalOmikujiAction provides openOmikuji,
                     LocalChannelLinks provides channelLinks,
                     LocalChannelHashtags provides hashtags,
                     LocalForwardedMessage provides forwardedMessage,
@@ -587,8 +620,8 @@ fun ConnectedScreens(
                 ) {
                     ForwardRoute(session, state, env, channel, catalog.channels, linkLists, catalog.members,
                         conversation.rowsById, conversation::canForward)
-                    // PDF が覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
-                    AndroidScreens(visibleScreen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering, channelListState = channelListState,
+                    // PDF やおみくじが覆っている間は前面として扱わない（既読位置の報告・通知の閲覧済みを止める）。
+                    AndroidScreens(visibleScreen, env.dark, env.visible && env.focused && !documentCovering && !zapCovering && omikujiShownYear == null, channelListState = channelListState,
                         backGesture = backGesture, backPreview = ::backPreview, searchPosition = searchPosition,
                         notificationScroll = notificationScroll,
                         historyEntryIds = navigation.entryIds,
