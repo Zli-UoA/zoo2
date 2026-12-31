@@ -303,7 +303,7 @@ export class ShapeState {
     headers: ElectricHeaders,
   ): ShapeChange | null {
     if (!key) return null;
-    if (operation === "update" && this.initialOffset === "-1" && !this.rows.has(key)) {
+    if (operation === "update" && !this.rows.has(key)) {
       return null;
     }
     if (operation === "insert" || operation === "delete") {

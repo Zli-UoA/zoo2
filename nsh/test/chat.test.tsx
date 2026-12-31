@@ -611,3 +611,93 @@ test("changes the notification level for a channel", async () => {
   await app.press("text:Close");
   await app.waitFor("text:Channel notification settings", { state: "gone" });
 });
+
+test("keeps parent posts when recent channel messages are replies and loads the thread separately", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  const author = {
+    id: "u2",
+    user_name: "bob",
+    display_name: "Bob",
+    avatar_url: null,
+  };
+  const root = {
+    id: "root-1",
+    user_id: "u2",
+    channel_id: "c1",
+    content: "older parent post",
+    created_at: "2026-12-30 00:00:00.000",
+    updated_at: null,
+    deleted_at: null,
+    parent_id: null,
+    display_data: { author, reply_count: 3 },
+  };
+  const replies = [1, 2, 3].map((index) => ({
+    id: `reply-${index}`,
+    user_id: "u2",
+    channel_id: "c1",
+    content: `thread reply ${index}`,
+    created_at: `2026-12-30 01:0${index}:00.000`,
+    updated_at: null,
+    deleted_at: null,
+    parent_id: "root-1",
+    display_data: { author },
+  }));
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth },
+    network: baseRoutes({
+      "GET https://zoo.test/api/shapes/*": (request: StubRequest) => {
+        const url = new URL(request.url);
+        if (url.pathname !== "/api/shapes/messages") return channelShape(request);
+        if (url.searchParams.get("live") === "true") return { status: 204, delay: 60000 };
+        if (url.searchParams.get("channel_id") !== "c1") return shapeResponse([]);
+        const where = url.searchParams.get("subset__where") ?? "";
+        if (where.includes("parent_id IS NULL")) {
+          return shapeResponse([insert("root-1", root)]);
+        }
+        if (where === "parent_id = $1") {
+          return shapeResponse(replies.map((row) => insert(row.id, row)));
+        }
+        if (where === "id = $1") {
+          const id = JSON.parse(url.searchParams.get("subset__params") ?? "{}")["1"];
+          const row = id === root.id ? root : replies.find((reply) => reply.id === id);
+          return shapeResponse(row ? [insert(row.id, row)] : []);
+        }
+        return shapeResponse([]);
+      },
+    }),
+  });
+  await app.waitFor("text:general");
+  await app.press("text:general");
+  await app.waitFor("text:older parent post");
+  expect(app.shows("text:thread reply 1")).toBe(false);
+  expect(app.shows("text:Replies · 3")).toBe(true);
+  await app.press("text:Replies · 3");
+  await app.waitFor("text:thread reply 1");
+  await app.waitFor("text:thread reply 3");
+  const requests = app.requests().map((request) => new URL(request.url));
+  const mainSnapshot = requests.find(
+    (url) =>
+      url.pathname === "/api/shapes/messages" &&
+      url.searchParams.get("channel_id") === "c1" &&
+      url.searchParams.has("subset__limit"),
+  );
+  expect(mainSnapshot?.searchParams.get("subset__where")).toBe(
+    "deleted_at IS NULL AND parent_id IS NULL",
+  );
+  const threadSnapshot = requests.find(
+    (url) =>
+      url.pathname === "/api/shapes/messages" &&
+      url.searchParams.get("subset__where") === "parent_id = $1",
+  );
+  expect(threadSnapshot).toBeDefined();
+  expect(JSON.parse(threadSnapshot!.searchParams.get("subset__params") ?? "{}")["1"]).toBe(
+    "root-1",
+  );
+  await app.press("text:Close");
+  await app.waitFor("text:older parent post");
+});

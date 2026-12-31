@@ -193,6 +193,7 @@ export function createChannelsRuntime(deps: ChannelsRuntimeDeps): ChannelsRuntim
           message.channel_id === channelId &&
           !message.deleted_at &&
           !message.parent_id &&
+          !sessionState.supplementalMessageIds.has(message.id) &&
           message.pending === undefined,
       )
       .sort((a, b) => messageOrder(b) - messageOrder(a))[0];
@@ -253,6 +254,7 @@ export function createChannelsRuntime(deps: ChannelsRuntimeDeps): ChannelsRuntim
       sessionState.messageAbort = null;
     }
     messageRows.clear();
+    sessionState.supplementalMessageIds.clear();
     optimisticIds.clear();
     messages.set([]);
     threadRootId.set(null);

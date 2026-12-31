@@ -201,7 +201,10 @@ export function createMessagesAndAttachments(deps: MessagesAndAttachmentsDeps): 
   function rebuildMessages() {
     const alive = [...messageRows.values()].filter((message) => !message.deleted_at);
     const roots = alive
-      .filter((message) => !message.parent_id)
+      .filter(
+        (message) =>
+          !message.parent_id && !sessionState.supplementalMessageIds.has(message.id),
+      )
       .sort((a, b) => messageOrder(b) - messageOrder(a) || b.id.localeCompare(a.id));
     messages.set(roots);
     const rootId = threadRootId();

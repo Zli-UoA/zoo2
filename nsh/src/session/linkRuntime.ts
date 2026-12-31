@@ -47,6 +47,8 @@ export interface SessionLinkDeps {
   authorAvatarOf: (message: Message) => string | null;
   authorIsBotOf: (message: Message) => boolean;
   isChannelEncrypted: (channel: Channel | undefined) => boolean;
+  fetchActiveMessageRow: (channelId: string, messageId: string, signal: AbortSignal) => Promise<{ status: "found"; message: Message } | { status: "missing" }>;
+  loadThreadMessages: (channelId: string, messageId: string) => void;
   rebuildMessages: () => void;
   headersForShape: () => Promise<Record<string, string>>;
   handleUnauthorized: () => Promise<boolean>;
@@ -76,6 +78,8 @@ export function createLinkRuntime(deps: SessionLinkDeps) {
     authorAvatarOf,
     authorIsBotOf,
     isChannelEncrypted,
+    fetchActiveMessageRow,
+    loadThreadMessages,
     rebuildMessages,
     headersForShape,
     handleUnauthorized,
@@ -379,8 +383,12 @@ export function createLinkRuntime(deps: SessionLinkDeps) {
       if (row) {
         return row.deleted_at ? { status: "missing" } : { status: "found", message: row };
       }
-      if (!messagesUpToDate()) return { status: "loading" };
-      return { status: "missing" };
+      linkedMessageVersion();
+      const cached = linkedMessageCache.get(channelLinkKey(channelId, messageId));
+      if (!cached || cached.status === "loading") return { status: "loading" };
+      if (cached.status === "failed") return { status: "failed" };
+      if (cached.status === "missing") return { status: "missing" };
+      return { status: "found", message: cached.message };
     }
     linkedMessageVersion();
     const cached = linkedMessageCache.get(channelLinkKey(channelId, messageId));
@@ -476,6 +484,37 @@ export function createLinkRuntime(deps: SessionLinkDeps) {
     const baseUrl = trimBaseUrl(base.apiBaseUrl);
     const key = task.key;
     try {
+      if (activeChannelId() === task.channelId) {
+        const result = await fetchActiveMessageRow(
+          task.channelId,
+          task.messageId,
+          controller.signal,
+        );
+        if (
+          controller.signal.aborted ||
+          !isCurrent() ||
+          activeChannelId() !== task.channelId
+        ) {
+          return;
+        }
+        if (result.status === "found") {
+          const found = result.message;
+          if (found.ciphertext !== null || found.epoch !== null) {
+            if (!rememberedEncryptedChannels.has(found.channel_id)) {
+              rememberedEncryptedChannels.add(found.channel_id);
+              markEncryptionReady(found.channel_id);
+            }
+          }
+          linkedMessageCache.set(key, { status: "found", message: found });
+        } else {
+          linkedMessageCache.set(key, { status: "missing" });
+        }
+        linkedLoadingSince.delete(key);
+        clearLinkedLoading(key);
+        clearLinkedRetry(key);
+        linkedMessageVersion.update((value) => value + 1);
+        return;
+      }
       const streamEntry = await ensureLinkedChannelStream(task.channelId, baseUrl);
       if (streamEntry.closed) throw new LinkedChannelClosedError();
       const stream = streamEntry.stream;
@@ -678,7 +717,8 @@ export function createLinkRuntime(deps: SessionLinkDeps) {
       const channel = visible.find(
         (item) => item.id === target.channelId && !item.deleted_at,
       );
-      if (!channel || active === channel.id) continue;
+      if (!channel) continue;
+      if (active === channel.id && messageRows.has(messageId)) continue;
       const key = channelLinkKey(channel.id, messageId);
       if (linkedMessageCache.has(key)) continue;
       enqueueLinkedMessage(channel.id, messageId);
@@ -739,7 +779,31 @@ export function createLinkRuntime(deps: SessionLinkDeps) {
 
   function openThreadInternal(messageId: string) {
     threadRootId.set(messageId);
+    const channelId = activeChannelId();
+    if (channelId) loadThreadMessages(channelId, messageId);
     rebuildMessages();
+  }
+
+  function updateActiveLinkedMessage(
+    channelId: string,
+    messageId: string,
+    message: Message | null,
+  ) {
+    const key = channelLinkKey(channelId, messageId);
+    const cached = linkedMessageCache.get(key);
+    if (!cached) return;
+    if (!message || message.deleted_at) {
+      if (cached.status === "missing") return;
+      linkedMessageCache.set(key, { status: "missing" });
+      clearLinkedLoading(key);
+      clearLinkedRetry(key);
+      linkedMessageVersion.update((value) => value + 1);
+      return;
+    }
+    linkedMessageCache.set(key, { status: "found", message });
+    clearLinkedLoading(key);
+    clearLinkedRetry(key);
+    linkedMessageVersion.update((value) => value + 1);
   }
 
   function consumeChannelLink(nonce: number) {
@@ -807,6 +871,7 @@ export function createLinkRuntime(deps: SessionLinkDeps) {
     ensureChannelLinkTargets,
     channelLinkInfo,
     openThreadInternal,
+    updateActiveLinkedMessage,
     consumeChannelLink,
     navigateToChannelLink,
     channelLinkRequest,

@@ -447,7 +447,12 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
       return;
     }
     const list = [...messageRows.values()]
-      .filter((message) => !message.deleted_at && message.pending === undefined)
+      .filter(
+        (message) =>
+          !message.deleted_at &&
+          message.pending === undefined &&
+          !sessionState.supplementalMessageIds.has(message.id),
+      )
       .sort((a, b) => messageOrder(b) - messageOrder(a) || b.id.localeCompare(a.id))
       .slice(0, MAX_CACHED_MESSAGES);
     if (list.length > 0 || messagesUpToDate()) {

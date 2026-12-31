@@ -3,12 +3,13 @@ import { normalizeCallInvite } from "../call";
 import type { CallInvite } from "../call";
 import { ShapeStream } from "../electric";
 import type { ShapeBatch } from "../electric";
-import { asString, normalizeChannel, normalizeMessage, normalizeNotification, normalizeNotificationLevel, normalizeUser } from "../types";
+import { asString, normalizeChannel, normalizeMessage, normalizeNotification, normalizeNotificationLevel, normalizeUser, parseJsonObject } from "../types";
 import type { Channel, Message, NotificationItem, NotificationLevel, PendingSend, Row, User } from "../types";
 import type { SessionMutableState } from "./state";
 import type { Signal } from "nsh";
 
 export interface ShapeRuntimeDeps {
+  apiFetch: (path: string, init?: RequestInit, retry?: boolean) => Promise<Response>;
   callInviteRows: Map<string, CallInvite>;
   callInvites: Signal<CallInvite[]>;
   channelRows: Map<string, Channel>;
@@ -27,6 +28,7 @@ export interface ShapeRuntimeDeps {
   messagesUpToDate: Signal<boolean>;
   notice: Signal<string | null>;
   notificationRows: Map<string, NotificationItem>;
+  notifyActiveMessageChanged: (channelId: string, messageId: string, message: Message | null) => void;
   notificationSettingRows: Map<string, { channelId: string; level: NotificationLevel }>;
   notificationSettingsUpToDate: Signal<boolean>;
   notifications: Signal<NotificationItem[]>;
@@ -48,6 +50,7 @@ export interface ShapeRuntimeDeps {
   showDeviceNotification: (item: NotificationItem) => void;
   syncNotificationOverridesWithShape: () => void;
   syncRememberedEncryptedChannels: () => void;
+  threadRootId: Signal<string | null>;
   userRows: Map<string, User>;
   users: Signal<Record<string, User>>;
 }
@@ -68,11 +71,16 @@ export interface ShapeRuntime {
       | "channelNotificationSettings"
       | "callInvites"
       | "messages", url: string, params: Record<string, string>, signalForStream: AbortSignal, channelId?: string, generation?: number) => void;
+  loadThreadMessages: (channelId: string, messageId: string) => void;
+  fetchActiveMessageRow: (channelId: string, messageId: string, signal?: AbortSignal) => Promise<{ status: "found"; message: Message } | { status: "missing" }>;
 }
 
 export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
   const {
+    apiFetch,
     notice,
+    notifyActiveMessageChanged,
+    threadRootId,
     users,
     channels,
     messages,
@@ -429,6 +437,231 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     if (kind !== "callInvites" && (changed || batch.upToDate)) schedulePersist();
   }
 
+  interface ActiveMessageContext {
+    channelId: string;
+    generation: number;
+    url: string;
+    params: Record<string, string>;
+    stream: ShapeStream;
+    keys: Map<string, string>;
+    seen: Set<string>;
+  }
+
+  interface SubsetEntry {
+    key: string | null;
+    row: Row;
+    message: Message | null;
+  }
+
+  let activeMessageContext: ActiveMessageContext | null = null;
+
+  function parseSubsetEntries(payload: unknown): SubsetEntry[] {
+    const envelope = parseJsonObject(payload);
+    const entries: unknown[] = Array.isArray(payload)
+      ? payload
+      : envelope && Array.isArray(envelope.data)
+        ? envelope.data
+        : [];
+    const result: SubsetEntry[] = [];
+    for (const entry of entries) {
+      const object = parseJsonObject(entry);
+      if (!object) continue;
+      const value = parseJsonObject(object.value) ?? object;
+      result.push({
+        key: asString(object.key),
+        row: value,
+        message: normalizeMessage(value),
+      });
+    }
+    return result;
+  }
+
+  async function fetchSubset(
+    context: ActiveMessageContext,
+    subset: {
+      where: string;
+      params?: Record<string, string>;
+      orderBy: string;
+      limit: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<SubsetEntry[]> {
+    if (
+      !isCurrent() ||
+      context.generation !== sessionState.messageGeneration ||
+      activeMessageContext !== context
+    ) {
+      throw new Error("Channel changed");
+    }
+    await context.stream.waitReady();
+    if (
+      signal?.aborted ||
+      !isCurrent() ||
+      context.generation !== sessionState.messageGeneration ||
+      activeMessageContext !== context
+    ) {
+      throw new Error("Aborted");
+    }
+    const query = new URLSearchParams({
+      ...context.params,
+      log: "changes_only",
+      offset: context.stream.currentOffset(),
+    });
+    const handle = context.stream.currentHandle();
+    if (handle) query.set("handle", handle);
+    query.set("subset__where", subset.where);
+    if (subset.params) query.set("subset__params", JSON.stringify(subset.params));
+    query.set("subset__order_by", subset.orderBy);
+    query.set("subset__limit", String(subset.limit));
+    const response = await apiFetch(
+      `/api/shapes/messages?${query.toString()}`,
+      signal ? { signal } : {},
+    );
+    const responseHandle = response.headers.get("electric-handle");
+    const currentHandle = context.stream.currentHandle();
+    if (responseHandle && currentHandle && responseHandle !== currentHandle) {
+      const conflict = new Error("Shape handle changed") as Error & { status?: number };
+      conflict.status = 409;
+      throw conflict;
+    }
+    const payload: unknown = await response.json();
+    if (
+      signal?.aborted ||
+      !isCurrent() ||
+      context.generation !== sessionState.messageGeneration ||
+      activeMessageContext !== context
+    ) {
+      throw new Error("Aborted");
+    }
+    return parseSubsetEntries(payload);
+  }
+
+  function applySubsetEntry(
+    context: ActiveMessageContext,
+    entry: SubsetEntry,
+  ): Message | null {
+    if (
+      !isCurrent() ||
+      context.generation !== sessionState.messageGeneration ||
+      activeMessageContext !== context
+    ) {
+      return null;
+    }
+    const message = entry.message;
+    if (!message || message.channel_id !== context.channelId || message.deleted_at) {
+      return null;
+    }
+    const wasPresent = messageRows.has(message.id);
+    optimisticIds.delete(message.id);
+    messageRows.set(message.id, message);
+    if (!message.parent_id && !wasPresent) {
+      sessionState.supplementalMessageIds.add(message.id);
+    }
+    if (entry.key) {
+      context.keys.set(entry.key, message.id);
+      context.seen.add(message.id);
+      context.stream.seedRow(entry.key, entry.row);
+    }
+    if (pendingSends()[message.id]) removePendingRecord(message.id, false);
+    rebuildMessages();
+    schedulePersist();
+    return message;
+  }
+
+  function loadThreadMessages(channelId: string, messageId: string) {
+    const context = activeMessageContext;
+    if (
+      !isCurrent() ||
+      !context ||
+      context.channelId !== channelId ||
+      context.generation !== sessionState.messageGeneration
+    ) {
+      return;
+    }
+    void (async () => {
+      try {
+        const rootNeeded = !messageRows.has(messageId);
+        const requests: Promise<SubsetEntry[]>[] = [
+          fetchSubset(context, {
+            where: "parent_id = $1",
+            params: { "1": messageId },
+            orderBy: "created_at DESC, id DESC",
+            limit: 50,
+          }),
+        ];
+        if (rootNeeded) {
+          requests.push(
+            fetchSubset(context, {
+              where: "id = $1",
+              params: { "1": messageId },
+              orderBy: "id",
+              limit: 1,
+            }),
+          );
+        }
+        const batches = await Promise.all(requests);
+        if (
+          !isCurrent() ||
+          context.generation !== sessionState.messageGeneration ||
+          activeMessageContext !== context
+        ) {
+          return;
+        }
+        for (const entries of batches) {
+          for (const entry of entries) {
+            if (entry.message?.channel_id !== channelId) continue;
+            applySubsetEntry(context, entry);
+          }
+        }
+      } catch {
+        // チャンネルを切り替えた、または一時的に取得できなかった。
+      }
+    })();
+  }
+
+  async function fetchActiveMessageRow(
+    channelId: string,
+    messageId: string,
+    signal?: AbortSignal,
+  ): Promise<{ status: "found"; message: Message } | { status: "missing" }> {
+    const existing = messageRows.get(messageId);
+    if (existing) {
+      return existing.deleted_at
+        ? { status: "missing" }
+        : { status: "found", message: existing };
+    }
+    const context = activeMessageContext;
+    if (
+      !isCurrent() ||
+      !context ||
+      context.channelId !== channelId ||
+      context.generation !== sessionState.messageGeneration
+    ) {
+      throw new Error("No active message stream");
+    }
+    const entries = await fetchSubset(
+      context,
+      {
+        where: "id = $1",
+        params: { "1": messageId },
+        orderBy: "id",
+        limit: 1,
+      },
+      signal,
+    );
+    const entry = entries.find(
+      (candidate) =>
+        candidate.message?.id === messageId &&
+        candidate.message.channel_id === channelId,
+    );
+    if (!entry?.message || entry.message.deleted_at) {
+      return { status: "missing" };
+    }
+    const applied = applySubsetEntry(context, entry);
+    if (!applied) return { status: "missing" };
+    return { status: "found", message: applied };
+  }
+
   function spawnShape(
     kind:
       | "channels"
@@ -448,6 +681,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     const seen = new Set<string>();
     const keys = new Map<string, string>();
     let pruned = false;
+    let reloadThreadAfterReset = false;
     const stream = new ShapeStream({
       url,
       params,
@@ -457,7 +691,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
         ? {
             changesOnly: true,
             snapshot: {
-              where: "deleted_at IS NULL",
+              where: "deleted_at IS NULL AND parent_id IS NULL",
               orderBy: "created_at DESC, id DESC",
               limit: 50,
             },
@@ -477,9 +711,11 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
               messageRows.set(message.id, message);
               optimisticIds.add(message.id);
             }
+            sessionState.supplementalMessageIds.clear();
             seen.clear();
             keys.clear();
             pruned = false;
+            reloadThreadAfterReset = true;
           }
           let changed = batch.reset;
           let pendingChanged = false;
@@ -491,6 +727,8 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
               messageRows.delete(messageId);
               optimisticIds.delete(messageId);
               seen.delete(messageId);
+              sessionState.supplementalMessageIds.delete(messageId);
+              if (channelId) notifyActiveMessageChanged(channelId, messageId, null);
               if (pendingSends()[messageId]) {
                 removePendingRecord(messageId, false);
                 pendingChanged = true;
@@ -502,6 +740,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
                 messageRows.set(message.id, message);
                 seen.add(message.id);
                 keys.set(change.key, message.id);
+                if (channelId) notifyActiveMessageChanged(channelId, message.id, message);
                 if (pendingSends()[message.id]) {
                   removePendingRecord(message.id, false);
                   pendingChanged = true;
@@ -522,6 +761,11 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
           if (batch.upToDate) {
             messagesUpToDate.set(true);
             recovering.set(false);
+            if (reloadThreadAfterReset && channelId && generation !== undefined) {
+              reloadThreadAfterReset = false;
+              const rootId = threadRootId();
+              if (rootId) loadThreadMessages(channelId, rootId);
+            }
             if (channelId && generation !== undefined) {
               maybeMarkRead(channelId, generation);
             }
@@ -555,11 +799,32 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       },
       onUnauthorized: handleUnauthorized,
     });
+    if (kind === "messages" && channelId !== undefined && generation !== undefined) {
+      const context: ActiveMessageContext = {
+        channelId,
+        generation,
+        url,
+        params,
+        stream,
+        keys,
+        seen,
+      };
+      activeMessageContext = context;
+      signalForStream.addEventListener(
+        "abort",
+        () => {
+          if (activeMessageContext === context) activeMessageContext = null;
+        },
+        { once: true },
+      );
+    }
     void stream.run();
   }
 
   return {
     applyShapeBatch,
     spawnShape,
+    loadThreadMessages,
+    fetchActiveMessageRow,
   };
 }

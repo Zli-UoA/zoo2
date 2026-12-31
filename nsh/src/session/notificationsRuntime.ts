@@ -277,6 +277,7 @@ export function createNotificationsRuntime(deps: NotificationsRuntimeDeps): Noti
     userRows.clear();
     sessionState.membershipRows = {};
     messageRows.clear();
+    sessionState.supplementalMessageIds.clear();
     optimisticIds.clear();
     notificationRows.clear();
     sessionState.readStateRows = {};

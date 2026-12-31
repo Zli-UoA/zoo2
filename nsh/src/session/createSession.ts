@@ -458,6 +458,10 @@ export function createSession(): Session {
     authorAvatarOf,
     authorIsBotOf,
     isChannelEncrypted,
+    fetchActiveMessageRow: (channelId, messageId, signal) =>
+      fetchActiveMessageRowRef()(channelId, messageId, signal),
+    loadThreadMessages: (channelId, messageId) =>
+      loadThreadMessagesRef()(channelId, messageId),
     rebuildMessages,
     headersForShape,
     handleUnauthorized,
@@ -497,6 +501,7 @@ export function createSession(): Session {
     ensureChannelLinkTargets,
     channelLinkInfo,
     openThreadInternal,
+    updateActiveLinkedMessage,
     consumeChannelLink,
     navigateToChannelLink,
     channelLinkRequest,
@@ -857,7 +862,10 @@ export function createSession(): Session {
   const {
     applyShapeBatch,
     spawnShape,
+    loadThreadMessages,
+    fetchActiveMessageRow,
   } = createShapeRuntime({
+      apiFetch,
       callInviteRows,
       callInvites,
       channelRows,
@@ -876,6 +884,7 @@ export function createSession(): Session {
       messagesUpToDate,
       notice,
       notificationRows,
+      notifyActiveMessageChanged: updateActiveLinkedMessage,
       notificationSettingRows,
       notificationSettingsUpToDate,
       notifications,
@@ -897,6 +906,7 @@ export function createSession(): Session {
       showDeviceNotification,
       syncNotificationOverridesWithShape,
       syncRememberedEncryptedChannels,
+      threadRootId,
       userRows,
       users
   });
@@ -1021,6 +1031,14 @@ export function createSession(): Session {
 
   function spawnShapeRef(): typeof spawnShape {
     return spawnShape;
+  }
+
+  function loadThreadMessagesRef(): typeof loadThreadMessages {
+    return loadThreadMessages;
+  }
+
+  function fetchActiveMessageRowRef(): typeof fetchActiveMessageRow {
+    return fetchActiveMessageRow;
   }
 
   function currentSession(): Session {

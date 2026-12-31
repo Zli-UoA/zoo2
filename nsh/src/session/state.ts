@@ -73,6 +73,7 @@ export interface SessionMutableState {
   e2eeStartSeq: number;
   e2eeUserId: string | null;
   toDeviceRows: Map<string, Row>;
+  supplementalMessageIds: Set<string>;
   toDeviceBusy: boolean;
   toDeviceAgain: boolean;
   toDeviceRetryTimer: number | null;
@@ -151,6 +152,7 @@ export function createSessionMutableState(initialCallState: CallState): SessionM
     e2eeStartSeq: 0,
     e2eeUserId: null,
     toDeviceRows: new Map<string, Row>(),
+    supplementalMessageIds: new Set<string>(),
     toDeviceBusy: false,
     toDeviceAgain: false,
     toDeviceRetryTimer: null,
