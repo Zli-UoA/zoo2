@@ -1435,4 +1435,9 @@ test("fetches out-of-range linked messages in the active channel by id and disti
         url.searchParams.get("live") === "true",
     ).length,
   ).toBe(1);
+
+  // 範囲外の親投稿のカードを押すと、その行を一覧に表示して移動・強調する。
+  await app.press("id:channel-link-card-c1-old-msg");
+  await app.waitFor("id:message-old-msg");
+  await app.waitFor("id:message-highlight-old-msg");
 });

@@ -473,6 +473,7 @@ export function createSession(): Session {
         void currentManager.setEncryptionReady(channelId).catch(() => {});
       }
     },
+    sessionState,
   });
   const {
     parseChannelLinkHref,

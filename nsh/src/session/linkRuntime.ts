@@ -18,6 +18,7 @@ import {
   type ChannelLinkPlan,
   type ChannelLinkTarget,
 } from "../channelLinks";
+import type { SessionMutableState } from "./state";
 import {
   ApiError,
   LinkedChannelClosedError,
@@ -55,6 +56,7 @@ export interface SessionLinkDeps {
   apiFetch: (path: string, init?: RequestInit, retry?: boolean) => Promise<Response>;
   selectChannelInternal: (channelId: string | null) => void;
   markEncryptionReady: (channelId: string) => void;
+  sessionState: SessionMutableState;
 }
 
 export function createLinkRuntime(deps: SessionLinkDeps) {
@@ -86,6 +88,7 @@ export function createLinkRuntime(deps: SessionLinkDeps) {
     apiFetch,
     selectChannelInternal,
     markEncryptionReady,
+    sessionState,
   } = deps;
 
   const channelLinkRequest = signal<ChannelLinkRequest | null>(null);
@@ -822,14 +825,28 @@ export function createLinkRuntime(deps: SessionLinkDeps) {
     }
     if (activeChannelId() !== channel.id) selectChannelInternal(channel.id);
     let threadId = target.threadId;
+    let revealMessage: Message | null = null;
     if (!threadId && target.messageId) {
       const load = linkedMessageLoad(channel.id, target.messageId);
-      if (load.status === "found" && load.message.parent_id) {
-        threadId = load.message.parent_id;
+      if (load.status === "found") {
+        if (load.message.parent_id) threadId = load.message.parent_id;
+        else revealMessage = load.message;
       }
     }
     if (threadId) {
       openThreadInternal(threadId);
+    } else if (revealMessage && activeChannelId() === channel.id) {
+      const existing = messageRows.get(revealMessage.id);
+      if (!existing) messageRows.set(revealMessage.id, revealMessage);
+      if (sessionState.supplementalMessageIds.delete(revealMessage.id) || !existing) {
+        rebuildMessages();
+      }
+      if (threadRootId() !== null) {
+        threadRootId.set(null);
+        threadRoot.set(null);
+        threadReplies.set([]);
+        rebuildMessages();
+      }
     } else if (threadRootId() !== null) {
       threadRootId.set(null);
       threadRoot.set(null);
