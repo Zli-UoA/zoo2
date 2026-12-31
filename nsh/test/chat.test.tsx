@@ -779,3 +779,154 @@ test("stops uploading remaining picked files after switching accounts", async ()
       .length,
   ).toBe(1);
 });
+
+test("keeps channel and thread drafts separate on a wide layout", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    width: 1080,
+    height: 800,
+    storage: { "zoo.nsh.auth": auth },
+    network: baseRoutes(),
+  });
+  await app.waitFor("text:general");
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+  await app.press("text:Replies · 1");
+  await app.waitFor("text:thread reply");
+
+  const channelInput = "id:conversation-composer >> id:composer";
+  const threadInput = "id:thread-composer >> id:composer";
+  await app.type(channelInput, "channel draft");
+  await app.type(threadInput, "thread draft");
+  expect(app.value(channelInput)).toBe("channel draft");
+  expect(app.value(threadInput)).toBe("thread draft");
+
+  await app.press("id:conversation-composer >> text:Send");
+  await app.waitUntil(
+    () =>
+      app
+        .requests()
+        .filter(
+          (request) =>
+            request.method === "POST" && request.url.endsWith("/api/messages"),
+        ).length === 1,
+  );
+  expect(app.value(channelInput)).toBe("");
+  expect(app.value(threadInput)).toBe("thread draft");
+  const channelPost = app
+    .requests()
+    .find(
+      (request) =>
+        request.method === "POST" && request.url.endsWith("/api/messages"),
+    );
+  const channelBody = JSON.parse(channelPost!.body ?? "{}") as Record<string, unknown>;
+  expect(channelBody.content).toBe("channel draft");
+  expect(channelBody.parent_id ?? null).toBe(null);
+
+  await app.press("id:thread-composer >> text:Send");
+  await app.waitUntil(
+    () =>
+      app
+        .requests()
+        .filter(
+          (request) =>
+            request.method === "POST" && request.url.endsWith("/api/messages"),
+        ).length === 2,
+  );
+  expect(app.value(threadInput)).toBe("");
+  const posts = app
+    .requests()
+    .filter(
+      (request) =>
+        request.method === "POST" && request.url.endsWith("/api/messages"),
+    );
+  const threadBody = JSON.parse(posts[1].body ?? "{}") as Record<string, unknown>;
+  expect(threadBody.content).toBe("thread draft");
+  expect(threadBody.parent_id).toBe("m1");
+});
+
+test("stops uploading attachments after switching channels on a wide layout", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  let presignCount = 0;
+  const presignedChannels: string[] = [];
+  let putStarted = false;
+  let releasePut: (() => void) | null = null;
+  const putGate = new Promise<{ status: number; body: string }>((resolve) => {
+    releasePut = () => resolve({ status: 200, body: "" });
+  });
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    width: 1080,
+    height: 800,
+    storage: { "zoo.nsh.auth": auth },
+    network: baseRoutes({
+      "GET https://zoo.test/api/shapes/*": (request: StubRequest) => {
+        const url = new URL(request.url);
+        if (url.pathname === "/api/shapes/channel_users") {
+          return shapeResponse([
+            insert("c1:u1", { channel_id: "c1", user_id: "u1" }),
+            insert("c2:u1", { channel_id: "c2", user_id: "u1" }),
+            insert("c3:u1", { channel_id: "c3", user_id: "u1" }),
+            insert("dm1:u1", { channel_id: "dm1", user_id: "u1" }),
+          ]);
+        }
+        return channelShape(request);
+      },
+      "POST https://zoo.test/api/attachments/presign": (request: StubRequest) => {
+        presignCount += 1;
+        const body = JSON.parse(request.body ?? "{}") as Record<string, unknown>;
+        presignedChannels.push(String(body.channel_id));
+        return {
+          status: 200,
+          body: {
+            data: {
+              attachment_id: `att-${presignCount}`,
+              upload_url: `https://upload.test/att-${presignCount}`,
+              storage_key: `attachments/${String(body.channel_id)}/${String(body.file_name)}`,
+            },
+            txid: null,
+          },
+        };
+      },
+      "PUT https://upload.test/att-1": () => {
+        putStarted = true;
+        return putGate;
+      },
+      "PUT https://upload.test/att-2": { status: 200, body: "" },
+    }),
+  });
+  await app.waitFor("text:general");
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+  app.onPick(() => [
+    { name: "first.txt", type: "text/plain", data: new Uint8Array([1, 2, 3]) },
+    { name: "second.txt", type: "text/plain", data: new Uint8Array([4, 5, 6]) },
+  ]);
+  await app.press("id:conversation-composer >> label:Attach files");
+  await app.waitUntil(() => putStarted);
+  await app.press("text:random");
+  await app.waitFor("text:random message");
+  releasePut!();
+  await app.wait(300);
+  expect(presignCount).toBe(1);
+  expect(presignedChannels).toEqual(["c1"]);
+  expect(app.shows("text:first.txt")).toBe(false);
+  expect(app.shows("text:second.txt")).toBe(false);
+  expect(
+    app
+      .requests()
+      .filter(
+        (request) =>
+          request.method === "PUT" && request.url.startsWith("https://upload.test/"),
+      ).length,
+  ).toBe(1);
+});

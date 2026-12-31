@@ -53,10 +53,11 @@ export function Composer(props: {
 }) {
   const session = props.session;
   const editing = () => (props.editing ? props.editing() : null);
+  const targetParentId = () => (props.parentId ? props.parentId() : null);
   const key = () => {
     const channelId = session.activeChannelId();
     if (!channelId) return null;
-    return draftKey(channelId, session.threadRootId());
+    return draftKey(channelId, targetParentId());
   };
   const draft = linkedSignal(() => {
     const editingMessage = editing();
@@ -103,11 +104,11 @@ export function Composer(props: {
   });
   const inputRef = signal<InputRef | null>(null);
   const pendingAttachments = linkedSignal<PendingAttachment[]>(() => {
-    session.activeChannelId();
-    session.threadRootId();
+    key();
     return [];
   });
   let consumedRecoveredAttachments: unknown = null;
+  let consumedRecoveredKey: string | null = null;
   effect(() => {
     const currentKey = key();
     if (!currentKey) return;
@@ -120,6 +121,10 @@ export function Composer(props: {
     if (editing()) return;
     const currentKey = key();
     if (!currentKey) return;
+    if (consumedRecoveredKey !== currentKey) {
+      consumedRecoveredKey = currentKey;
+      consumedRecoveredAttachments = null;
+    }
     const recovered = session.recoveredSends()[currentKey];
     if (!recovered || recovered === consumedRecoveredAttachments) return;
     consumedRecoveredAttachments = recovered;
@@ -250,10 +255,19 @@ export function Composer(props: {
   const attach = async () => {
     const channelId = session.activeChannelId();
     if (!channelId || uploading() || editing()) return;
+    const parentIdAtPick = targetParentId();
+    const keyAtPick = key();
     const authAtPick = session.auth();
-    const sessionUnchanged = () => {
+    const targetUnchanged = () => {
       const latest = session.auth();
-      return authAtPick !== null && latest !== null && sameAuthIdentity(latest, authAtPick);
+      return (
+        authAtPick !== null &&
+        latest !== null &&
+        sameAuthIdentity(latest, authAtPick) &&
+        session.activeChannelId() === channelId &&
+        targetParentId() === parentIdAtPick &&
+        key() === keyAtPick
+      );
     };
     let picked;
     try {
@@ -266,11 +280,11 @@ export function Composer(props: {
       session.notice.set(error instanceof Error ? error.message : String(error));
       return;
     }
-    if (picked.length === 0 || !sessionUnchanged()) return;
+    if (picked.length === 0 || !targetUnchanged()) return;
     uploading.set(true);
     const encryptedChannel = encrypted();
     for (const entry of picked) {
-      if (!sessionUnchanged()) break;
+      if (!targetUnchanged()) break;
       if (pendingAttachments().length >= MAX_ATTACHMENTS_PER_MESSAGE) break;
       if (entry.status !== "read" || !entry.file) {
         session.notice.set(t("chat.attachmentTooLarge", { name: entry.name }));
@@ -278,7 +292,7 @@ export function Composer(props: {
       }
       if (encryptedChannel) {
         const result = await session.uploadEncryptedAttachment(channelId, entry.file);
-        if (!sessionUnchanged() || result.sessionChanged) break;
+        if (!targetUnchanged() || result.sessionChanged) break;
         if (result.ok && result.attachment) {
           const attachment = result.attachment;
           pendingAttachments.update((list) => [
@@ -288,7 +302,7 @@ export function Composer(props: {
         }
       } else {
         const result = await session.uploadAttachment(channelId, entry.file);
-        if (!sessionUnchanged() || result.sessionChanged) break;
+        if (!targetUnchanged() || result.sessionChanged) break;
         if (result.ok && result.attachment) {
           const attachment = result.attachment;
           pendingAttachments.update((list) => [
@@ -324,7 +338,7 @@ export function Composer(props: {
       });
       return;
     }
-    const parentId = props.parentId ? props.parentId() : null;
+    const parentId = targetParentId();
     const currentKey = key();
     const plainAttachments = pending
       .filter(

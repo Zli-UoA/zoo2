@@ -174,12 +174,14 @@ export function Conversation(props: { session: Session; onOpenSettings: () => vo
               />
             )}
           </List>
-          <Composer
-            session={session}
-            editing={() => editing()}
-            onFinishEdit={() => editing.set(null)}
-            onOpenSettings={props.onOpenSettings}
-          />
+          <View testID="conversation-composer">
+            <Composer
+              session={session}
+              editing={() => editing()}
+              onFinishEdit={() => editing.set(null)}
+              onOpenSettings={props.onOpenSettings}
+            />
+          </View>
         </View>
       </If>
       <ChannelNotificationSheet session={session} channelId={channelId} open={notifyOpen} />
@@ -296,13 +298,15 @@ export function ThreadPane(props: { session: Session; onOpenSettings: () => void
           />
         )}
       </List>
-      <Composer
-        session={session}
-        parentId={() => session.threadRootId()}
-        editing={() => editing()}
-        onFinishEdit={() => editing.set(null)}
-        onOpenSettings={props.onOpenSettings}
-      />
+      <View testID="thread-composer">
+        <Composer
+          session={session}
+          parentId={() => session.threadRootId()}
+          editing={() => editing()}
+          onFinishEdit={() => editing.set(null)}
+          onOpenSettings={props.onOpenSettings}
+        />
+      </View>
     </View>
   );
 }
