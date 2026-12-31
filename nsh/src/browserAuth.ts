@@ -1,4 +1,5 @@
-import { openUrl, Storage, UrlScheme } from "nsh";
+import { host, openUrl, Storage, UrlScheme } from "nsh";
+import { Application } from "nsh/desktop";
 import { isWeb } from "./capabilities";
 import type { AuthorizationRequest } from "./auth";
 
@@ -121,6 +122,7 @@ export function waitForAuthorizationCode(
     let done = false;
     let stopOpen: (() => void) | null = null;
     let stopStorage: (() => void) | null = null;
+    let stopQuit: (() => void) | null = null;
     let timeout: number | null = null;
     let poll: number | null = null;
     const signal = options.signal;
@@ -128,16 +130,23 @@ export function waitForAuthorizationCode(
     const cleanup = () => {
       if (stopOpen) stopOpen();
       if (stopStorage) stopStorage();
+      if (stopQuit) stopQuit();
       if (timeout !== null) clearTimeout(timeout);
       if (poll !== null) clearInterval(poll);
       if (signal) signal.removeEventListener("abort", onAbort);
       stopOpen = null;
       stopStorage = null;
+      stopQuit = null;
       timeout = null;
       poll = null;
       // 完了・拒否・キャンセル・期限切れのどの経路でも、使い捨ての保存エントリを残さない。
       void Storage.removeItem(storageKey).catch(() => {});
       void Storage.removeItem(pendingKey).catch(() => {});
+      try {
+        host.post("reauth.stop", { state: request.state });
+      } catch {
+        // 埋め込みホストのない環境では不要。
+      }
     };
     const fail = (error: BrowserAuthError) => {
       if (done) return;
@@ -184,6 +193,20 @@ export function waitForAuthorizationCode(
       fail(new BrowserAuthError("cancelled", "Sign-in was cancelled"));
       return;
     }
+    // 認証元のタブ・アプリが終了したら、待機印とまだ読まれていない認可コードを回収する。
+    try {
+      stopQuit = Application.on("quit", () => {
+        if (done) return;
+        done = true;
+        cleanup();
+        return Promise.all([
+          Storage.removeItem(storageKey).catch(() => {}),
+          Storage.removeItem(pendingKey).catch(() => {}),
+        ]).then(() => {});
+      });
+    } catch {
+      stopQuit = null;
+    }
     stopOpen = UrlScheme.on("open", (event) => {
       accept(callbackFromUrl(event.url, request));
     });
@@ -217,6 +240,12 @@ export function waitForAuthorizationCode(
         );
       } catch {
         // 印を置けない環境でも、カスタムスキームや既存の通知経路で続ける。
+      }
+      try {
+        // Web の host は pagehide でこの待機の印と未回収の結果を localStorage から消す。
+        host.post("reauth.start", { state: request.state });
+      } catch {
+        // 埋め込みホストのない環境では不要。
       }
       if (done) {
         // 印の書き込み中にキャンセル・期限切れになった場合は残さない。

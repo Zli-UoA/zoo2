@@ -122,3 +122,41 @@ test("browser host camera posts frames and stops camera tracks", async () => {
     delete g.navigator;
   }
 });
+
+test("browser host clears pending reauth entries when the page goes away", async () => {
+  const g = globalThis as Record<string, unknown>;
+  const listeners: Record<string, (() => void)[]> = {};
+  const storage = new Map<string, string>([
+    ["nsh:works.zli.zoo.nsh:zoo.nsh.reauth.pending.nsh_one", "1"],
+    ["nsh:works.zli.zoo.nsh:zoo.nsh.reauth.nsh_one", '{"code":"code-1"}'],
+    ["nsh:works.zli.zoo.nsh:zoo.nsh.reauth.pending.nsh_two", "1"],
+    ["nsh:works.zli.zoo.nsh:zoo.nsh.reauth.nsh_two", '{"code":"code-2"}'],
+  ]);
+  g.window = {
+    addEventListener(name: string, listener: () => void) {
+      (listeners[name] ??= []).push(listener);
+    },
+    removeEventListener(name: string, listener: () => void) {
+      listeners[name] = (listeners[name] ?? []).filter((item) => item !== listener);
+    },
+  };
+  g.localStorage = {
+    removeItem(key: string) {
+      storage.delete(key);
+    },
+  };
+  try {
+    const host = await createHost({ hostEvent() {} });
+    host.post("reauth.start", { state: "nsh_one" });
+    host.post("reauth.start", { state: "nsh_two" });
+    host.post("reauth.stop", { state: "nsh_two" });
+    for (const listener of listeners.pagehide ?? []) listener();
+    expect(storage.has("nsh:works.zli.zoo.nsh:zoo.nsh.reauth.pending.nsh_one")).toBe(false);
+    expect(storage.has("nsh:works.zli.zoo.nsh:zoo.nsh.reauth.nsh_one")).toBe(false);
+    expect(storage.has("nsh:works.zli.zoo.nsh:zoo.nsh.reauth.pending.nsh_two")).toBe(true);
+    expect(storage.has("nsh:works.zli.zoo.nsh:zoo.nsh.reauth.nsh_two")).toBe(true);
+  } finally {
+    delete g.window;
+    delete g.localStorage;
+  }
+});

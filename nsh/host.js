@@ -306,6 +306,31 @@ function installPagePushBridge(player) {
 }
 
 export async function createHost(player) {
+  const reauthStates = new Set();
+  const cleanupReauthStorage = () => {
+    try {
+      if (typeof localStorage === "undefined") {
+        reauthStates.clear();
+        return;
+      }
+      for (const state of reauthStates) {
+        if (!state) continue;
+        localStorage.removeItem(
+          "nsh:works.zli.zoo.nsh:zoo.nsh.reauth.pending." + state,
+        );
+        localStorage.removeItem(
+          "nsh:works.zli.zoo.nsh:zoo.nsh.reauth." + state,
+        );
+      }
+    } catch {
+      // Storage may be unavailable; nothing else to clean.
+    }
+    reauthStates.clear();
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("pagehide", cleanupReauthStorage);
+    window.addEventListener("beforeunload", cleanupReauthStorage);
+  }
   void registerOfflineShell();
   installPagePushBridge(player);
   let qrScan = null;
@@ -490,6 +515,22 @@ export async function createHost(player) {
       throw new Error(`no host function ${name}`);
     },
     post(name, args) {
+      if (name === "reauth.start") {
+        const state =
+          args && typeof args === "object" && typeof args.state === "string"
+            ? args.state
+            : "";
+        if (state) reauthStates.add(state);
+        return;
+      }
+      if (name === "reauth.stop") {
+        const state =
+          args && typeof args === "object" && typeof args.state === "string"
+            ? args.state
+            : "";
+        if (state) reauthStates.delete(state);
+        return;
+      }
       if (name === "camera.startQr") {
         void startQrCamera();
         return;

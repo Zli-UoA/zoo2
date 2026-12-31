@@ -58,7 +58,9 @@
       "push.subscribe",
       "push.unsubscribe",
       "camera.startQr",
-      "camera.stopQr"
+      "camera.stopQr",
+      "reauth.start",
+      "reauth.stop"
     ],
     "windows": true,
     "statusBar": true,
