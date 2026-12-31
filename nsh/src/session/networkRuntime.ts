@@ -31,7 +31,7 @@ export interface NetworkRuntimeDeps {
   notice: Signal<string | null>;
   notificationKeywords: Signal<NotificationKeyword[]>;
   phase: Signal<Phase>;
-  saveAuth: (next: StoredAuth | null) => Promise<void>;
+  saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<void>;
   sessionState: SessionMutableState;
 }
 
@@ -126,7 +126,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
         auth.set(result.auth);
         sessionState.discovery = result.discovery;
         sessionState.discoveryIssuer = current.issuer;
-        await saveAuth(result.auth);
+        await saveAuth(result.auth, current);
         return "ok";
       } catch (error) {
         if (error instanceof AccessTokenRefreshError && !error.transient) {
@@ -165,13 +165,14 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
 
   async function expireSession(message: string) {
     if (!isCurrent()) return;
+    const current = auth();
     void getCallController().leave();
     getStopSubscriptions()();
     getClearCachedState()(true);
     me.set(null);
     auth.set(null);
     void getNativePushController().setAccount(null);
-    await saveAuth(null);
+    if (current) await saveAuth(null, current);
     cancelPendingLogin();
     phase.set("login");
     notice.set(message);

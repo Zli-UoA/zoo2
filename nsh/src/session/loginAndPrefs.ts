@@ -1,5 +1,5 @@
 import { Storage } from "nsh";
-import { OidcTokenError, authStorageKey, trimBaseUrl } from "../auth";
+import { OidcTokenError, authStorageKey, parseStoredAuth, sameAuthSession, trimBaseUrl } from "../auth";
 import type { OidcSettings, StoredAuth } from "../auth";
 import { BrowserAuthError } from "../browserAuth";
 import { secretStore } from "../secureStore";
@@ -22,7 +22,7 @@ export interface LoginAndPrefs {
   cancelPendingLogin: () => void;
   loginErrorMessage: (error: unknown) => string | null;
   savePrefs: () => Promise<void>;
-  saveAuth: (next: StoredAuth | null) => Promise<void>;
+  saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<void>;
   cleanOidcSettings: (settings: OidcSettings) => OidcSettings;
 }
 
@@ -84,8 +84,15 @@ export function createLoginAndPrefs(deps: LoginAndPrefsDeps): LoginAndPrefs {
     }
   }
 
-  async function saveAuth(next: StoredAuth | null) {
+  async function saveAuth(next: StoredAuth | null, expected?: StoredAuth) {
     try {
+      if (expected) {
+        const raw = await secretStore().read(authStorageKey());
+        const saved = parseStoredAuth(raw);
+        // 別のタブでアカウントや接続が切り替わっていたら、旧セッションの
+        // トークン更新結果やログアウトを共通の認証情報へ書き戻さない。
+        if (!saved || !sameAuthSession(saved, expected)) return;
+      }
       if (next) {
         await secretStore().write(authStorageKey(), JSON.stringify(next));
       } else {

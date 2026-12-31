@@ -28,7 +28,7 @@ export interface AuthFlowRuntimeDeps {
   recovering: Signal<boolean>;
   refreshReadStates: () => Promise<void>;
   refreshThemeTopics: () => Promise<void>;
-  saveAuth: (next: StoredAuth | null) => Promise<void>;
+  saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<void>;
   savePrefs: () => Promise<void>;
   schedulePersist: () => void;
   sessionState: SessionMutableState;
@@ -138,10 +138,11 @@ export function createAuthFlowRuntime(deps: AuthFlowRuntimeDeps): AuthFlowRuntim
       const record: Record<string, User> = {};
       for (const [id, value] of userRows) record[id] = value;
       users.set(record);
-      if (next.mode === "oidc" && next.userId !== user.id) {
-        const confirmed: StoredAuth = { ...next, userId: user.id };
+      const currentAuth = auth();
+      if (currentAuth?.mode === "oidc" && currentAuth.userId !== user.id) {
+        const confirmed: StoredAuth = { ...currentAuth, userId: user.id };
         auth.set(confirmed);
-        await saveAuth(confirmed);
+        await saveAuth(confirmed, currentAuth);
         if (!isCurrent()) return;
       }
       phase.set("ready");

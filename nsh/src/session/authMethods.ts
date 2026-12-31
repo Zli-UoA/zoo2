@@ -44,7 +44,7 @@ export interface AuthMethodsDeps {
   recovering: Signal<boolean>;
   refreshNotificationPermissionInternal: () => Promise<void>;
   restoreCache: (cache: CacheData) => void;
-  saveAuth: (next: StoredAuth | null) => Promise<void>;
+  saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<void>;
   savePrefs: () => Promise<void>;
   selectChannelInternal: (channelId: string | null) => void;
   sessionState: SessionMutableState;
@@ -312,7 +312,7 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
       await nativePushController.setAccount(null);
       sessionState.discovery = null;
       sessionState.discoveryIssuer = null;
-      await saveAuth(null);
+      if (current) await saveAuth(null, current);
       notice.set(null);
       phase.set("login");
     },

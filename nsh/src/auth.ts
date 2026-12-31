@@ -536,7 +536,7 @@ export function tokensFromResponse(response: TokenResponse, nowSeconds = Math.fl
 
 function transientDiscoveryFailure(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  if (/OIDC discovery failed: HTTP (5\d\d|429)\b/.test(message)) return true;
+  if (/OIDC discovery failed: HTTP (408|429|5\d\d)\b/.test(message)) return true;
   if (/OIDC endpoint must be HTTPS|OIDC discovery response is invalid|issuer does not match/.test(message)) {
     return false;
   }
@@ -573,10 +573,11 @@ export async function refreshAccessToken(
       throw new AccessTokenRefreshError("Refresh token expired. Please sign in again.", false);
     }
     const transient =
-      (result.status !== undefined && (result.status >= 500 || result.status === 429)) ||
+      (result.status !== undefined &&
+        (result.status >= 500 || result.status === 408 || result.status === 429)) ||
       result.error === "temporarily_unavailable" ||
       result.error === "server_error" ||
-      /^http_(5\d\d|429)$/.test(result.error);
+      /^http_(408|429|5\d\d)$/.test(result.error);
     throw new AccessTokenRefreshError(`Token refresh failed: ${result.error}`, transient);
   }
   const tokens = tokensFromResponse(result.tokens);
@@ -664,4 +665,31 @@ export function parseStoredAuth(raw: string | null): StoredAuth | null {
     return null;
   }
   return null;
+}
+
+/**
+ * 保存済みの認証情報が、更新・削除の対象にしているセッションと同じものかを確かめる。
+ * トークン更新中のアクセストークンや期限だけの違いは許すが、別アカウント・別接続・
+ * ローテーション後の別セッションへの書き戻しは許さない。
+ */
+export function sameAuthSession(saved: StoredAuth, expected: StoredAuth): boolean {
+  if (saved.mode !== expected.mode) return false;
+  if (trimBaseUrl(saved.apiBaseUrl) !== trimBaseUrl(expected.apiBaseUrl)) return false;
+  if (saved.mode === "dev" && expected.mode === "dev") {
+    return saved.devUserId === expected.devUserId;
+  }
+  if (saved.mode !== "oidc" || expected.mode !== "oidc") return false;
+  if (
+    trimBaseUrl(saved.issuer) !== trimBaseUrl(expected.issuer) ||
+    saved.clientId.trim() !== expected.clientId.trim() ||
+    saved.resource.trim() !== expected.resource.trim() ||
+    saved.scope.trim() !== expected.scope.trim()
+  ) {
+    return false;
+  }
+  if (saved.userId !== expected.userId) return false;
+  if (saved.tokens.refresh_token || expected.tokens.refresh_token) {
+    return saved.tokens.refresh_token === expected.tokens.refresh_token;
+  }
+  return saved.tokens.access_token === expected.tokens.access_token;
 }

@@ -767,7 +767,10 @@ test("does not restore another user's cached data", async () => {
   expect(app.value("id:composer")).not.toBe("u2 private draft");
 });
 
-test("keeps cached drafts and pending sends when token refresh is temporarily unavailable", async () => {
+async function keepsCachedStateAfterTransientRefresh(
+  status: number,
+  body: Record<string, unknown>,
+) {
   const oidc = {
     mode: "oidc",
     apiBaseUrl: "https://zoo.test",
@@ -852,8 +855,8 @@ test("keeps cached drafts and pending sends when token refresh is temporarily un
         },
       },
       "POST https://account.zli.works/api/auth/token": {
-        status: 503,
-        body: { error: "temporarily_unavailable" },
+        status,
+        body,
       },
     }),
   });
@@ -868,6 +871,16 @@ test("keeps cached drafts and pending sends when token refresh is temporarily un
   const saved = savedCache(stored);
   expect((saved.drafts as Record<string, string>).c1).toBe("unsent offline draft");
   expect((saved.pendingSends as Record<string, unknown>[]).some((item) => item.id === "offline-pending")).toBe(true);
+}
+
+test("keeps cached drafts and pending sends when token refresh is temporarily unavailable", async () => {
+  await keepsCachedStateAfterTransientRefresh(503, {
+    error: "temporarily_unavailable",
+  });
+});
+
+test("keeps cached drafts and pending sends when token refresh times out with HTTP 408", async () => {
+  await keepsCachedStateAfterTransientRefresh(408, { error: "request_timeout" });
 });
 
 test("restores attachment-only pending sends from cache", async () => {
