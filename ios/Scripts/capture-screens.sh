@@ -14,11 +14,13 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 ios="$root/ios"
 out="${1:-${ZOO_IOS_CAPTURE_DIR:-$ios/.build/screenshots}}"
 work="${IOS_CAPTURE_WORK_DIR:-$ios/.build/capture}"
-mkdir -p "$out" "$work"
+spm_dir="${IOS_SPM_CACHE_DIR:-$ios/.build/source-packages}"
+mkdir -p "$out" "$work" "$spm_dir"
 # 相対パスでも、xcodebuild を実行する ios/ からではなく、呼び出したディレクトリーを基準にする。
 # 出力先はリンクを解決した実パスにする。途中のリンクが消されても（結果バンドル内のリンクなど）、確かめた場所に保存する。
 out="$(cd "$out" && pwd -P)"
 work="$(cd "$work" && pwd)"
+spm_dir="$(cd "$spm_dir" && pwd)"
 derived="$work/DerivedData"
 result="$work/ScreenCapture.xcresult"
 # 前回の結果バンドルは撮影の前に消す。出力先がその中にあると既存の画像も消えるので、出力先から親をたどり、
@@ -109,9 +111,10 @@ status=0
   # TEST_RUNNER_ の接頭辞を付けた環境変数は、接頭辞を外してテストに渡る。
   /usr/bin/env -i HOME="$HOME" USER="${USER:-$(id -un)}" LANG=en_US.UTF-8 PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     TEST_RUNNER_ZOO_IOS_CAPTURE_DIR="$stage" /usr/bin/xcrun xcodebuild -project Zoo.xcodeproj -scheme Zoo -configuration Debug \
-    -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived" -resultBundlePath "$result" \
-    -only-testing:ZooUITests/ScreenCaptureUITests -parallel-testing-enabled NO -enableCodeCoverage NO \
-    -skipPackagePluginValidation -skipMacroValidation \
+    -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$derived" -clonedSourcePackagesDirPath "$spm_dir" \
+    -resultBundlePath "$result" -only-testing:ZooUITests/ScreenCaptureUITests -parallel-testing-enabled NO \
+    -enableCodeCoverage NO -skipPackagePluginValidation -skipMacroValidation \
+    COMPILER_INDEX_STORE_ENABLE=NO DEBUG_INFORMATION_FORMAT=dwarf \
     test CODE_SIGN_IDENTITY=-
 ) || status=$?
 
