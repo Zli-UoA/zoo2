@@ -1,4 +1,5 @@
 import SwiftUI
+import ZooCore
 
 struct ChannelBrowser: View {
     let workspace: WorkspaceStore
@@ -9,13 +10,8 @@ struct ChannelBrowser: View {
     @State private var error: String?
 
     private var matches: [Channel] {
-        workspace.channels.filter { channel in
-            guard !channel.is_dm,
-                  search.isEmpty || channel.channel_name.localizedStandardContains(search) else { return false }
-            let joined = workspace.joinedChannelIDs.contains(channel.id)
-            if channel.archive_at != nil { return includeArchived && (!channel.is_private || joined) }
-            return !channel.is_private && !joined
-        }
+        DirectoryFilter.browse(workspace.channels, joined: workspace.joinedChannelIDs,
+                               search: search, includeArchived: includeArchived)
     }
 
     var body: some View {

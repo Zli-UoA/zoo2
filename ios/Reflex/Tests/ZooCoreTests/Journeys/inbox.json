@@ -1,0 +1,10 @@
+[
+  {"command":"do","action":"selectTab","input":{"tab":"notifications"},"expect":{"name":"notifications","state":{"unreadCount":3,"hasMore":true,"pendingFollowIDs":["follow"]}}},
+  {"command":"do","action":"markNoticeRead","input":{"noticeID":"reply"},"expect":{"state":{"unreadCount":2}}},
+  {"command":"do","action":"respondToFollow","input":{"noticeID":"follow","accept":true},"expect":{"state":{"pendingFollowIDs":[]}}},
+  {"command":"do","action":"respondToFollow","input":{"noticeID":"follow","accept":false},"expect":{"error":"現在の画面では使えない操作です。","disabledActions":{"respondToFollow":{"noticeID":"string"}}}},
+  {"command":"do","action":"loadMoreNotices","expect":{"state":{"hasMore":false,"unreadCount":2}}},
+  {"command":"do","action":"markAllRead","expect":{"state":{"unreadCount":0},"actions":{"loadMoreNotices":null,"markAllRead":null}}},
+  {"command":"do","action":"refreshInbox","expect":{"state":{"unreadCount":0}}},
+  {"command":"do","action":"openNotice","input":{"noticeID":"reply"},"expect":{"tab":"channels","name":"thread","state":{"focusedMessageID":"77777777-7777-4777-8777-777777777777","parentID":"22222222-2222-4222-8222-222222222222"}}}
+]

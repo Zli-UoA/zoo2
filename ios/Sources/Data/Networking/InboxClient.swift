@@ -1,17 +1,7 @@
 import Foundation
+import ZooCore
 
-@MainActor
-protocol InboxClient: Sendable {
-    var serverURL: String { get }
-    func channelNoticeSnapshot() async throws -> [ChannelNotice]
-    func observeInbox(receive: @MainActor ([ChannelNotice]?) -> Void) async throws
-    func federatedNotices(before: String?) async throws -> FederatedNoticePage
-    func federatedNotices(ids: [String]) async throws -> [FederatedNotice]
-    func observeHomeUpdates(refresh: @MainActor () async -> Void) async throws
-    func acknowledgeNotices(ids: [String]?) async throws
-    func noticeContext(id: String) async throws -> InboxContext
-    func respondToFollow(actor: String, activity: String, accept: Bool) async throws
-}
+typealias InboxClient = ZooCore.InboxClient
 
 extension NativeChatClient {
     func channelNoticeSnapshot() async throws -> [ChannelNotice] {

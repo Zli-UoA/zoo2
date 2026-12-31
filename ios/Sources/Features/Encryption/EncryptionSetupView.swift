@@ -1,3 +1,4 @@
+import ZooCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -34,19 +35,12 @@ struct EncryptionUnlockBanner: View {
 struct EncryptionSetupView: View {
     let e2ee: E2eeController
     @Environment(\.dismiss) private var dismiss
-    @State private var phase = Phase.intro
-    @State private var busy = false
-    @State private var error: String?
+    @State private var setup = EncryptionSetup<E2eeController>()
+    private var busy: Bool { setup.busy }
     @State private var recoveryKey = ""
     @State private var saved = false
     @State private var copied = false
     @State private var resetting = false
-
-    /// 初回設定の段階。リカバリーキーは、パスキーを足したあとに表示する（サーバーに書く直前）。
-    private enum Phase {
-        case intro
-        case recovery(SetupStartHandle, passkey: Bool)
-    }
 
     var body: some View {
         NavigationStack {
@@ -58,12 +52,12 @@ struct EncryptionSetupView: View {
                         case .unlocked: unlocked
                         case .locked(let reason): locked(reason)
                         case .notSetUp:
-                            switch phase {
+                            switch setup.phase {
                             case .intro: intro
                             case .recovery(let start, let passkey): recovery(start, passkey: passkey)
                             }
                         }
-                        if let error = error ?? e2ee.statusError { ErrorCard(message: error) }
+                        if let error = setup.error ?? e2ee.statusError { ErrorCard(message: error) }
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 24)
@@ -89,7 +83,7 @@ struct EncryptionSetupView: View {
             }
             .interactiveDismissDisabled(busy)
             .onChange(of: e2ee.status) { _, status in
-                if status == .unlocked, case .intro = phase { dismiss() }
+                if status == .unlocked, case .intro = setup.phase { dismiss() }
             }
             // シートを閉じたら、保留中のパスキーの要求を取り消す。
             .onDisappear { e2ee.passkeys.cancel() }
@@ -122,7 +116,7 @@ struct EncryptionSetupView: View {
                      ? "暗号化の鍵が変わりました。もう一度、解錠してください。"
                      : "解錠すると、暗号化チャンネルを読み書きできます。")
             PrimaryButton(title: "パスキーで解錠", symbol: "person.badge.key.fill", identifier: "encryption-unlock-passkey") {
-                run { try await e2ee.unlock(.passkey(e2ee.passkeys, rpID: e2ee.rpID)) }
+                send(.unlock(.passkey(e2ee.passkeys, rpID: e2ee.rpID)))
             }
             // リカバリーキーは、パスキーを使えないときだけ使うので、たたんでおく。
             DisclosureGroup {
@@ -137,7 +131,7 @@ struct EncryptionSetupView: View {
                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(uiColor: .separator)))
                         .accessibilityIdentifier("encryption-recovery-key")
                     Button("リカバリーキーで解錠") {
-                        run { try await e2ee.unlock(.recovery(recoveryKey.trimmingCharacters(in: .whitespacesAndNewlines))) }
+                        send(.unlock(.recovery(recoveryKey.trimmingCharacters(in: .whitespacesAndNewlines))))
                     }
                     .buttonStyle(.bordered).buttonBorderShape(.capsule)
                     .disabled(recoveryKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -171,14 +165,10 @@ struct EncryptionSetupView: View {
             .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: AppDesign.cornerRadius))
             VStack(spacing: 12) {
                 PrimaryButton(title: "パスキーで設定する", symbol: "person.badge.key.fill", identifier: "encryption-setup-passkey") {
-                    run {
-                        let start = try e2ee.beginSetup()
-                        try await e2ee.addSetupPasskey(start, label: DeviceRegistration.defaultDisplayName())
-                        phase = .recovery(start, passkey: true)
-                    }
+                    send(.prepare(passkey: true, label: DeviceRegistration.defaultDisplayName()))
                 }
                 Button("パスキーを使わず、リカバリーキーだけで設定する") {
-                    run { phase = .recovery(try e2ee.beginSetup(), passkey: false) }
+                    send(.prepare(passkey: false, label: nil))
                 }
                 .font(.footnote)
                 .accessibilityIdentifier("encryption-setup-recovery-only")
@@ -225,7 +215,7 @@ struct EncryptionSetupView: View {
             .padding(.horizontal, 4)
             .accessibilityIdentifier("encryption-saved-toggle")
             PrimaryButton(title: "設定を完了", symbol: "checkmark", identifier: "encryption-save-setup", enabled: saved) {
-                run { try await e2ee.completeSetup(start) ; phase = .intro }
+                send(.save(confirmed: saved))
             }
         }
     }
@@ -237,19 +227,12 @@ struct EncryptionSetupView: View {
             .joined(separator: "\n")
     }
 
-    // MARK: 実行とエラー
-
-    private func run(_ operation: @escaping () async throws -> Void) {
-        busy = true
-        error = nil
-        Task {
-            defer { busy = false }
-            do { try await operation() } catch {
-                self.error = Self.describe(error)
-                // 別の端末が先に設定を保存した。この端末の設定は使えないので、状態を読み直して、解錠へ案内する。
-                if case E2eeSetupError.conflict = error { phase = .intro; e2ee.refreshStatus() }
-            }
+    private func send(_ action: EncryptionSetup<E2eeController>.Action) {
+        if case .prepare = action {
+            saved = false
+            copied = false
         }
+        Task { await setup.send(action: action, service: e2ee) }
     }
 
     static func describe(_ error: any Error) -> String {
@@ -353,4 +336,13 @@ private struct BusyOverlay: View {
         ProgressView().controlSize(.large).padding(24)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
     }
+}
+
+extension E2eeController: EncryptionService {
+    func renamed(_ device: OwnDevice, to name: String) -> OwnDevice {
+        OwnDevice(device_id: device.id, display_name: name, created_at: device.created_at, last_seen_at: device.last_seen_at)
+    }
+
+    func isConflict(_ error: Error) -> Bool { (error as? E2eeSetupError) == .conflict }
+    func describeAccessError(_ error: Error) -> String { EncryptionSetupView.describe(error) }
 }

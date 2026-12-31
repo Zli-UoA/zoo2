@@ -1,0 +1,12 @@
+[
+  {"command":"do","action":"openConversation","input":{"channelID":"11111111-1111-4111-8111-111111111111"},"expect":{"state":{"customEmoji":[":stamp:"],"accountEmoji":[":@sakura:"]}}},
+  {"command":"do","action":"searchEmoji","input":{"text":" notice "},"expect":{"state":{"emojiQuery":"notice","customEmoji":[":stamp:"],"accountEmoji":[]}}},
+  {"command":"do","action":"resolveEmoji","input":{"text":":notice:"},"expect":{"state":{"resolvedEmoji":":stamp:","emojiImage":"https://ui.test.invalid/stamp.png"}}},
+  {"command":"do","action":"refreshEmoji","expect":{"state":{"customEmoji":[":stamp:"]}}},
+  {"command":"do","action":"refreshEmojiAccounts","expect":{"name":"conversation"}},
+  {"command":"do","action":"searchEmoji","input":{"text":"さくら"},"expect":{"state":{"customEmoji":[],"accountEmoji":[":@sakura:"]}}},
+  {"command":"do","action":"resolveEmoji","input":{"text":":@sakura:"},"expect":{"state":{"emojiImage":"https://ui.test.invalid/sakura.png"}}},
+  {"command":"do","action":"resolveEmoji","input":{"text":":kitchen_1f431_1f600:"},"expect":{"state":{"emojiLabel":"🐱 + 😀"}}},
+  {"command":"do","action":"toggleReaction","input":{"messageID":"preview-m1","emoji":":notice:"},"expect":{"state":{"messages":{"preview-m1":{"reactions":[{"emoji":":stamp:","count":1,"isMine":true}]}}}}},
+  {"command":"do","action":"toggleReaction","input":{"messageID":"preview-m1","emoji":":stamp:"},"expect":{"state":{"messages":{"preview-m1":{"reactions":[]}}}}}
+]

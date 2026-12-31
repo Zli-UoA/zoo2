@@ -186,7 +186,7 @@ final class NativeCallMedia: NSObject, CallMedia {
     private var mediaOperation: Task<Void, Error>?
     private var signal: (@MainActor (String, CallSignal) -> Void)?
     private var failed: (@MainActor () -> Void)?
-    private let connectionTimeout: Duration
+    private let waitForInitialTimeout: @MainActor () async throws -> Void
     private let restartTimeout: Duration
     /// この通話で映像に対応すると申告したか（`GET /call/stream?video=1`）。申告と同じ値にする。
     var videoEnabled = false
@@ -218,9 +218,9 @@ final class NativeCallMedia: NSObject, CallMedia {
     private var qualityTask: Task<Void, Never>?
     private(set) var cameraTileQuality: CallTileQuality?
 
-    init(connectionTimeout: Duration = .seconds(20), restartTimeout: Duration = .seconds(12),
-         waitingAudio: any CallWaitingAudio = NativeCallWaitingAudio()) {
-        self.connectionTimeout = connectionTimeout
+    init(waitForInitialTimeout: @escaping @MainActor () async throws -> Void = { try await Task.sleep(for: .seconds(20)) },
+         restartTimeout: Duration = .seconds(12), waitingAudio: any CallWaitingAudio = NativeCallWaitingAudio()) {
+        self.waitForInitialTimeout = waitForInitialTimeout
         self.restartTimeout = restartTimeout
         self.waitingAudio = waitingAudio
         super.init()
@@ -306,7 +306,7 @@ final class NativeCallMedia: NSObject, CallMedia {
         peers[id] = peer
         if peer.video != nil { attachLocalVideo(id, peer: peer); videoChanged() }
         onPeerState?(id, .connecting)
-        scheduleRecovery(id, delay: connectionTimeout)
+        scheduleRecovery(id, wait: waitForInitialTimeout)
         return peer
     }
 
@@ -513,13 +513,18 @@ final class NativeCallMedia: NSObject, CallMedia {
     }
 
     private func scheduleRecovery(_ id: String, delay: Duration) {
+        scheduleRecovery(id) { try await Task.sleep(for: delay) }
+    }
+
+    private func scheduleRecovery(_ id: String, wait: @escaping @MainActor () async throws -> Void) {
         guard let peer = peers[id], peer.recovery == nil else { return }
         let epoch = generation
         let recoveryID = UUID()
         peer.recoveryID = recoveryID
         peer.recovery = Task { [weak self] in
             do {
-                try await Task.sleep(for: delay)
+                try await wait()
+                try Task.checkCancellation()
                 guard let self, generation == epoch, peers[id] === peer else { return }
                 try await enqueue { [weak self] in
                     guard let self, generation == epoch, peers[id] === peer,

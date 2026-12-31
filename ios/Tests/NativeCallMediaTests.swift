@@ -154,6 +154,7 @@ struct NativeCallMediaTests {
         let first: NativeCallMedia
         let second: NativeCallMedia
         let signals = AsyncStream<(Bool, CallSignal)>.makeStream()
+        private let initialAnswer = AsyncStream<Void>.makeStream()
         var delivery: Task<Void, Never>?
         var states: [Bool: CallPeerState] = [:]
         var failure = false
@@ -174,8 +175,16 @@ struct NativeCallMediaTests {
 
         init(restart: Bool, simultaneous: Bool = false, video: (first: Bool, second: Bool) = (false, false)) {
             self.video = video
-            first = NativeCallMedia(connectionTimeout: .seconds(restart ? 2 : 10), restartTimeout: .seconds(3))
-            second = NativeCallMedia(connectionTimeout: .seconds(simultaneous ? 2 : 10), restartTimeout: .seconds(3))
+            // ICE候補だけを失う試験で、端末の音声初期化の遅れを最初の応答の欠落と取り違えない。
+            let answered = Task { [stream = initialAnswer.stream] in
+                for await _ in stream {}
+            }
+            first = NativeCallMedia(waitForInitialTimeout: {
+                if restart { await answered.value } else { try await Task.sleep(for: .seconds(10)) }
+            }, restartTimeout: .seconds(3))
+            second = NativeCallMedia(waitForInitialTimeout: {
+                if simultaneous { await answered.value } else { try await Task.sleep(for: .seconds(10)) }
+            }, restartTimeout: .seconds(3))
             releaseCandidates = !restart
             self.simultaneous = simultaneous
             first.systemAudio = true
@@ -227,6 +236,9 @@ struct NativeCallMediaTests {
                             }
                         }
                         try await deliver(fromFirst, signal)
+                        if !fromFirst, signal.type == "answer", offers == 1 {
+                            initialAnswer.continuation.finish()
+                        }
                     } catch {
                         if !Task.isCancelled { failure = true; Issue.record(error) }
                         return
@@ -263,6 +275,7 @@ struct NativeCallMediaTests {
         func close() {
             delivery?.cancel()
             signals.continuation.finish()
+            initialAnswer.continuation.finish()
             first.close(); second.close()
         }
     }
@@ -398,7 +411,7 @@ struct NativeCallMediaTests {
 
     @Test("相手が応答しない場合は接続期限で失敗し、終了時に診断を破棄する")
     func unansweredPeerTimesOut() async throws {
-        let media = NativeCallMedia(connectionTimeout: .milliseconds(30))
+        let media = NativeCallMedia(waitForInitialTimeout: { try await Task.sleep(for: .milliseconds(30)) })
         media.systemAudio = true
         defer { media.close() }
         let remote = CallParticipant(session_id: "22222222-2222-4222-8222-222222222222", user_id: "other",

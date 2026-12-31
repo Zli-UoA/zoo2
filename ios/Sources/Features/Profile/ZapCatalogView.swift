@@ -6,18 +6,9 @@ import CoreLocation
 import PhotosUI
 import SwiftUI
 import WebKit
+import ZooCore
 
-private struct ZapApp: Decodable, Identifiable, Sendable {
-    let id: UUID
-    let name: String
-    let description: String?
-    let version: UUID
-    let consented: Bool
-    let scopes: [String]?
-    let origins: [String]?
-
-    var path: String { "/api/zap/\(id.uuidString.lowercased())" }
-}
+typealias ZapLink = ZooCore.ZapLink
 
 func zapShareContent(_ argument: JSONValue?, href: String, timeline: Bool) -> String? {
     guard case .string(let text) = argument ?? .string(""),
@@ -49,117 +40,21 @@ struct ZapStorageKey: Hashable, Codable {
     }
 }
 
-struct ZapLink: Identifiable {
-    let id = UUID()
-    let appID: UUID
-    let preview: UUID?
-    let page: String?
-
-    static func loginCode(_ issued: String, state: String) -> String? {
-        // OAuth appends its parameters after any query already on the callback URL.
-        guard let query = URLComponents(string: issued)?.queryItems,
-              query.last(where: { $0.name == "state" })?.value == state,
-              let code = query.last(where: { $0.name == "code" })?.value, !code.isEmpty
-        else { return nil }
-        return code
-    }
-
-    static func assetExtension(_ path: String) -> String {
-        guard let dot = path.lastIndex(of: ".") else { return "" }
-        return String(path[path.index(after: dot)...])
-    }
-
-    // 同梱パスだけを照合し、クエリとフラグメントは再エンコードしない。
-    static func canonicalPage(_ route: String, files: [String: Data]) -> String? {
-        let end = route.firstIndex(where: { $0 == "?" || $0 == "#" }) ?? route.endIndex
-        var path = route[..<end]
-        if path.hasPrefix("/") { path = path.dropFirst() }
-        guard path.hasSuffix(".html") else { return nil }
-        let asset = path.split(separator: "/", omittingEmptySubsequences: false)
-            .filter { $0 != "." }.joined(separator: "/")
-        guard files[asset] != nil else { return nil }
-        return asset + route[end...]
-    }
-
-    static func launchURL(_ route: String, origin: URL, files: [String: Data]) -> URL? {
-        // 空白や日本語が混在しても Foundation が既存の %2B などを二重に変換しないようにする。
-        let allowed = CharacterSet.urlQueryAllowed.union(CharacterSet(charactersIn: "%#"))
-        guard let page = canonicalPage(route, files: files),
-              let encoded = page.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
-        return URL(string: encoded, relativeTo: origin.appending(path: "/"))?.absoluteURL
-    }
-
-    static func shareURL(server: URL, appID: UUID, page: String) -> URL? {
-        let appURL = server.appending(path: "zap/\(appID.uuidString.lowercased())")
-        guard !page.isEmpty else { return appURL }
-        guard var parts = URLComponents(url: appURL, resolvingAgainstBaseURL: false) else { return nil }
-        parts.queryItems = [URLQueryItem(name: "page", value: page)]
-        // Web と Android のフォーム形式のクエリで「+」が空白に変わるのを防ぐ。
-        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        return parts.url
-    }
-
-    static func destination(_ incoming: URL) -> URL? {
-        let url: URL
-        if incoming.scheme == "zoo2-zap", incoming.host == "open",
-           let raw = URLComponents(url: incoming, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "url" })?.value,
-           let parsed = URL(string: raw) {
-            url = parsed
-        } else {
-            url = incoming
-        }
-        guard url.scheme == "https", url.host != nil,
-              url.user == nil, url.password == nil, url.pathComponents.count == 3,
-              url.pathComponents[1] == "zap", UUID(uuidString: url.pathComponents[2]) != nil
-        else { return nil }
-        return url
-    }
-
-    init?(_ incoming: URL, server: URL) {
-        guard let url = Self.destination(incoming), url.host == server.host,
-              (url.port ?? 443) == (server.port ?? 443),
-              let appID = UUID(uuidString: url.pathComponents[2]) else { return nil }
-        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
-        let preview = query?.first(where: { $0.name == "preview" })?.value
-        if let preview, UUID(uuidString: preview) == nil { return nil }
-        self.appID = appID
-        self.preview = preview.flatMap(UUID.init(uuidString:))
-        self.page = query?.first(where: { $0.name == "page" })?.value
-    }
-}
-
 struct ZapCatalogView: View {
     let api: APIClient
     let user: Person
     var link: ZapLink?
     let workspace: WorkspaceStore
     @Environment(\.dismiss) private var dismiss
-    @State private var apps: [ZapApp] = []
-    @State private var next: String?
-    @State private var loaded = false
-    @State private var busy = false
-    @State private var failed = false
+    @State private var catalog = ZapCatalog()
 
     #if DEBUG
     static func capture(api: APIClient, workspace: WorkspaceStore) -> Self {
         var view = Self(api: api, user: workspace.user, workspace: workspace)
-        // 初回の task が通信を始める前に、取得済みの一覧を渡す。
-        view._apps = State(initialValue: [
-            ZapApp(id: UUID(uuidString: "00000000-0000-4000-8000-000000000001")!,
-                   name: "予定ボード", description: "みんなの予定を確認します",
-                   version: UUID(uuidString: "00000000-0000-4000-8000-000000000002")!,
-                   consented: false, scopes: [], origins: []),
-        ])
-        view._loaded = State(initialValue: true)
+        view._catalog = State(initialValue: ZapCatalog(initial: [.sample]))
         return view
     }
     #endif
-
-    private struct Page: Decodable, Sendable {
-        let items: [ZapApp]
-        let next: String?
-    }
 
     var body: some View {
         NavigationStack {
@@ -168,10 +63,10 @@ struct ZapCatalogView: View {
                     .id(link.id)
             } else {
                 List {
-                    if failed { Button("再試行") { Task { await load(after: next) } } }
-                    else if !loaded { ProgressView("読み込み中…") }
-                    else if apps.isEmpty && next == nil { Text("利用できるミニアプリはありません。") }
-                    ForEach(apps) { app in
+                    if catalog.state.failed { Button("再試行") { Task { await load() } } }
+                    else if !catalog.state.loaded { ProgressView("読み込み中…") }
+                    else if catalog.state.apps.isEmpty && catalog.state.next == nil { Text("利用できるミニアプリはありません。") }
+                    ForEach(catalog.state.apps) { app in
                         NavigationLink {
                             ZapLaunchView(api: api, user: user, id: app.id, workspace: workspace, close: { dismiss() })
                         } label: {
@@ -183,32 +78,21 @@ struct ZapCatalogView: View {
                             }
                         }
                     }
-                    if let next, !failed {
-                        Button("さらに表示") { Task { await load(after: next) } }.disabled(busy)
+                    if catalog.state.next != nil, !catalog.state.failed {
+                        Button("さらに表示") { Task { await load() } }.disabled(catalog.state.busy)
                     }
                 }
                 .navigationTitle("ZAP")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } } }
-                .task { if !loaded { await load() } }
+                .task { if !catalog.state.loaded { await load() } }
             }
         }
     }
 
-    private func load(after: String? = nil) async {
-        guard !busy else { return }
-        busy = true
-        defer { busy = false }
-        do {
+    private func load() async {
+        await catalog.send(action: .load) { after in
             let data = try await api.data("/api/zap", query: after.map { ["after": $0] } ?? [:])
-            let page = try JSONDecoder().decode(Page.self, from: data)
-            try Task.checkCancellation()
-            apps = after == nil ? page.items : apps + page.items
-            next = page.next
-            loaded = true
-            failed = false
-        } catch is CancellationError {
-        } catch {
-            failed = true
+            return try JSONDecoder().decode(ZapCatalog.Page.self, from: data)
         }
     }
 }
@@ -223,17 +107,17 @@ private struct ZapLaunchView: View {
     let close: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
-    @State private var app: ZapApp?
-    @State private var runtime: ZapHost?
-    @State private var failed = false
-    @State private var busy = false
+    @State private var launch = ZapLaunch<ZapHost>()
+    private var runtime: ZapHost? { launch.runtime }
+    private var app: ZapApp? { launch.state.app }
+
     @State private var photo: PhotosPickerItem?
     @State private var consentTask: Task<Void, Never>?
     @State private var wasBackgrounded = false
 
     var body: some View {
         Group {
-            if let runtime, !failed {
+            if let runtime, !launch.state.failed {
                 ZapWebView(host: runtime)
                     .overlay {
                         if let loading = runtime.loading {
@@ -246,7 +130,7 @@ private struct ZapLaunchView: View {
                         if value == .background { wasBackgrounded = true }
                         if value == .active && wasBackgrounded {
                             wasBackgrounded = false
-                            Task { if !(await runtime.available()) { failed = true } }
+                            Task { await launch.checkAvailability { await $0.available() } }
                         }
                     }
                     .photosPicker(isPresented: Binding(get: { runtime.pickingPhoto }, set: { runtime.pickingPhoto = $0 }),
@@ -293,7 +177,7 @@ private struct ZapLaunchView: View {
                     } message: {
                         Text(runtime.prompt?.message ?? "")
                     }
-            } else if failed {
+            } else if launch.state.failed {
                 ContentUnavailableView("ミニアプリを開けませんでした", systemImage: "exclamationmark.circle")
             } else if let app, !app.consented {
                 List {
@@ -303,8 +187,8 @@ private struct ZapLaunchView: View {
                         ForEach(app.origins ?? [], id: \.self) { Text($0) }
                     }
                     Button("許可する") {
-                        consentTask = Task { await open(app, consent: true) }
-                    }.disabled(busy)
+                        consentTask = Task { await open(.consent) }
+                    }.disabled(launch.state.busy)
                 }
             } else {
                 ProgressView("読み込み中…")
@@ -323,28 +207,14 @@ private struct ZapLaunchView: View {
             ToolbarItem(placement: .primaryAction) { Button("閉じる", action: close) }
         }
         .onDisappear { consentTask?.cancel() }
-        .task {
-            let appID = id.uuidString.lowercased()
-            do {
-                if let preview {
-                    await open(ZapApp(id: id, name: "ZAP", description: nil, version: preview,
-                                       consented: true, scopes: nil, origins: nil))
-                } else {
-                    let detail: ZapApp = try await api.get("/api/zap/\(appID)")
-                    app = detail
-                    if detail.consented { await open(detail) }
-                }
-            } catch is CancellationError {
-            } catch { failed = true }
-        }
+        .task { await open(.open(id, preview: preview)) }
     }
 
-    private func open(_ app: ZapApp, consent: Bool = false) async {
-        guard !busy else { return }
-        busy = true
-        defer { busy = false }
-        let version = app.version.uuidString.lowercased()
-        do {
+    private func open(_ action: ZapLaunch<ZapHost>.Action) async {
+        await launch.send(action: action, detail: { id in
+            try await api.get("/api/zap/\(id.uuidString.lowercased())")
+        }) { app, consent in
+            let version = app.version.uuidString.lowercased()
             if consent { _ = try await api.data(app.path + "/consent", method: "POST", body: ["version": .string(version)]) }
             try Task.checkCancellation()
             let data: Data
@@ -364,9 +234,8 @@ private struct ZapLaunchView: View {
                 host.shutdown()
                 throw error
             }
-            runtime = host
-        } catch is CancellationError {
-        } catch { failed = true }
+            return host
+        }
     }
 }
 

@@ -15,6 +15,7 @@ const isIosSelectionInput = pathMatcher([
 ]);
 const isIosUnitTestInput = pathMatcher([
   'ios/Tests/**',
+  'ios/Reflex/**',
   'ios/Sources/**',
   'ios/Shared/**',
   'ios/WatchShared/**',
@@ -55,6 +56,9 @@ const isIosCaptureInput = pathMatcher([
   '!ios/artifacts/**',
   '!ios/app-store/**',
   '!ios/Tests/**',
+  '!ios/Reflex/Tests/**',
+  '!ios/Reflex/Sources/ZooIntrospection/**',
+  '!ios/Reflex/Sources/ZooReflexCLI/**',
   '!ios/ci_scripts/**',
   '!ios/Scripts/cloud-release.test.mjs',
   '!ios/Scripts/app-store.test.mjs',

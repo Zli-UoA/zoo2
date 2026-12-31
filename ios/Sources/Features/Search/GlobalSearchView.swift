@@ -1,24 +1,23 @@
 import SwiftUI
+import ZooCore
 
 struct GlobalSearchScreen: View {
     let workspace: WorkspaceStore
 
     var body: some View {
         NavigationStack {
-            GlobalSearchContent(workspace: workspace, search: workspace.search) { item in
-                Task { _ = await workspace.openSearchResultInTab(item.destination) }
-            }
-            .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
-            .navigationTitle("検索")
-            .navigationBarTitleDisplayMode(.inline)
+            GlobalSearchContent(workspace: workspace, search: workspace.search)
+                .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
+                .navigationTitle("検索")
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 }
 
 struct GlobalSearchContent: View {
     let workspace: WorkspaceStore
-    @Bindable var search: GlobalSearchStore
-    let open: (SearchItem) -> Void
+    let search: GlobalSearchStore
+    private var state: GlobalSearchStore.State { search.state }
 
     var body: some View {
         AppList {
@@ -27,17 +26,18 @@ struct GlobalSearchContent: View {
                 .font(.caption).foregroundStyle(.secondary)
                 .listRowSeparator(.hidden)
                 .accessibilityIdentifier("global-search-encrypted-note")
-            if let message = search.validationError {
+            if let message = state.validationError {
                 Label(message, systemImage: "exclamationmark.circle")
                     .font(.subheadline).foregroundStyle(.red)
                     .listRowSeparator(.hidden)
             }
             states
         }
-        .searchable(text: $search.text, placement: .navigationBarDrawer(displayMode: .always), prompt: "メッセージとファイルを検索")
-        .onSubmit(of: .search) { search.submit() }
+        .searchable(text: Binding(get: { state.text }, set: { search.send(action: .setText($0)) }),
+                    placement: .navigationBarDrawer(displayMode: .always), prompt: "メッセージとファイルを検索")
+        .onSubmit(of: .search) { search.send(action: .submit) }
         .overlay {
-            if case .loading = search.phase {
+            if case .loading = state.phase {
                 ProgressView("検索中…")
             }
         }
@@ -46,9 +46,9 @@ struct GlobalSearchContent: View {
 
     @ViewBuilder
     private var states: some View {
-        switch search.phase {
+        switch state.phase {
         case .idle:
-            if search.validationError == nil, !search.filters.hasReversedDays() {
+            if state.validationError == nil, !state.hasReversedDays {
                 ContentUnavailableView("検索", systemImage: "magnifyingglass",
                                        description: Text("検索する語を入力してください。空白で区切ると、すべての語を含むものを探します。"))
                     .listRowSeparator(.hidden)
@@ -56,16 +56,16 @@ struct GlobalSearchContent: View {
             }
         case .loading:
             EmptyView()
-        case .failed(let message):
+        case .failed:
             VStack(alignment: .leading, spacing: 8) {
-                Label(message, systemImage: "wifi.exclamationmark")
-                Button("再試行") { search.retry() }.buttonStyle(.bordered)
+                Label(state.error ?? "", systemImage: "wifi.exclamationmark")
+                Button("再試行") { search.send(action: .retry) }.buttonStyle(.bordered)
                     .accessibilityIdentifier("global-search-retry")
             }
             .listRowSeparator(.hidden)
             results
         case .loaded:
-            if search.items.isEmpty {
+            if state.items.isEmpty {
                 empty
             } else {
                 results
@@ -76,14 +76,14 @@ struct GlobalSearchContent: View {
 
     private var empty: some View {
         VStack(spacing: 12) {
-            if search.nextCursor == nil {
+            if state.nextCursor == nil {
                 ContentUnavailableView("見つかりませんでした。", systemImage: "magnifyingglass")
                     .accessibilityIdentifier("global-search-empty")
             } else {
                 ContentUnavailableView {
                     Label("見つかりませんでした", systemImage: "magnifyingglass")
                 } description: {
-                    Text("\(search.searchedUntil.map { "\($0) までに" } ?? "")見つかりませんでした。さらに古い期間を検索できます。")
+                    Text("\(state.searchedUntil.map { "\($0) までに" } ?? "")見つかりませんでした。さらに古い期間を検索できます。")
                 }
                 .accessibilityIdentifier("global-search-empty-older")
                 olderButton
@@ -94,8 +94,8 @@ struct GlobalSearchContent: View {
 
     @ViewBuilder
     private var results: some View {
-        ForEach(search.items, id: \.rowID) { item in
-            Button { open(item) } label: {
+        ForEach(state.items, id: \.rowID) { item in
+            Button { search.send(action: .openResult(rowID: item.rowID)) } label: {
                 GlobalSearchRow(workspace: workspace, item: item)
             }
             .buttonStyle(.plain)
@@ -106,11 +106,11 @@ struct GlobalSearchContent: View {
     @ViewBuilder
     private var footer: some View {
         VStack(spacing: 8) {
-            if let until = search.searchedUntil {
+            if let until = state.searchedUntil {
                 Text("\(until) まで検索しました").font(.caption).foregroundStyle(.secondary)
                     .accessibilityIdentifier("global-search-searched-until")
             }
-            if search.nextCursor != nil { olderButton }
+            if state.nextCursor != nil { olderButton }
         }
         .frame(maxWidth: .infinity)
         .listRowSeparator(.hidden)
@@ -118,10 +118,10 @@ struct GlobalSearchContent: View {
 
     @ViewBuilder
     private var olderButton: some View {
-        if search.loadingOlder {
+        if state.loadingOlder {
             ProgressView("検索中…")
         } else {
-            Button("さらに古い結果を検索") { search.loadOlder() }
+            Button("さらに古い結果を検索") { search.send(action: .loadOlder) }
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("global-search-older")
         }

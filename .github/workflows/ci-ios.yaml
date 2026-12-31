@@ -175,10 +175,11 @@ jobs:
             ios/.build/capture/ScreenCapture.xcresult
             ios/.build/capture/screenshots.*/
           if-no-files-found: ignore
-      - name: シミュレーターで単体テストを実行
+      - name: SwiftパッケージとiOSアプリのテストを実行
         if: ${{ !cancelled() && steps.simulator-xcodegen.outcome == 'success' && fromJSON(needs.test-selection.outputs.plan).unit && !fromJSON(needs.test-selection.outputs.plan).standaloneUnit }}
         run: &simulator-unit |
           set -euo pipefail
+          swift test --package-path ios/Reflex
           udid="$(xcrun simctl list devices available -j | nix develop .#ios-xcode --command node ios/Scripts/pick-simulator.mjs)"
           derived="${IOS_CAPTURE_WORK_DIR:-$PWD/ios/.build/unit}/DerivedData"
           spm_dir="${IOS_SPM_CACHE_DIR:-$PWD/ios/.build/source-packages}"
@@ -209,5 +210,5 @@ jobs:
       - *simulator-spm-cache-main
       - *simulator-spm-cache-pr
       - *simulator-xcodegen
-      - name: シミュレーターで単体テストを実行
+      - name: SwiftパッケージとiOSアプリのテストを実行
         run: *simulator-unit

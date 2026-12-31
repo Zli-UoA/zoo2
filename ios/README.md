@@ -212,6 +212,33 @@ Push Notifications の機能設定が必要です。Debug は APNs のサンド�
 暗号メッセージの鍵解錠には Associated Domains と AuthZ の AASA が必要です。
 本番設定は [ネイティブ認証とプッシュ通知の配備](docs/native-auth-push.md) を参照してください。
 
+### シミュレーターを使わずにアプリの操作を確かめる
+
+macOS でリポジトリのルートから実行します。次の例では、検索で返信を開き、スレッドに添付付きで投稿してから会話に戻ります。投稿先は CLI 内の固定データです。
+
+```sh
+swift test --package-path ios/Reflex
+swift run --package-path ios/Reflex zoo-reflex <<'EOF'
+ls
+do selectTab {"tab":"search"}
+do setText {"text":"会議"}
+do submit
+do openResult {"rowID":"message-77777777-7777-4777-8777-777777777777"}
+do setDraft {"text":"こちらも確認してください"}
+do addAttachment {"name":"資料.pdf"}
+do sendMessage
+do goBack
+EOF
+```
+
+CLI は起動ごとに固定データから始まります。入力1行につき、画面名 `name`、表示状態 `state`、実行できる操作と入力の型 `actions` を JSON で返します。現在の画面にあっても実行できない操作は `disabledActions` に入ります。シートの背後にある操作はどちらにも含めません。
+
+- `choices` がある項目は、列挙された値から選びます。`setFilters` の `senders` や `channels` など、ID の配列を直接渡す項目もあります。
+- コマンドの形式、操作名、引数のキーや型、選択肢などに誤りがあると、応答のトップレベルに `error` が入ります。無効な操作を実行した場合も同様です。
+- 画面で入力を検証した結果は `state` で確認します。検索語が多すぎる場合は `state.validationError`、フォームの入力エラーは `state.formError`、チャンネル名のエラーは `state.directoryError` に入ります。
+
+[操作シナリオ](Reflex/Tests/ZooCoreTests/Journeys/)には、ホームの表示設定と投稿の読み込み、チャンネルの管理、DM、通知、通話と着信、暗号化、プロフィール、ZAP、SiriやWatchからの操作、ログアウトと再ログインの例もあります。実行範囲とテストの追加方法は[Reflexの設計](docs/architecture.md#reflex)を参照してください。
+
 ## 利用できる機能
 
 - ログイン、保存済みセッションの復元、トークン更新、ログアウト。
@@ -342,8 +369,8 @@ GitHub Actionsの[iOSビルド環境の検証](../.github/workflows/ci-ios.yaml)
 PR、マージキュー、main への push では `.github/scripts/ios-test-selection.mjs` が検証を選びます。
 
 - `check` は暗号コアと FFI、固定 Rust 版、Cargo と Nix の設定、RPC、配布準備やプライバシー申告の変更を検証します。
-- `unit` は `ZooTests` を実行します。テストファイル、`Sources`・`Shared`・`WatchShared`・`CallActivityShared`、プロジェクト設定、共通 RPC、暗号コアや FFI が対象です。撮影も選ばれた場合は同じランナーを使います。ワークフロー自体を変えた場合は、単独の `unit` ジョブで実行します。
-- `capture` はアプリの画面・リソース・権限、RPC や FFI の境界、撮影用の UI テスト・設定、Nix 設定の変更で実行します。単体テスト、暗号コア、固定 Rust 版だけの変更では撮影を省きます。
+- `unit` は macOS で `swift test --package-path ios/Reflex` を実行し、続いてシミュレーターで `ZooTests` を実行します。テストファイル、`Reflex`・`Sources`・`Shared`・`WatchShared`・`CallActivityShared`、プロジェクト設定、共通 RPC、暗号コアや FFI が対象です。撮影も選ばれた場合は同じランナーを使います。ワークフロー自体を変えた場合は、単独の `unit` ジョブで実行します。
+- `capture` はアプリの画面・リソース・権限、RPC や FFI の境界、撮影用の UI テスト・設定、Nix 設定の変更で実行します。単体テスト、CLI 専用のコード、操作シナリオ、暗号コア、固定 Rust 版だけの変更では撮影を省きます。
 
 README、`ios/artifacts/`、`ios/app-store/` などアプリに含まれない説明や画像は対象外です。Swift の先頭にある行コメントだけを同じ行で書き換えたと確認できた場合も、その差分を省きます。差分の取得や判定ができないときは検証を残します。
 撮影は `ios/UITests/ScreenCaptureUITests.swift` が、UIテストと同じテスト用の固定データ（`--uitesting-workspace`）で

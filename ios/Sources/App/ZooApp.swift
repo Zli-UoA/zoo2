@@ -1,4 +1,5 @@
 import SwiftUI
+import ZooCore
 
 @main
 struct ZooApp: App {

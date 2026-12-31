@@ -1,0 +1,16 @@
+[
+  {"command":"do","action":"createChannel","input":{"name":"非公開","description":"","isPrivate":true,"encrypted":true},"expect":{"name":"conversation","state":{"encryptionLocked":true,"canSend":false},"actions":{"sendMessage":null}}},
+  {"command":"do","action":"selectTab","input":{"tab":"profile"},"expect":{"name":"profile"}},
+  {"command":"do","action":"openSettings","expect":{"name":"settings"}},
+  {"command":"do","action":"prepareEncryption","input":{"passkey":false},"expect":{"state":{"encryption":{"step":"recovery"}}}},
+  {"command":"do","action":"saveEncryption","input":{"confirmed":true},"expect":{"state":{"encryption":{"status":"unlocked"}}}},
+  {"command":"do","action":"selectTab","input":{"tab":"channels"},"expect":{"name":"conversation","state":{"encryptionLocked":null}}},
+  {"command":"do","action":"addAttachment","input":{"name":"資料.pdf"},"expect":{"state":{"canSend":true}}},
+  {"command":"do","action":"previewLink","input":{"url":"https://files.test/meeting"},"expect":{"state":{"linkPreview":{"title":"会議資料"}}}},
+  {"command":"do","action":"setDraft","input":{"text":"確認"},"expect":{"state":{"canSend":true}}},
+  {"command":"do","action":"sendMessage","expect":{"state":{"messages":{"post-1":{"text":"確認"}}},"actions":{"forwardMessage":null},"disabledActions":{"forwardMessage":{"channelID":"string"}}}},
+  {"command":"do","action":"forwardMessage","input":{"messageID":"post-1","channelID":"11111111-1111-4111-8111-111111111111","comment":""},"expect":{"error":"現在の画面では使えない操作です。"}},
+  {"command":"do","action":"selectTab","input":{"tab":"profile"},"expect":{"name":"settings"}},
+  {"command":"do","action":"encryptionRelocked","expect":{"state":{"encryption":{"status":"locked"}}}},
+  {"command":"do","action":"selectTab","input":{"tab":"channels"},"expect":{"name":"conversation","state":{"encryptionLocked":true,"messages":{"post-1":{"text":null,"files":[]}},"parentIDs":[],"files":null,"linkPreview":null},"actions":{"sendMessage":null,"previewLink":null,"saveAttachment":null}}}
+]

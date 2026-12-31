@@ -1,4 +1,5 @@
 import SwiftUI
+import ZooCore
 
 struct ConversationDirectory: View {
     let workspace: WorkspaceStore
@@ -8,8 +9,9 @@ struct ConversationDirectory: View {
     var isSidebar = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
-    @State private var search = ""
-    @State private var unreadOnly = false
+    @State private var filter = DirectoryFilter()
+    private var search: String { filter.text }
+    private var unreadOnly: Bool { filter.unreadOnly }
     @State private var pinnedExpanded = true
     @State private var listExpanded = true
     @State private var directMessagesExpanded = true
@@ -17,13 +19,8 @@ struct ConversationDirectory: View {
 
     /// 自分自身との DM（メモ用）がまだなければ、作成用の行を常に出す。押すと作って開く（作成は遅延）。
     private var showsSelfDirectMessageRow: Bool {
-        guard directMessages || includesDirectMessages, workspace.directoryReady, !unreadOnly else { return false }
-        let me = workspace.selfPerson
-        let title = "\(me.name)（自分）"
-        guard search.isEmpty || title.localizedStandardContains(search) else { return false }
-        return !workspace.channels.contains {
-            $0.isSelfDM(userID: me.id) && $0.archive_at == nil && workspace.joinedChannelIDs.contains($0.id)
-        }
+        (directMessages || includesDirectMessages) && workspace.directoryReady &&
+            filter.showsSelfDM(workspace.channels, joined: workspace.joinedChannelIDs, me: workspace.selfPerson)
     }
 
     private var showsThreadIndex: Bool {
@@ -34,12 +31,9 @@ struct ConversationDirectory: View {
 
     private var visible: [Channel] {
         guard workspace.pinsReady else { return [] }
-        return workspace.channels.filter {
-            ($0.is_dm == directMessages || (includesDirectMessages && $0.is_dm)) && $0.archive_at == nil && (workspace.joinedChannelIDs.contains($0.id) || workspace.pinnedChannelIDs.contains($0.id)) &&
-            (!unreadOnly || workspace.unread.contains($0.id)) &&
-            (search.isEmpty || workspace.name(for: $0).localizedStandardContains(search) ||
-             ($0.description ?? "").localizedStandardContains(search))
-        }
+        return filter.visible(workspace.channels, directMessages: directMessages,
+                              includesDirectMessages: includesDirectMessages, joined: workspace.joinedChannelIDs,
+                              pins: workspace.pinnedChannelIDs, unread: workspace.unread, name: workspace.name)
     }
 
     var body: some View {
@@ -128,17 +122,18 @@ struct ConversationDirectory: View {
             await workspace.loadPins()
             if !directMessages { await workspace.loadThemeTopics() }
             await workspace.calls.refreshActiveCalls()
-            if showsThreadIndex { await workspace.threads.refresh() }
+            if showsThreadIndex { await workspace.threads.send(action: .refresh) }
         }
         .task(id: showsThreadIndex) { if showsThreadIndex { await workspace.threads.run() } }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button("未読のみ", systemImage: unreadOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") {
-                    unreadOnly.toggle()
+                    filter.send(action: .setUnreadOnly(!unreadOnly))
                 }.accessibilityValue(unreadOnly ? "有効" : "無効")
             }
         }
-        .appSearch(text: $search, prompt: directMessages ? "DMを検索" : includesDirectMessages ? "チャンネル・DMを検索" : "チャンネルを検索",
+        .appSearch(text: Binding(get: { search }, set: { filter.send(action: .setText($0)) }),
+                   prompt: directMessages ? "DMを検索" : includesDirectMessages ? "チャンネル・DMを検索" : "チャンネルを検索",
                    identifier: "conversation") {
             if directMessages {
                 Button("新しいDM", systemImage: "square.and.pencil") { workspace.presentedSheet = .createDirectMessage }

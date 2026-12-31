@@ -23,10 +23,18 @@ struct ComposerView: View {
     @AppStorage("zoo.composer.formatting") private var showingFormatting = false
     @ScaledMetric(relativeTo: .body) private var candidateHeight: CGFloat = 48
 
+    private var inputFocus: Binding<Bool> {
+        #if DEBUG
+        // 撮影中はシミュレーターがキーボードを閉じても候補を表示したままにする。
+        if workspace.captureWarmMention { return .constant(focused) }
+        #endif
+        return $focused
+    }
+
     private var key: String { store.draftKey(parentID) }
     private var draft: Binding<String> {
         Binding(get: { store.drafts[key] ?? "" }, set: {
-            store.drafts[key] = $0
+            store.composer.send(action: .change($0, parentID: parentID))
             store.typing.activity(store.canPost && !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, parentID: parentID)
         })
     }
@@ -90,7 +98,7 @@ struct ComposerView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .center, spacing: 8) {
                         if !expanded { additionSpace; formatToggle }
-                        MfmComposerTextField(placeholder: placeholder, text: draft, selection: $selection, focused: $focused, composing: $inputIsComposing,
+                        MfmComposerTextField(placeholder: placeholder, text: draft, selection: $selection, focused: inputFocus, composing: $inputIsComposing,
                             completionEnabled: mfmQuery != nil && !MfmInput.options(mfmQuery?.text ?? "").isEmpty,
                             inputID: parentID == nil ? "message-input" : "reply-input",
                             inputLabel: parentID == nil ? "メッセージを入力" : "返信を入力", handle: handleMfmKey)

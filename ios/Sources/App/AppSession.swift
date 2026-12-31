@@ -3,31 +3,38 @@ import UIKit
 #endif
 import Foundation
 import Observation
+import ZooCore
+
+extension E2eeController: LogoutDevice {}
 
 @Observable @MainActor
-final class AppSession {
+final class AppSession: AccountHost {
     static let shared = configured()
-    private(set) var userID: String?
+    @ObservationIgnored private(set) lazy var account = AccountStore(host: self)
     private(set) var workspace: WorkspaceStore?
-    var connecting: Bool { connection != nil }
-    private(set) var waitingForCacheCleanup = false
-    var restoring: Bool { connection?.interactive == false }
-    private(set) var isStarting = true
-    var error: String?
+    var userID: String? { account.state.userID }
+    var connecting: Bool { account.state.connecting }
+    var restoring: Bool { account.state.restoring }
+    var waitingForCacheCleanup: Bool { account.state.waitingForCacheCleanup }
+    var isStarting: Bool { account.state.isStarting }
+    var error: String? {
+        get { account.state.error }
+        set { account.report(newValue) }
+    }
     private var displayedNotificationWarning: String?
+    @ObservationIgnored private(set) lazy var settings = makeSettings()
     let notifications: NotificationController
     @ObservationIgnored weak var systemCalls: SystemCallController?
     private let authentication: Authentication
     private let api: APIClient
-    private var connection: (task: Task<Void, Never>, interactive: Bool)?
-    private var generation = UUID()
+    private var generation: UUID { account.generation }
     private var syncCache: SyncCache?
     private let openSyncCache: @Sendable () async throws -> SyncCache
     private var syncSession: SyncSession?
     private var cacheCleanup: Task<Void, Error>?
     private var cacheRemoval: Task<Void, Error>?
     private var needsCacheCleanup = false
-    private var destinationDelivery: (id: UUID, target: PushDestination, task: Task<Bool, Never>)?
+    private let destinationDelivery = PushDelivery()
     private var validatedSession = false
     private var profileNeedsSaving = false
 
@@ -56,8 +63,8 @@ final class AppSession {
             let session = AppSession(settings: ConnectionSettings(server: "https://ui.test.invalid", clientID: "ui-test"),
                                      notificationStore: PreviewPushReceiptStore(), previewKeys: InMemoryNotificationPreviewKeys(), voipStore: PreviewPushReceiptStore())
             let client = PreviewChatClient()
-            session.isStarting = false
-            session.userID = client.currentUser.id
+            session.account.started()
+            session.account.installed(userID: client.currentUser.id)
             session.validatedSession = true
             let calls = CallStore(client: client, userID: client.currentUser.id, makeMedia: { PreviewCallMedia() }, permission: { true })
             session.workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil, calls: calls)
@@ -81,7 +88,7 @@ final class AppSession {
         if isUITesting {
             let session = AppSession(settings: ConnectionSettings(server: "https://ui.test.invalid", clientID: "ui-test"),
                               notificationStore: PreviewPushReceiptStore(), previewKeys: InMemoryNotificationPreviewKeys(), voipStore: PreviewPushReceiptStore())
-            session.isStarting = false
+            session.account.started()
             return session
         }
         #endif
@@ -99,42 +106,19 @@ final class AppSession {
     }
 
     @discardableResult
-    func startLogin() -> Task<Void, Never>? {
-        guard !connecting, userID == nil else { return nil }
-        notifications.discardAccountNotifications()
-        return beginConnection(interactive: true)
-    }
+    func startLogin() -> Task<Void, Never>? { account.send(action: .login) }
 
-    @discardableResult
-    private func beginConnection(interactive: Bool) -> Task<Void, Never> {
-        generation = UUID()
-        let epoch = generation
-        let task = Task {
-            guard generation == epoch, !Task.isCancelled else { return }
-            await connect(interactive: interactive)
-        }
-        connection = (task, interactive)
-        return task
-    }
+    func cancelLogin() { account.send(action: .cancelLogin) }
+    func discardAccountNotifications() { notifications.discardAccountNotifications() }
 
-    func cancelLogin() {
-        guard let connection else { return }
-        if connection.interactive { logout() } else { cancelConnection() }
-    }
-
-    private func connect(interactive: Bool) async {
+    func connect(interactive: Bool) async {
         let epoch = generation
         error = nil
-        defer {
-            if generation == epoch {
-                connection = nil
-            }
-        }
         do {
             do {
                 if let cacheCleanup {
-                    waitingForCacheCleanup = true
-                    defer { if generation == epoch { waitingForCacheCleanup = false } }
+                    account.waitingForCleanup(true)
+                    defer { if generation == epoch { account.waitingForCleanup(false) } }
                     try await cacheCleanup.value
                 }
             }
@@ -213,12 +197,15 @@ final class AppSession {
             try await cache.revoke(lease)
             throw CancellationError()
         }
-        if workspace != nil { systemCalls?.disconnect() }
+        if workspace != nil {
+            destinationDelivery.cancel()
+            systemCalls?.disconnect()
+        }
         workspace?.shutdown()
         let sync = SyncSession(cache: cache, lease: lease)
         syncSession = sync
         profileNeedsSaving = false
-        userID = user.id
+        account.installed(userID: user.id)
         let client = NativeChatClient(api: api, sync: sync)
         let journal = KeychainCallSessionJournal(account: SyncCache.connectionKey(api.settings) + ":" + user.id)
         let settings = api.settings, transport = api.transport
@@ -246,7 +233,7 @@ final class AppSession {
         }
         sync.onChannelRevoked = { [weak workspace] id, channel in workspace?.revokeChannel(id, retaining: channel) }
         sync.onChannelAuthorized = { [weak workspace] id in workspace?.calls.authorizeChannel(id) }
-        sync.onChannelEncrypted = { [weak workspace] id in workspace?.search.excludeEncryptedChannel(id) }
+        sync.onChannelEncrypted = { [weak workspace] id in workspace?.observeChannelEncryption(id) }
         workspace.onExpiredSession = { [weak self, weak workspace] in
             guard let self, let workspace, self.workspace === workspace else { return }
             logout()
@@ -263,68 +250,20 @@ final class AppSession {
         notifications.connect(api: api, userID: user.id)
     }
 
-    private func cancelConnection() {
-        generation = UUID()
-        connection?.task.cancel()
-        connection = nil
-        waitingForCacheCleanup = false
-        error = nil
-    }
+    var logoutDevice: (any LogoutDevice)? { workspace?.e2ee }
+    var logoutPrompt: AccountStore.LogoutPrompt? { account.state.logoutPrompt }
 
-    /// 暗号鍵をまだバックアップに送れていないまま、ログアウトしようとしている（確認の対象。`nil` なら確認なし）。
-    struct LogoutPrompt: Equatable { let unbackedSessions: Int? }
-    var logoutPrompt: LogoutPrompt?
-    /// ログアウトの確認を始めたときのセッション（確認のあいだに別のセッションになったら、何もしない）。
-    @ObservationIgnored private var loggingOutWorkspace: WorkspaceStore?
+    func beginLogout() async { await account.send(action: .beginLogout)?.value }
+    func confirmLogout() async { await account.send(action: .confirmLogout)?.value }
+    func cancelLogout() { account.send(action: .cancelLogout) }
+    func logout() { account.logout() }
 
-    /// 利用者のログアウト。暗号化があれば、送れていない鍵を確かめる（0 でなければ確認を出す）。
-    func beginLogout() async {
-        guard let workspace, let e2ee = workspace.e2ee else { logout(); return }
-        // 確認を出しているあいだにセッションが終わったり、別のセッションになったりしたら、古い確認では何もしない。
-        error = nil
-        loggingOutWorkspace = workspace
-        let count = await e2ee.prepareLogout()
-        guard self.workspace === workspace else { return }
-        if count == 0 { await completeLogout() } else { logoutPrompt = LogoutPrompt(unbackedSessions: count) }
-    }
-
-    func confirmLogout() async { await completeLogout() }
-
-    func cancelLogout() {
-        logoutPrompt = nil
-        loggingOutWorkspace?.e2ee?.cancelLogout()
-        loggingOutWorkspace = nil
-    }
-
-    private func completeLogout() async {
-        // 確認した時のセッションと、今のセッションが同じときだけ行う（違えば、確認は古いので、何もしない）。
-        // 確認の持ち主が違うときは、新しいセッションの確認状態を消さない。
-        guard let target = loggingOutWorkspace, target === workspace else { return }
-        // 端末の削除にはトークンが要るので、認証情報を消す前に、端末を消して暗号ストアを消す。
-        do { try await target.e2ee?.finishLogout() }
-        catch {
-            guard target === workspace, loggingOutWorkspace === target else { return }
-            logoutPrompt = nil
-            self.error = "暗号化の保存情報を削除できませんでした。もう一度ログアウトしてください。"
-            return
-        }
-        guard target === workspace, loggingOutWorkspace === target else { return }
-        logoutPrompt = nil
-        loggingOutWorkspace = nil
-        logout()
-    }
-
-    func logout() {
-        logoutPrompt = nil
-        loggingOutWorkspace = nil
-        cancelConnection()
-        destinationDelivery?.task.cancel()
-        destinationDelivery = nil
+    func clearCredentials() {
+        destinationDelivery.cancel()
         systemCalls?.disconnect()
         workspace?.forgetEmojiCatalog()
         workspace?.shutdown()
         workspace = nil
-        userID = nil
         validatedSession = false
         profileNeedsSaving = false
         if !Self.isUITesting {
@@ -358,7 +297,7 @@ final class AppSession {
 
     func resume() async {
         defer {
-            isStarting = false
+            account.started()
             if !Self.isUITesting { SiriVocabulary.refreshAuthorization(workspace) }
         }
         if userID == nil || !validatedSession || profileNeedsSaving {
@@ -368,9 +307,9 @@ final class AppSession {
             var attemptedNotificationCleanup = false
             do {
                 if try authentication.hasSession {
-                    await beginConnection(interactive: false).value
+                    await account.send(action: .restore)?.value
                 } else {
-                    isStarting = false
+                    account.started()
                     if workspace != nil { logout() }
                     else if !Self.isUITesting { SiriVocabulary.update(nil) }
                     epoch = generation
@@ -430,13 +369,13 @@ final class AppSession {
     }
 
     func prepareForIncomingCall() async -> WorkspaceStore? {
-        if let connection { await connection.task.value }
+        if let connection = account.connection { await connection.value }
         else if workspace == nil { await resume() }
         return workspace
     }
 
     func prepareForShortcut() async throws -> WorkspaceStore {
-        if let connection { await connection.task.value }
+        if let connection = account.connection { await connection.value }
         else { await resume() }
         try Task.checkCancellation()
         guard validatedSession, let workspace else {
@@ -447,21 +386,8 @@ final class AppSession {
 
     func deliverDestination() async {
         guard let target = notifications.destination, let workspace, let userID else { return }
-        guard target.userID.lowercased() == userID.lowercased() else {
-            notifications.destination = nil
-            return
-        }
         let epoch = generation
-        let delivery: (id: UUID, target: PushDestination, task: Task<Bool, Never>)
-        if let current = destinationDelivery, current.target == target {
-            delivery = current
-        } else {
-            destinationDelivery?.task.cancel()
-            delivery = (UUID(), target, Task { await workspace.open(target) })
-            destinationDelivery = delivery
-        }
-        let opened = await delivery.task.value
-        if destinationDelivery?.id == delivery.id { destinationDelivery = nil }
+        let opened = await destinationDelivery.consume(target, userID: userID) { await workspace.open($0) }
         if opened, epoch == generation, notifications.destination == target {
             notifications.destination = nil
         }

@@ -1,32 +1,9 @@
 import Foundation
+import ZooCore
 
-/// `POST /api/apps/{id}/invoke` の応答。
-struct AppInvokeResult: Decodable, Sendable, Equatable {
-    let event_id: String?
-    let request_id: String?
-}
-
-/// アプリが今のユーザーだけに出す画面（モーダル・一時の返信）。`GET /api/app-surfaces`。
-struct AppSurface: Decodable, Sendable, Identifiable, Equatable {
-    let id: String
-    let kind: String
-    let app_id: String
-    let name: String
-    let channel_id: String?
-    let document: JSONValue
-}
-
-/// アプリの部品の操作（Web の `ComponentTree` / `AppBlocks`）。呼ぶのは、ユーザーが操作したときだけ。
-/// 部品ごとに接続は持たず、この経路で送る（`docs/request-design.md`）。
-@MainActor
-protocol AppInvokeClient: Sendable {
-    func invokeApp(appID: String, body: [String: JSONValue]) async throws -> AppInvokeResult
-    /// ExternalSelect の候補。`requestID` は `kind: "options"` の応答のもの。サーバーが最大 3 秒待つ。`nil` は候補なし。
-    func appOptions(appID: String, requestID: String) async throws -> [JSONValue]?
-    func requestAppEntity(appID: String, kind: String, url: String, messageID: String, channelID: String) async throws
-    func appSurfaces() async throws -> [AppSurface]
-    func dismissAppSurface(id: String) async throws
-}
+typealias AppInvokeClient = ZooCore.AppInvokeClient
+typealias AppSurface = ZooCore.AppSurface
+typealias AppInvokeResult = ZooCore.AppInvokeResult
 
 extension NativeChatClient {
     func invokeApp(appID: String, body: [String: JSONValue]) async throws -> AppInvokeResult {

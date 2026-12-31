@@ -1,3 +1,4 @@
+import ZooCore
 import Foundation
 import Observation
 import ZooCrypto
@@ -31,21 +32,11 @@ private struct DecryptedKey: Hashable {
 
 @Observable @MainActor
 final class E2eeController: ConversationEncryption {
-    enum Status: Equatable {
-        /// 端末の登録を待っている。
-        case starting
-        /// SSSS がまだない。初回設定を始める。
-        case notSetUp
-        /// SSSS はあるが、この端末は解錠していない。
-        case locked(LockReason)
-        /// 解錠済み。
-        case unlocked
-    }
-
-    private(set) var status: Status = .starting
+    typealias Status = EncryptionAccess.Status
+    private let access = EncryptionAccess()
+    var status: Status { access.status }
     private(set) var revision = 0
-    /// 状態を読めなかった（通信の失敗など）。次の登録の成功で消える。
-    private(set) var statusError: String?
+    var statusError: String? { access.error }
 
     @ObservationIgnored let manager: E2eeDeviceManager
     @ObservationIgnored let setup: E2eeSetup
@@ -54,12 +45,6 @@ final class E2eeController: ConversationEncryption {
     @ObservationIgnored private var decrypted: [DecryptedKey: DecryptedBody] = [:]
     /// メッセージごとの、確認できた最新の版の本文。古い版や、同じ版で中身の違う行が届いたときに、この本文を警告つきで出す。
     @ObservationIgnored private var confirmed: [String: (revision: UInt64, result: DecryptedBody)] = [:]
-    /// パスキーの RP ID（AuthZ のホスト）。
-    @ObservationIgnored private var refreshGeneration = 0
-    /// 解錠・初回設定が終わるたびに進める（古い読み直しの失敗が、新しい解錠を取り消さないため）。
-    @ObservationIgnored private var unlockGeneration = 0
-    /// SSSS が書き換えられたと分かったあと、解錠し直すまで立てる。保留中の古い読み直しが、解錠済みを書き戻さないため。
-    @ObservationIgnored private var secretsChanged = false
     /// 鍵スロット（パスキーとリカバリーキー）の追加と削除。本番は `make` で作る。
     @ObservationIgnored var keySlots: E2eeKeySlots?
     /// 失効（端末の削除のあとの鍵の作り直し）。本番は `make` で作る。
@@ -94,14 +79,13 @@ final class E2eeController: ConversationEncryption {
             self.decrypted = [:]
             self.revision += 1
             // 届いた部屋の鍵（受信用のセッション）を鍵バックアップへ送る。失敗しても、次の起動時や次の鍵で再び試す。
-            let startedAt = self.unlockGeneration
+            let startedAt = self.access.unlockGeneration
             Task { @MainActor in
                 // SSSS が書き換えられていたら（別の端末で失効・解錠し直した）、解錠済みの表示を残さず、状態を読み直す。
                 if case .conflict(let code)? = try? await self.setup.uploadKeyBackup(), code == "E2EE_SSSS_CONFLICT",
-                   startedAt == self.unlockGeneration {  // 送っているあいだに解錠し直していたら、その解錠を取り消さない。
+                   startedAt == self.access.unlockGeneration {  // 送っているあいだに解錠し直していたら、その解錠を取り消さない。
                     // 競合を検出した時点で、解錠済みの表示を解く（読み直しに失敗しても残さない）。読み直せれば、正しい状態に戻る。
-                    self.secretsChanged = true
-                    self.status = .locked(.mismatch)
+                    self.access.lock()
                     self.refreshStatus()
                 }
             }
@@ -137,7 +121,9 @@ final class E2eeController: ConversationEncryption {
     }
 
     /// プレビュー用：準備の失敗を、画面とテストから見えるようにする。
-    func setPreviewFailure(_ message: String) { statusError = message }
+    func setPreviewFailure(_ message: String) {
+        access.failed(message, changed: false, request: access.beginRefresh())
+    }
 
     /// この端末の `device_id`（登録後。端末一覧で「この端末」を示す）。
     var currentDeviceID: String? { manager.readyStore?.deviceID }
@@ -230,52 +216,23 @@ final class E2eeController: ConversationEncryption {
 
     /// 状態を読み直す（登録のあと、解錠や初回設定のあと）。解錠済みの端末は、署名し直しなども行う。
     func refreshStatus() {
-        refreshGeneration += 1
-        let generation = refreshGeneration
-        let unlockGeneration = self.unlockGeneration
+        let request = access.beginRefresh()
         Task { @MainActor in
             do {
-                // 解錠済みなら、鍵バックアップの送信と取り込みも行う（失敗しても状態の表示は止めない）。
                 let checked = try await setup.runStartupCheck()
                 let loaded = if let checked { checked } else { try await setup.loadStatus() }
-                // 解錠済みでないと分かったら（競合のあとの読み直しなど）、解錠し直すまで、ほかの読み直しの「解錠済み」を適用しない。
-                // その結果自身が古くて捨てられる場合も、これは覚えておく（解錠し直していれば、覚えない）。
-                if loaded != .unlocked, unlockGeneration == self.unlockGeneration {
-                    secretsChanged = true
-                    // 古い読み直しでも、解錠済みでない状態は表示に反映する（元の「解錠済み」を残さない）。
-                    status = switch loaded {
-                    case .notSetUp: .notSetUp
-                    case .locked(let reason): .locked(reason)
-                    case .unlocked: status
-                    }
-                }
-                // あとから始めた読み直しがあれば、古い結果で状態を上書きしない。
-                guard generation == refreshGeneration else { return }
-                // 競合でロックしたあとは、解錠し直すまで、古い読み直しの「解錠済み」を適用しない。
-                if secretsChanged, loaded == .unlocked { return }
-                status = switch loaded {
+                let status: Status = switch loaded {
                 case .notSetUp: .notSetUp
                 case .locked(let reason): .locked(reason)
                 case .unlocked: .unlocked
                 }
-                statusError = nil
-                revision += 1
+                if access.loaded(status, request: request) { revision += 1 }
             } catch {
-                // 古い読み直しの通信エラーは表示しない（あとから始めた読み直しが成功して消したエラーを、再表示しない）。
-                // SSSS の競合は、下で別に扱う。
-                if generation == refreshGeneration { statusError = error.localizedDescription }
-                // SSSS が書き換えられたと分かったのに読み直せないときは、解錠済みの表示を残さない（解錠し直しが要る）。
-                // あとから始めた読み直しがあっても、競合を検出した結果は捨てない（そちらも失敗すれば、ロックが残る）。
-                // 競合のあとに、利用者が解錠し直していたら、その結果は取り消さない。
-                if case E2eeSetupError.secretsChanged = error, unlockGeneration == self.unlockGeneration {
-                    secretsChanged = true
-                    status = .locked(.mismatch)
-                    statusError = "暗号化の鍵が別の端末で更新されました。解錠し直してください。"
-                }
+                let changed = (error as? E2eeSetupError) == .secretsChanged
+                access.failed(error.localizedDescription, changed: changed, request: request)
             }
         }
     }
-
 
     // MARK: - ログアウト（docs/e2ee.md の「ログアウト」）
 
@@ -395,10 +352,7 @@ final class E2eeController: ConversationEncryption {
     }
 
     private func finished() {
-        unlockGeneration += 1
-        secretsChanged = false
-        status = .unlocked
-        statusError = nil
+        access.unlocked()
         decrypted = [:]
         revision += 1
         refreshStatus()

@@ -1,11 +1,18 @@
-#if DEBUG
+#if DEBUG || SWIFT_PACKAGE
 import Foundation
+import ZooCore
 
 /// 検索画面の各状態を、語で切り替えて確かめるためのプレビュー応答。
 /// 「失敗」(fail)→ 通信失敗、「なし」(none)→ 0件、「古い」(older)→ 0件で古い期間が残る、「長い」(long)→ 長い日本語。
 /// 返信の結果は `--uitesting-thread-directory` の返信を指す。
-extension PreviewChatClient {
-    func previewSearch(q: String, type: GlobalSearchKind, cursor: String?) async throws -> SearchPage {
+public struct SearchFixture: GlobalSearchClient {
+    public static let channelID = "11111111-1111-4111-8111-111111111111"
+    public static let messageID = "22222222-2222-4222-8222-222222222222"
+    private let unjoined: Bool
+
+    public init(unjoined: Bool = false) { self.unjoined = unjoined }
+
+    public func search(q: String, type: GlobalSearchKind, cursor: String?, limit: Int, filters: SearchRequestFilters) async throws -> SearchPage {
         if q.contains("失敗") || q.contains("fail") { throw ZooError.invalidResponse }
         if q.contains("なし") || q.contains("none") { return try page(items: [], next: nil, until: "2025-12") }
         if q.contains("古い") || q.contains("older") {
@@ -35,7 +42,6 @@ extension PreviewChatClient {
     }
 
     private func base(id: String, at: String) -> [String: Any] {
-        let unjoined = ProcessInfo.processInfo.arguments.contains("--uitesting-unjoined-search")
         return ["id": id.hasPrefix("raw:") ? String(id.dropFirst(4)) : "preview-\(id)",
          "channel_id": unjoined ? "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" : Self.channelID,
          "channel_name": unjoined ? "雑談" : "general", "is_dm": false, "user_id": "44444444-4444-4444-8444-444444444444",
@@ -60,6 +66,17 @@ extension PreviewChatClient {
         item["file_size"] = size
         item["is_sensitive"] = false
         return item
+    }
+}
+#endif
+
+#if DEBUG || SWIFT_PACKAGE
+extension ZapApp {
+    public static var sample: Self {
+        ZapApp(id: UUID(uuidString: "00000000-0000-4000-8000-000000000001")!,
+               name: "予定ボード", description: "みんなの予定を確認します",
+               version: UUID(uuidString: "00000000-0000-4000-8000-000000000002")!,
+               consented: false, scopes: [], origins: [])
     }
 }
 #endif

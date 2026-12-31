@@ -1,4 +1,5 @@
 import SwiftUI
+import ZooCore
 
 struct ConversationDestination: View {
     let workspace: WorkspaceStore

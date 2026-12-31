@@ -1,4 +1,5 @@
 import SwiftUI
+import ZooCore
 
 struct ForwardedMessageCard: View {
     let sourceID: String
@@ -56,28 +57,23 @@ struct ForwardedMessageCard: View {
 }
 
 extension WorkspaceStore {
-    func canForward(to channel: Channel) -> Bool {
-        active && joinedChannelIDs.contains(channel.id) && channel.canPost &&
-        (channel.posting_policy == "members" || channel.canManage(by: user)) && !linkChannelEncrypted(channel)
+    private var forwarding: ChatForwarding {
+        ChatForwarding(active: active, user: user, serverURL: client.serverURL,
+                       joined: joinedChannelIDs.contains, encrypted: linkChannelEncrypted)
     }
 
+    func canForward(to channel: Channel) -> Bool { forwarding.canForward(to: channel) }
+
     func forwardURL(in store: ConversationStore, messageID: String) -> URL? {
-        guard active, store.active, store.userID == user.id, !store.blocked, !store.showingCachedMessages,
-              let current = store.message(id: messageID), current.deleted_at == nil,
-              !current.e2eeLegacy, !MessageLinks.isEncryptedRow(current),
-              !linkChannelEncrypted(store.channel) else { return nil }
-        return MessageLink.url(serverURL: client.serverURL, channelID: store.channel.id,
-                               messageID: current.id, threadID: current.parent_id)
+        forwarding.url(for: store.message(id: messageID), in: store.access)
     }
 
     func forward(in store: ConversationStore, messageID: String, to destination: String,
                  comment: String, requestID: UUID) async throws -> Message {
-        guard let url = forwardURL(in: store, messageID: messageID),
-              let channel = channels.first(where: { $0.id == destination }), canForward(to: channel)
-        else { throw ZooError.invalidConfiguration }
-        let content = MessageLinks.forwardContent(url: url, comment: comment)
-        guard store.validContent(content) else { throw ZooError.invalidConfiguration }
-        return try await client.send(id: requestID.uuidString.lowercased(), channelID: channel.id,
-                                     content: content, parentID: nil, attachmentIDs: [], sensitiveAttachmentIDs: [])
+        try await forwarding.send(action: .forward(messageID: messageID, to: destination, comment: comment),
+                                  in: store.access, message: store.message(id:), channels: channels) { target, content in
+            try await client.send(id: requestID.uuidString.lowercased(), channelID: target,
+                                  content: content, parentID: nil, attachmentIDs: [], sensitiveAttachmentIDs: [])
+        }
     }
 }

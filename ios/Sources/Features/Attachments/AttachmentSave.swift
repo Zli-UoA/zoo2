@@ -1,3 +1,4 @@
+import ZooCore
 import Photos
 import SwiftUI
 import UniformTypeIdentifiers
@@ -64,55 +65,22 @@ enum AttachmentSaveError: LocalizedError {
     }
 }
 
-@Observable @MainActor
-final class AttachmentSaveState {
-    enum Destination { case photos, files }
-    struct Notice { let title: String; let message: String }
-    private(set) var isSaving = false
-    private(set) var presentsFileExport = false
-    var exportedFile: DownloadedAttachment?
-    var notice: Notice?
-    @ObservationIgnored private(set) var task: Task<Void, Never>?
+typealias AttachmentSaveState = ChatAttachmentExport<DownloadedAttachment>
 
+extension ChatAttachmentExport where File == DownloadedAttachment {
     func save(_ destination: Destination, attachment: MessageAttachment, workspace: WorkspaceStore, channelID: String? = nil) {
-        guard workspace.active, !isSaving, exportedFile == nil else { return }
-        isSaving = true
-        presentsFileExport = destination == .files
         let client = workspace.client
         let generations = workspace.channelRevocationGenerations
-        // 開始済みの保存は、スクロールやプレビューを閉じる操作で中断しない。
-        task = Task { [self, weak workspace] in
-            notice = nil
-            defer { isSaving = false; task = nil }
-            do {
-                if destination == .photos { try await AttachmentPhotoLibrary.authorize() }
-                guard workspace?.isChannelAccessCurrent(channelID, since: generations) == true else { throw CancellationError() }
-                let file = try await DownloadedAttachment.download(attachment, client: client, channelID: channelID)
-                try Task.checkCancellation()
-                guard workspace?.isChannelAccessCurrent(channelID, since: generations) == true else { throw CancellationError() }
-                if destination == .photos {
-                    try await AttachmentPhotoLibrary.save(file, attachment: attachment)
-                    notice = Notice(title: "保存しました", message: "写真に保存しました。")
-                } else {
-                    exportedFile = file
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                if case ZooError.expiredSession = error { workspace?.report(error) }
-                else {
-                    notice = Notice(title: "保存できませんでした",
-                                    message: (error as? AttachmentSaveError)?.localizedDescription
-                                        ?? "添付ファイルを保存できませんでした。時間をおいて再度お試しください。")
-                }
-            }
-        }
-    }
-
-    func dismissFileExport() {
-        task?.cancel()
-        exportedFile = nil
-        notice = nil
-        presentsFileExport = false
+        save(destination, allowed: { [weak workspace] in
+            workspace?.isChannelAccessCurrent(channelID, since: generations) == true
+        }, authorize: {
+            try await AttachmentPhotoLibrary.authorize()
+        }, download: {
+            try await DownloadedAttachment.download(attachment, client: client, channelID: channelID)
+        }, write: { file in
+            try await AttachmentPhotoLibrary.save(file, attachment: attachment)
+        }, describe: { ($0 as? AttachmentSaveError)?.localizedDescription },
+             expired: { [weak workspace] in workspace?.report(ZooError.expiredSession) })
     }
 }
 

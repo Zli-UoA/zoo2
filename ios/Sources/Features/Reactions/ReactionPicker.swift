@@ -1,4 +1,5 @@
 import SwiftUI
+import ZooCore
 
 struct ReactionPicker: View {
     let workspace: WorkspaceStore
@@ -14,44 +15,12 @@ struct ReactionPicker: View {
         case kitchen = "Kitchen"
     }
 
-    private static let standard = [
-        ("👍", "いいね"), ("❤️", "ハート"), ("🎉", "お祝い"), ("👏", "拍手"), ("🙌", "やった"),
-        ("😂", "笑い"), ("🙏", "ありがとう"), ("👀", "見ています"), ("😊", "笑顔"), ("🔥", "炎"),
-        ("💯", "満点"), ("✨", "きらきら"), ("🤔", "考え中"), ("🚀", "ロケット"), ("✅", "確認"),
-    ]
-
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private var standard: [(String, String)] {
-        guard !query.isEmpty || category == .standard else { return [] }
-        var options = Self.standard.filter { query.isEmpty || $0.0 == query || $0.1.localizedCaseInsensitiveContains(query) }
-        if options.isEmpty, query.count == 1, query.utf8.count <= 256,
-           query.unicodeScalars.contains(where: { ($0.properties.isEmoji && !$0.isASCII) || $0.value == 0x20E3 }) {
-            options.append((query, query))
-        }
-        return options
-    }
-
-    private var custom: [WorkspaceEmoji] {
-        guard !query.isEmpty || category == .custom else { return [] }
-        let name = query.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
-        return workspace.emojis.filter { emoji in
-            name.isEmpty || ([emoji.name, emoji.category] + emoji.aliases).contains { $0.localizedCaseInsensitiveContains(name) }
-        }
-    }
-
-    private var accounts: [EmojiAccount] {
-        guard !query.isEmpty || category == .accounts else { return [] }
-        let name = query.trimmingCharacters(in: CharacterSet(charactersIn: ":@"))
-        return workspace.emojiAccounts.filter {
-            name.isEmpty || $0.username.localizedCaseInsensitiveContains(name) || $0.display_name.localizedCaseInsensitiveContains(name)
-        }
-    }
-
     var body: some View {
-        let standard = standard
-        let custom = custom
-        let accounts = accounts
+        let standard = !query.isEmpty || category == .standard ? workspace.emojiCatalog.standard(matching: query) : []
+        let custom = !query.isEmpty || category == .custom ? workspace.emojiCatalog.custom(matching: query) : []
+        let accounts = !query.isEmpty || category == .accounts ? workspace.emojiCatalog.accounts(matching: query) : []
         NavigationStack {
             VStack(spacing: 0) {
                 if query.isEmpty || category == .kitchen {
@@ -95,6 +64,7 @@ struct ReactionPicker: View {
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                                     }
+                                    .buttonStyle(.plain)
                                     .accessibilityIdentifier("pick-reaction-:\(emoji.name):")
                                 }
                             }
@@ -112,6 +82,7 @@ struct ReactionPicker: View {
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                                     }
+                                    .buttonStyle(.plain)
                                     .accessibilityIdentifier("pick-reaction-:@\(account.username):")
                                 }
                             }
@@ -153,22 +124,6 @@ struct ReactionPicker: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-    }
-}
-
-extension ReactionEmoji.KitchenCatalog {
-    private static func glyph(_ choice: ReactionEmoji.KitchenChoice) -> String {
-        choice.emoji.replacingOccurrences(of: "\u{FE0F}", with: "")
-    }
-
-    /// 2つの素材から作る合成画像のURL。未配信の組み合わせは nil。
-    func previewURL(_ first: ReactionEmoji.KitchenChoice, _ second: ReactionEmoji.KitchenChoice) -> URL? {
-        imageURL(left: Self.glyph(first), right: Self.glyph(second))
-    }
-
-    /// 本文挿入・リアクションに使う正規化済みの識別値（`kitchen:a_b`）。
-    func value(_ first: ReactionEmoji.KitchenChoice, _ second: ReactionEmoji.KitchenChoice) -> String {
-        ReactionEmoji.key("kitchen:\(first.id)_\(second.id)")
     }
 }
 

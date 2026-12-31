@@ -1,11 +1,11 @@
 import SwiftUI
+import ZooCore
 
 struct TabletWorkspaceView: View {
     @Bindable var workspace: WorkspaceStore
     let session: AppSession
     let homeCovered: Bool
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage(HomeVisibilityPreference.key) private var homeVisible = true
 
     var body: some View {
         HStack(spacing: 0) {
@@ -45,7 +45,7 @@ struct TabletWorkspaceView: View {
         VStack(spacing: 12) {
             Image(systemName: "pawprint.fill").font(.title2).foregroundStyle(.tint)
                 .frame(height: 44).accessibilityHidden(true)
-            if homeVisible { destination("ホーム", symbol: "house.fill", tab: .home) }
+            if workspace.navigation.state.availableTabs.contains(.home) { destination("ホーム", symbol: "house.fill", tab: .home) }
             destination("チャンネル", symbol: "number", tab: .channels)
             destination("DM", symbol: "bubble.left.and.bubble.right.fill", tab: .directMessages)
             destination("通知", symbol: "bell.fill", tab: .notifications)
@@ -60,7 +60,7 @@ struct TabletWorkspaceView: View {
 
     private func destination(_ title: String, symbol: String, tab: WorkspaceTab) -> some View {
         Button {
-            workspace.selectedTab = tab
+            workspace.navigation.send(action: .selectTab(tab))
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: symbol).font(.title3)

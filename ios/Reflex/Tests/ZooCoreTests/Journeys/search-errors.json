@@ -1,0 +1,16 @@
+[
+  {"command":"do", "action":"selectTab", "input":{"tab":"search"}, "expect":{"name":"search"}},
+  {"command":"do", "action":"setText", "input":{"text":"a b c d e f"}, "expect":{"state":{"phase":"idle"}}},
+  {"command":"do", "action":"submit", "expect":{"state":{"phase":"idle","validationError":"検索できる語は 5 個までです。語を減らしてください。"}}},
+  {"command":"do", "action":"setText", "input":{"text":"失敗"}, "expect":{"state":{"text":"失敗"}}},
+  {"command":"do", "action":"submit", "expect":{"state":{"phase":"failed","error":"検索できませんでした。"}}},
+  {"command":"do", "action":"retry", "expect":{"state":{"phase":"failed"}}},
+  {"command":"do", "action":"setText", "input":{"text":"古い"}, "expect":{"state":{"text":"古い"}}},
+  {"command":"do", "action":"submit", "expect":{"state":{"phase":"loaded","items":[],"searchedUntil":"2026-05"}}},
+  {"command":"do", "action":"loadOlder", "expect":{"state":{"phase":"loaded","searchedUntil":"2025-01"},"choices":{"openResult":{"rowID":["message-preview-old"]}}}},
+  {"command":"do", "action":"selectPeriod", "input":{"period":"custom"}, "expect":{"state":{"filters":{"customAfter":"2026-11-15T00:00:00Z","customEnd":"2026-11-21T00:00:00Z"}}}},
+  {"command":"do", "action":"setFilters", "input":{"channels":[],"senders":[],"period":"custom","customAfter":"2026-12-01T00:00:00Z","customEnd":"2026-11-21T00:00:00Z","excludeBots":true,"involvingMe":false}, "expect":{"state":{"phase":"idle","hasReversedDays":true}}},
+  {"command":"do", "action":"setFilters", "input":{"channels":["1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21"],"senders":[],"period":"anytime","customAfter":"2026-11-15T00:00:00Z","customEnd":"2026-11-21T00:00:00Z","excludeBots":false,"involvingMe":false},
+   "expect":{"error":"送信者とチャンネルはそれぞれ 20 件まで指定できます。","state":{"hasReversedDays":true,"filters":{"channels":[],"excludeBots":true}}}},
+  {"command":"do", "action":"resetFilters", "expect":{"state":{"phase":"loaded","hasReversedDays":false}}}
+]

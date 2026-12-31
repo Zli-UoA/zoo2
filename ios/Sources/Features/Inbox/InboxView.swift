@@ -10,9 +10,8 @@ struct InboxView: View {
     let store: InboxStore
     let workspace: WorkspaceStore
     let isActive: Bool
-    let openChat: (String, String?) async -> Bool
+    let openChat: @MainActor (String, String?) async -> Bool
     @Environment(\.scenePhase) private var scenePhase
-    @State private var readingAll = false
 
     var body: some View {
         List {
@@ -35,11 +34,11 @@ struct InboxView: View {
                 }
                 if store.hasMore {
                     Button(store.loadingMore ? "読み込み中…" : "さらに通知を表示") {
-                        Task { await store.loadMore() }
+                        Task { await store.send(action: .loadMore) }
                     }
                     .frame(maxWidth: .infinity)
                     .frame(minHeight: AppDesign.minimumControlSize)
-                    .disabled(store.loadingMore)
+                    .disabled(!store.canLoadMore)
                     .accessibilityIdentifier("inbox-load-more")
                 }
             }
@@ -59,20 +58,16 @@ struct InboxView: View {
         .navigationTitle("通知")
         .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("inbox-list")
-        .refreshable { await store.refresh() }
+        .refreshable { await store.send(action: .refresh) }
         .toolbar {
             if store.unreadCount > 0 {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("すべて既読", systemImage: "checkmark.circle") {
-                        readingAll = true
-                        Task {
-                            await store.markAllRead()
-                            readingAll = false
-                        }
+                        Task { await store.send(action: .markAllRead) }
                     }
                     .accessibilityLabel("すべて既読にする")
                     .accessibilityIdentifier("inbox-read-all")
-                    .disabled(readingAll)
+                    .disabled(!store.canMarkAllRead)
                 }
             }
         }
@@ -84,7 +79,7 @@ private struct InboxCard: View {
     let store: InboxStore
     let workspace: WorkspaceStore
     let isActive: Bool
-    let openChat: (String, String?) async -> Bool
+    let openChat: @MainActor (String, String?) async -> Bool
     @State private var visible = false
     @State private var fetchedPreview: FetchedPreview?
     @State private var openFailed = false
@@ -147,7 +142,7 @@ private struct InboxCard: View {
                 Button {
                     opening = true
                     Task {
-                        openFailed = !(await openChat(channelID, missedCall ? nil : entry.messageID))
+                        openFailed = !(await store.open(entry, via: openChat))
                         opening = false
                     }
                 } label: {
@@ -224,10 +219,10 @@ private struct InboxCard: View {
         }
         .onDisappear { store.setVisible(entry, visible: false) }
         .onChange(of: isActive && visible && !store.markingAll ? entry.unreadIDs : [], initial: true) { _, unread in
-            if !unread.isEmpty { Task { await store.markRead(entry) } }
+            if !unread.isEmpty { Task { await store.send(action: .markRead(entry)) } }
         }
         .onChange(of: store.refreshRevision) { _, _ in
-            if isActive, visible, !store.markingAll, entry.isUnread { Task { await store.markRead(entry) } }
+            if isActive, visible, !store.markingAll, entry.isUnread { Task { await store.send(action: .markRead(entry)) } }
         }
         .task(id: ContextRequest(noticeID: needsPreview ? entry.noticeID : nil, retry: retry)) {
             guard needsPreview else { return }
@@ -290,7 +285,7 @@ private struct InboxCard: View {
     private func respond(_ accept: Bool) {
         responding = true
         Task {
-            await store.respond(entry, accept: accept)
+            await store.send(action: .respond(entry, accept: accept))
             responding = false
         }
     }

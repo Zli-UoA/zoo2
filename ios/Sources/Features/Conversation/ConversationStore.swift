@@ -4,65 +4,78 @@ import ZooCrypto
 import Observation
 import PhotosUI
 import SwiftUI
+import ZooCore
+
+extension DraftAttachment: ChatFile {}
+
+extension Message: ChatRow {
+    var chatEncryption: ChatRowEncryption {
+        if e2eeLegacy { return .legacy }
+        return MessageLinks.isEncryptedRow(self) ? .encrypted : .plaintext
+    }
+
+    var updatedDate: Date? { ZooDate.parse(updated_at ?? created_at) }
+
+    func retainingDisplay(from remote: Message?) -> Message {
+        var message = self
+        if message.display_data == nil { message.display_data = remote?.display_data }
+        return message
+    }
+}
 
 @Observable @MainActor
 final class ConversationStore {
-    private(set) var channel: Channel
+    private let chat: ChatSession<Message, DraftAttachment>
+    var channel: Channel { chat.channel }
     let userID: String
     let typing: TypingStore
     private let client: any ChatClient
     private let isJoined: () -> Bool
-    private(set) var messages: [Message] = [] {
-        didSet { indexMessages() }
-    }
-    private var messagesByID: [String: Message] = [:]
-    private(set) var roots: [Message] = []
-    private var repliesByParent: [String: [Message]] = [:]
+    private var timeline: ChatTimeline<Message> { chat.timeline }
+    var messages: [Message] { timeline.messages }
+    private var messagesByID: [String: Message] { timeline.byID }
+    var roots: [Message] { timeline.roots }
     private(set) var loading = true
     private(set) var syncError: String?
-    private(set) var blocked = false
+    var blocked: Bool { chat.blocked }
     private(set) var syncRequest = UUID()
-    private(set) var showingCachedMessages = false
+    var showingCachedMessages: Bool { chat.showingCachedMessages }
     /// 最初の窓だけを表示している間は false。live に追いつくまで既読化しない。
     private(set) var feedSettled = true
-    private(set) var loadingOlder = false
-    private(set) var historyRevision = 0
-    private var pendingHistoryKey: String?
-    private var pendingHistoryLimit = 0
-    /// 最新の窓と離れた履歴（50 件より古い最初の未読の前後）を表示している間は true。この間は既読にしない。
-    private(set) var viewingHistory = false
-    private var historyHasOlder = false
-    private(set) var historyHasNewer = false
-    private(set) var loadingNewer = false
-    /// 履歴を開いた（最初の未読の位置を取得し終えた）・閉じた（最新へ戻った）ときに増える。画面は位置決めをやり直す。
-    private(set) var historyOpenEpoch = 0
-    private(set) var historyCloseEpoch = 0
-    private(set) var openingHistory = false
-    private var closingHistory = false
-    private var historyRequested = 0
-    private var historyOlderRequested = 0
-    private var historyNewerRequested = 0
-    /// 取得する窓と指定の投稿。ページ送り・スレッドの開閉は、購読を張り直さずにこの需要だけを変える。
-    @ObservationIgnored private var feedDemand = MessageFeedDemand()
+    private let history = ChatHistory()
+    private var feedDemand: MessageFeedDemand { history.feedDemand }
     @ObservationIgnored private let feedMemory = MessageFeedMemory()
-    private var pageLimits: [String: Int] = [:]
-    private var morePages: [String: Bool] = [:]
-    private(set) var sending: Set<String> = []
-    private(set) var mutationInProgress = false
-    var drafts: [String: String] = [:]
-    private(set) var draftAttachments: [String: [DraftAttachment]] = [:]
-    private(set) var importingAttachments: Set<String> = []
+    var loadingOlder: Bool { history.loadingOlder }
+    var historyRevision: Int { history.historyRevision }
+    var viewingHistory: Bool { history.viewingHistory }
+    var historyHasNewer: Bool { history.historyHasNewer }
+    var loadingNewer: Bool { history.loadingNewer }
+    var historyOpenEpoch: Int { history.historyOpenEpoch }
+    var historyCloseEpoch: Int { history.historyCloseEpoch }
+    var openingHistory: Bool { history.openingHistory }
+    var composer: ChatComposer<DraftAttachment> { chat.composer }
+    var sending: Set<String> { composer.sending }
+    var mutationInProgress: Bool { timeline.mutationInProgress }
+    var drafts: [String: String] {
+        get { composer.drafts }
+        set { composer.send(action: .replaceDrafts(newValue)) }
+    }
+    var draftAttachments: [String: [DraftAttachment]] { composer.files }
+    var importingAttachments: Set<String> { composer.importing }
     private var attachmentImportTasks: [String: Task<Void, Never>] = [:]
     private(set) var uploadStatus: [String: String] = [:]
     private var uploadedAttachmentIDs: [UUID: String] = [:]
     /// 暗号化して上げた添付（再送で作り直さない）。鍵を含むので、メモリーだけに置く。
     private var encryptedUploads: [UUID: AttachmentInfo] = [:]
-    var sendErrors: [String: String] = [:]
-    var actionError: String?
+    var sendErrors: [String: String] {
+        get { composer.errors }
+        set { composer.send(action: .replaceErrors(newValue)) }
+    }
+    var actionError: String? { timeline.actionError }
     var focusedMessageID: String? {
         didSet {
             followsFocusedMessageToLatest = false
-            feedDemand.activate(parentID: feedDemand.activeParentID, limit: pageLimits[feedDemand.activeKey] ?? 50, focusID: focusedMessageID)
+            history.selectFeed(parentID: feedDemand.activeParentID, focusedMessageID: focusedMessageID)
         }
     }
     private(set) var followsFocusedMessageToLatest = false
@@ -125,40 +138,30 @@ final class ConversationStore {
     @ObservationIgnored var onAccessRevoked: (() -> Void)?
     @ObservationIgnored var onRead: (() -> Void)?
     @ObservationIgnored var onReactionAdded: ((String) -> Void)?
-    @ObservationIgnored var canonicalEmoji: (String) -> String = ReactionEmoji.key
+    private let reactionStore: ChatReactions<MessageReaction>
+    var canonicalEmoji: (String) -> String {
+        get { reactionStore.canonicalEmoji }
+        set { reactionStore.canonicalEmoji = newValue }
+    }
     private var fallbackAttachments: [String: [MessageAttachment]] = [:]
     private(set) var attachmentSyncError: String?
     private var attachmentGeneration = UUID()
-    private var fallbackReactions: [String: [MessageReaction]]?
     private(set) var reactionSyncError: String?
     private var reactionStreamGeneration = UUID()
-    private var pendingReactions: Set<ReactionTarget> = []
-    private var reactionWrites: [String: [String: ReactionWrite]] = [:]
-    private var latestReactionWrite = UUID()
-    private var reactionErrors: [String: String] = [:]
-    private(set) var active = true
+    var active: Bool { chat.active }
     private var streamGeneration = UUID()
-    private(set) var accessGeneration = UUID()
-    private var localWrites: [String: Message] = [:]
-    private var remoteMessages: [Message] = []
-    private var deletedIDs: Set<String> = []
-    private var pendingSends: [String: PendingSend] = [:]
-    private var lastReadID: String?
-    private(set) var readError: String?
-
-    private struct PendingSend {
-        let id: String
-        let content: String
-        let attachmentIDs: [UUID]
-        let sensitiveAttachmentIDs: [UUID]
-        var messageAttempted = false
-    }
+    var accessGeneration: UUID { chat.generation }
+    var readError: String? { timeline.readError }
 
     init(channel: Channel, client: any ChatClient, userID: String, isJoined: @escaping () -> Bool = { true }) {
-        self.channel = channel
+        chat = ChatSession(channel: channel, userID: userID, limit: DraftAttachment.maximumCount)
         self.client = client
         self.userID = userID
         self.isJoined = isJoined
+        let timeline = chat.timeline
+        reactionStore = ChatReactions(userID: userID, contains: { timeline.byID[$0] != nil },
+                                      embedded: { timeline.byID[$0]?.display_data?.reactions },
+                                      canonical: ReactionEmoji.key)
         typing = TypingStore(client: client, channelID: channel.id, userID: userID)
         typing.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
     }
@@ -167,12 +170,9 @@ final class ConversationStore {
     var supportsEncryption: Bool { e2ee != nil }
     /// 復号の結果が変わりうるたびに増える（鍵が届いた、解錠した）。
     var decryptionRevision: Int { e2ee?.revision ?? 0 }
-    private var channelAllowsPosting: Bool {
-        guard channel.encrypted == true else { return channel.canPost }
-        return channel.archive_at == nil && channel.deleted_at == nil && e2ee?.isReady == true
-    }
-    var isPublicPreview: Bool { !channel.is_dm && !channel.is_private && channel.archive_at == nil && !isJoined() }
-    var canPost: Bool { active && !blocked && !isPublicPreview && !showingCachedMessages && channelAllowsPosting }
+    var access: ChatAccess { chat.access(joined: isJoined(), encryptionReady: e2ee?.isReady == true) }
+    var isPublicPreview: Bool { access.isPublicPreview }
+    var canPost: Bool { access.canPost }
     var postingRestrictionMessage: String? {
         if channel.encrypted == true {
             guard e2ee != nil else { return "暗号化された会話には送信できません" }
@@ -182,46 +182,25 @@ final class ConversationStore {
         if channel.archive_at != nil { return "アーカイブ済みのチャンネルです" }
         return nil
     }
-    var canCall: Bool { active && !blocked && !isPublicPreview && channel.canCall }
+    var canCall: Bool { access.canCall }
     func message(id: String) -> Message? { messagesByID[id] }
     var focusedThreadID: String? {
         guard let focusedMessageID, let parent = messagesByID[focusedMessageID]?.parent_id,
               messagesByID[parent] != nil else { return nil }
         return parent
     }
-    func replies(to id: String) -> [Message] { repliesByParent[id] ?? [] }
+    func replies(to id: String) -> [Message] { timeline.replies[id] ?? [] }
     func replyCount(to id: String) -> Int { max(messagesByID[id]?.display_data?.reply_count ?? 0, replies(to: id).count) }
 
-    private func indexMessages() {
-        let byID = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
-        var roots: [Message] = []
-        var replies: [String: [Message]] = [:]
-        for message in messages {
-            if let parentID = message.parent_id {
-                replies[parentID, default: []].append(message)
-                if byID[parentID] == nil { roots.append(message) }
-            } else {
-                roots.append(message)
-            }
-        }
-        messagesByID = byID
-        self.roots = roots
-        repliesByParent = replies
-    }
     func prepareForThread(_ id: String) {
         focusedMessageID = nil
         if messagesByID[id] == nil { loading = true }
     }
-    func draftKey(_ parentID: String?) -> String { parentID ?? "root" }
-    func validContent(_ text: String) -> Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text.unicodeScalars.count <= 40_000
-    }
+    func draftKey(_ parentID: String?) -> String { ChatComposer<DraftAttachment>.key(parentID) }
+    func validContent(_ text: String) -> Bool { ChatTimeline<Message>.validContent(text) }
 
     func canSend(parentID: String?) -> Bool {
-        let key = draftKey(parentID)
-        let text = drafts[key] ?? ""
-        return canPost && !sending.contains(key) && !importingAttachments.contains(key) && attachmentImportTasks[key] == nil &&
-            text.unicodeScalars.count <= 40_000 && (validContent(text) || !(draftAttachments[key] ?? []).isEmpty)
+        attachmentImportTasks[draftKey(parentID)] == nil && composer.canSend(parentID: parentID, canPost: canPost)
     }
 
     func importFiles(_ urls: [URL], parentID: String?) async {
@@ -261,77 +240,40 @@ final class ConversationStore {
         return task
     }
 
-    func importAttachments(count: Int, parentID: String?, load: () async throws -> [DraftAttachment]) async {
-        let key = draftKey(parentID)
-        guard canPost, !sending.contains(key), !importingAttachments.contains(key), count > 0 else { return }
-        guard (draftAttachments[key]?.count ?? 0) + count <= DraftAttachment.maximumCount else {
-            sendErrors[key] = AttachmentImportError.tooMany.localizedDescription
-            return
-        }
-        let epoch = accessGeneration
-        importingAttachments.insert(key)
-        sendErrors[key] = nil
-        defer { if epoch == accessGeneration { importingAttachments.remove(key) } }
-        do {
-            let files = try await load()
-            try Task.checkCancellation()
-            guard active, !blocked, epoch == accessGeneration else { return }
-            draftAttachments[key, default: []].append(contentsOf: files)
-        } catch {
-            guard active, !blocked, epoch == accessGeneration, !Task.isCancelled else { return }
-            sendErrors[key] = "ファイルを追加できませんでした。\(error.localizedDescription)"
-        }
+    func importAttachments(count: Int, parentID: String?, load: @MainActor () async throws -> [DraftAttachment]) async {
+        await composer.addFiles(count: count, parentID: parentID, canPost: canPost, load: load)
     }
 
     func removeAttachment(_ id: UUID, parentID: String?) {
-        let key = draftKey(parentID)
-        guard !sending.contains(key), !importingAttachments.contains(key) else { return }
-        draftAttachments[key]?.removeAll { $0.id == id }
+        guard composer.send(action: .remove(id, parentID: parentID)) else { return }
         uploadedAttachmentIDs[id] = nil
         encryptedUploads[id] = nil
-        sendErrors[key] = nil
     }
 
     func setAttachmentSensitive(_ id: UUID, sensitive: Bool, parentID: String?) {
-        let key = draftKey(parentID)
-        guard canPost, !sending.contains(key), !importingAttachments.contains(key),
-              let index = draftAttachments[key]?.firstIndex(where: { $0.id == id }) else { return }
-        draftAttachments[key]?[index].isSensitive = sensitive
+        if canPost { composer.send(action: .sensitive(id, sensitive, parentID: parentID)) }
     }
 
     private func clearDraftAttachments() {
         attachmentImportTasks.values.forEach { $0.cancel() }
         attachmentImportTasks = [:]
-        importingAttachments = []
-        draftAttachments = [:]
         uploadedAttachmentIDs = [:]
         encryptedUploads = [:]
         uploadStatus = [:]
-        sending = []
-        mutationInProgress = false
     }
 
     func update(_ channel: Channel) {
-        let previouslyEncrypted = self.channel.encrypted
-        if channel.encrypted != self.channel.encrypted {
-            streamGeneration = UUID()
-            accessGeneration = UUID()
-            clearReactions()
-            clearAttachments()
-            clearDraftAttachments()
-        }
-        self.channel = channel
+        let previous = accessGeneration
+        chat.send(action: .update(channel))
         if !canPost { typing.stop() }
-        // 暗号化への切り替えのときだけ、平文の履歴と閲覧の権限を捨てる（すでに暗号化なら、通常の更新で履歴を消さない）。
-        if channel.encrypted == true, previouslyEncrypted != true {
-            onAccessRevoked?()
-            messages = []; remoteMessages = []; localWrites = [:]
-        }
-        // 暗号化に変わったら、暗号化チャンネルとして読み直す（平文の行は消した）。
-        if channel.encrypted != previouslyEncrypted {
-            feedMemory.reset()
-            if supportsEncryption { syncRequest = UUID() }
-        }
+        guard previous != accessGeneration else { return }
+        streamGeneration = UUID()
+        clearReactions()
+        clearAttachments()
+        clearDraftAttachments()
+        if channel.encrypted == true { onAccessRevoked?() }
+        feedMemory.reset()
+        if supportsEncryption { syncRequest = UUID() }
     }
 
     /// 今の購読の要求（`run` が `encrypted` を足して渡すので、同じ条件で比べる）。
@@ -348,37 +290,28 @@ final class ConversationStore {
         guard active, channel.encrypted != true || supportsEncryption else { loading = false; return }
         let epoch = UUID()
         streamGeneration = epoch
-        blocked = false
+        chat.send(action: .retry)
         loading = loading || messages.isEmpty
         var delay = 2
         while active, !Task.isCancelled, epoch == streamGeneration {
             do {
-                var writesAtStart = reactionWrites
+                var writesAtStart = reactionStore.reactionWrites
                 let request = currentFeedRequest
                 try await client.observeMessageFeed(channelID: channel.id, request: request) { update in
                     guard self.active, !Task.isCancelled, self.streamGeneration == epoch else { return }
-                    self.showingCachedMessages = update.fromCache
+                    self.chat.send(action: .cached(update.fromCache))
                     self.feedSettled = update.settled
-                    for (key, window) in update.windows {
-                        self.morePages[key] = window.hasMore
-                        self.pageLimits[key] = max(self.pageLimits[key] ?? 50, window.limit)
-                    }
-                    if !update.fromCache, update.messages != nil, let key = self.pendingHistoryKey,
-                       let window = update.windows[key], window.limit >= self.pendingHistoryLimit || !window.hasMore {
-                        self.historyRevision += 1
-                        self.pendingHistoryKey = nil
-                    }
-                    if !update.fromCache, update.messages != nil { self.applyHistory(update) }
-                    if !update.fromCache, self.pendingHistoryKey == nil { self.loadingOlder = false }
+                    self.history.receive(windows: update.windows, fromCache: update.fromCache,
+                                         hasMessages: update.messages != nil, info: update.history,
+                                         generation: update.historyGeneration)
                     if let snapshot = update.messages {
                         self.apply(snapshot)
-                        if !update.fromCache { self.acceptFreshSnapshot(&writesAtStart, isFallback: false) }
+                        if !update.fromCache { self.reactionStore.acceptFreshSnapshot(&writesAtStart, isFallback: false) }
                         self.loading = false
                         self.syncError = nil
                         delay = 2
                     } else {
-                        self.remoteMessages = []
-                        self.messages = []
+                        self.timeline.send(action: .clear(keepingWrites: true))
                         self.loading = true
                     }
                 }
@@ -393,100 +326,33 @@ final class ConversationStore {
                     return
                 }
                 syncError = "更新を取得できません。接続を確認して再試行しています。"
-                loadingOlder = false
+                history.interrupted()
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                 delay = min(delay * 2, 30)
             }
         }
     }
 
-    func selectFeed(parentID: String?) {
-        if parentID != feedDemand.activeParentID { loadingOlder = false; pendingHistoryKey = nil }
-        feedDemand.activate(parentID: parentID, limit: pageLimits[parentID ?? "root"] ?? 50, focusID: focusedMessageID)
-    }
+    func selectFeed(parentID: String?) { history.selectFeed(parentID: parentID, focusedMessageID: focusedMessageID) }
+    func hasOlder(parentID: String?) -> Bool { history.hasOlder(parentID: parentID) }
 
-    func hasOlder(parentID: String?) -> Bool {
-        if parentID == nil, viewingHistory { return historyHasOlder }
-        return morePages[parentID ?? "root"] ?? false
-    }
-
-    /// 履歴の表示の状態を、取得した結果から更新する。
-    private func applyHistory(_ update: MessageFeedSnapshot) {
-        let info = update.history
-        viewingHistory = info != nil
-        historyHasOlder = info?.hasOlder ?? false
-        historyHasNewer = info?.hasNewer ?? false
-        if openingHistory, update.historyGeneration >= historyRequested {
-            openingHistory = false
-            historyOpenEpoch += 1
-        }
-        if closingHistory, info == nil, update.historyGeneration == 0 {
-            closingHistory = false
-            historyCloseEpoch += 1
-        }
-        if pendingHistoryKey == "history" {
-            // 続きの取得を終えた、または履歴が最新の窓へ連結された。
-            if let info, info.olderDone < historyOlderRequested, info.hasOlder { return }
-            historyRevision += 1
-            pendingHistoryKey = nil
-            loadingOlder = false
-        }
-        if loadingNewer, info == nil || info!.newerDone >= historyNewerRequested || !info!.hasNewer { loadingNewer = false }
-    }
-
-    /// 50 件より古い最初の未読へ移る。最新の窓とは別に、その前後を取得して表示する。
     func openHistory(around messageID: String, createdAt: String) {
-        guard active, !blocked, !loading, !showingCachedMessages, !viewingHistory, !openingHistory else { return }
-        feedDemand.openHistory(id: messageID, createdAt: createdAt)
-        historyRequested = feedDemand.historyGeneration
-        openingHistory = true
+        history.openHistory(around: messageID, createdAt: createdAt,
+                            allowed: active && !blocked && !loading && !showingCachedMessages)
     }
 
-    /// 履歴の取得中にユーザーが最新側を操作したとき、保留中の履歴表示を取り消す（最新側の一覧と位置を保つ）。
-    func cancelHistoryOpening() {
-        guard openingHistory else { return }
-        openingHistory = false
-        feedDemand.closeHistory()
-    }
-
-    /// 履歴を閉じて最新へ戻る。
-    func closeHistory() {
-        guard viewingHistory || openingHistory else { return }
-        openingHistory = false
-        closingHistory = true
-        loadingOlder = false; loadingNewer = false; pendingHistoryKey = nil
-        feedDemand.closeHistory()
-    }
-
-    /// 履歴の新しい側の続きを取得する（最新の窓に届くと連結される）。
-    func loadNewer() {
-        guard active, !blocked, !loading, viewingHistory, historyHasNewer, !loadingNewer else { return }
-        loadingNewer = true
-        historyNewerRequested = feedDemand.historyNewerRequests + 1
-        feedDemand.requestHistoryPage(older: false)
-    }
+    func cancelHistoryOpening() { history.cancelHistoryOpening() }
+    func closeHistory() { history.closeHistory() }
+    func loadNewer() { history.loadNewer(allowed: active && !blocked && !loading) }
 
     func loadOlder(parentID: String?) {
-        guard active, !blocked, !loading, !loadingOlder, !showingCachedMessages, syncError == nil,
-              feedDemand.activeParentID == parentID, hasOlder(parentID: parentID) else { return }
-        loadingOlder = true
-        if parentID == nil, viewingHistory {
-            pendingHistoryKey = "history"
-            historyOlderRequested = feedDemand.historyOlderRequests + 1
-            feedDemand.requestHistoryPage(older: true)
-            return
-        }
-        let key = parentID ?? "root"
-        pendingHistoryKey = key
-        pageLimits[key] = (pageLimits[key] ?? 50) + 50
-        pendingHistoryLimit = pageLimits[key]!
-        // 購読は張り直さず、窓の需要だけを増やす。
-        feedDemand.want(parentID: parentID, limit: pageLimits[key]!)
+        history.loadOlder(parentID: parentID,
+                          allowed: active && !blocked && !loading && !showingCachedMessages && syncError == nil)
     }
 
     func retryAccess() {
         guard active else { return }
-        blocked = false
+        chat.send(action: .retry)
         syncRequest = UUID()
     }
 
@@ -494,56 +360,29 @@ final class ConversationStore {
         feedMemory.reset()
         typing.stop()
         onAccessRevoked?()
-        accessGeneration = UUID()
+        chat.send(action: .revoke)
         clearAttachments()
         clearDraftAttachments()
         streamGeneration = UUID()
-        blocked = true
         loading = false
-        messages = []; remoteMessages = []; localWrites = [:]; deletedIDs = []
         focusedMessageID = nil
         clearReactions()
         syncError = "このチャンネルを閲覧できません。一覧を更新してください。"
     }
 
     func apply(_ snapshot: [Message]) {
-        remoteMessages = snapshot
-        render()
+        timeline.send(action: .snapshot(snapshot), prepare: prepareDisplay)
+        reactionStore.reconcileReactionWrites()
     }
 
     /// 復号の結果が変わりうるとき（鍵が届いた、解錠した）に、表示を作り直す。
     func redecrypt() {
         guard channel.encrypted == true, e2ee != nil else { return }
-        render()
+        timeline.send(action: .render, prepare: prepareDisplay)
+        reactionStore.reconcileReactionWrites()
     }
 
-    private func render() {
-        let snapshot = remoteMessages
-        var rows = Dictionary(snapshot.filter { $0.channel_id == channel.id }.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-        for (id, local) in localWrites {
-            if let remote = rows[id] {
-                let remoteUpdated = ZooDate.parse(remote.updated_at ?? remote.created_at)
-                let localUpdated = ZooDate.parse(local.updated_at ?? local.created_at)
-                let remoteCreated = ZooDate.parse(remote.created_at)
-                let localCreated = ZooDate.parse(local.created_at)
-                let acknowledged = remote.content == local.content &&
-                    remoteUpdated != nil && remoteUpdated == localUpdated &&
-                    remoteCreated != nil && remoteCreated == localCreated
-                if remote.deleted_at != nil || acknowledged || (remoteUpdated ?? .distantPast) > (localUpdated ?? .distantPast) {
-                    localWrites[id] = nil
-                    continue
-                }
-            }
-            var message = local
-            if message.display_data == nil { message.display_data = rows[id]?.display_data }
-            rows[id] = message
-        }
-        for id in deletedIDs {
-            // 別フィードでの欠落を削除確認にせず、明示的な墓標かストア終了まで保持する。
-            if rows[id]?.deleted_at != nil { deletedIDs.remove(id) }
-            rows[id] = nil
-        }
-        rows = rows.filter { $0.value.deleted_at == nil }
+    private func prepareDisplay(_ rows: inout [String: Message]) {
         if channel.encrypted == true, let e2ee {
             // 最初の暗号化したメッセージ（暗号文か `epoch` のある行）の作成日時。これより後ろの平文の行だけに警告を付ける。
             let firstEncrypted = rows.values.filter { $0.ciphertext != nil || $0.epoch != nil }
@@ -589,15 +428,6 @@ final class ConversationStore {
                 rows[id] = shown
             }
         }
-        if rows != messagesByID {
-            // 比較のたびに日時を解析すると、長い履歴の更新中にメインスレッドを占有する。
-            var dated: [(message: Message, date: Date)] = rows.values.map { ($0, $0.date ?? .distantPast) }
-            dated.sort { left, right in
-                left.date == right.date ? left.message.id < right.message.id : left.date < right.date
-            }
-            messages = dated.map { $0.message }
-        }
-        reconcileReactionWrites()
     }
 
     /// 画像の大きさ（暗号化した添付の `width`、`height`）。読めなければ `nil`。
@@ -612,207 +442,149 @@ final class ConversationStore {
 
     func send(parentID: String? = nil) async {
         let key = draftKey(parentID)
-        let content = drafts[key] ?? ""
-        guard canSend(parentID: parentID) else { return }
-        typing.activity(false, parentID: parentID)
-        let attachments = draftAttachments[key] ?? []
-        let attachmentIDs = attachments.map(\.id)
-        let sensitiveAttachmentIDs = attachments.filter(\.isSensitive).map(\.id)
+        guard attachmentImportTasks[key] == nil else { return }
+        guard !sending.contains(key) else { return }
         let epoch = accessGeneration
-        let previous = pendingSends[key]
-        let matching = previous.flatMap {
-            $0.content == content && $0.attachmentIDs == attachmentIDs && $0.sensitiveAttachmentIDs == sensitiveAttachmentIDs ? $0 : nil
+        defer { if epoch == accessGeneration { uploadStatus[key] = nil } }
+        if let id = await write(.post(parentID: parentID)) {
+            focusedMessageID = id
+            followsFocusedMessageToLatest = true
+            reactionStore.reconcileReactionWrites()
         }
-        if matching == nil, let previous, previous.messageAttempted {
-            // 応答が失われた投稿に紐付いている可能性があるため、別の投稿では添付も作り直す。
-            for id in previous.attachmentIDs { uploadedAttachmentIDs[id] = nil; encryptedUploads[id] = nil }
+    }
+
+    func edit(_ message: Message, content: String) async -> Bool {
+        let updated = await write(.edit(message, content)) != nil
+        if updated, channel.encrypted != true {
+            forwardedMessages?.messageChanged(message.id)
+            reactionStore.reconcileReactionWrites()
         }
-        let pending = matching
-            ?? PendingSend(id: UUID().uuidString.lowercased(), content: content, attachmentIDs: attachmentIDs,
-                           sensitiveAttachmentIDs: sensitiveAttachmentIDs)
-        pendingSends[key] = pending
-        sending.insert(key)
-        sendErrors[key] = nil
+        return updated
+    }
+
+    @discardableResult
+    func delete(_ message: Message) async -> Bool {
+        let deleted = await write(.delete(message)) != nil
+        if deleted { forwardedMessages?.messageChanged(message.id) }
+        return deleted
+    }
+
+    private func write(_ action: ChatSession<Message, DraftAttachment>.Write) async -> String? {
+        let epoch = accessGeneration
         var recipientsResolved = false
-        defer { if epoch == accessGeneration { sending.remove(key); uploadStatus[key] = nil } }
-        do {
-            if channel.encrypted == true {
-                // 暗号化チャンネル：本文を暗号化して送る。サーバーに平文は渡らない。添付は、まだ送れない。
+        return await chat.send(action: action, joined: isJoined(), encryptionReady: e2ee?.isReady == true, describe: { error in
+            if channel.encrypted == true, !recipientsResolved {
+                recipientSummaryGeneration += 1
+                recipientSummary = nil
+            }
+            return describe(error)
+        }, expired: { onExpiredSession?() }, prepare: prepareDisplay) { request in
+            switch request {
+            case .edit(let message, let content, let encrypted):
+                if !encrypted { return try await client.edit(id: message.id, content: content) }
                 guard !isDowngraded() else { throw MessageEncryptionError.downgraded }
-                guard let e2ee else { throw ZooError.rejected(403, "この会話には投稿できません。") }
-                var infos: [AttachmentInfo] = []
-                for (index, attachment) in attachments.enumerated() {
-                    try Task.checkCancellation()
-                    guard epoch == accessGeneration else { return }
-                    uploadStatus[key] = "ファイルを送信中（\(index + 1)/\(attachments.count)）"
-                    if var known = encryptedUploads[attachment.id] {
-                        known.sensitive = attachment.isSensitive
-                        infos.append(known)
-                        continue
-                    }
-                    // 暗号化してから上げる。ファイル名・MIME・大きさは、本文と同じ暗号文の中にだけ入れる。
-                    let plaintext = try Data(contentsOf: attachment.file.url)
-                    let encrypted = encryptAttachment(plaintext: plaintext)
-                    let id = try await client.uploadEncrypted(encrypted.ciphertext, channelID: channel.id)
-                    try Task.checkCancellation()
-                    guard epoch == accessGeneration else { return }
-                    let size = Self.imageSize(plaintext, contentType: attachment.contentType)
-                    let info = AttachmentInfo(attachmentId: id, name: attachment.fileName, mimetype: attachment.contentType,
-                                              size: UInt64(plaintext.count), width: size?.width, height: size?.height,
-                                              sensitive: attachment.isSensitive, file: encrypted.file)
-                    encryptedUploads[attachment.id] = info
-                    infos.append(info)
-                }
-                uploadStatus[key] = attachments.isEmpty ? nil : "メッセージを送信中…"
-                pendingSends[key]?.messageAttempted = true
-                try await e2ee.send(channelID: channel.id, id: pending.id, parentID: parentID, body: content, attachments: infos,
-                                    mentions: encryptedMentions(content)) { [weak self] summary in
+                guard let e2ee else { throw CancellationError() }
+                try await e2ee.edit(message, body: content, mentions: encryptedMentions(content))
+                return nil
+            case .delete(let message):
+                try await client.delete(id: message.id)
+                return nil
+            case .post(let pending, let encrypted):
+                return try await post(pending, encrypted: encrypted, epoch: epoch) { [weak self] summary in
                     guard let self, active, !blocked, epoch == accessGeneration else { return }
                     recipientsResolved = true
                     recipientSummaryGeneration += 1
                     recipientSummary = summary.isEmpty ? nil : summary
                 }
-                try Task.checkCancellation()
-                guard active, !blocked, epoch == accessGeneration else { return }
-                pendingSends[key] = nil
-                if drafts[key] == content { drafts[key] = "" }
-                draftAttachments[key]?.removeAll { attachmentIDs.contains($0.id) }
-                for id in attachmentIDs { encryptedUploads[id] = nil }
-                focusedMessageID = pending.id
-                followsFocusedMessageToLatest = true
-                return
             }
-            var uploaded: [MessageAttachment] = []
+        }
+    }
+
+    private func post(_ pending: ChatComposer<DraftAttachment>.Post, encrypted: Bool, epoch: UUID,
+                      onRecipients: @escaping (MessageEncryption.RecipientSummary) -> Void) async throws -> Message? {
+        let parentID = pending.parentID
+        let key = draftKey(parentID)
+        typing.activity(false, parentID: parentID)
+        for id in pending.invalidated { uploadedAttachmentIDs[id] = nil; encryptedUploads[id] = nil }
+        let content = pending.content
+        let attachments = pending.files
+        if encrypted {
+            // 暗号化チャンネルでは本文も添付も暗号化してから送る。
+            guard !isDowngraded() else { throw MessageEncryptionError.downgraded }
+            guard let e2ee else { throw ZooError.rejected(403, "この会話には投稿できません。") }
+            var infos: [AttachmentInfo] = []
             for (index, attachment) in attachments.enumerated() {
                 try Task.checkCancellation()
-                guard epoch == accessGeneration else { return }
-                guard canPost else { throw ZooError.rejected(403, "この会話には投稿できません。") }
+                guard epoch == accessGeneration else { return nil }
                 uploadStatus[key] = "ファイルを送信中（\(index + 1)/\(attachments.count)）"
-                let id: String
-                if let existing = uploadedAttachmentIDs[attachment.id] { id = existing }
-                else {
-                    id = try await client.upload(attachment, channelID: channel.id)
-                    try Task.checkCancellation()
-                    guard epoch == accessGeneration else { return }
-                    uploadedAttachmentIDs[attachment.id] = id
-                    guard canPost else { throw ZooError.rejected(403, "この会話には投稿できません。") }
+                if var known = encryptedUploads[attachment.id] {
+                    known.sensitive = attachment.isSensitive
+                    infos.append(known)
+                    continue
                 }
-                uploaded.append(MessageAttachment(id: id, file_name: attachment.fileName,
-                                                  content_type: attachment.contentType, is_sensitive: true))
+                // 暗号化してから上げる。ファイル名・MIME・大きさは、本文と同じ暗号文の中にだけ入れる。
+                let plaintext = try Data(contentsOf: attachment.file.url)
+                let encrypted = encryptAttachment(plaintext: plaintext)
+                let id = try await client.uploadEncrypted(encrypted.ciphertext, channelID: channel.id)
+                try Task.checkCancellation()
+                guard epoch == accessGeneration else { return nil }
+                let size = Self.imageSize(plaintext, contentType: attachment.contentType)
+                let info = AttachmentInfo(attachmentId: id, name: attachment.fileName, mimetype: attachment.contentType,
+                                          size: UInt64(plaintext.count), width: size?.width, height: size?.height,
+                                          sensitive: attachment.isSensitive, file: encrypted.file)
+                encryptedUploads[attachment.id] = info
+                infos.append(info)
             }
             uploadStatus[key] = attachments.isEmpty ? nil : "メッセージを送信中…"
-            pendingSends[key]?.messageAttempted = true
-            var message = try await client.send(id: pending.id, channelID: channel.id, content: content,
-                                                parentID: parentID, attachmentIDs: uploaded.map(\.id),
-                                                sensitiveAttachmentIDs: zip(attachments, uploaded).compactMap { draft, uploaded in
-                                                    draft.isSensitive ? uploaded.id : nil
-                                                })
+            composer.attempted(pending)
+            try await e2ee.send(channelID: channel.id, id: pending.id, parentID: parentID, body: content, attachments: infos,
+                                mentions: encryptedMentions(content), onRecipients: onRecipients)
             try Task.checkCancellation()
-            guard active, !blocked, epoch == accessGeneration, channel.encrypted != true else { return }
-            if !uploaded.isEmpty, message.display_data?.attachments.isEmpty != false {
-                // センシティブ属性が同期されるまでは、添付を自動で表示しない。
-                if message.display_data == nil { message.display_data = MessageDisplayData() }
-                message.display_data?.attachments = uploaded
-            }
-            localWrites[message.id] = message
-            render()
-            pendingSends[key] = nil
-            if drafts[key] == content { drafts[key] = "" }
-            draftAttachments[key]?.removeAll { attachmentIDs.contains($0.id) }
-            for id in attachmentIDs { uploadedAttachmentIDs[id] = nil }
-            focusedMessageID = message.id
-            followsFocusedMessageToLatest = true
-        } catch {
-            guard active, epoch == accessGeneration, !Task.isCancelled, !(error is CancellationError) else { return }
-            if case ZooError.expiredSession = error { onExpiredSession?(); return }
-            if channel.encrypted == true, !recipientsResolved {
-                recipientSummaryGeneration += 1
-                recipientSummary = nil
-            }
-            sendErrors[key] = "送信できませんでした。本文と添付を保持しています。\(describe(error))"
+            guard active, !blocked, epoch == accessGeneration else { return nil }
+            for file in attachments { encryptedUploads[file.id] = nil }
+            return nil
         }
-    }
-
-    func edit(_ message: Message, content: String) async -> Bool {
-        guard canPost, message.user_id == userID, validContent(content), !mutationInProgress else { return false }
-        let epoch = accessGeneration
-        mutationInProgress = true
-        defer { if epoch == accessGeneration { mutationInProgress = false } }
-        if channel.encrypted == true {
-            do {
-                guard !isDowngraded() else { actionError = MessageEncryptionError.downgraded.localizedDescription; return false }
-                guard let e2ee, !message.e2eeLegacy else { return false }
-                try await e2ee.edit(message, body: content, mentions: encryptedMentions(content))
+        var uploaded: [MessageAttachment] = []
+        for (index, attachment) in attachments.enumerated() {
+            try Task.checkCancellation()
+            guard epoch == accessGeneration else { return nil }
+            guard canPost else { throw ZooError.rejected(403, "この会話には投稿できません。") }
+            uploadStatus[key] = "ファイルを送信中（\(index + 1)/\(attachments.count)）"
+            let id: String
+            if let existing = uploadedAttachmentIDs[attachment.id] { id = existing }
+            else {
+                id = try await client.upload(attachment, channelID: channel.id)
                 try Task.checkCancellation()
-                guard active, !blocked, epoch == accessGeneration else { return false }
-                actionError = nil
-                return true
-            } catch { if epoch == accessGeneration { reportMutation(error) }; return false }
+                guard epoch == accessGeneration else { return nil }
+                uploadedAttachmentIDs[attachment.id] = id
+                guard canPost else { throw ZooError.rejected(403, "この会話には投稿できません。") }
+            }
+            uploaded.append(MessageAttachment(id: id, file_name: attachment.fileName,
+                                              content_type: attachment.contentType, is_sensitive: true))
         }
-        do {
-            let updated = try await client.edit(id: message.id, content: content)
-            try Task.checkCancellation()
-            guard active, !blocked, epoch == accessGeneration, channel.encrypted != true else { return false }
-            localWrites[updated.id] = updated
-            forwardedMessages?.messageChanged(updated.id)
-            render()
-            actionError = nil
-            return true
-        } catch { if epoch == accessGeneration { reportMutation(error) }; return false }
-    }
-
-    @discardableResult
-    func delete(_ message: Message) async -> Bool {
-        guard canPost, message.user_id == userID, !mutationInProgress else { return false }
-        let epoch = accessGeneration
-        mutationInProgress = true
-        defer { if epoch == accessGeneration { mutationInProgress = false } }
-        do {
-            try await client.delete(id: message.id)
-            try Task.checkCancellation()
-            guard active, epoch == accessGeneration else { return false }
-            deletedIDs.insert(message.id)
-            forwardedMessages?.messageChanged(message.id)
-            localWrites[message.id] = nil
-            messages.removeAll { $0.id == message.id }
-            actionError = nil
-            return true
-        } catch { if epoch == accessGeneration { reportMutation(error) }; return false }
-    }
-
-    private func reportMutation(_ error: Error) {
-        guard active, !Task.isCancelled, !(error is CancellationError) else { return }
-        if case ZooError.expiredSession = error { onExpiredSession?() }
-        else { actionError = error.localizedDescription }
+        uploadStatus[key] = attachments.isEmpty ? nil : "メッセージを送信中…"
+        composer.attempted(pending)
+        var message = try await client.send(id: pending.id, channelID: channel.id, content: content,
+                                            parentID: parentID, attachmentIDs: uploaded.map(\.id),
+                                            sensitiveAttachmentIDs: zip(attachments, uploaded).compactMap { draft, uploaded in
+                                                draft.isSensitive ? uploaded.id : nil
+                                            })
+        try Task.checkCancellation()
+        guard active, !blocked, epoch == accessGeneration, channel.encrypted != true else { return nil }
+        if !uploaded.isEmpty, message.display_data?.attachments.isEmpty != false {
+            // センシティブ属性が同期されるまでは、添付を自動で表示しない。
+            if message.display_data == nil { message.display_data = MessageDisplayData() }
+            message.display_data?.attachments = uploaded
+        }
+        for file in attachments { uploadedAttachmentIDs[file.id] = nil }
+        return message
     }
 
     func markRead(through messageID: String) async {
-        // 最新の窓と離れた履歴を読んでいる間は、最新の投稿を既読にしない。
-        guard !viewingHistory, !openingHistory else { return }
-        let epoch = accessGeneration
-        var delay = 2
-        while active, !blocked, !isPublicPreview, epoch == accessGeneration, !Task.isCancelled,
-              lastReadID != messageID {
-            do {
-                try await client.markRead(channelID: channel.id, messageID: messageID)
-                try Task.checkCancellation()
-                guard active, epoch == accessGeneration else { return }
-                lastReadID = messageID
-                readError = nil
-                onRead?()
-                return
-            } catch {
-                guard active, epoch == accessGeneration, !Task.isCancelled, !(error is CancellationError) else { return }
-                if case ZooError.expiredSession = error { onExpiredSession?(); return }
-                if case ZooError.rejected(let status, _) = error,
-                   (400..<500).contains(status), status != 408, status != 429 {
-                    readError = "既読を保存できませんでした。会話を開き直してください。"
-                    return
-                }
-                readError = "既読を保存できませんでした。最新位置で再試行します。"
-                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-                delay = min(delay * 2, 30)
-            }
+        await timeline.markRead(through: messageID, history: viewingHistory || openingHistory,
+                                allowed: { access.canMarkRead },
+                                expired: { onExpiredSession?() }, didRead: { onRead?() }) {
+            try await client.markRead(channelID: channel.id, messageID: messageID)
         }
     }
 
@@ -869,174 +641,57 @@ final class ConversationStore {
         // 閉じた暗号化会話に取得済みの履歴を蓄積させず、送信中の処理と下書きは維持する。
         streamGeneration = UUID()
         feedMemory.reset()
-        feedDemand = MessageFeedDemand()
-        pageLimits = [:]; morePages = [:]; pendingHistoryKey = nil
-        viewingHistory = false; historyHasOlder = false; historyHasNewer = false; loadingNewer = false
-        openingHistory = false; closingHistory = false
-        loadingOlder = false; showingCachedMessages = false; feedSettled = true; loading = true
+        history.reset()
+        chat.send(action: .cached(false))
+        feedSettled = true; loading = true
         syncError = nil; focusedMessageID = nil
-        messages = []; remoteMessages = []
+        timeline.send(action: .clear(keepingWrites: true))
         clearAttachments()
         clearReactions()
     }
 
     func shutdown() {
         feedMemory.reset()
-        active = false
+        chat.send(action: .shutdown)
         typing.stop()
         onAccessRevoked?()
         clearAttachments()
         clearDraftAttachments()
         clearReactions()
         streamGeneration = UUID()
-        accessGeneration = UUID()
-        messages = []; remoteMessages = []; drafts = [:]; localWrites = [:]; deletedIDs = []; pendingSends = [:]
-        sendErrors = [:]; focusedMessageID = nil; readError = nil
+        focusedMessageID = nil
     }
 }
 
-struct ReactionGroup: Identifiable, Equatable {
-    let emoji: String
-    let count: Int
-    let isMine: Bool
-    var id: String { emoji }
-}
-
-private struct ReactionTarget: Hashable {
-    let messageID: String
-    let emoji: String
-}
-
-private struct ReactionWrite {
-    let row: MessageReaction
-    let isRemoval: Bool
-    let token = UUID()
-    let receivedAt = Date()
-    var sawRemoteRow = false
-}
+typealias ReactionGroup = ZooCore.ReactionGroup
+extension MessageReaction: ChatReactionRow {}
 
 extension ConversationStore {
-    var reactionResyncTicket: UUID? { reactionWrites.isEmpty ? nil : latestReactionWrite }
+    var reactionResyncTicket: UUID? { reactionStore.reactionResyncTicket }
 
     var needsReactionStream: Bool {
         active && !blocked && channel.encrypted != true && messages.contains { $0.display_data?.reactions == nil }
     }
 
-    func canReact(to messageID: String) -> Bool {
-        canPost && messagesByID[messageID] != nil && syncedReactions(for: messageID) != nil
-    }
-
-    func reactionError(for messageID: String) -> String? { reactionErrors[messageID] }
-
-    private func syncedReactions(for messageID: String) -> [MessageReaction]? {
-        if let rows = messagesByID[messageID]?.display_data?.reactions { return rows }
-        return fallbackReactions.map { $0[messageID] ?? [] }
-    }
-
-    private func visibleReactions(for messageID: String) -> [MessageReaction] {
-        guard messagesByID[messageID] != nil else { return [] }
-        let rows = (syncedReactions(for: messageID) ?? []).filter { $0.message_id == messageID }
-        guard let writes = reactionWrites[messageID] else { return rows }
-        return rows.filter { writes[$0.id] == nil } + writes.values.compactMap { $0.isRemoval ? nil : $0.row }
-    }
+    func canReact(to messageID: String) -> Bool { reactionStore.canReact(to: messageID, canPost: canPost) }
+    func reactionError(for messageID: String) -> String? { reactionStore.reactionError(for: messageID) }
 
     func reactionUserIDs(messageID: String, emoji: String) -> [String] {
-        Set(visibleReactions(for: messageID).filter { canonicalEmoji($0.emoji) == canonicalEmoji(emoji) }.map(\.user_id)).sorted()
+        reactionStore.reactionUserIDs(messageID: messageID, emoji: emoji)
     }
 
-    private func orderedReactions(for messageID: String) -> [MessageReaction] {
-        let rows = visibleReactions(for: messageID)
-        let writes = reactionWrites[messageID]
-        let embedded = messagesByID[messageID]?.display_data?.reactions != nil
-        // 同梱の配列は追加順。旧形式の購読や同期前の操作は辞書を経由するため、時刻から順序を復元する。
-        guard rows.count > 1, !embedded || writes != nil else { return rows }
-        return rows.map { row in
-            let date = row.created_at.flatMap(ZooDate.parse) ?? writes?[row.id]?.receivedAt
-            let tieBreaker = embedded && date == nil ? "" : row.id
-            return (row: row, key: (date ?? .distantPast, tieBreaker))
-        }.sorted { $0.key < $1.key }.map(\.row)
-    }
-
-    func reactions(for messageID: String) -> [ReactionGroup] {
-        var order: [String] = []
-        var usersByEmoji: [String: Set<String>] = [:]
-        for row in orderedReactions(for: messageID) {
-            let emoji = canonicalEmoji(row.emoji)
-            if usersByEmoji[emoji] == nil { order.append(emoji) }
-            usersByEmoji[emoji, default: []].insert(row.user_id)
-        }
-        return order.map { emoji in
-            let users = usersByEmoji[emoji, default: []]
-            return ReactionGroup(emoji: emoji, count: users.count, isMine: users.contains(userID))
-        }
-    }
+    func reactions(for messageID: String) -> [ReactionGroup] { reactionStore.reactions(for: messageID) }
 
     func isReactionPending(messageID: String, emoji: String) -> Bool {
-        pendingReactions.contains { $0.messageID == messageID && canonicalEmoji($0.emoji) == canonicalEmoji(emoji) }
+        reactionStore.isReactionPending(messageID: messageID, emoji: emoji)
     }
 
     func toggleReaction(messageID: String, emoji: String) async {
-        guard canReact(to: messageID), !emoji.isEmpty,
-              !isReactionPending(messageID: messageID, emoji: emoji) else { return }
-        let matching = visibleReactions(for: messageID).filter { canonicalEmoji($0.emoji) == canonicalEmoji(emoji) }
-        let own = matching.first { $0.user_id == userID }
-        guard own != nil || !emoji.hasPrefix("apub:") else { return }
-        let epoch = accessGeneration
-        let target = ReactionTarget(messageID: messageID, emoji: emoji)
-        pendingReactions.insert(target)
-        reactionErrors[messageID] = nil
-        defer { if accessGeneration == epoch { pendingReactions.remove(target) } }
-        do {
-            let write: ReactionWrite
-            if let own {
-                let seen = syncedReactions(for: messageID)?.contains { $0.id == own.id } == true
-                try await client.removeReaction(messageID: messageID, emoji: own.emoji)
-                write = ReactionWrite(row: own, isRemoval: true, sawRemoteRow: seen)
-            } else {
-                let row = try await client.addReaction(messageID: messageID, emoji: matching.first?.emoji ?? emoji)
-                guard row.message_id == messageID, row.user_id == userID else { throw ZooError.invalidResponse }
-                write = ReactionWrite(row: row, isRemoval: false)
-            }
-            try Task.checkCancellation()
-            guard active, !blocked, accessGeneration == epoch, messagesByID[messageID] != nil else { return }
-            reactionWrites[messageID, default: [:]][write.row.id] = write
-            latestReactionWrite = write.token
-            reconcileReactionWrites()
-            if !write.isRemoval { onReactionAdded?(canonicalEmoji(write.row.emoji)) }
-        } catch {
-            guard active, accessGeneration == epoch, !Task.isCancelled, !(error is CancellationError) else { return }
-            if case ZooError.expiredSession = error { onExpiredSession?() }
-            else { reactionErrors[messageID] = "スタンプを変更できませんでした。もう一度お試しください。" }
-        }
-    }
-
-    private func reconcileReactionWrites() {
-        for (messageID, writes) in reactionWrites {
-            guard messagesByID[messageID] != nil else { reactionWrites[messageID] = nil; continue }
-            guard let synced = syncedReactions(for: messageID) else { continue }
-            let confirmedIDs = Set(synced.map(\.id))
-            var pending = writes
-            for (id, write) in writes {
-                if confirmedIDs.contains(id) {
-                    if write.isRemoval { pending[id]?.sawRemoteRow = true }
-                    else { pending[id] = nil }
-                } else if write.isRemoval && write.sawRemoteRow {
-                    pending[id] = nil
-                }
-            }
-            reactionWrites[messageID] = pending.isEmpty ? nil : pending
-        }
-    }
-
-    // 他端末による直後の解除などで、中間状態が同期に現れない場合は、新しい購読の初期取得で照合する。
-    private func acceptFreshSnapshot(_ initial: inout [String: [String: ReactionWrite]], isFallback: Bool) {
-        for (messageID, writes) in initial {
-            guard let message = messagesByID[messageID], (message.display_data?.reactions == nil) == isFallback,
-                  var pending = reactionWrites[messageID] else { continue }
-            for (id, write) in writes where pending[id]?.token == write.token { pending[id] = nil }
-            reactionWrites[messageID] = pending.isEmpty ? nil : pending
-        }
-        initial.removeAll()
+        await reactionStore.toggleReaction(messageID: messageID, emoji: emoji, canPost: canPost, add: { value in
+            try await client.addReaction(messageID: messageID, emoji: value)
+        }, remove: { value in
+            try await client.removeReaction(messageID: messageID, emoji: value)
+        }, expired: { onExpiredSession?() }, added: { onReactionAdded?($0) })
     }
 
     func runReactions() async {
@@ -1044,17 +699,16 @@ extension ConversationStore {
         let epoch = UUID()
         reactionStreamGeneration = epoch
         defer {
-            if epoch == reactionStreamGeneration { fallbackReactions = nil; reactionSyncError = nil }
+            if epoch == reactionStreamGeneration { reactionStore.receive(nil); reactionSyncError = nil }
         }
         var delay = 2
         while needsReactionStream, !Task.isCancelled, epoch == reactionStreamGeneration {
             do {
-                var writesAtStart = reactionWrites
+                var writesAtStart = reactionStore.reactionWrites
                 try await client.observeReactions(channelID: channel.id) { snapshot in
                     guard self.needsReactionStream, !Task.isCancelled, epoch == self.reactionStreamGeneration else { return }
-                    self.fallbackReactions = snapshot.map { Dictionary(grouping: $0, by: \.message_id) }
-                    self.reconcileReactionWrites()
-                    if snapshot != nil { self.acceptFreshSnapshot(&writesAtStart, isFallback: true) }
+                    self.reactionStore.receive(snapshot)
+                    if snapshot != nil { self.reactionStore.acceptFreshSnapshot(&writesAtStart, isFallback: true) }
                     self.reactionSyncError = nil
                     delay = 2
                 }
@@ -1066,7 +720,7 @@ extension ConversationStore {
                     revokeAccess()
                     return
                 }
-                fallbackReactions = nil
+                reactionStore.receive(nil)
                 reactionSyncError = "スタンプを取得できません。接続を確認して再試行しています。"
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                 delay = min(delay * 2, 30)
@@ -1076,10 +730,7 @@ extension ConversationStore {
 
     private func clearReactions() {
         reactionStreamGeneration = UUID()
-        fallbackReactions = nil
-        pendingReactions = []
-        reactionWrites = [:]
-        reactionErrors = [:]
+        reactionStore.reset()
         reactionSyncError = nil
     }
 }

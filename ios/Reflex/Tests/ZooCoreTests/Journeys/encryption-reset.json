@@ -1,0 +1,14 @@
+[
+  {"command":"do","action":"selectTab","input":{"tab":"profile"},"expect":{"name":"profile"}},
+  {"command":"do","action":"openSettings","expect":{"name":"settings"}},
+  {"command":"do","action":"prepareEncryption","input":{"passkey":true},"expect":{"state":{"encryption":{"step":"recovery"}}}},
+  {"command":"do","action":"saveEncryption","input":{"confirmed":true},"expect":{"state":{"encryption":{"status":"unlocked"}}}},
+  {"command":"do","action":"encryptionRelocked","expect":{"state":{"encryption":{"status":"locked"}}}},
+  {"command":"do","action":"checkResetDevices","input":{"understood":true,"sessionsRevoked":false},"expect":{"state":{"encryption":{"step":null}}}},
+  {"command":"do","action":"checkResetDevices","input":{"understood":true,"sessionsRevoked":true},"expect":{"state":{"encryption":{"step":"resetDevices"}}}},
+  {"command":"do","action":"prepareReset","input":{"checked":true,"removing":["phone"]},"expect":{"state":{"encryption":{"step":"resetDevices"}}}},
+  {"command":"do","action":"prepareReset","input":{"checked":true,"removing":["tablet"]},"expect":{"state":{"encryption":{"step":"resetKey"}}}},
+  {"command":"do","action":"saveReset","input":{"confirmed":false},"expect":{"state":{"encryption":{"step":"resetKey"}}}},
+  {"command":"do","action":"saveReset","input":{"confirmed":true},"expect":{"state":{"encryption":{"status":"unlocked"}}}},
+  {"command":"do","action":"loadDevices","expect":{"state":{"encryption":{"devices":[{"id":"phone","name":"iPhone"}]}}}}
+]

@@ -2,6 +2,7 @@ import AVFAudio
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
+import ZooCore
 
 struct WorkspaceView: View {
     @Bindable var workspace: WorkspaceStore
@@ -41,16 +42,7 @@ struct WorkspaceView: View {
             workspace.compactNavigation = sizeClass != .regular
         }
         .onChange(of: homeVisible, initial: true) { _, visible in
-            if !visible, workspace.profileTab == .home {
-                // 設定の「ホームを表示」を切った画面のまま、チャンネルのタブへ移す。
-                let settings = workspace.profileSettingsShown
-                // チャンネルのタブに会話が積まれていると、一覧に重ねるプロフィールを出せないので一覧へ戻す。
-                workspace.channelPath = []
-                workspace.selectedTab = .channels
-                workspace.profileTab = .channels
-                workspace.profileSettingsShown = settings
-            }
-            if !visible, workspace.selectedTab == .home { workspace.selectedTab = .channels }
+            workspace.navigation.send(action: .setHomeVisible(visible))
             workspace.inbox.setFederationEnabled(visible)
         }
         .onChange(of: pendingZapURL, initial: true) { _, incoming in
@@ -78,6 +70,7 @@ struct WorkspaceView: View {
         // 別のシートを開いていて見送った検証の要求は、そのシートを閉じたときに出す。
         // 検証のシート自身を閉じたときは、同じ要求で開き直さない（応答するか、期限が切れるまで、要求は残る）。
         .onChange(of: workspace.presentedSheet?.id) { old, id in
+            if old == "profile", id != old { workspace.profile.send(action: .cancelEdit) }
             if id == nil, old != "verification" { presentPendingVerification() }
             // 開いていたモーダルを、送信以外（閉じる・スワイプ）で閉じたときは、すぐ「閉じる途中」にして出し直さず、サーバーの画面も消す。
             if let shown = shownModalID, id != "app-modal-\(shown)" {
@@ -128,13 +121,7 @@ struct WorkspaceView: View {
                     Color.clear.onAppear { workspace.presentedSheet = nil }
                 }
             case .profile:
-                if let profile = workspace.publicProfile {
-                    ProfileEditor(profile: profile, workspace: workspace) { updated in
-                        workspace.profileLoadRequest = nil
-                        workspace.profileLoadError = nil
-                        workspace.publicProfile = updated
-                    }
-                }
+                ProfileEditor(store: workspace.profile)
             }
         }
         .fileImporter(isPresented: $workspace.showingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
@@ -194,7 +181,7 @@ struct WorkspaceView: View {
     /// プロフィールは各タブの右上のアイコンから、そのタブの画面に重ねて開く。
     private var compactTabs: some View {
         TabView(selection: $workspace.selectedTab) {
-            if homeVisible {
+            if workspace.navigation.state.availableTabs.contains(.home) {
                 Tab("ホーム", systemImage: "house.fill", value: WorkspaceTab.home) {
                     NavigationStack {
                         HomeView(store: workspace.home, workspace: workspace,
@@ -218,9 +205,7 @@ struct WorkspaceView: View {
             }
             Tab("検索", systemImage: "magnifyingglass", value: WorkspaceTab.search) {
                 NavigationStack {
-                    GlobalSearchContent(workspace: workspace, search: workspace.search) { item in
-                        Task { _ = await workspace.openSearchResultInTab(item.destination) }
-                    }
+                    GlobalSearchContent(workspace: workspace, search: workspace.search)
                     .navigationTitle("検索")
                     .navigationBarTitleDisplayMode(.inline)
                     .modifier(profileEntry(.search))

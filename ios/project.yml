@@ -14,6 +14,8 @@ settings:
     DEVELOPMENT_TEAM: F82XB5KFX2
     ENABLE_USER_SCRIPT_SANDBOXING: YES
 packages:
+  Reflex:
+    path: Reflex
   Connect:
     url: https://github.com/connectrpc/connect-swift.git
     exactVersion: 1.2.3
@@ -32,8 +34,10 @@ targets:
   Zoo:
     type: application
     platform: iOS
-    sources: [Sources, Shared, WatchShared, CallActivityShared]
+    sources: [Sources, Shared, WatchShared, CallActivityShared, Reflex/Sources/ZooFixtures]
     dependencies:
+      - package: Reflex
+        product: ZooCore
       - package: Connect
         product: Connect
       - package: SwiftProtobuf

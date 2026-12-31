@@ -1,9 +1,6 @@
 import Foundation
 import Observation
-
-enum WorkspaceTab: Hashable {
-    case home, channels, directMessages, notifications, search, profile
-}
+import ZooCore
 
 enum WorkspaceSheet: Identifiable {
     case createChannel, createDirectMessage, browseChannels, profile, encryption, verification
@@ -44,19 +41,8 @@ struct ComposerFocusRequest: Identifiable {
     let parentID: String?
 }
 
-enum ChatRoute: Hashable {
-    case channel(String)
-    case thread(channelID: String, parentID: String, focusComposer: Bool)
-
-    var channelID: String {
-        switch self {
-        case .channel(let id), .thread(let id, _, _): id
-        }
-    }
-}
-
 @Observable @MainActor
-final class WorkspaceStore {
+final class WorkspaceStore: WorkspaceHost, DirectoryHost {
     private(set) var user: Person
     let client: any ChatClient
     let inbox: InboxStore
@@ -66,7 +52,9 @@ final class WorkspaceStore {
     let channelNotifications: ChannelNotifications
     let notificationKeywords: NotificationKeywords
     let threads: ChannelThreads
-    let search: GlobalSearchStore
+    @ObservationIgnored private(set) lazy var core = WorkspaceCore(client: client, host: self)
+    var search: GlobalSearchStore { core.search }
+    var navigation: WorkspaceNavigation { core.navigation }
     let appSurfaces: AppSurfaces
     let calls: CallStore
     @ObservationIgnored weak var systemCalls: SystemCallController?
@@ -81,6 +69,7 @@ final class WorkspaceStore {
     var pendingCapture: String?
     var captureZapCatalog = false
     var captureNotificationKeywords = false
+    var captureWarmMention = false
 
     private func openCaptureScreen() {
         guard let screen = pendingCapture else { return }
@@ -98,6 +87,11 @@ final class WorkspaceStore {
             selectedTab = .channels
             channelPath = [.channel(channel.id)]
             if screen == "04-channel-details" { presentedSheet = .channelDetails(channel) }
+            if screen == "23-warm-mention" {
+                captureWarmMention = true
+                conversation(for: channel).composer.send(action: .change("@aoi @@sak", parentID: nil))
+                composerFocusRequest = ComposerFocusRequest(channelID: channel.id, parentID: nil)
+            }
         case "05-direct-messages": selectedTab = .directMessages
         case "06-notifications": selectedTab = .notifications
         case "07-profile": selectedTab = .profile
@@ -123,25 +117,16 @@ final class WorkspaceStore {
     }
     #endif
 
-    private(set) var channels: [Channel] = []
+    @ObservationIgnored private(set) lazy var channelDirectory = DirectoryStore(
+        client: client, host: self, invalidateForwards: forwardedMessages.invalidate)
+    var channels: [Channel] { channelDirectory.channels }
     private(set) var people: [String: Person] = [:]
-    /// 全ユーザー。DM 作成など全員が必要な画面が `loadDirectory()` で遅延取得する。
-    private(set) var directory: [String: Person]?
-    private var directoryTask: Task<Void, Never>?
-    /// 全件名簿の取得に失敗した（共有ユーザーだけを表示している）。画面から再取得できる。
-    private(set) var directoryFailed = false
-    private var sessionToken = UUID()
+    var directory: [String: Person]? { channelDirectory.directory }
+    var directoryFailed: Bool { channelDirectory.directoryFailed }
+    var peopleDirectoryLoading: Bool { channelDirectory.peopleDirectoryLoading }
+    var directoryLastFresh: Bool { channelDirectory.directoryLastFresh }
     private var peopleInFlight: Task<(people: [Person], fresh: Bool), Error>?
-    /// 取得の開始順。共有ユーザーと全件名簿のどちらが新しいかは、応答の到着順ではなくこの開始順で決める。
-    private var fetchClock = 0
     private var peopleInFlightStamp = 0
-    private var peopleAppliedStamp = 0
-    private var directoryStamp = 0
-    private(set) var peopleDirectoryLoading = false
-    /// 直近の全件名簿の取得が、サーバーから最新を確認できたか（保存済みの復元や失敗では偽）。
-    private(set) var directoryLastFresh = false
-    /// 直近の共有ユーザーの応答で実際に受け取った行（過去に個別取得した作者は含まない）。
-    private var lastSharedPeople: [Person] = []
     private var prefetchTasks: [String: Task<Void, Never>] = [:]
     private var prefetchedChannelIDs: Set<String> = []
     /// 開く前に先読みする未読チャンネルの上限（同時実行と、セッション中の試行の両方）。
@@ -149,20 +134,14 @@ final class WorkspaceStore {
     /// サーバーが平文だと返したが、暗号化チャンネルだったはずのチャンネル（格下げ。送信を止める）。
     private(set) var downgradedChannelIDs = Set<String>()
     @ObservationIgnored var onPeopleChanged: (() -> Void)?
-    private(set) var unread: Set<String> = []
-    private(set) var markingReadChannelIDs: Set<String> = []
-    private(set) var readUpdateError: String?
-    private(set) var joinedChannelIDs: Set<String> = []
-    private(set) var pinnedChannelIDs: [String] = []
-    private(set) var pinsError: String?
-    private(set) var updatingPin = false
-    private(set) var pinUpdateError: String?
-    private var pinsVersion: Int64?
-    /// サーバーで確定したピンの並び。`pinnedChannelIDs` は、これに応答待ちの操作（`pendingPin`）を重ねたもの。
-    @ObservationIgnored private var confirmedPinIDs: [String] = []
-    /// 応答待ちのピン留め・解除。応答を待たずに一覧へ反映し、応答（成功・失敗とも）で外す。
-    @ObservationIgnored private var pendingPin: (id: String, pinned: Bool)?
-    private var hasLoadedPins = false
+    var unread: Set<String> { channelDirectory.unread }
+    var markingReadChannelIDs: Set<String> { channelDirectory.markingReadChannelIDs }
+    var readUpdateError: String? { channelDirectory.readUpdateError }
+    var joinedChannelIDs: Set<String> { channelDirectory.joinedChannelIDs }
+    var pinnedChannelIDs: [String] { channelDirectory.pinnedChannelIDs }
+    var pinsError: String? { channelDirectory.pinsError }
+    var updatingPin: Bool { channelDirectory.updatingPin }
+    var pinUpdateError: String? { channelDirectory.pinUpdateError }
     /// テーマトピック（チャンネルのカテゴリ）。取得に失敗しても、最後に分かった一覧を使い続ける。
     private(set) var themeTopics: [ThemeTopic] = []
     private var hasFetchedThemeTopics = false
@@ -171,135 +150,68 @@ final class WorkspaceStore {
     /// 取得中に届いた要求。完了後に 1 回だけ取り直す（取得前に始まった管理者の変更を取りこぼさない）。
     @ObservationIgnored private var themeTopicsReloadPending = false
     let themeTopicFolders: ThemeTopicFolderState
-    private(set) var channelMembers: [String: [Person]] = [:]
-    private(set) var memberErrors: [String: String] = [:]
-    private var memberRequests: [String: Task<Void, Never>] = [:]
-    private var memberRevisions: [String: UUID] = [:]
+    var channelMembers: [String: [Person]] { channelDirectory.channelMembers }
+    var memberErrors: [String: String] { channelDirectory.memberErrors }
     private var groupMembers: [String: [String]] = [:]
-    private(set) var emojis: [WorkspaceEmoji] = []
-    private(set) var emojiError: String?
-    private var emojisByKey: [String: WorkspaceEmoji] = [:]
-    private var kitchenImages: [String: URL] = [:]
-    private var emojiGeneration = UUID()
-    private(set) var emojiAccounts: [EmojiAccount] = []
-    private(set) var emojiAccountError: String?
-    private var accountsByName: [String: EmojiAccount] = [:]
-    private var accountGeneration = UUID()
+    let emojiCatalog: EmojiCatalog
+    var emojis: [WorkspaceEmoji] { emojiCatalog.emojis }
+    var emojiError: String? { emojiCatalog.emojiError }
+    var emojiAccounts: [EmojiAccount] { emojiCatalog.emojiAccounts }
+    var emojiAccountError: String? { emojiCatalog.emojiAccountError }
     private(set) var loading = false
     private var refreshAfterLeavePending = false
     private(set) var hasLoaded = false
-    var pinsReady: Bool { hasLoadedPins || pinsError != nil }
+    var pinsReady: Bool { channelDirectory.pinsReady }
     var directoryReady: Bool { hasLoaded && pinsReady }
     var directoryLoading: Bool { !directoryReady && (loading || error == nil) }
-    private(set) var updatingChannels: Set<String> = []
-    private var channelWrites: [String: Channel] = [:]
+    var updatingChannels: Set<String> { channelDirectory.updatingChannels }
     var error: String?
-    var selectedTab: WorkspaceTab = .channels {
-        didSet {
-            // iPhone には DM とプロフィールのタブがない。DM はチャンネルの一覧で、プロフィールは開いていたタブの上で開く。
-            if compactNavigation, selectedTab == .profile {
-                selectedTab = [.profile, .directMessages].contains(oldValue) ? .channels : oldValue
-                profileTab = selectedTab
-            } else if compactNavigation, selectedTab == .directMessages {
-                selectedTab = .channels
-            }
-            if oldValue != selectedTab { tabVisit = UUID() }
+    var selectedTab: WorkspaceTab {
+        get { navigation.state.selectedTab }
+        set { navigation.send(action: .selectTab(newValue)) }
+    }
+    private var tabVisit: UUID { navigation.state.tabVisit }
+    var channelPath: [ChatRoute] {
+        get { navigation.state.channelPath }
+        set { navigation.synchronize(newValue, directMessage: false) }
+    }
+    var dmPath: [ChatRoute] {
+        get { navigation.state.dmPath }
+        set { navigation.synchronize(newValue, directMessage: true) }
+    }
+    var compactNavigation: Bool {
+        get { navigation.state.compactNavigation }
+        set {
+            guard newValue != compactNavigation else { return }
+            let direct = channelPath.first.map { first in channels.contains { $0.id == first.channelID && $0.is_dm } } ?? false
+            navigation.changeLayout(compact: newValue, channelIsDM: direct)
         }
     }
-    /// iPhone（タブバー）の並び。タブは 5 つまでなので、Android と同じく DM をチャンネルの一覧にまとめ、
-    /// プロフィールはタブから外して右上のアイコンから開く。iPad のサイドバーは従来どおり。
-    var compactNavigation = false {
-        didSet {
-            guard compactNavigation != oldValue else { return }
-            let settings = profileSettingsShown
-            if compactNavigation {
-                // iPad の幅から iPhone の幅へ: DM とプロフィールのタブの表示を、チャンネルのタブへ移す。
-                if selectedTab == .profile {
-                    channelPath = []
-                    selectedTab = .channels
-                    profileTab = .channels
-                    profileSettingsShown = settings
-                } else if selectedTab == .directMessages {
-                    if !dmPath.isEmpty { channelPath = dmPath }
-                    selectedTab = .channels
-                }
-                dmPath = []
-            } else {
-                // iPhone の幅から iPad の幅へ: チャンネルのタブで開いていた DM は、DM の項目へ移す
-                // （iPad では DM をチャンネルの項目で開かないため、そのままでは返信などの遷移が DM の項目に積まれる）。
-                if profileTab != .channels, let first = channelPath.first,
-                   channels.first(where: { $0.id == first.channelID })?.is_dm == true {
-                    dmPath = channelPath
-                    channelPath = []
-                    if selectedTab == .channels { selectedTab = .directMessages }
-                }
-                if let tab = profileTab {
-                    // 表示中のタブに重ねていたプロフィールだけを、プロフィールの項目で開き直す。
-                    // 別のタブに残していたものは閉じる（幅を広げただけで見ていたタブから移らない）。
-                    profileTab = nil
-                    if tab == selectedTab {
-                        selectedTab = .profile
-                        profileSettingsShown = settings
-                    }
-                }
-            }
-        }
-    }
-    /// iPhone でプロフィールを開いているタブ（そのタブの画面の上に重ねる）。
     var profileTab: WorkspaceTab? {
-        // 別のタブで開き直したら、プロフィールから始める（前の設定の表示を引き継がない）。
-        didSet {
-            guard profileTab != oldValue else { return }
-            profileSettingsShown = false
-            // プロフィールを開いたら、待っている会話の取得が遅れて届いてもチャンネルの画面へ切り替えない（タブを移るときと同じ）。
-            if profileTab != nil { tabVisit = UUID() }
-        }
+        get { navigation.state.profileTab }
+        set { navigation.presentProfile(on: newValue) }
     }
-    /// プロフィールから開いた設定。
-    var profileSettingsShown = false
-
-    /// DM を DM のタブで開くか（iPad）、チャンネルのタブで開くか（iPhone）。
-    private func opensInDirectMessages(_ channel: Channel) -> Bool { channel.is_dm && !compactNavigation }
-    @ObservationIgnored private var tabVisit = UUID()
-    var channelPath: [ChatRoute] = [] {
-        didSet {
-            // 通知・検索などから会話を開いたら、チャンネルのタブに重ねていたプロフィールを閉じる。
-            if channelPath != oldValue, profileTab == .channels { profileTab = nil }
-            if let channelID = channelPath.first?.channelID { lastChannelID = channelID }
-            releaseClosedConversations(oldValue)
-        }
+    var profileSettingsShown: Bool {
+        get { !navigation.state.profilePath.isEmpty }
+        set { navigation.synchronizeProfile(newValue ? [.settings] : []) }
     }
-    var dmPath: [ChatRoute] = [] {
-        didSet { releaseClosedConversations(oldValue) }
+    @ObservationIgnored private(set) lazy var profile = ProfileStore(client: client) { [weak self] in
+        self?.onExpiredSession?()
     }
-    var publicProfile: PublicProfile?
-    var profileLoadRequest: UUID?
-    var profileLoadError: String?
     var presentedSheet: WorkspaceSheet?
     var attachmentPickerTarget: AttachmentPickerTarget?
     var showingPhotos = false
     var showingFiles = false
     var composerFocusRequest: ComposerFocusRequest?
-    private var lastChannelID: String?
 
-    var resumableChannel: Channel? {
-        guard active, selectedTab == .channels, channelPath.isEmpty, let lastChannelID,
-              conversations[lastChannelID]?.blocked != true else { return nil }
-        return channels.first { $0.id == lastChannelID && !$0.is_dm && $0.deleted_at == nil && $0.archive_at == nil }
-    }
+    var resumableChannel: Channel? { channelDirectory.resumableChannel(in: navigation) }
 
     func reopenLastChannel() {
         guard let channel = resumableChannel else { return }
-        channelPath = [.channel(channel.id)]
+        navigation.send(action: .openConversation(channelID: channel.id, directMessage: false))
     }
 
-    var path: [ChatRoute] {
-        switch selectedTab {
-        case .channels: channelPath
-        case .directMessages: dmPath
-        case .home, .search, .notifications, .profile: []
-        }
-    }
+    var path: [ChatRoute] { navigation.state.path }
     @ObservationIgnored var onExpiredSession: (() -> Void)?
     @ObservationIgnored private var conversations: [String: ConversationStore] = [:]
     /// 暗号化チャンネルの復号と送信、初回設定と解錠（#685）。プレビューなどでは `nil`。
@@ -312,14 +224,10 @@ final class WorkspaceStore {
     }
     private(set) var active = true
     private var destinationGeneration = UUID()
-    private var channelGeneration = UUID()
-    private var revocationGeneration = UUID()
-    private(set) var channelRevocationGenerations: [String: UUID] = [:]
+    private var channelGeneration: UUID { channelDirectory.channelGeneration }
+    var channelRevocationGenerations: [String: UUID] { channelDirectory.channelRevocationGenerations }
     private var resolvedAuthors: [String: Person] = [:]
-    @ObservationIgnored private var readStateRevision = UUID()
-    @ObservationIgnored private var readListRevision = UUID()
-    @ObservationIgnored private var archivedIDsAtLastReadList: Set<String> = []
-    @ObservationIgnored private var channelReadRevisions: [String: UUID] = [:]
+    private var readStateRevision: UUID { channelDirectory.readStateRevision }
 
     init(client: any ChatClient, user: Person, recentEmojiDefaults: UserDefaults? = .standard, calls: CallStore? = nil,
          linkPreviewSync: SyncSession? = nil, imageDisk: RemoteImageDiskCache = .shared, imageSession: URLSession? = nil) {
@@ -333,8 +241,9 @@ final class WorkspaceStore {
         recentEmojis = RecentEmojiStore(server: client.serverURL, userID: user.id, defaults: recentEmojiDefaults)
         themeTopicFolders = ThemeTopicFolderState(server: client.serverURL, userID: user.id, defaults: recentEmojiDefaults)
         // 端末に保存するのは本番（標準の UserDefaults）だけ。テストの注入先では保存しない。
-        emojiCatalogStore = recentEmojiDefaults === UserDefaults.standard
+        let emojiStorage = recentEmojiDefaults === UserDefaults.standard
             ? EmojiCatalogStore(server: client.serverURL, userID: user.id) : nil
+        emojiCatalog = EmojiCatalog(client: client, storage: emojiStorage, kitchenImage: ReactionEmoji.kitchenImageURL)
         let homeLive = HomeLiveHub { refresh in try await client.observeHomeUpdates(refresh: refresh) }
         self.homeLive = homeLive
         let inbox = InboxStore(client: client, userID: user.id, homeUpdates: homeLive)
@@ -346,16 +255,15 @@ final class WorkspaceStore {
         channelNotifications = ChannelNotifications(client: client, userID: user.id)
         notificationKeywords = NotificationKeywords(client: client)
         threads = ChannelThreads(client: client)
-        search = GlobalSearchStore(client: client)
         appSurfaces = AppSurfaces(client: client)
         self.calls.onWillStart = { [weak self] in self?.videoPlayback.stop() }
         self.calls.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
+        emojiCatalog.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         inbox.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         home.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         channelNotifications.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         notificationKeywords.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         threads.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
-        search.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         appSurfaces.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
     }
 
@@ -376,7 +284,7 @@ final class WorkspaceStore {
                 && dmPath == startedDMPath && channelPath == startedChannelPath
         }
         do {
-            let channel = try await client.directMessage(userIDs: [user.id])
+            let channel = try await channelDirectory.send(creation: .directMessage(userIDs: [user.id], encrypted: false))
             try Task.checkCancellation()
             guard active, unchanged() else { return }
             addAndOpen(channel, members: [user.id])
@@ -386,16 +294,7 @@ final class WorkspaceStore {
     }
 
     func name(for channel: Channel) -> String {
-        guard channel.is_dm else { return channel.channel_name }
-        if channel.isSelfDM(userID: user.id) { return "\(selfPerson.name)（自分）" }
-        if channel.isGroupDM {
-            let names = (groupMembers[channel.id] ?? []).filter { $0 != user.id }.compactMap { people[$0]?.name }
-                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-            guard !names.isEmpty else { return "グループDM" }
-            let summary = names.prefix(3).joined(separator: "、")
-            return names.count > 3 ? "\(summary) ほか\(names.count - 3)人" : summary
-        }
-        return directMessagePeer(for: channel)?.name ?? "ダイレクトメッセージ"
+        channel.displayName(me: selfPerson, people: people, directory: directory, groupMembers: groupMembers[channel.id] ?? [])
     }
 
     func loadedLinkedMessage(channelID: String, messageID: String) -> Message? {
@@ -418,12 +317,7 @@ final class WorkspaceStore {
     }
 
     func directMessagePeer(for channel: Channel) -> Person? {
-        guard channel.is_dm, !channel.isGroupDM else { return nil }
-        // 自分自身との DM の「相手」は自分。
-        if channel.isSelfDM(userID: user.id) { return selfPerson }
-        let ids = channel.channel_name.split(separator: ":").dropFirst().map(String.init).filter { $0 != user.id }
-        guard ids.count == 1 else { return nil }
-        return people[ids[0]]
+        channel.directMessagePeer(me: selfPerson, people: people, directory: directory)
     }
 
     func refresh() async {
@@ -442,7 +336,7 @@ final class WorkspaceStore {
         // 取得中の更新が重なっても 1 件にまとめ、遅れた応答が新しい結果を上書きしないようにする。
         let sharedPeople = peopleInFlight
         let peopleTask = sharedPeople ?? Task { try await client.peopleSnapshot() }
-        if sharedPeople == nil { fetchClock += 1; peopleInFlightStamp = fetchClock }
+        if sharedPeople == nil { peopleInFlightStamp = channelDirectory.beginPeopleFetch() }
         let peopleStamp = peopleInFlightStamp
         peopleInFlight = peopleTask
         var peopleHandedOff = false
@@ -462,31 +356,16 @@ final class WorkspaceStore {
             }
             let removedIDs = Set(self.channels.map(\.id)).union(conversations.keys)
                 .subtracting(channels.filter { $0.deleted_at == nil }.map(\.id))
-            for id in removedIDs { channelRevocationGenerations[id] = UUID() }
-            self.channels = channels.filter { $0.deleted_at == nil }.map { reconcileChannel($0, confirmsWrite: true) }.sorted {
-                $0.channel_name.localizedStandardCompare($1.channel_name) == .orderedAscending
-            }
+            let listed = channels.filter { $0.deleted_at == nil }.map { reconcileChannel($0, confirmsWrite: true) }
+            channelDirectory.receive(listed, states: states, removedIDs: removedIDs)
             peopleHandedOff = true
             Task { await applyPeople(peopleTask, epoch: epoch, stamp: peopleStamp) }
-            unread = Set(states.filter(\.has_unread).map(\.channel_id))
-            readStateRevision = UUID()
-            applyListedMemberships(states)
             #if DEBUG
             openCaptureScreen()
             #endif
             let visibleIDs = Set(self.channels.map(\.id))
-            for id in visibleIDs { calls.authorizeChannel(id) }
-            channelWrites = channelWrites.filter { visibleIDs.contains($0.key) }
-            channelPath.removeAll { !visibleIDs.contains($0.channelID) }
-            dmPath.removeAll { !visibleIDs.contains($0.channelID) }
-            if let lastChannelID, !visibleIDs.contains(lastChannelID) { self.lastChannelID = nil }
-            for (id, conversation) in conversations {
-                if let channel = self.channels.first(where: { $0.id == id }) { conversation.update(channel) }
-                else {
-                    conversation.shutdown()
-                    conversations[id] = nil
-                }
-            }
+            navigation.retainChannels(visibleIDs)
+            for id in removedIDs { conversations.removeValue(forKey: id)?.shutdown() }
             hasLoaded = true
             error = nil
             prefetchUnread(states)
@@ -505,50 +384,9 @@ final class WorkspaceStore {
     var directoryPeople: [Person] { Array((directory ?? people).values) }
 
     /// 全員が必要な画面を開くたびに呼ぶ。同時に開いた画面は進行中の取得を共有し、再訪時は shape の差分で最新にする。
-    func loadDirectory() async {
-        guard active else { return }
-        if let directoryTask { await directoryTask.value; return }
-        // チャンネルの増減では破棄せず、サインアウト・アカウント切替（sessionToken の更新）でだけ破棄する。
-        let token = sessionToken
-        fetchClock += 1
-        let stamp = fetchClock
-        peopleDirectoryLoading = true
-        directoryLastFresh = false
-        let task = Task { [weak self] in
-            guard let self else { return }
-            defer { if sessionToken == token { peopleDirectoryLoading = false } }
-            let all: [Person], fresh: Bool
-            do { (all, fresh) = try await client.directorySnapshot() }
-            catch {
-                guard active, sessionToken == token else { return }
-                if case ZooError.expiredSession = error { report(error) }
-                directoryFailed = true
-                directoryLastFresh = false
-                return
-            }
-            guard active, sessionToken == token else { return }
-            // 保存済みの名簿を復元しただけのときは、古い一覧の案内と再読み込みを出す。
-            directoryFailed = !fresh
-            var next = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-            directoryLastFresh = fresh
-            if !fresh {
-                // オフラインで保存済みの名簿を復元したときは、保持中の名簿を維持する（共有ユーザーの更新は applyPeople が重ねている）。
-                // 名簿がまだないときだけ、このセッションで受け取った共有ユーザーの行を重ねる。
-                if let directory { next = directory }
-                else { for person in lastSharedPeople { next[person.id] = person } }
-            } else if peopleAppliedStamp > stamp {
-                // この取得より後に始めた共有ユーザーの結果が先に届いていたときは、その応答の行だけを保つ。
-                for person in lastSharedPeople { next[person.id] = person }
-            }
-            if fresh { directoryStamp = stamp }
-            guard next != directory else { return }
-            directory = next
-            onPeopleChanged?()
-        }
-        directoryTask = task
-        await task.value
-        if directoryTask == task { directoryTask = nil }
-    }
+    func loadDirectory() async { await channelDirectory.send(action: .loadDirectory) }
+
+    func directoryDidChange() { onPeopleChanged?() }
 
     /// 未読チャンネルの最新の窓を、開く前に保存しておく。非暗号化のチャンネルだけを、1 回ずつ（セッション中）、
     /// live に追いついた時点で止める。開いた会話の同期とは同じキーに書かないよう、開いたら中断する。
@@ -619,12 +457,7 @@ final class WorkspaceStore {
         let previousDirectory = directory
         self.people = Dictionary(people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         self.people.merge(resolvedAuthors) { current, _ in current }
-        // 全件名簿は、取得できた時点の内容を優先し、その後に届いた共有ユーザーの更新だけを重ねる。
-        // 全件名簿より後に始めた取得の結果だけを重ねる（先に始めた古い応答で、新しい名簿を戻さない）。
-        // オフラインで復元した保存済みの共有ユーザーは、サーバーで確認していないため全件名簿へ重ねない。
-        if fresh, stamp >= peopleAppliedStamp { lastSharedPeople = people }
-        if fresh { peopleAppliedStamp = max(peopleAppliedStamp, stamp) }
-        if fresh, directory != nil, stamp > directoryStamp { for person in people { directory?[person.id] = person } }
+        channelDirectory.receiveSharedPeople(people, fresh: fresh, stamp: stamp)
         // 全件名簿だけが変わった場合（無効化・再有効化など）も、Siri の候補の再登録のために通知する。
         if self.people != previousPeople || directory != previousDirectory { onPeopleChanged?() }
     }
@@ -637,13 +470,11 @@ final class WorkspaceStore {
                 let epoch = channelGeneration
                 if let cached = try await client.cachedWorkspace(), active, !hasLoaded, !Task.isCancelled,
                    channelGeneration == epoch {
-                    if let pins = cached.pins { applyPins(pins) }
+                    if let pins = cached.pins { channelDirectory.applyPins(pins) }
                     if let topics = cached.themeTopics, !hasFetchedThemeTopics { themeTopics = topics.validTopics }
-                    channels = cached.channels.filter { $0.deleted_at == nil }.map { applyingDowngradeCheck($0) }.sorted { $0.channel_name.localizedStandardCompare($1.channel_name) == .orderedAscending }
+                    let listed = cached.channels.filter { $0.deleted_at == nil }.map { applyingDowngradeCheck($0) }
+                    channelDirectory.receive(listed, states: cached.readStates, cached: true)
                     people = Dictionary(cached.people.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-                    unread = Set(cached.readStates.filter(\.has_unread).map(\.channel_id))
-                    readStateRevision = UUID()
-                    applyListedMemberships(cached.readStates)
                     hasLoaded = true
                     restoredWorkspace = true
                     onPeopleChanged?()
@@ -662,81 +493,17 @@ final class WorkspaceStore {
     }
 
     func runPins(initialLoadTimeout: Duration = .seconds(10)) async {
-        let initialLoadDeadline = Task {
-            guard active, !hasLoadedPins else { return }
-            do { try await Task.sleep(for: initialLoadTimeout) } catch { return }
-            guard active, !Task.isCancelled, !hasLoadedPins, pinsError == nil else { return }
-            // 初回の同期が遅くても、取得済みの通常一覧を操作できるようにする。
-            pinsError = "ピン留めの取得に時間がかかっています。"
-        }
-        defer { initialLoadDeadline.cancel() }
-        var delay = 2
-        while active, !Task.isCancelled {
-            let changes = AsyncThrowingStream<Void, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            let subscription = Task {
-                do {
-                    try await client.observeChannelPinChanges { changes.continuation.yield(()) }
-                    changes.continuation.finish(throwing: ZooError.invalidResponse)
-                } catch { changes.continuation.finish(throwing: error) }
-            }
-            do {
-                defer { subscription.cancel() }
-                for try await _ in changes.stream {
-                    try Task.checkCancellation()
-                    guard active else { return }
-                    try await fetchPins()
-                    delay = 2
-                }
-                return
-            } catch {
-                guard active, !Task.isCancelled else { return }
-                if case ZooError.expiredSession = error { report(error); return }
-                // 接続できない間は保存済みの一覧を使い、購読の再接続時に版も確認する。
-                await loadPins()
-                guard active, !Task.isCancelled else { return }
-                pinsError = "ピン留めの更新を取得できません。接続を確認して再試行しています。"
-                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-                delay = min(delay * 2, 30)
-            }
-        }
+        await channelDirectory.runPins(initialLoadTimeout: initialLoadTimeout)
     }
 
-    func markChannelRead(_ channel: Channel) async {
-        guard active, !Task.isCancelled, !channel.is_dm,
-              channel.deleted_at == nil, unread.contains(channel.id),
-              markingReadChannelIDs.insert(channel.id).inserted else { return }
-        readUpdateError = nil
-        defer { markingReadChannelIDs.remove(channel.id) }
-        do {
-            var readRevision = (readListRevision, channelReadRevisions[channel.id])
-            var state = try await client.markChannelRead(channelID: channel.id)
-            try Task.checkCancellation()
-            guard active else { return }
-            // 待機中に一覧が新着を反映した可能性があるため、遅れた保存応答だけでは未読を消さない。
-            while readRevision != (readListRevision, channelReadRevisions[channel.id]) {
-                readRevision = (readListRevision, channelReadRevisions[channel.id])
-                state = try await client.readState(channelID: channel.id, allowCached: false)
-                try Task.checkCancellation()
-                guard active else { return }
-            }
-            if state.has_unread { unread.insert(channel.id) }
-            else { unread.remove(channel.id) }
-            readStateRevision = UUID()
-            channelReadRevisions[channel.id] = UUID()
-        } catch {
-            guard active, !Task.isCancelled, !(error is CancellationError) else { return }
-            if case ZooError.expiredSession = error { onExpiredSession?() }
-            else { readUpdateError = "「\(name(for: channel))」を既読にできませんでした。もう一度お試しください。" }
-        }
-    }
+    func markChannelRead(_ channel: Channel) async { await channelDirectory.send(action: .markRead(channel)) }
 
     /// 保存済みのテーマトピックで、取得を待たずにフォルダへ分ける。
     /// 共有ユーザーなど他の控えがなく一覧を復元できなかったときも、テーマトピックだけは使う。
     /// 取得済みの結果は、古い控えで上書きしない。
     func restoreCachedThemeTopics() async {
         guard active, !hasFetchedThemeTopics, themeTopics.isEmpty, !Task.isCancelled else { return }
-        let token = sessionToken
-        guard let cached = try? await client.cachedThemeTopics(), active, sessionToken == token,
+        guard let cached = try? await client.cachedThemeTopics(), active,
               !Task.isCancelled, !hasFetchedThemeTopics, themeTopics.isEmpty else { return }
         themeTopics = cached.validTopics
     }
@@ -750,7 +517,6 @@ final class WorkspaceStore {
             await running.task.value
             return
         }
-        let token = sessionToken
         let id = UUID()
         // 本体の終わりで自分の登録だけを外す。ループの条件から解除までに中断点が無いため、
         // 終了前に届いた要求は次の反復で、終了後に届いた要求は新しい取得で扱う。
@@ -759,122 +525,36 @@ final class WorkspaceStore {
             defer { if themeTopicsTask?.id == id { themeTopicsTask = nil } }
             repeat {
                 themeTopicsReloadPending = false
-                await fetchThemeTopics(token: token)
-            } while themeTopicsReloadPending && active && sessionToken == token && !Task.isCancelled
+                await fetchThemeTopics()
+            } while themeTopicsReloadPending && active && !Task.isCancelled
         }
         themeTopicsTask = (id, task)
         await task.value
     }
 
-    private func fetchThemeTopics(token: UUID) async {
+    private func fetchThemeTopics() async {
         do {
             let registry = try await client.themeTopics()
-            guard active, sessionToken == token, !Task.isCancelled else { return }
+            guard active, !Task.isCancelled else { return }
             themeTopics = registry.validTopics
             hasFetchedThemeTopics = true
         } catch {
-            guard active, sessionToken == token, !Task.isCancelled else { return }
+            guard active, !Task.isCancelled else { return }
             // 取得の失敗で参加中のチャンネルやフォルダを隠さない。セッション切れだけは伝える。
             if case ZooError.expiredSession = error { report(error) }
         }
     }
 
-    func loadPins() async {
-        guard active else { return }
-        let epoch = revocationGeneration
-        do {
-            try await fetchPins(allowOfflineFallback: true)
-        } catch {
-            guard active, revocationGeneration == epoch, !Task.isCancelled else { return }
-            if case ZooError.expiredSession = error { report(error) }
-            else { pinsError = "ピン留めを取得できませんでした。" }
-        }
-    }
-
-    private func fetchPins(allowOfflineFallback: Bool = false) async throws {
-        let epoch = revocationGeneration
-        let result = try await client.channelPins(allowOfflineFallback: allowOfflineFallback)
-        try Task.checkCancellation()
-        guard active, revocationGeneration == epoch else { throw CancellationError() }
-        applyPins(result)
-    }
-
-    private func applyPins(_ result: ChannelPins) {
-        // 更新前に始まった一覧取得で、保存済みの状態を巻き戻さない。
-        guard result.version >= (pinsVersion ?? 0) else { return }
-        pinsVersion = result.version
-        hasLoadedPins = true
-        confirmedPinIDs = result.pins.sorted {
-            $0.position == $1.position ? $0.channel_id < $1.channel_id : $0.position < $1.position
-        }.map(\.channel_id)
-        showPins()
-        pinsError = nil
-    }
-
-    /// 確定した並びに応答待ちの操作を重ねて表示する。ピン留めはサーバーと同じく末尾に足し、解除はすぐ外す。
-    private func showPins() {
-        var ids = confirmedPinIDs
-        if let pending = pendingPin {
-            if !pending.pinned { ids.removeAll { $0 == pending.id } }
-            else if !ids.contains(pending.id) { ids.append(pending.id) }
-        }
-        pinnedChannelIDs = ids
-    }
+    func loadPins() async { await channelDirectory.send(action: .loadPins) }
 
     func setChannelPinned(_ channel: Channel, pinned: Bool) async {
-        guard active, !updatingPin, channel.deleted_at == nil, !pinned || channel.archive_at == nil else { return }
-        updatingPin = true
-        pinUpdateError = nil
-        let epoch = revocationGeneration
-        // 応答を待たずに一覧へ反映する。失敗したら確定した並びに戻る。
-        pendingPin = (channel.id, pinned)
-        showPins()
-        defer {
-            updatingPin = false
-            if pendingPin?.id == channel.id {
-                pendingPin = nil
-                showPins()
-            }
-        }
-        do {
-            if pinsVersion == nil {
-                let latest = try await client.channelPins(allowOfflineFallback: false)
-                try Task.checkCancellation()
-                guard active, revocationGeneration == epoch else { return }
-                applyPins(latest)
-            }
-            for attempt in 0..<2 {
-                try Task.checkCancellation()
-                guard active, revocationGeneration == epoch, let version = pinsVersion else { return }
-                do {
-                    let result = try await client.setChannelPinned(id: channel.id, pinned: pinned, expectedVersion: version)
-                    try Task.checkCancellation()
-                    guard active, revocationGeneration == epoch else { return }
-                    applyPins(result)
-                    return
-                } catch ZooError.rejected(409, _) where attempt == 0 {
-                    let latest = try await client.channelPins(allowOfflineFallback: false)
-                    try Task.checkCancellation()
-                    guard active, revocationGeneration == epoch else { return }
-                    applyPins(latest)
-                }
-            }
-        } catch {
-            guard active, revocationGeneration == epoch, !Task.isCancelled, !(error is CancellationError) else { return }
-            switch error {
-            case ZooError.expiredSession: report(error)
-            case ZooError.rejected(409, _): pinUpdateError = "別の端末でピン留めが変更されました。もう一度お試しください。"
-            case ZooError.rejected(404, _): pinUpdateError = "このチャンネルは表示できなくなりました。"
-            case ZooError.rejected(400, _): pinUpdateError = "ピン留めできませんでした。上限は50件で、アーカイブ済みのチャンネルは追加できません。"
-            default: pinUpdateError = "ピン留めを変更できませんでした。接続を確認して、もう一度お試しください。"
-            }
-        }
+        await channelDirectory.send(action: .setPinned(channel, pinned))
     }
 
     /// 暗号化チャンネルとして見たことがあるのに、サーバーが平文のチャンネルだと返したときは（格下げ）、暗号化チャンネルとして
     /// 扱い続け、送信を止めて警告する（docs/e2ee.md の「格下げの検出」）。
     private func reconcileChannel(_ incoming: Channel, confirmsWrite: Bool = false) -> Channel {
-        applyingDowngradeCheck(reconcileChannelCore(incoming, confirmsWrite: confirmsWrite))
+        applyingDowngradeCheck(channelDirectory.reconcile(incoming, confirmsWrite: confirmsWrite))
     }
 
     func applyingDowngradeCheck(_ reconciled: Channel) -> Channel {
@@ -900,103 +580,39 @@ final class WorkspaceStore {
 
     private func refreshEncryptionPolicy() {
         guard active else { return }
-        channels = channels.map { applyingDowngradeCheck($0) }
+        channelDirectory.refreshEncryptionPolicy()
         for conversation in conversations.values {
             conversation.update(applyingDowngradeCheck(conversation.channel))
         }
     }
 
-    private func reconcileChannelCore(_ incoming: Channel, confirmsWrite: Bool = false) -> Channel {
-        let current = channels.first(where: { $0.id == incoming.id })
-        let incoming = incoming.retainingPostingPolicy(from: current)
-        // 書き込みの同期確認後も、先に始まった単件取得で表示を巻き戻さない。
-        if let current,
-           let currentDate = current.updated_at.flatMap(ZooDate.parse),
-           currentDate > (incoming.updated_at.flatMap(ZooDate.parse) ?? .distantPast) {
-            var merged = incoming
-            merged.channel_name = current.channel_name
-            merged.description = current.description
-            merged.archive_at = current.archive_at
-            merged.posting_policy = current.posting_policy
-            merged.updated_at = current.updated_at
-            return merged
-        }
-        guard let written = channelWrites[incoming.id] else { return incoming }
-        let caughtUp = incoming.updated_at.flatMap(ZooDate.parse).map { date in
-            written.updated_at.flatMap(ZooDate.parse).map { date >= $0 } ?? false
-        } ?? false
-        if caughtUp || incoming == written {
-            if confirmsWrite { channelWrites[incoming.id] = nil }
-            return incoming
-        }
-        // 書き込み直後の古いshapeでは編集した項目だけを保持し、閲覧権限の属性は同期結果を使う。
-        var merged = incoming
-        merged.channel_name = written.channel_name
-        merged.description = written.description
-        merged.archive_at = written.archive_at
-        return merged
-    }
-
     func loadMembers(channelID: String) async {
-        guard active, !Task.isCancelled else { return }
-        if let existing = memberRequests[channelID] {
-            await existing.value
-            return
-        }
-        let task = Task {
-            defer { memberRequests[channelID] = nil }
-            await fetchMembers(channelID: channelID)
-        }
-        memberRequests[channelID] = task
-        await task.value
+        await channelDirectory.send(action: .loadMembers(channelID))
     }
 
-    private func applyListedMemberships(_ states: [ChannelReadState]) {
-        readListRevision = UUID()
-        // 既読一覧にはアーカイブ済みのチャンネルが含まれないため、その参加状態はメンバー一覧から引き継ぐ。
-        archivedIDsAtLastReadList = Set(channels.lazy.filter { $0.archive_at != nil }.map(\.id))
-        // 非公開チャンネルは、サーバーが本人の参加行を確認してから一覧に載せる。
-        let visiblePrivateArchives = channels.lazy.filter { $0.is_private && $0.archive_at != nil }.map(\.id)
-        joinedChannelIDs = joinedChannelIDs.intersection(archivedIDsAtLastReadList)
-            .union(visiblePrivateArchives).union(states.map(\.channel_id))
+    func resolveMember(id: String) async throws -> Person {
+        if let person = people[id] { return person }
+        return try await client.person(id: id)
     }
 
-    private func fetchMembers(channelID: String) async {
-        let accessVersion = channelRevocationGenerations[channelID]
-        let revision = memberRevisions[channelID]
-        let previouslyJoined = joinedChannelIDs.contains(channelID)
-        let wasArchived = channels.first(where: { $0.id == channelID })?.archive_at != nil
-        let listRevision = readListRevision
-        do {
-            let members = try await client.members(channelID: channelID)
-            var resolved: [Person] = []
-            for id in Set(members.map(\.user_id)).sorted() {
-                if let person = people[id] { resolved.append(person) }
-                else { resolved.append(try await client.person(id: id)) }
-            }
-            try Task.checkCancellation()
-            guard active, channelRevocationGenerations[channelID] == accessVersion,
-                  memberRevisions[channelID] == revision else { return }
-            let isArchived = channels.first(where: { $0.id == channelID })?.archive_at != nil
-            let membershipRefreshed = readListRevision != listRevision && !archivedIDsAtLastReadList.contains(channelID)
-            if previouslyJoined == joinedChannelIDs.contains(channelID),
-               isArchived || (wasArchived && !membershipRefreshed) {
-                if members.contains(where: { $0.user_id == user.id }) { joinedChannelIDs.insert(channelID) }
-                else { joinedChannelIDs.remove(channelID) }
-            }
-            if !previouslyJoined, joinedChannelIDs.contains(channelID), !resolved.contains(where: { $0.id == user.id }) {
-                resolved.append(user)
-            }
-            channelMembers[channelID] = resolved.filter { !$0.is_deactivated }.sorted {
-                $0.name.localizedStandardCompare($1.name) == .orderedAscending
-            }
-            memberErrors[channelID] = nil
-        } catch {
-            guard active, !Task.isCancelled, channelRevocationGenerations[channelID] == accessVersion,
-                  memberRevisions[channelID] == revision else { return }
-            if case ZooError.expiredSession = error { report(error) }
-            else { memberErrors[channelID] = "メンバーを取得できませんでした。" }
+    func channelBlocked(_ id: String) -> Bool { conversations[id]?.blocked == true }
+
+    func updateConversation(_ channel: Channel) {
+        conversations[channel.id]?.update(channel)
+    }
+
+    func setCallAccess(_ id: String, allowed: Bool) {
+        if allowed { calls.authorizeChannel(id) }
+        else {
+            if !calls.isChannelRevoked(id) { calls.revokeChannel(id) }
+            systemCalls?.revokeChannel(id)
         }
+    }
+
+    func refreshAfterLeaving() async {
+        // 退出で詳細画面が閉じても、共有の一覧から閲覧可能な公開チャンネルを復元する。
+        if loading { refreshAfterLeavePending = true }
+        else { await Task { await refresh() }.value }
     }
 
     func mentionIdentity(_ username: String) -> Bool? {
@@ -1019,12 +635,11 @@ final class WorkspaceStore {
         }
     }
 
-    private func releaseClosedConversations(_ previous: [ChatRoute]) {
-        let openIDs = Set((channelPath + dmPath).map(\.channelID))
-        for id in Set(previous.map(\.channelID)).subtracting(openIDs) {
-            conversations[id]?.releaseHistory()
-        }
+    func didClose(_ route: ChatRoute) {
+        if case .channel(let id) = route { conversations[id]?.releaseHistory() }
     }
+
+    func searchSessionExpired() { onExpiredSession?() }
 
     func conversation(for channel: Channel) -> ConversationStore {
         let channel = applyingDowngradeCheck(channel)
@@ -1044,341 +659,117 @@ final class WorkspaceStore {
                 ?? self.people.values.first(where: { $0.user_name == name })?.id
         }
         store.canonicalEmoji = { [weak self] value in
-            self?.emojisByKey[value].map { ":\($0.name):" } ?? ReactionEmoji.key(value)
+            self?.emojiCatalog.canonical(value) ?? ReactionEmoji.key(value)
         }
         store.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
         store.onAccessRevoked = { [weak self] in self?.videoPlayback.stop(in: channel.id) }
         store.onRead = { [weak self] in
             guard let self else { return }
-            unread.remove(channel.id)
-            readStateRevision = UUID()
-            channelReadRevisions[channel.id] = UUID()
+            channelDirectory.didRead(channel.id)
         }
         store.onReactionAdded = { [weak self] emoji in self?.recentEmojis.record(emoji) }
         conversations[channel.id] = store
         return store
     }
 
-    /// カスタム絵文字はほぼ変わらないので、取得済みの一覧はこの間は再取得しない。端末にも保存し、
-    /// 期限後・起動時は ETag で再検証する（304 なら一覧を保つ）。手動の再読み込みは `force` で期限を待たない。
-    private static let emojiFreshness: TimeInterval = 24 * 60 * 60
-    @ObservationIgnored private var emojisCheckedAt: Date?
-    @ObservationIgnored private var emojiEtag: String?
-    @ObservationIgnored private var emojiCatalogStore: EmojiCatalogStore?
-    @ObservationIgnored private var emojisHydrated = false
+    func forgetEmojiCatalog() { emojiCatalog.forgetEmojiCatalog() }
 
-    private func applyEmojis(_ catalog: [WorkspaceEmoji]) {
-        var byKey: [String: WorkspaceEmoji] = [:]
-        for emoji in catalog {
-            for name in [emoji.name] + emoji.aliases {
-                byKey[":\(name):"] = emoji
-            }
-        }
-        emojisByKey = byKey
-        emojis = catalog
-    }
+    func loadEmojis(force: Bool = false) async { await emojiCatalog.send(action: .load(force: force)) }
 
-    /// ログアウトで、端末に保存した一覧を消す。
-    func forgetEmojiCatalog() { emojiCatalogStore?.remove() }
+    func emoji(for key: String) -> WorkspaceEmoji? { emojiCatalog.emoji(for: key) }
 
-    @ObservationIgnored private var emojiMisses: [String: String?] = [:]
-    @ObservationIgnored private var emojiMissAt: Date?
-    @ObservationIgnored private var emojiMissTask: Task<Void, Never>?
-
-    /// 表示データにあるのに一覧にない名前は、追加された可能性があるので再検証する。一覧が未取得なら何もしない。
-    /// 同じETagのまま同じ名前では再試行せず、全体で最短5分間隔にする。
-    private func noteUnknownEmoji(_ name: String) {
-        // 連合リアクション（`apub:`）はワークスペースの一覧にない。
-        guard active, emojisCheckedAt != nil, emojiMissTask == nil, !name.hasPrefix("apub:"),
-              emojisByKey[":\(name):"] == nil else { return }
-        if let tried = emojiMisses[name], tried == emojiEtag { return }
-        if let at = emojiMissAt, Date().timeIntervalSince(at) < 300 { return }
-        emojiMissAt = Date()
-        if emojiMisses.count > 512 { emojiMisses.removeAll() }
-        let tried = emojiEtag
-        emojiMisses[name] = tried
-        emojiMissTask = Task { [weak self] in
-            await self?.loadEmojis(force: true)
-            // 失敗した再検証は確認済みにしない（5分後に同じ名前でやり直せる）。
-            if self?.emojiError != nil, self?.emojiMisses[name] == tried { self?.emojiMisses[name] = nil }
-            self?.emojiMissTask = nil
-        }
-    }
-
-    func loadEmojis(force: Bool = false) async {
-        guard active else { return }
-        if !emojisHydrated {
-            emojisHydrated = true
-            if emojisCheckedAt == nil, let saved = emojiCatalogStore?.load() {
-                applyEmojis(saved.emojis)
-                emojiEtag = saved.etag
-                emojisCheckedAt = saved.checkedAt
-            }
-        }
-        if !force, emojiError == nil, let checked = emojisCheckedAt,
-           Date().timeIntervalSince(checked) < Self.emojiFreshness { return }
-        let epoch = UUID()
-        emojiGeneration = epoch
-        do {
-            let response = try await client.emojiCatalog(ifNoneMatch: emojiEtag)
-            try Task.checkCancellation()
-            guard active, emojiGeneration == epoch else { return }
-            if let response {
-                applyEmojis(response.emojis)
-                emojiEtag = response.etag
-            }
-            emojisCheckedAt = Date()
-            emojiError = nil
-            emojiCatalogStore?.save(EmojiCatalogSnapshot(emojis: emojis, etag: emojiEtag, checkedAt: emojisCheckedAt ?? Date()))
-        } catch {
-            guard active, emojiGeneration == epoch, !Task.isCancelled, !(error is CancellationError) else { return }
-            if case ZooError.expiredSession = error { onExpiredSession?() }
-            else { emojiError = "ワークスペースのスタンプを読み込めませんでした。" }
-        }
-    }
-
-    func emoji(for key: String) -> WorkspaceEmoji? { emojisByKey[key] }
-
-    func loadKitchenEmojis(_ codes: Set<String>) async {
-        for code in codes.sorted() {
-            guard active, !Task.isCancelled else { return }
-            guard kitchenImages[code] == nil, let reaction = ReactionEmoji.kitchenReaction(from: code),
-                  let url = await ReactionEmoji.kitchenImageURL(reaction) else { continue }
-            guard active, !Task.isCancelled else { return }
-            kitchenImages[code] = url
-        }
-    }
+    func loadKitchenEmojis(_ codes: Set<String>) async { await emojiCatalog.send(action: .loadKitchen(codes)) }
 
     func emojiImageURL(for key: String, message: Message?) -> URL? {
-        emojiPresentation(for: key, message: message)?.url
+        // ホームでは投稿に添付された絵文字だけを表示し、同名のワークスペースのスタンプを混ぜない。
+        if let message, message.id.hasPrefix("home-") {
+            guard key.hasPrefix(":"), key.hasSuffix(":"), key.count > 2 else { return nil }
+            let name = String(key.dropFirst().dropLast())
+            return message.display_data?.emojis[name]?.imageURL(relativeTo: client.serverURL)
+        }
+        return emojiCatalog.presentation(for: key, embedded: message?.display_data?.emojis)?.url
     }
 
     func emojiLabel(for key: String, message: Message?) -> String {
-        emojiPresentation(for: key, message: message)?.label ?? key
+        if message?.id.hasPrefix("home-") == true { return key }
+        return emojiCatalog.presentation(for: key, embedded: message?.display_data?.emojis)?.label ?? key
     }
 
     func knownEmojiCodes(in message: Message) -> Set<String> {
-        if Self.isHomeMessage(message) {
-            return Set(MessageContent.emojiCandidates(in: message.content).filter { emojiImageURL(for: $0, message: message) != nil })
+        let codes = MessageContent.emojiCandidates(in: message.content)
+        if message.id.hasPrefix("home-") {
+            return Set(codes.filter { emojiImageURL(for: $0, message: message) != nil })
         }
-        return Set(MessageContent.emojiCandidates(in: message.content).filter { code in
-            guard ReactionEmoji.kitchenReaction(from: code) == nil else { return false }
-            if emoji(for: code) != nil || emojiImageURL(for: code, message: message) != nil { return true }
-            guard code.hasPrefix(":@"), code.hasSuffix(":") else { return false }
-            return emojiAccount(named: String(code.dropFirst(2).dropLast())) != nil
-        })
+        return emojiCatalog.knownCodes(codes, embedded: message.display_data?.emojis)
     }
 
-    private func emojiPresentation(for key: String, message: Message?) -> (url: URL, label: String)? {
-        guard key.hasPrefix(":"), key.hasSuffix(":"), key.count > 2 else { return nil }
-        let name = String(key.dropFirst().dropLast())
-        // ホームの投稿は Web の `ActivityPubContent` と同じく、投稿に付いた絵文字（`emojis`）だけを画像にする。
-        // ワークスペースの絵文字・アカウントスタンプ・Emoji Kitchen へは置き換えない。
-        if let message, Self.isHomeMessage(message) {
-            guard let url = message.display_data?.emojis[name]?.imageURL(relativeTo: client.serverURL) else { return nil }
-            return (url, key)
-        }
-        if name.hasPrefix("@") {
-            guard let url = emojiAccount(named: String(name.dropFirst()))?.avatarURL else { return nil }
-            return (url, key)
-        }
-        let custom = emoji(for: key)
-        if custom == nil, message?.display_data?.emojis[name] != nil { noteUnknownEmoji(name) }
-        let spellings = [name] + (custom.map { [$0.name] + $0.aliases } ?? [])
-        for spelling in spellings {
-            if let url = message?.display_data?.emojis[spelling]?.imageURL(relativeTo: client.serverURL) { return (url, key) }
-        }
-        if let url = custom?.imageURL { return (url, key) }
-        guard let url = kitchenImages[key] else { return nil }
-        return (url, MessageContent.emojiLabel(key))
-    }
+    func emojiAccount(named username: String) -> EmojiAccount? { emojiCatalog.emojiAccount(named: username) }
 
-    /// `HomePost.message` が作るホームの投稿の本文。
-    private static func isHomeMessage(_ message: Message) -> Bool { message.id.hasPrefix("home-") }
-
-    func emojiAccount(named username: String) -> EmojiAccount? { accountsByName[username] }
-
-    func loadEmojiAccounts() async {
-        guard active else { return }
-        let epoch = UUID()
-        accountGeneration = epoch
-        do {
-            let accounts = try await client.emojiAccounts()
-            try Task.checkCancellation()
-            guard active, accountGeneration == epoch else { return }
-            accountsByName = Dictionary(accounts.map { ($0.username, $0) }, uniquingKeysWith: { first, _ in first })
-            emojiAccounts = accounts
-            emojiAccountError = nil
-        } catch {
-            guard active, accountGeneration == epoch, !Task.isCancelled, !(error is CancellationError) else { return }
-            if case ZooError.expiredSession = error { onExpiredSession?() }
-            else { emojiAccountError = "アカウントのスタンプを読み込めませんでした。" }
-        }
-    }
+    func loadEmojiAccounts() async { await emojiCatalog.send(action: .loadAccounts) }
 
     /// 画面遷移を行わずに、サーバーから受け取ったチャンネルの暗号化状態と既存 `ConversationStore` を即時反映する。
     /// ショートカットの送信・下書きが暗号化 DM を検知して早期終了する場合も、開いている平文会話からの送信を防ぐ。
     @discardableResult
     func syncObservedChannel(_ channel: Channel) -> Channel {
-        let index = channels.firstIndex(where: { $0.id == channel.id })
-        let checked = applyingDowngradeCheck(channel.retainingPostingPolicy(from: index.map { channels[$0] }))
-        if let index {
-            channels[index] = checked
+        channelDirectory.syncObservedChannel(channel)
+    }
+
+    func observeChannelEncryption(_ id: String) {
+        guard active else { return }
+        // 検索から開く処理が自分自身を中断する前に、表示中の会話から平文で送れないようにする。
+        if var channel = conversations[id]?.channel ?? channels.first(where: { $0.id == id }) {
+            channel.encrypted = true
+            channel.encryptionIsLocalOverride = false
+            syncObservedChannel(channel)
         }
-        conversations[checked.id]?.update(checked)
-        return checked
+        search.excludeEncryptedChannel(id)
     }
 
     func addAndOpen(_ channel: Channel, joined: Bool = true, members: [String]? = nil) {
         guard active else { return }
+        remember(channel, joined: joined, members: members)
+        navigation.send(action: .openConversation(channelID: channel.id, directMessage: channel.is_dm))
+    }
+
+    private func remember(_ channel: Channel, joined: Bool, members: [String]? = nil) {
         destinationGeneration = UUID()
-        channelGeneration = UUID()
-        let index = channels.firstIndex(where: { $0.id == channel.id })
-        var channel = applyingDowngradeCheck(channel.retainingPostingPolicy(from: index.map { channels[$0] }))
-        // POST /api/dms は投稿ポリシーを返さない。DM では既定の members から変更できない。
-        if joined, channel.is_dm, channel.posting_policy == nil { channel.posting_policy = "members" }
-        if let index {
-            channels[index] = channel
-        } else {
-            channels.append(channel)
-        }
-        conversations[channel.id]?.update(channel)
-        if joined { joinedChannelIDs.insert(channel.id) }
+        channelDirectory.remember(channel, joined: joined)
         if let members { groupMembers[channel.id] = members }
-        selectedTab = opensInDirectMessages(channel) ? .directMessages : .channels
-        if opensInDirectMessages(channel) { dmPath = [.channel(channel.id)] }
-        else { channelPath = [.channel(channel.id)] }
     }
 
     func updateChannel(_ channel: Channel, name: String, description: String) async throws {
-        try await mutateChannel(channel) {
-            try await client.updateChannel(id: channel.id, name: name == channel.channel_name ? nil : name, description: description)
-        }
+        try await channelDirectory.send(mutation: .update(channel, name: name, description: description))
     }
 
     func joinChannel(_ channel: Channel) async throws {
-        guard active, let current = channels.first(where: { $0.id == channel.id }),
-              !current.is_private, !current.is_dm, current.archive_at == nil, current.deleted_at == nil,
-              !user.is_deactivated, conversations[channel.id]?.blocked != true else {
-            throw ZooError.rejected(403, "このチャンネルには参加できません。")
-        }
-        guard !joinedChannelIDs.contains(channel.id) else { return }
-        guard updatingChannels.insert(channel.id).inserted else {
-            throw ZooError.rejected(409, "このチャンネルの変更が完了するまでお待ちください。")
-        }
-        defer { updatingChannels.remove(channel.id) }
-        let accessVersion = channelRevocationGenerations[channel.id]
-        try await client.joinChannel(id: channel.id)
-        guard active, channelRevocationGenerations[channel.id] == accessVersion else { throw CancellationError() }
-        recordChannelJoined(channel.id)
-        if var members = channelMembers[channel.id], !members.contains(where: { $0.id == user.id }) {
-            members.append(user)
-            channelMembers[channel.id] = members.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        }
-    }
-
-    private func recordChannelJoined(_ id: String) {
-        // 参加前に取得を始めた既読一覧で、参加済みの状態を巻き戻さない。
-        readStateRevision = UUID()
-        joinedChannelIDs.insert(id)
+        try await channelDirectory.send(mutation: .join(channel))
     }
 
     func archiveChannel(_ channel: Channel) async throws {
-        try await mutateChannel(channel) { try await client.archiveChannel(id: channel.id) }
+        try await channelDirectory.send(mutation: .archive(channel))
     }
 
     func unarchiveChannel(_ channel: Channel) async throws {
-        try await mutateChannel(channel, allowingArchived: true) { try await client.unarchiveChannel(id: channel.id) }
+        try await channelDirectory.send(mutation: .unarchive(channel))
     }
 
     func leaveChannel(_ channel: Channel) async throws {
-        guard active, let current = channels.first(where: { $0.id == channel.id }),
-              current.canLeave(by: user, joined: joinedChannelIDs.contains(channel.id)) else {
-            throw ZooError.rejected(403, "この会話から退出できません。")
-        }
-        guard updatingChannels.insert(channel.id).inserted else {
-            throw ZooError.rejected(409, "このチャンネルの変更が完了するまでお待ちください。")
-        }
-        defer { updatingChannels.remove(channel.id) }
-        channelGeneration = UUID()
-        try await client.leaveChannel(id: channel.id)
-        guard active else { throw CancellationError() }
-        if channels.contains(where: { $0.id == channel.id }) { revokeChannel(channel.id) }
-        guard !current.is_private, !current.is_dm else { return }
-        // 退出で詳細画面が閉じても、共有の一覧から閲覧可能な公開チャンネルを復元する。
-        if loading { refreshAfterLeavePending = true }
-        else { await Task { await refresh() }.value }
+        try await channelDirectory.send(mutation: .leave(channel))
     }
 
     func changeChannelMember(_ channel: Channel, person: Person, adding: Bool) async throws {
-        guard active, let current = channels.first(where: { $0.id == channel.id }),
-              conversations[channel.id]?.blocked != true,
-              adding ? current.canAddMembers(by: user, joined: joinedChannelIDs.contains(channel.id))
-                  && !person.is_bot && !person.is_deactivated : current.canRemoveMember(person, by: user) else {
-            throw ZooError.rejected(403, "このメンバーを変更する権限がありません。")
-        }
-        guard updatingChannels.insert(channel.id).inserted else {
-            throw ZooError.rejected(409, "このチャンネルの変更が完了するまでお待ちください。")
-        }
-        defer { updatingChannels.remove(channel.id) }
-        let accessVersion = channelRevocationGenerations[channel.id]
-        if adding { try await client.addChannelMember(id: channel.id, userID: person.id) }
-        else { try await client.removeChannelMember(id: channel.id, userID: person.id) }
-        try Task.checkCancellation()
-        guard active, channelRevocationGenerations[channel.id] == accessVersion else { throw CancellationError() }
-        var members = channelMembers[channel.id] ?? []
-        members.removeAll { $0.id == person.id }
-        if adding {
-            members.append(person)
-            if person.id == user.id { recordChannelJoined(channel.id) }
-        }
-        channelMembers[channel.id] = members.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        memberErrors[channel.id] = nil
-        // 書き込み前に始まった一覧だけを捨て、次回の共有取得では別端末の変更も受け入れる。
-        memberRevisions[channel.id] = UUID()
-    }
-
-    private func mutateChannel(_ channel: Channel, allowingArchived: Bool = false, write: () async throws -> Channel) async throws {
-        guard active, let current = channels.first(where: { $0.id == channel.id }),
-              allowingArchived ? current.canAdminister(by: user) : current.canManage(by: user),
-              conversations[channel.id]?.blocked != true else {
-            throw ZooError.rejected(403, "このチャンネルを変更する権限がありません。")
-        }
-        guard updatingChannels.insert(channel.id).inserted else {
-            throw ZooError.rejected(409, "このチャンネルの変更が完了するまでお待ちください。")
-        }
-        defer { updatingChannels.remove(channel.id) }
-        channelGeneration = UUID()
-        let accessVersion = channelRevocationGenerations[channel.id]
-        let written = try await write()
-        try Task.checkCancellation()
-        guard active, channelRevocationGenerations[channel.id] == accessVersion,
-              written.id == channel.id, let index = channels.firstIndex(where: { $0.id == channel.id }),
-              conversations[channel.id]?.blocked != true else { throw CancellationError() }
-        if let currentDate = channels[index].updated_at.flatMap(ZooDate.parse),
-           let responseDate = written.updated_at.flatMap(ZooDate.parse), currentDate > responseDate { return }
-        channelGeneration = UUID()
-        // 更新の応答も、一覧と同じく格下げの判定を通す（暗号化チャンネルを平文として返しても、暗号化の状態を保つ）。
-        let updated = applyingDowngradeCheck(written.retainingPostingPolicy(from: channels[index]))
-        channelWrites[channel.id] = updated
-        channels[index] = updated
-        conversations[channel.id]?.update(updated)
-        if updated.archive_at != nil, calls.channel?.id == channel.id { calls.finish() }
+        try await channelDirectory.send(mutation: .changeMember(channel, person: person, adding: adding))
     }
 
     func openThread(_ parentID: String, in store: ConversationStore, focusComposer: Bool) {
         guard active, path.last == .channel(store.channel.id), !store.blocked,
               store.message(id: parentID) != nil else { return }
         destinationGeneration = UUID()
-        let route = ChatRoute.thread(channelID: store.channel.id, parentID: parentID, focusComposer: focusComposer)
-        if opensInDirectMessages(store.channel) { dmPath.append(route) }
-        else { channelPath.append(route) }
+        navigation.send(action: .openThread(parentID: parentID, focusComposer: focusComposer))
     }
 
     func closeThread(_ route: ChatRoute) {
-        guard case .thread = route, path.last == route else { return }
-        if selectedTab == .directMessages { dmPath.removeLast() }
-        else { channelPath.removeLast() }
+        navigation.send(action: .closeThread(route))
     }
 
     func openListedThread(_ parentID: String, in channel: Channel) {
@@ -1388,7 +779,7 @@ final class WorkspaceStore {
         guard !store.blocked else { report(ZooError.rejected(403, "この会話を閲覧できません。")); return }
         destinationGeneration = UUID()
         store.prepareForThread(parentID)
-        channelPath = [.channel(channel.id), .thread(channelID: channel.id, parentID: parentID, focusComposer: false)]
+        navigation.send(action: .openConversation(channelID: channel.id, directMessage: false, parentID: parentID))
     }
 
     /// 投稿・検索結果に埋め込まれた作者の avatar_url は、標準 App（zoobot）の同梱アイコンだと相対パスなので、
@@ -1428,68 +819,48 @@ final class WorkspaceStore {
     }
 
     func openMessage(channelID: String, messageID: String?, threadID: String? = nil, requiredVisit: UUID? = nil) async -> Bool {
-        guard active else { return false }
+        guard let target = await prepareMessage(channelID: channelID, messageID: messageID, threadID: threadID,
+                                                requiredVisit: requiredVisit, fromSearch: false) else { return false }
+        navigation.send(action: .openConversation(channelID: target.channelID, directMessage: target.directMessage,
+                                                  parentID: threadID ?? target.loadedParentID))
+        return true
+    }
+
+    func prepareSearchResult(_ destination: SearchDestination, visit: UUID) async -> MessageTarget? {
+        await prepareMessage(channelID: destination.channelID, messageID: destination.messageID,
+                             threadID: destination.parentID, requiredVisit: visit, fromSearch: true)
+    }
+
+    private func prepareMessage(channelID: String, messageID: String?, threadID: String?,
+                                requiredVisit: UUID?, fromSearch: Bool) async -> MessageTarget? {
+        guard active else { return nil }
         let epoch = UUID()
         destinationGeneration = epoch
         do {
             let incoming = try await client.channel(id: channelID)
             try Task.checkCancellation()
-            let channel = reconcileChannel(incoming)
             guard active, destinationGeneration == epoch, requiredVisit == nil || requiredVisit == tabVisit,
-                  channel.deleted_at == nil else { return false }
+                  incoming.id.caseInsensitiveCompare(channelID) == .orderedSame else { return nil }
+            let channel = reconcileChannel(incoming)
+            guard channel.deleted_at == nil else { return nil }
+            if fromSearch, channel.encrypted == true {
+                syncObservedChannel(channel)
+                search.excludeEncryptedChannel(channel.id)
+                return nil
+            }
             let store = conversation(for: channel)
             store.update(channel)
+            if fromSearch && store.blocked { throw ZooError.rejected(403, "この会話を閲覧できません。") }
+            // 未取得の親を準備すると移動先が消えるため、返信へのフォーカスはその後で設定する。
+            if let threadID { store.prepareForThread(threadID) }
             store.focusedMessageID = messageID
-            addAndOpen(channel, joined: false)
-            if let threadID {
-                openThreadDestination(threadID, in: store, messageID: messageID)
-            } else if let parentID = store.focusedThreadID { openThread(parentID, in: store, focusComposer: false) }
-            return true
+            remember(channel, joined: false)
+            return MessageTarget(channelID: channel.id, directMessage: channel.is_dm,
+                                 loadedParentID: store.blocked ? nil : store.focusedThreadID)
         } catch {
             if destinationGeneration == epoch, requiredVisit == nil || requiredVisit == tabVisit { report(error) }
-            return false
+            return nil
         }
-    }
-
-    /// 検索結果を開く。返信は親が未取得でも、親のスレッドを開いてその返信へ移動する。
-    func openSearchResultInTab(_ destination: SearchDestination) async -> Bool {
-        guard selectedTab == .search else { return false }
-        // 取得中に別のタブへ移ったら、遅れて届いた応答でタブを奪わない。
-        return await openSearchResult(destination, requiredVisit: tabVisit)
-    }
-
-    func openSearchResult(_ destination: SearchDestination, requiredVisit: UUID? = nil) async -> Bool {
-        guard let parentID = destination.parentID else {
-            return await openMessage(channelID: destination.channelID, messageID: destination.messageID, requiredVisit: requiredVisit)
-        }
-        guard active else { return false }
-        let epoch = UUID()
-        destinationGeneration = epoch
-        do {
-            let incoming = try await client.channel(id: destination.channelID)
-            try Task.checkCancellation()
-            let channel = reconcileChannel(incoming)
-            guard active, destinationGeneration == epoch, requiredVisit == nil || requiredVisit == tabVisit,
-                  channel.deleted_at == nil, channel.encrypted != true else { return false }
-            let store = conversation(for: channel)
-            store.update(channel)
-            guard !store.blocked else { throw ZooError.rejected(403, "この会話を閲覧できません。") }
-            addAndOpen(channel, joined: false)
-            openThreadDestination(parentID, in: store, messageID: destination.messageID)
-            return true
-        } catch {
-            if destinationGeneration == epoch, requiredVisit == nil || requiredVisit == tabVisit { report(error) }
-            return false
-        }
-    }
-
-    private func openThreadDestination(_ parentID: String, in store: ConversationStore, messageID: String?) {
-        // スレッドの準備が移動先を消すため、返信へのフォーカスは準備後に設定する。
-        store.prepareForThread(parentID)
-        store.focusedMessageID = messageID
-        let route = ChatRoute.thread(channelID: store.channel.id, parentID: parentID, focusComposer: false)
-        if opensInDirectMessages(store.channel) { dmPath = [.channel(store.channel.id), route] }
-        else { channelPath = [.channel(store.channel.id), route] }
     }
 
     func isChannelAccessCurrent(_ id: String?, since generations: [String: UUID]) -> Bool {
@@ -1499,45 +870,15 @@ final class WorkspaceStore {
     }
 
     func revokeChannel(_ id: String, retaining channel: Channel? = nil) {
-        guard active else { return }
+        channelDirectory.send(action: .revoke(id, retaining: channel))
+    }
+
+    func discardConversation(_ id: String) {
         if #available(iOS 27.0, *) { ZooSentMessageStore.shared.revokeChannel(id, in: self) }
-        channelGeneration = UUID()
-        revocationGeneration = UUID()
-        channelRevocationGenerations[id] = UUID()
-        forwardedMessages.invalidate()
         destinationGeneration = UUID()
-        readStateRevision = UUID()
-        channelReadRevisions[id] = UUID()
-        channels.removeAll { $0.id == id }
-        if let channel {
-            channels.append(channel)
-            channels.sort { $0.channel_name.localizedStandardCompare($1.channel_name) == .orderedAscending }
-        }
-        channelWrites[id] = nil
         conversations.removeValue(forKey: id)?.shutdown()
-        channelPath.removeAll { $0.channelID == id }
-        dmPath.removeAll { $0.channelID == id }
-        if lastChannelID == id { lastChannelID = nil }
-        unread.remove(id)
-        readUpdateError = nil
-        joinedChannelIDs.remove(id)
-        pinnedChannelIDs.removeAll { $0 == id }
-        confirmedPinIDs.removeAll { $0 == id }
-        if pendingPin?.id == id { pendingPin = nil }
-        pinsVersion = nil
-        memberRequests[id]?.cancel()
-        channelMembers[id] = nil
-        memberRevisions[id] = UUID()
-        memberErrors[id] = nil
         groupMembers[id] = nil
-        inbox.revokeChannel(id)
-        threads.revokeChannel(id)
-        search.revokeChannel(id)
         videoPlayback.stop(in: id)
-        if channel == nil {
-            calls.revokeChannel(id)
-            systemCalls?.revokeChannel(id)
-        } else { calls.authorizeChannel(id) }
         switch presentedSheet {
         case .channelDetails(let channel) where channel.id == id: presentedSheet = nil
         case .messageActions(let sheet) where sheet.store.channel.id == id: presentedSheet = nil
@@ -1562,9 +903,7 @@ final class WorkspaceStore {
         appSurfaces.shutdown()
         if #available(iOS 27.0, *) { ZooSentMessageStore.shared.clear(in: self) }
         destinationGeneration = UUID()
-        channelGeneration = UUID()
-        memberRequests.values.forEach { $0.cancel() }
-        memberRequests = [:]
+        channelDirectory.shutdown()
         conversations.values.forEach { $0.shutdown() }
         conversations.removeAll()
         if let e2ee { Task { await e2ee.stop() } }
@@ -1579,52 +918,23 @@ final class WorkspaceStore {
         inbox.shutdown()
         home.shutdown()
         homeLive.close()
+        themeTopics = []; hasFetchedThemeTopics = false
+        themeTopicsTask?.task.cancel(); themeTopicsTask = nil; themeTopicsReloadPending = false
         channelNotifications.shutdown()
         notificationKeywords.shutdown()
         threads.shutdown()
-        search.shutdown()
-        pinnedChannelIDs = []; pinsError = nil; channelMembers = [:]; memberErrors = [:]
-        pinsVersion = nil; pinUpdateError = nil; confirmedPinIDs = []; pendingPin = nil
-        themeTopics = []; hasFetchedThemeTopics = false
-        themeTopicsTask?.task.cancel(); themeTopicsTask = nil; themeTopicsReloadPending = false
-        memberRevisions = [:]
-        channels = []
-        channelWrites = [:]
+        core.shutdown()
         people = [:]
-        directory = nil
-        directoryFailed = false
-        peopleDirectoryLoading = false
-        directoryStamp = 0; peopleAppliedStamp = 0
-        directoryLastFresh = false; lastSharedPeople = []
-        sessionToken = UUID()
-        directoryTask?.cancel(); directoryTask = nil
         peopleInFlight?.cancel(); peopleInFlight = nil
         prefetchTasks.values.forEach { $0.cancel() }; prefetchTasks = [:]; prefetchedChannelIDs = []
         resolvedAuthors = [:]
-        unread = []
-        markingReadChannelIDs = []
-        readUpdateError = nil
-        emojis = []; emojisCheckedAt = nil; emojiEtag = nil
-        emojisByKey = [:]
-        emojiError = nil
-        emojiAccounts = []
-        accountsByName = [:]
-        emojiAccountError = nil
+        emojiCatalog.shutdown()
         groupMembers = [:]
-        joinedChannelIDs = []
-        channelPath = []
-        dmPath = []
-        profileTab = nil
-        profileSettingsShown = false
-        publicProfile = nil
-        profileLoadRequest = nil
-        profileLoadError = nil
+        profile.shutdown()
         presentedSheet = nil
         attachmentPickerTarget = nil
         showingPhotos = false
         showingFiles = false
         composerFocusRequest = nil
-        lastChannelID = nil
-        selectedTab = .channels
     }
 }

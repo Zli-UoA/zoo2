@@ -1,6 +1,6 @@
 # アプリの構成
 
-2026-11-21時点のmain（`285e7c3`）を基準に、アプリ内の責務と通信を記載します。
+iOSアプリの状態管理、画面遷移、通信の責務を説明します。
 利用できる機能と実機検証の状況は[README](../README.md)を参照してください。
 
 ## ディレクトリと責務
@@ -14,8 +14,11 @@
 | `Sources/Data/Sync` | SwiftDataモデル、キャッシュactor、失効を管理する同期セッション、履歴同期、添付のディスク保存 |
 | `Sources/Data/Notifications` | プッシュ登録と通知プレビュー鍵の保存契約 |
 | `Sources/Data/Images` | 公開アイコン・スタンプ画像の取得、メモリとディスクのキャッシュ |
-| `Sources/Features/Workspace` | タブ・iPadの画面構成、会話のルーティング、ワークスペースの状態と同期の開始・停止 |
-| `Sources/Features/Search` | 全文検索（`GET /api/search`）。検索タブ。送信者・チャンネル・期間・自分が参加中・ボットを除くの絞り込みを持つ。検索ストアは `WorkspaceStore` が保持し、別のタブへ移っても結果を残す |
+| `Reflex/Sources/ZooCore` | アプリとCLIで共有する機能ごとの状態・操作・サービスの契約 |
+| `Reflex/Sources/ZooIntrospection`、`ZooReflexCLI` | 表示中の画面の状態と操作を JSON に変換し、macOS で固定データを使って実行 |
+| `Reflex/Sources/ZooFixtures` | CLI と iOS の DEBUG プレビューで共有する検索応答とZAPのサンプル |
+| `Sources/Features/Workspace` | タブ・iPadの画面構成、遷移先の認可と会話の準備、ワークスペースの同期の開始・停止 |
+| `Sources/Features/Search` | 検索タブの表示と入力、`NativeChatClient` からの `GET /api/search` |
 | `Sources/Features/Channels` | チャンネル一覧・検索・作成・詳細・編集、DMの宛先選択、スレッド一覧 |
 | `Sources/Features/Conversation` | 会話・返信の画面、スクロール位置、入力欄、メッセージ操作と会話の状態 |
 | `Sources/Features/Attachments` | 添付の読み込み状態、画像・PDFの閲覧、動画再生と保存 |
@@ -36,18 +39,52 @@ SwiftDataのモデル名・プロパティはファイル分割で変更しま�
 
 ## ネイティブ画面と状態
 
-iPhoneと幅の狭いiPadでは、SwiftUIの `TabView` にチャンネル、DM、通知、検索、プロフィールを配置し、それぞれに `NavigationStack` を持たせます。検索画面は `GlobalSearchScreen` 内に独自の `NavigationStack` を持ちます。
+iPhoneと幅の狭いiPadでは、SwiftUIの `TabView` にホーム、チャンネル、検索、通知を配置し、それぞれに `NavigationStack` を持たせます。DMはチャンネル一覧から、プロフィールは各タブから開きます。設定でホームを非表示にできます。
 iPadの通常幅では `TabletWorkspaceView` が左端に切り替えボタン、その右に会話一覧と本文を並べます。`NavigationSplitView` の詳細列でスレッドを開くため、返信中も一覧から別の会話へ移動できます。画面構成を切り替えても、選択中の会話と下書きは共通のStoreに保持します。
-`AppSession` が認証と通知を管理し、認証後に `WorkspaceStore` を作成します。
-`WorkspaceStore` はチャンネル、ユーザー、未読、画面遷移、チャンネル別の `ConversationStore` を保持します。
-`ConversationStore` は履歴、スレッド、下書き、送信・同期状態を管理します。
+`AppSession` は `AccountStore` から認証・ログアウトの要求を受けて端末上の処理を行い、認証後に `WorkspaceStore` を作成します。
+`WorkspaceStore` はセッションごとに画面遷移と検索を担う `WorkspaceCore`、チャンネルと未読を管理する `DirectoryStore`、チャンネル別の `ConversationStore` を保持します。
+`ConversationStore` は `ChatTimeline`、`ChatHistory`、`ChatComposer` を同期・暗号化・ファイル転送の処理につなぎます。
 UI の状態は `@MainActor` と `@Observable` で管理し、データを `Sendable` の値として扱います。
 
-チャンネルとDMの画面履歴を個別に保持し、それぞれの返信先を同じスタックに積みます。通知から会話を開くと、その会話が属するタブを選択します。
+通常幅のiPadではチャンネルとDMの画面履歴を個別に保持し、それぞれの返信先を同じスタックに積みます。通知から会話を開くと、その会話が属するタブを選択します。
 同期は表示中のチャンネルとアプリの前面表示に紐付き、スレッドとの往復中も続きます。
 チャンネルを離れたりバックグラウンドへ移ったりすると通信をキャンセルし、復帰時に再取得します。
 ログアウトではワークスペースと下書きを破棄し、遅れて届いた応答を適用しません。
 WebView、WebPage、JavaScript ブリッジ、Web 側からの準備完了通知には依存しません。
+
+## Reflex
+
+[Shopify の Reflex](https://shopify.engineering/reflex) を参考に、iOS アプリと macOS の CLI が使う操作と状態遷移を `Reflex/Sources/ZooCore` に置きます。依存先は Foundation と Observation です。画面の入力は各機能の `send(action:)` に渡します。表示に伴う読み込みや端末からの通知は、型付きのメソッドでも受け取ります。アプリの通信や端末固有の処理はプロトコルやクロージャーで渡し、CLI は固定データで応答します。
+
+| 操作 | 共有する処理 | iOS で担当する処理 |
+| --- | --- | --- |
+| ログイン・ログアウト、設定 | `AccountStore` で接続の中止、復元、未保存の鍵の確認を処理。`SettingsStore` でホームの表示・テーマ変更・権限要求・マイクテストを制御 | パスキー認証、Keychain、キャッシュの破棄、通知登録、マイク、設定の保存 |
+| タブ・会話・検索 | `WorkspaceNavigation` でタブ別の履歴を保持。`GlobalSearchStore` で絞り込み、ページ取得、再試行、結果の選択を処理 | iPhone と iPad の表示、閲覧権限の照合、対象投稿の読み込みとスクロール |
+| ホーム | `HomeStore` でタイムラインの切り替え、再読み込み、過去の投稿の取得を制御 | `HomeLiveHub` が `InboxHomeUpdates` を通じてホームと受信箱に同じ接続の更新を配信 |
+| チャンネル・DM・受信箱 | `DirectoryStore`、`ChannelNotifications`、`ChannelThreads`、`ThreadDetailsStore`、`InboxStore` で作成、参加、名簿、ピン、既読、通知とスレッドを管理 | 既存の共有クライアントによる取得・同期、バッジ表示 |
+| 会話・返信・ファイル | `ChatTimeline`、`ChatHistory`、`ChatComposer` などで履歴、投稿、再送、編集、削除、添付、入力中表示、リアクションを制御 | 画像・動画・PDF の描画、ファイルの選択、暗号処理、アップロード |
+| リンク・メッセージ部品 | `LinkPreviewStore`、`LinkedStore`、`ForwardStore` で取得を共有。`ComponentInteraction` と `AppSurfaces` でフォーム、モーダル、一時返信を管理 | 通信、保存、レイアウト、外部リンクを開く処理 |
+| 通話・暗号化 | `CallControls` と `IncomingControls` で着信、参加、招待、映像と音声を制御。暗号化の設定、解錠、端末管理・検証の操作も共有 | CallKit、WebRTC、カメラ、QR 読み取り、暗号鍵の生成・保存・検証 |
+| プロフィール・ZAP | `ProfileStore` で入力・保存、`ZapCatalog` と `ZapLaunch` で追加取得・同意・起動を制御 | WebKit、バンドル検証、端末の写真・位置情報などへのアクセス |
+| 外部からの操作 | `PushDelivery`、`WatchControls`、`ShortcutFlow` でアカウントや通話の照合、宛先判定、下書きの保護を処理 | APNs、WatchConnectivity、App Intents、Siri |
+
+ログアウト時はアカウントに属する各 Store の処理を止めます。権限が変わったときは、古い会話の応答を適用しません。検索結果を開く途中で別のタブへ移った場合は、元のタブに戻った後も古い操作で画面を切り替えません。
+
+`ChatSession` は送信、編集、削除の前に `ChatAccess` で権限とキャッシュの表示状態を確認します。暗号化に切り替わると本文を残して未送信の添付を破棄します。暗号化した投稿の編集結果は、次の購読で復号してから表示します。転送は `ChatForwarding` が元の投稿、リンク、送信先の権限と本文を検証します。`DirectoryStore` はチャンネルの変更と失効を受け取り、検索結果や画面履歴の更新と通話の終了を制御します。
+
+複数の機能をまたぐ操作も一連のシナリオとして確認できます。[チャンネルの参加と退出](../Reflex/Tests/ZooCoreTests/Journeys/membership.json)では、会話を既読にした後の一覧、退出後の下書きと添付の破棄、一覧を絞り込んだときの転送先を確認します。[暗号化した会話](../Reflex/Tests/ZooCoreTests/Journeys/encrypted-chat.json)では、解錠後に投稿し、再ロック後に CLI が暗号化された投稿の本文や添付、リンクのプレビューと送信操作を隠すことを確認します。iOS は未解錠でも案内の下に投稿一覧を表示し、暗号化前の投稿を読んで既読にできます。[DM の操作例](../Reflex/Tests/ZooCoreTests/Journeys/directory-dm.json)でも、暗号化前の投稿を未解錠で既読にできることを確認します。
+
+### 操作テストを追加する
+
+[実行例](../README.md#シミュレーターを使わずにアプリの操作を確かめる)のほか、標準入力に `{"command":"ls"}` や `{"command":"do","action":"selectTab","input":{"tab":"search"}}` を1行ずつ渡せます。CLI は通常幅の iPad と同じタブ構成でログイン済みのチャンネル一覧から始まり、操作ごとに表示中の画面と利用可能な操作を返します。操作の可否は Core の状態に従います。CLI は同じ画面の操作を登録し、使える操作を `actions`、使えない操作を `disabledActions` に分けます。ユーザー検証などのシートを表示している間は、シート内の操作だけを返します。
+
+JSON シナリオは iOS の Swift Core の振る舞いを検証するものです。実行には macOS 上の Swift Testing と CLI を使います。Android との共通ランナーはありません。
+
+1. 操作の判断を `ZooCore` に置き、SwiftUI と `ZooIntrospection` から同じ型を使います。端末への要求は既存のサービスに渡します。
+2. `ZooIntrospection` で操作名と引数、選択可能な ID、画面に表示する値を定義します。秘密鍵やトークンは出力しません。
+3. `Reflex/Tests/ZooCoreTests/Journeys/` に JSON 配列を置き、各操作に `expect` を付けます。確認する項目だけ指定します。`null` は項目がない場合にも一致します。`swift test` がファイルを自動検出し、シナリオごとに CLI を起動して応答を照合します。
+
+CLI は実際の認証情報を読みません。添付の内容、通話の相手、鍵処理やモデルの応答は固定データです。実際の配信・音声・映像、OS の権限ダイアログ、WebKit 内の挙動は iOS で検証します。CLI と JSON の操作処理は配布するアプリにリンクしません。
 
 ## SiriとApp Intents
 

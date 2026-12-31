@@ -1,0 +1,12 @@
+[
+  {"command":"do","action":"openConversation","input":{"channelID":"11111111-1111-4111-8111-111111111111"},"expect":{"name":"conversation"}},
+  {"command":"do","action":"submitForm","expect":{"state":{"formError":"入力内容を確認してください。","formSubmission":null}}},
+  {"command":"do","action":"pressButton","expect":{"state":{"formSubmission":{"kind":"action","action_id":"approve","values":{"approve":true}}}}},
+  {"command":"do","action":"searchOptions","input":{"text":"さく"},"expect":{"state":{"formOptions":["さくら"],"formSubmission":{"values":{"query":"さく"}}}}},
+  {"command":"do","action":"setFormComment","input":{"text":"回答"},"expect":{"state":{"formValues":{"comment":"回答"}}}},
+  {"command":"do","action":"uploadFormFile","input":{"name":"資料.pdf"},"expect":{"state":{"formValues":{"files":["file-0"]}}}},
+  {"command":"do","action":"submitForm","expect":{"state":{"formError":null,"formSubmission":{"kind":"submit","values":{"comment":"回答","files":["file-0"]}}}}},
+  {"command":"do","action":"forwardMessage","input":{"messageID":"22222222-2222-4222-8222-222222222222","channelID":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","comment":"  確認ください  "},"expect":{"name":"conversation"}},
+  {"command":"do","action":"selectTab","input":{"tab":"directMessages"},"expect":{"name":"directMessages"}},
+  {"command":"do","action":"openConversation","input":{"channelID":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"},"expect":{"state":{"messages":{"shortcut-1":{"text":"https://ui.test.invalid/channels/11111111-1111-4111-8111-111111111111?message=22222222-2222-4222-8222-222222222222\n確認ください"}}}}}
+]

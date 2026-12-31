@@ -2,24 +2,10 @@ import Foundation
 
 enum MessageLinks {
     static func validID(_ value: String) -> Bool {
-        switch value.utf8.count {
-        case 32:
-            return value.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
-        case 36: return UUID(uuidString: value) != nil
-        case 38 where value.hasPrefix("{") && value.hasSuffix("}"):
-            return UUID(uuidString: String(value.dropFirst().dropLast())) != nil
-        case 45 where value.prefix(9).lowercased() == "urn:uuid:":
-            return UUID(uuidString: String(value.dropFirst(9))) != nil
-        default: return false
-        }
+        MessageLink.validID(value)
     }
 
-    static func safeURL(_ raw: String) -> URL? {
-        guard raw.utf16.count <= 4096, let url = URL(string: raw),
-              ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
-              url.host?.isEmpty == false, url.user == nil, url.password == nil else { return nil }
-        return url
-    }
+    static func safeURL(_ raw: String) -> URL? { MessageLink.safeURL(raw) }
 
     /// カードやリンクボタンなど、アプリが渡す URL。https だけを通し、認証情報つきの URL は通さない（Web の `safeHref`・`safeUrl`）。
     /// リンクの本文の検証（`safeURL`）は http も通すので、使い分ける。
@@ -70,8 +56,7 @@ enum MessageLinks {
     }
 
     static func forwardContent(url: URL, comment: String) -> String {
-        let extra = comment.trimmingCharacters(in: .whitespacesAndNewlines)
-        return extra.isEmpty ? url.absoluteString : url.absoluteString + "\n" + extra
+        MessageLink.forwardContent(url: url, comment: comment)
     }
 
     static func excerpt(_ message: Message, encrypted: Bool, hasForwards: Bool = false) -> String {

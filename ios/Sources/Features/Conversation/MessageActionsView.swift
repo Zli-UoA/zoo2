@@ -45,9 +45,9 @@ struct MessageActionsView: View {
     private var currentMessage: Message? { store.message(id: message.id) }
     private var canRetainEditor: Bool { store.active && !store.blocked && currentMessage?.user_id == store.userID }
     /// 暗号化に切り替える前の平文のメッセージは、編集させない（サーバーも拒否する）。
-    private var canEdit: Bool { canDelete && currentMessage?.e2eeLegacy != true }
+    private var canEdit: Bool { currentMessage.map { store.access.canEdit($0) } ?? false }
     /// 削除は、旧平文の自分のメッセージでもできる（制限は編集だけ）。
-    private var canDelete: Bool { store.canPost && canRetainEditor }
+    private var canDelete: Bool { currentMessage.map { store.access.canDelete($0) } ?? false }
     private var canCopyLinks: Bool { store.active && !store.blocked && currentMessage != nil }
     private var forwardURL: URL? {
         workspace.forwardURL(in: store, messageID: message.id)

@@ -19,7 +19,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("01-channels", { $0.buttons["channel-11111111-1111-4111-8111-111111111111"] }),
             ("02-conversation", { self.composer($0) }),
             ("03-conversation-dark", { self.composer($0) }),
-            ("23-warm-mention", { self.composer($0) }),
+            ("23-warm-mention", { $0.buttons["mention-sakura"] }),
             ("04-channel-details", { $0.navigationBars["チャンネル詳細"] }),
             // iPhone では DM のタブがなく、チャンネルの一覧の「DM」の欄に出る。iPad は DM の一覧（撮影の既定は iPhone）。
             ("05-direct-messages", { compact ? $0.buttons["channel-section-direct-messages"] : $0.buttons["new-dm"] }),
@@ -64,9 +64,7 @@ final class ScreenCaptureUITests: XCTestCase {
                 XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
             }
             if name == "23-warm-mention" {
-                ready(app).tap()
-                ready(app).typeText("@aoi @@sak")
-                XCTAssertTrue(app.buttons["mention-sakura"].waitForExistence(timeout: 5))
+                XCTAssertEqual(composer(app).value as? String, "@aoi @@sak")
             }
             if name == "15-pdf-navigation" {
                 ready(app).tap()
@@ -139,6 +137,7 @@ final class ScreenCaptureUITests: XCTestCase {
                 XCTAssertEqual(app.switches["home-visible-toggle"].value as? String, "1")
             }
             try capture(app, name: name)
+            if name == "23-warm-mention" { XCTAssertTrue(ready(app).exists) }
             if name == "14-call-video-zoom" {
                 // 以降の画面を縦向きで撮る。
                 XCUIDevice.shared.orientation = .portrait

@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import enum ZooCore.ChatRoute
 @testable import Zoo
 
 private let syncUser = Person(id: "33333333-3333-4333-8333-333333333333", user_name: "sakura", display_name: "さくら")

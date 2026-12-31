@@ -1,0 +1,19 @@
+[
+  {"command":"do","action":"selectTab","input":{"tab":"home"},"expect":{"name":"home","state":{"timeline":"home","postCount":2,"hasMore":false}}},
+  {"command":"do","action":"selectTimeline","input":{"timeline":"local"},"expect":{"state":{"timeline":"local","postCount":50,"hasMore":true}}},
+  {"command":"do","action":"loadOlderPosts","expect":{"state":{"postCount":51,"hasMore":false},"actions":{"loadOlderPosts":null}}},
+  {"command":"do","action":"reloadHome","expect":{"state":{"timeline":"local","postCount":50,"hasMore":true,"error":false}}},
+  {"command":"do","action":"selectTimeline","input":{"timeline":"social"},"expect":{"state":{"timeline":"social","posts":[{"entryID":"repost:hello:me","author":"はな","content":"連合先からの投稿です。"}],"hasMore":false}}},
+  {"command":"do","action":"selectTab","input":{"tab":"channels"},"expect":{"name":"channels"}},
+  {"command":"do","action":"selectTab","input":{"tab":"home"},"expect":{"state":{"timeline":"social","postCount":1}}},
+  {"command":"do","action":"selectTab","input":{"tab":"profile"},"expect":{"name":"profile"}},
+  {"command":"do","action":"openSettings","expect":{"state":{"homeVisible":true}}},
+  {"command":"do","action":"setHomeVisible","input":{"visible":false},"expect":{"state":{"homeVisible":false}}},
+  {"command":"do","action":"selectTab","input":{"tab":"home"},"expect":{"name":"settings","error":"画面にない対象です。"}},
+  {"command":"do","action":"goBack","expect":{"name":"profile","state":{"profile":null},"actions":{"editProfile":null}}},
+  {"command":"do","action":"selectTab","input":{"tab":"notifications"},"expect":{"state":{"unreadCount":1,"pendingFollowIDs":[]}}},
+  {"command":"do","action":"selectTab","input":{"tab":"profile"},"expect":{"name":"profile"}},
+  {"command":"do","action":"openSettings","expect":{"name":"settings"}},
+  {"command":"do","action":"setHomeVisible","input":{"visible":true},"expect":{"state":{"homeVisible":true}}},
+  {"command":"do","action":"selectTab","input":{"tab":"notifications"},"expect":{"state":{"unreadCount":3,"pendingFollowIDs":["follow"]}}}
+]
