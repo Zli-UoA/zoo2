@@ -132,6 +132,8 @@ export function waitForAuthorizationCode(
       stopStorage = null;
       timeout = null;
       poll = null;
+      // 完了・拒否・キャンセル・期限切れのどの経路でも、使い捨ての保存エントリを残さない。
+      void Storage.removeItem(storageKey).catch(() => {});
     };
     const fail = (error: BrowserAuthError) => {
       if (done) return;

@@ -28,8 +28,9 @@
   }
   // NSH クライアントは BroadcastChannel を購読できないので、同じオリジンの localStorage
   // （NSH の Storage が使う nsh:<app id>: の領域）に一度だけ置く。NSH 側が読んだら消す。
+  // NSH の認可リクエストだけが state に nsh_ の接頭辞を付けるため、既存 Web の再認証では残さない。
   try {
-    if (message.state) {
+    if (message.state && message.state.indexOf("nsh_") === 0) {
       localStorage.setItem(
         "nsh:works.zli.zoo.nsh:zoo.nsh.reauth." + message.state,
         JSON.stringify(message),
