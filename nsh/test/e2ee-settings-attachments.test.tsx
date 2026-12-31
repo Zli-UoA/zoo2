@@ -840,3 +840,82 @@ test("sends an encrypted attachment and keeps it when editing the message", asyn
   expect(stored).not.toContain("secret payload");
   expect(stored).not.toContain("secret.txt");
 });
+
+test("does not restore an encrypted message draft into the next account after switching", async () => {
+  const world = setupEncryptedAttachmentWorld();
+  world.b.markRegistered();
+  const stateA = world.a.stateJson();
+  const keyA = world.a.storageKey();
+  const keysA = e2eeStorageKeys("https://zoo.test", world.userA);
+  const stateB = world.b.stateJson();
+  const keyB = world.b.storageKey();
+  const keysB = e2eeStorageKeys("https://zoo.test", world.userB);
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: world.userA,
+  });
+  let postStarted = false;
+  let releasePost: (() => void) | null = null;
+  const postGate = new Promise<void>((resolve) => {
+    releasePost = resolve;
+  });
+  const base = encryptedAttachmentRoutes(
+    world,
+    encryptedAttachmentShapes(world, []),
+  );
+  delete base["POST https://zoo.test/api/messages*"];
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: {
+      "zoo.nsh.auth": auth,
+      [keysA.stateKey]: stateA,
+      [keysA.keyKey]: keyA,
+      [keysB.stateKey]: stateB,
+      [keysB.keyKey]: keyB,
+    },
+    network: {
+      ...base,
+      "GET https://zoo.test/api/users/me": (request: StubRequest) => {
+        if (request.headers["x-dev-user"] === world.userB) {
+          return { body: { id: world.userB, user_name: "bob", display_name: "Bob" } };
+        }
+        return { body: { id: world.userA, user_name: "alice", display_name: "Alice" } };
+      },
+      "DELETE https://zoo.test/api/e2ee/devices/*": {
+        status: 200,
+        body: { data: {}, txid: "20" },
+      },
+      "POST https://zoo.test/api/messages": () => {
+        postStarted = true;
+        return postGate.then(() => ({
+          status: 200,
+          body: { data: {}, txid: "42" },
+        }));
+      },
+    },
+  });
+  await app.waitFor("text:secret-room");
+  await app.press("text:secret-room");
+  await app.waitFor("id:composer");
+  await app.type("id:composer", "secret from alice");
+  await app.press("text:Send");
+  await app.waitUntil(() => postStarted);
+  await app.press("text:Settings");
+  await app.waitFor("text:Sign out");
+  await app.press("text:Sign out");
+  await app.waitFor("text:Sign in to Zoo");
+  await app.press("text:Dev server");
+  await app.clear("id:dev-server-url");
+  await app.type("id:dev-server-url", "https://zoo.test");
+  await app.clear("id:dev-user-id");
+  await app.type("id:dev-user-id", world.userB);
+  await app.press("text:Sign in");
+  await app.waitFor("text:secret-room");
+  await app.press("text:secret-room");
+  await app.waitFor("id:composer");
+  releasePost!();
+  await app.wait(150);
+  expect(app.value("id:composer")).toBe("");
+  expect(JSON.stringify(app.storage())).not.toContain("secret from alice");
+});

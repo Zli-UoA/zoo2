@@ -408,7 +408,7 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
             mentions: encryptedMentionsFor(text, currentMe),
             attachments: encryptedUploaded,
           });
-          if (!sessionActive()) return { ok: false, error: "Session changed" };
+          if (!sessionActive()) return { ok: false, error: "Session changed", sessionChanged: true };
           if (optimisticIds.has(id)) {
             optimisticIds.delete(id);
             const row = messageRows.get(id);
@@ -422,7 +422,7 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
           return { ok: true };
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : String(error);
-          if (!sessionActive()) return { ok: false, error: errorMessage };
+          if (!sessionActive()) return { ok: false, error: errorMessage, sessionChanged: true };
           if (optimisticIds.has(id)) {
             optimisticIds.delete(id);
             messageRows.delete(id);
@@ -468,7 +468,7 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
       rebuildMessages();
       // 要求を始める前に、送信待ちを端末へ書き終える。
       await persistCache();
-      if (!sessionActive()) return { ok: false, error: "Session changed", draftManaged: true };
+      if (!sessionActive()) return { ok: false, error: "Session changed", draftManaged: true, sessionChanged: true };
       try {
         await apiFetch("/api/messages", {
           method: "POST",
@@ -480,7 +480,7 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
             ...(uploaded.length > 0 ? { attachment_ids: uploadedIds } : {}),
           }),
         });
-        if (!sessionActive()) return { ok: false, error: "Session changed", draftManaged: true };
+        if (!sessionActive()) return { ok: false, error: "Session changed", draftManaged: true, sessionChanged: true };
         const existing = pendingSends()[id];
         const row = messageRows.get(id);
         if (existing) removePendingRecord(id, false);
@@ -496,7 +496,7 @@ export function createMessageMethods(deps: MessageMethodsDeps): Pick<Session, "e
         const knownHttp = error instanceof ApiError;
         const message = error instanceof Error ? error.message : String(error);
         if (!sessionActive()) {
-          return { ok: false, error: message, draftManaged: true };
+          return { ok: false, error: message, draftManaged: true, sessionChanged: true };
         }
         notice.set(message);
         if (knownHttp) {

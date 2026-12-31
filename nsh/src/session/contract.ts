@@ -36,6 +36,8 @@ export interface SendResult {
   restoredDraft?: boolean;
   /** 応答を確かめられず、送信待ちの行を残した。 */
   pending?: boolean;
+  /** 送信開始後にセッションが切り替わったため、下書き復元などを中止した。 */
+  sessionChanged?: boolean;
 }
 
 export interface ApiResultInfo {

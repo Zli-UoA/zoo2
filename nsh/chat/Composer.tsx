@@ -5,6 +5,7 @@ import { showConfirm } from "../ui/confirm";
 import { canInsertTextAtCursor } from "../src/capabilities";
 import { EmojiPickerSheet } from "../emojis/EmojiPickerSheet";
 import { t } from "nsh/i18n";
+import { sameAuthIdentity } from "../src/auth";
 import { draftKey, type Session } from "../src/session";
 import { MAX_ATTACHMENTS_PER_MESSAGE } from "../src/attachments";
 import { DRAFT_TRANSLATION_OPTIONS, isTranslationTextTooLong, type DraftTranslationOption, type TranslationForm, type TranslationTarget } from "../src/translation";
@@ -330,6 +331,7 @@ export function Composer(props: {
       )
       .map((item) => item.attachment);
     const wasEncrypted = encrypted();
+    const authAtSend = session.auth();
     const result = session.sendMessage(
       content,
       parentId,
@@ -343,6 +345,15 @@ export function Composer(props: {
     }
     void result.then((outcome) => {
       sending.set(false);
+      const latestAuth = session.auth();
+      if (
+        outcome.sessionChanged ||
+        !authAtSend ||
+        !latestAuth ||
+        !sameAuthIdentity(latestAuth, authAtSend)
+      ) {
+        return;
+      }
       if (wasEncrypted) {
         if (outcome.ok) {
           if (draft() === content) {
