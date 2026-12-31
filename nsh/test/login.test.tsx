@@ -189,6 +189,7 @@ test("signs in with OIDC authorization code and PKCE through the system browser"
   expect(state).not.toBe("");
   expect(expectedNonce).not.toBe("");
   expect(authorizeChallenge).not.toBe("");
+  expect(app.storage()[`zoo.nsh.reauth.pending.${state}`]).toBe("1");
 
   await app.openWithUrl(
     `works.zli.zoo.nsh://oauth/login?code=wrong-code&state=wrong-state`,
@@ -203,6 +204,7 @@ test("signs in with OIDC authorization code and PKCE through the system browser"
   expect(tokenCalls).toBe(1);
   expect(meAuthorization).toBe("Bearer browser-access");
   expect(app.shows("id:oidc-browser-login")).toBe(false);
+  expect(app.storage()[`zoo.nsh.reauth.pending.${state}`]).toBeUndefined();
 
   const stored = JSON.parse(app.storage()["zoo.nsh.auth"] ?? "null") as Record<
     string,
@@ -305,6 +307,10 @@ test("cancels a pending browser sign-in without saving credentials", async () =>
     `works.zli.zoo.nsh://oauth/reauth?code=late-code&state=${encodeURIComponent(state)}`,
   );
   await app.waitFor("text:Sign in with browser");
+  await app.waitUntil(
+    () =>
+      !Object.keys(app.storage()).some((key) => key.startsWith("zoo.nsh.reauth.")),
+  );
   expect(app.storage()["zoo.nsh.auth"]).toBeUndefined();
   expect(
     app.requests().filter((request) => request.method === "POST" && request.url.endsWith("/token"))

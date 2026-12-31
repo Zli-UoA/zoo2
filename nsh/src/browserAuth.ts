@@ -6,6 +6,8 @@ export const BROWSER_AUTH_SCHEME = "works.zli.zoo.nsh";
 export const BROWSER_AUTH_CALLBACK_PATH = "/auth/reauth-callback.html";
 /** Shared with frontend/public/auth/reauth-callback.js. */
 export const BROWSER_AUTH_STORAGE_PREFIX = "zoo.nsh.reauth.";
+/** 待機中の認可要求を示す印。コールバックはこれがあるときだけ認可コードを保存する。 */
+export const BROWSER_AUTH_PENDING_PREFIX = "zoo.nsh.reauth.pending.";
 export const BROWSER_AUTH_TIMEOUT_MS = 10 * 60 * 1000;
 
 export type BrowserAuthErrorCode =
@@ -114,6 +116,7 @@ export function waitForAuthorizationCode(
 ): Promise<string> {
   return new Promise<string>((resolve, reject) => {
     const storageKey = `${BROWSER_AUTH_STORAGE_PREFIX}${request.state}`;
+    const pendingKey = `${BROWSER_AUTH_PENDING_PREFIX}${request.state}`;
     const login = request.purpose === "login";
     let done = false;
     let stopOpen: (() => void) | null = null;
@@ -134,6 +137,7 @@ export function waitForAuthorizationCode(
       poll = null;
       // 完了・拒否・キャンセル・期限切れのどの経路でも、使い捨ての保存エントリを残さない。
       void Storage.removeItem(storageKey).catch(() => {});
+      void Storage.removeItem(pendingKey).catch(() => {});
     };
     const fail = (error: BrowserAuthError) => {
       if (done) return;
@@ -202,15 +206,28 @@ export function waitForAuthorizationCode(
       if (!done) void Storage.getItem(storageKey).then(acceptStored).catch(() => {});
     }, 500);
 
-    void openUrl(request.url).then(
-      (result) => {
-        if (!result.opened) {
+    // コールバック（Web）が古い認可コードを保存しないよう、待機中である印を先に置く。
+    void (async () => {
+      try {
+        await Storage.setItem(pendingKey, "1");
+      } catch {
+        // 印を置けない環境でも、カスタムスキームや既存の通知経路で続ける。
+      }
+      if (done) {
+        // 印の書き込み中にキャンセル・期限切れになった場合は残さない。
+        void Storage.removeItem(pendingKey).catch(() => {});
+        return;
+      }
+      void openUrl(request.url).then(
+        (result) => {
+          if (!result.opened) {
+            fail(new BrowserAuthError("open_failed", "Could not open the sign-in page"));
+          }
+        },
+        () => {
           fail(new BrowserAuthError("open_failed", "Could not open the sign-in page"));
-        }
-      },
-      () => {
-        fail(new BrowserAuthError("open_failed", "Could not open the sign-in page"));
-      },
-    );
+        },
+      );
+    })();
   });
 }

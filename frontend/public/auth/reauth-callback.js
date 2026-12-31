@@ -28,13 +28,21 @@
   }
   // NSH クライアントは BroadcastChannel を購読できないので、同じオリジンの localStorage
   // （NSH の Storage が使う nsh:<app id>: の領域）に一度だけ置く。NSH 側が読んだら消す。
-  // NSH の認可リクエストだけが state に nsh_ の接頭辞を付けるため、既存 Web の再認証では残さない。
+  // キャンセル・期限切れのあとに遅れて戻ってきた認可コードを残さないよう、待機中の印がある
+  // ときだけ保存する。既存 Web の再認証では state が nsh_ で始まらないため保存しない。
   try {
     if (message.state && message.state.indexOf("nsh_") === 0) {
-      localStorage.setItem(
-        "nsh:works.zli.zoo.nsh:zoo.nsh.reauth." + message.state,
-        JSON.stringify(message),
-      );
+      var pendingKey = "nsh:works.zli.zoo.nsh:zoo.nsh.reauth.pending." + message.state;
+      var resultKey = "nsh:works.zli.zoo.nsh:zoo.nsh.reauth." + message.state;
+      if (localStorage.getItem(pendingKey) === "1") {
+        localStorage.setItem(resultKey, JSON.stringify(message));
+        // 書き込みの直前に待機が終わっていた場合は、書き戻しを消す。
+        if (localStorage.getItem(pendingKey) !== "1") {
+          localStorage.removeItem(resultKey);
+        } else {
+          localStorage.removeItem(pendingKey);
+        }
+      }
     }
   } catch {
     // localStorage が使えない環境では上の postMessage / BroadcastChannel に任せる。
