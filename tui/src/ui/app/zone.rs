@@ -129,6 +129,30 @@ pub(in crate::ui) struct ZoneSync {
 }
 
 impl ZoneSync {
+    /// 保存の後のサーバーの値（取得、または重ならなかった保存の応答）が示した自動のゾーンで、送った
+    /// 検出値の反映を確かめる。応答を失った検出値が反映されていたら、それを返して再送をやめる（後で
+    /// 別の端末が保存したゾーンを上書きしない）。最初のゾーンとして送った値なら、それも返す（公開の
+    /// 案内を1回出す）。送信中なら、その保存の応答を失っても反映済みとして覚える。
+    fn confirm(&mut self, zone: &OwnZone) -> (Option<String>, Option<String>) {
+        if !zone.automatic || zone.name.is_none() {
+            return (None, None);
+        }
+        if self.in_flight {
+            self.read_while_sending = zone.name.clone();
+        }
+        let mut landed = None;
+        if zone.name == self.unsure {
+            landed = self.unsure.take();
+            self.retry_at = None;
+        }
+        let applied = if zone.name == self.pending_first {
+            self.pending_first.take()
+        } else {
+            None
+        };
+        (landed, applied)
+    }
+
     /// アカウントのゾーンを採る。手動になったら、応答を失った検出値と再試行の予定を捨てる（Web と
     /// 同じ）。後で別の端末が自動へ戻してそのゾーンを保存しても、古い検出値で上書きしない。
     /// 応答を失った検出値を捨てたら true（その時点の端末のゾーンを前回の値として残す）。
@@ -269,21 +293,7 @@ impl App {
         let sync = &mut self.own.zone;
         if fresh && let Some(zone) = OwnZone::from_profile(profile) {
             if sync.read_saves == sync.saves {
-                if zone.automatic && zone.name.is_some() {
-                    if sync.in_flight {
-                        sync.read_while_sending = zone.name.clone();
-                    }
-                    // 応答を失った検出値が反映されていた: この端末の前回の値にし、再送しない
-                    // （後で別の端末が保存したゾーンを上書きしない）。
-                    if zone.name == sync.unsure {
-                        landed = sync.unsure.take();
-                        sync.retry_at = None;
-                    }
-                    // 最初のゾーンなら、公開の案内を1回出す。
-                    if zone.name == sync.pending_first {
-                        applied = sync.pending_first.take();
-                    }
-                }
+                (landed, applied) = sync.confirm(&zone);
                 dropped = sync.adopt(zone);
                 sync.settling = false;
                 // 送信中の保存（ステータス・本人メニュー・タイムゾーン）の応答が、この取得より前の
@@ -330,9 +340,13 @@ impl App {
             // 手動かもしれない）。表示も再送の扱いも変えず、全部の応答の後の読み直しに任せる（Web
             // の保存の応答と同じ）。
             let mut dropped = false;
+            let (mut landed, mut applied): (Option<String>, Option<String>) = (None, None);
             if sync.overlapped {
                 sync.settling = true;
             } else {
+                // 重ならなかった応答は、取得と同じく送った検出値の反映を確かめる（ステータスの保存の
+                // 応答が、応答を失った検出値を示したときも、再送して後の別の端末の値を上書きしない）。
+                (landed, applied) = sync.confirm(&zone);
                 // 重なりの後の応答（重なった保存はすべて応答済み）。取得中でなければサーバーの最新
                 // の値で、読み直しが古い版で捨てられても待ち続けない。取得中なら、その取得が別の
                 // 端末の後の変更を読んだかもしれないので、取得（と読み直し）の結果まで待つ。
@@ -341,6 +355,13 @@ impl App {
             }
             if dropped {
                 self.settle_dropped_detection();
+            }
+            if let Some(zone) = landed {
+                self.remember_detected(&zone);
+            }
+            if let Some(zone) = applied {
+                self.remember_detected(&zone);
+                self.notify(applied_notice(&zone));
             }
         }
     }
@@ -1539,6 +1560,24 @@ mod tests {
         app.zone_read_started();
         app.zone_read(&first_read(Some("America/Chicago"), true));
         // The device did not move: Paris is not sent again over Chicago.
+        app.own.zone.retry_at = Some(Instant::now());
+        app.retry_device_zone();
+        app.check_device_zone(true);
+        assert!(!app.own.zone.in_flight);
+    }
+
+    #[tokio::test]
+    async fn a_status_save_answer_showing_a_detection_applied_after_a_lost_answer_stops_sending_it()
+    {
+        let server = MockServer::start().await;
+        let mut app = paris_sent_without_an_answer(&server).await;
+        // A status save that did not overlap the time zone save answers with Paris applied.
+        app.zone_saved(&first_read(Some("Europe/Paris"), true));
+        assert!(app.own.zone.unsure.is_none());
+        assert!(app.own.zone.retry_at.is_none());
+        // Later another device saves Chicago: Paris is not sent again over it.
+        app.zone_read_started();
+        app.zone_read(&first_read(Some("America/Chicago"), true));
         app.own.zone.retry_at = Some(Instant::now());
         app.retry_device_zone();
         app.check_device_zone(true);
