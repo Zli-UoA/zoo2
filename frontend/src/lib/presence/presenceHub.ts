@@ -37,6 +37,8 @@ export const IDLE_MS = 60 * 60_000;
 /** One heartbeat keeps the user active for at most this long on the server. */
 export const LEASE_MS = 90_000;
 export const HEARTBEAT_MS = 30_000;
+/** How often the own settings are read again while a failed pause save holds notifications. */
+const HELD_READ_RETRY_MS = 30_000;
 export const QUERY_MS = 30_000;
 /** Extra queries for a changed set of targets wait at least this long after the previous one. */
 export const MIN_QUERY_GAP_MS = 5_000;
@@ -494,6 +496,8 @@ export class PresenceHub {
   stop() {
     this.suspend();
     this.stopped = true;
+    window.clearTimeout(this.heldReadTimer);
+    this.heldReadTimer = undefined;
     this.abort.abort();
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     this.listeners.clear();
@@ -945,7 +949,20 @@ export class PresenceHub {
       this.readFailed = true;
       // Keep the last known values; a missing own status can be retried.
       if (!this.stopped && !this.own.status) this.setOwn({ profileFailed: true });
+      // A pause save whose outcome is unknown holds the desktop app's notifications until a read
+      // answers: keep reading at an interval (the connection may come back without an `online`
+      // event), not only on opening the menu.
+      if (!this.stopped && this.pauseUnknownSince !== null) this.retryHeldRead();
     }
+  }
+  /** The next read while a failed pause save holds notifications (see `readOwn`). */
+  private heldReadTimer: number | undefined;
+  private retryHeldRead() {
+    if (this.heldReadTimer !== undefined) return;
+    this.heldReadTimer = window.setTimeout(() => {
+      this.heldReadTimer = undefined;
+      if (!this.stopped && this.pauseUnknownSince !== null) void this.loadOwn();
+    }, HELD_READ_RETRY_MS);
   }
 
   /**
