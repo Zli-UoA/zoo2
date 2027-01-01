@@ -140,7 +140,7 @@ jobs:
     needs: version
     if: needs.version.outputs.run_build == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -169,7 +169,7 @@ jobs:
     needs: version
     if: needs.version.outputs.run_build == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -206,7 +206,7 @@ jobs:
       matrix:
         abi: [arm64-v8a, armeabi-v7a, x86_64]
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -240,7 +240,8 @@ jobs:
             ls -l dist/android
             APK=$(find dist/android -maxdepth 1 -name "Zoo-NSH-*-android-*.apk" -print -quit)
             test -n "$APK"
-            APKSIGNER=$(find "$ANDROID_HOME" -path "*/build-tools/*/apksigner" -type f | sort | tail -1)
+            APKSIGNER=$(find -L "$ANDROID_HOME" -path "*/build-tools/*/apksigner" -type f | sort | tail -1)
+            test -x "$APKSIGNER"
             "$APKSIGNER" verify --print-certs "$APK" | tee "$RUNNER_TEMP/apksigner.txt"
             grep -Fq "Signer #1 certificate SHA-256 digest: 13d5b6f2496e66d5d1b89df79ee64e54eee80185a1193197883cf880a14930c6" "$RUNNER_TEMP/apksigner.txt"
           '
@@ -258,7 +259,7 @@ jobs:
     if: needs.version.outputs.run_build == 'true'
     environment: nsh-release
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -313,7 +314,7 @@ jobs:
       )
     environment: nsh-release
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     permissions:
       contents: write
     steps:
