@@ -221,6 +221,29 @@ describe("syncDeviceZone", () => {
     expect(saves).toEqual(["Europe/Paris", "Asia/Tokyo"]);
     stop();
   });
+  it("keeps sending the zone it went back to while only an older zone is shown", async () => {
+    vi.useFakeTimers();
+    deviceZone("Europe/Paris");
+    const { hub, saves } = fakeHub({ name: "Asia/Tokyo", automatic: true });
+    const lost = async (name: string): Promise<OwnProfile> => {
+      saves.push(name);
+      throw new Error("no answer");
+    };
+    hub.saveZone.mockImplementationOnce(lost).mockImplementationOnce(lost);
+    const stop = syncDeviceZone(hub as unknown as PresenceHub);
+    await vi.advanceTimersByTimeAsync(0);
+    // The device goes back to Tokyo, the zone still shown, and that save's answer is lost too.
+    vi.restoreAllMocks();
+    deviceZone("Asia/Tokyo");
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS + 100);
+    expect(saves).toEqual(["Europe/Paris", "Asia/Tokyo"]);
+    // Something else changes (no zone read): Tokyo shown is still from before Paris may have
+    // landed, so Tokyo is sent again.
+    hub.set(hub.getOwn().zone, { dndUntil: 1 });
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS + 100);
+    expect(saves).toEqual(["Europe/Paris", "Asia/Tokyo", "Asia/Tokyo"]);
+    stop();
+  });
   it("does not keep a save that failed after the zone turned manual to send again", async () => {
     vi.useFakeTimers();
     deviceZone("Asia/Tokyo");
@@ -298,6 +321,67 @@ describe("syncDeviceZone", () => {
     await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS * 3);
     expect(saves).toEqual(["Europe/Paris"]);
     expect(hub.getOwn().zone).toEqual({ name: "America/Chicago", automatic: true });
+    stop();
+  });
+
+  it("does not send a detection again once a read shows it applied after a lost answer", async () => {
+    vi.useFakeTimers();
+    deviceZone("Asia/Tokyo");
+    const { hub, saves } = fakeHub({ name: "Asia/Tokyo", automatic: true });
+    const stop = syncDeviceZone(hub as unknown as PresenceHub);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(saves).toEqual([]);
+    // The device moves to Paris; the save lands, but its answer is lost.
+    hub.saveZone.mockImplementationOnce(async (name: string) => {
+      saves.push(name);
+      throw new Error("no answer");
+    });
+    vi.restoreAllMocks();
+    deviceZone("Europe/Paris");
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS);
+    expect(saves).toEqual(["Europe/Paris"]);
+    // A read shows Paris applied; later another device saves Chicago.
+    hub.set({ name: "Europe/Paris", automatic: true });
+    hub.set({ name: "America/Chicago", automatic: true });
+    // The device did not move: Paris is not sent again over Chicago.
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS * 3);
+    expect(saves).toEqual(["Europe/Paris"]);
+    expect(hub.getOwn().zone).toEqual({ name: "America/Chicago", automatic: true });
+    stop();
+  });
+
+  it("does not send a detection again whose retry failed after a read showed it applied", async () => {
+    vi.useFakeTimers();
+    deviceZone("Asia/Tokyo");
+    const { hub, saves } = fakeHub({ name: "Asia/Tokyo", automatic: true });
+    const stop = syncDeviceZone(hub as unknown as PresenceHub);
+    await vi.advanceTimersByTimeAsync(0);
+    const lost = async (name: string): Promise<OwnProfile> => {
+      saves.push(name);
+      throw new Error("no answer");
+    };
+    hub.saveZone.mockImplementationOnce(lost);
+    vi.restoreAllMocks();
+    deviceZone("Europe/Paris");
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS);
+    expect(saves).toEqual(["Europe/Paris"]);
+    // The retry is on its way when a read shows Paris applied; then its answer is lost too.
+    let fail: (error: Error) => void = () => {};
+    hub.saveZone.mockImplementationOnce(async (name: string) => {
+      saves.push(name);
+      return new Promise<OwnProfile>((_, reject) => {
+        fail = reject;
+      });
+    });
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS + 100);
+    expect(saves).toEqual(["Europe/Paris", "Europe/Paris"]);
+    hub.set({ name: "Europe/Paris", automatic: true });
+    fail(new Error("no answer"));
+    await vi.advanceTimersByTimeAsync(0);
+    // Another device saves Chicago; this device did not move and sends nothing over it.
+    hub.set({ name: "America/Chicago", automatic: true });
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS * 3);
+    expect(saves).toEqual(["Europe/Paris", "Europe/Paris"]);
     stop();
   });
 
