@@ -182,7 +182,10 @@ class DeviceZoneSync(
             unsure = null
             retry?.cancel()
             cooling = false
+            retryAfterRead = false
             store.write(applied)
+            // 送り直しの応答を待つ間に確かめた。その応答も失ったら、反映済みとする（[confirmUnsure] と同じ）。
+            if (sending) confirmedWhileSending = applied
         }
         if (!stopped) onFirst(applied)
     }

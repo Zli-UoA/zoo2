@@ -443,6 +443,38 @@ class TimeZonesTest {
     }
 
     @Test
+    fun aFirstZoneShownDuringARetryWhoseAnswerIsAlsoLostCountsAsApplied() = runTest {
+        val account = Account()
+        val store = Store()
+        val first = mutableListOf<String>()
+        val sync = sync(account, store, { "Europe/Paris" }, first = first)
+        account.fail = IllegalStateException("timeout")
+        sync.start()
+        runCurrent()
+        // アカウントに値がないまま最初の保存の応答を失った。送り直しの応答を待つ間に、読み直しが自動で同じゾーンを示し、
+        // 送り直しの応答も失った。
+        account.gate = CompletableDeferred()
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        runCurrent()
+        assertEquals(2, account.sent.size)
+        account.zone.value = OwnZone("Europe/Paris", true)
+        runCurrent()
+        account.gate!!.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("Europe/Paris"), first)
+        // 反映済みとし、後で別の端末が選んだゾーンを、この端末の古い検出で上書きしない。
+        account.gate = null
+        account.fail = null
+        account.zone.value = OwnZone("Asia/Tokyo", true)
+        runCurrent()
+        advanceTimeBy(5 * minute)
+        sync.check()
+        runCurrent()
+        assertEquals(2, account.sent.size)
+        assertEquals("Europe/Paris", store.value)
+    }
+
+    @Test
     fun aFirstZoneResentAfterALostAnswerIsAnnouncedExactlyOnce() = runTest {
         val account = Account()
         val first = mutableListOf<String>()
