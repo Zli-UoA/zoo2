@@ -468,12 +468,12 @@ describe("LiveUserStatus", () => {
     state.profile = { ...state.profile, profile_rev: 1 };
     renderSlots();
     // The read own profile, then each save, with the revision of each value.
-    await waitFor(() => expect(state.setDnd).toHaveBeenCalledWith("me", null, 1, false));
+    await waitFor(() => expect(state.setDnd).toHaveBeenCalledWith("me", null, 1, false, false));
     await openMenu();
     await userEvent.hover(await screen.findByRole("menuitem", { name: /通知/ }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "30分" }));
     await waitFor(() =>
-      expect(state.setDnd).toHaveBeenLastCalledWith("me", state.profile.dnd_until, 2, false),
+      expect(state.setDnd).toHaveBeenLastCalledWith("me", state.profile.dnd_until, 2, false, false),
     );
     expect(typeof state.profile.dnd_until).toBe("string");
     // Each change was sent from the revision this tab showed.
@@ -481,7 +481,7 @@ describe("LiveUserStatus", () => {
     await openMenu();
     await userEvent.hover(await screen.findByRole("menuitem", { name: /通知.*オフ/ }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "通知を再開" }));
-    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 3, false));
+    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 3, false, false));
     expect(patchBodies().map((body) => body.base_rev)).toEqual([1, 2]);
     expect(state.setDnd).toHaveBeenCalledTimes(3);
     // Another tab saves a status: the pause is the same, but the app learns the newer revision
@@ -489,8 +489,23 @@ describe("LiveUserStatus", () => {
     const other = new BroadcastChannel("zoo:presence:own:me");
     other.postMessage({ kind: "profile", profile: { ...state.profile, profile_rev: 4 } });
     other.close();
-    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 4, false));
+    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 4, false, false));
     expect(state.setDnd).toHaveBeenCalledTimes(4);
+    // Offline: the app holds new notifications until this connection confirms the settings.
+    act(() => void window.dispatchEvent(new Event("offline")));
+    await waitFor(() => expect(state.setDnd).toHaveBeenLastCalledWith("me", null, 4, false, true));
+    const held = state.setDnd.mock.calls.length;
+    // Another device paused meanwhile. Back online, the settings are read once even though they
+    // looked fresh, and the app gets the pause together with the release.
+    const until = new Date(Date.now() + 3600_000).toISOString();
+    state.profile = { ...state.profile, dnd_until: until, profile_rev: 5 };
+    act(() => void window.dispatchEvent(new Event("online")));
+    await waitFor(() =>
+      expect(state.setDnd).toHaveBeenLastCalledWith("me", until, 5, false, false),
+    );
+    // The hold is released only with the settings read on this connection.
+    const released = state.setDnd.mock.calls.slice(held).filter((call) => call[4] === false);
+    expect(released.map((call) => call[1])).toEqual([until]);
   });
 
   it("adopts the current settings when a pause meets a change saved elsewhere", async () => {

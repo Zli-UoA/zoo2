@@ -1341,6 +1341,45 @@ describe("PresenceHub", () => {
     expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
   });
 
+  it("holds the own settings as unconfirmed from going offline until a read started after it answers", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn()).toMatchObject({ rev: 1, dndKnown: true });
+    expect(hub.getOwn().reconnectUnconfirmed).toBeFalsy();
+    const reads = () => env.client.get.mock.calls.length;
+    // A read started before going offline answers after it: it does not confirm this connection.
+    let answer!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (answer = resolve));
+    hub.noteRevision(1);
+    void hub.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    const before = reads();
+    env.fire(env.win, "offline");
+    expect(hub.getOwn().reconnectUnconfirmed).toBe(true);
+    // Another device pauses notifications meanwhile.
+    const until = new Date(Date.now() + 3600_000).toISOString();
+    env.server.profile = { ...env.server.profile, dnd_until: until, profile_rev: 2 };
+    answer();
+    env.server.profileDelay = Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().reconnectUnconfirmed).toBe(true);
+    // Back online: the settings looked fresh, but they are read once, and that read confirms.
+    env.fire(env.win, "online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toBe(before + 1);
+    expect(hub.getOwn()).toMatchObject({
+      rev: 2,
+      dndUntil: Date.parse(until),
+      reconnectUnconfirmed: false,
+    });
+    // Confirmed: coming online again without going offline reads nothing more.
+    env.fire(env.win, "online");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toBe(before + 1);
+  });
+
   it("reads the own settings once more when back online during a read that then fails", async () => {
     env = setup();
     // The first read started offline and fails only after the connection came back.
