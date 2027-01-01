@@ -2038,6 +2038,35 @@ struct PresenceStoreTests {
         #expect(client.heartbeats.last == 3600)
     }
 
+    @Test("ロックを解いて前面の zoo へ戻っただけなら操作に数えず、無操作 60 分の後は次の操作まで送らない")
+    func unlockReturnIsNotActivity() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { store.own.presence == .active }
+        // zoo を前面にしたままロックした。無操作 60 分を過ぎてからロックを解き、zoo へ戻った。
+        store.sceneChanged(active: false, background: true)
+        clock = at(4000)
+        store.deviceUnlocked()
+        clock = at(4001)
+        store.sceneChanged(active: true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.heartbeats.count == 1)
+        #expect(store.presence(of: "me") == nil)
+        // その後の操作で送る。
+        store.recordActivity()
+        try await until { client.heartbeats.count == 2 }
+        // ロックを解いた後、しばらくしてからほかのアプリから zoo へ切り替えたのは、開いた操作に数える。
+        store.sceneChanged(active: false, background: true)
+        clock = at(8000)
+        store.deviceUnlocked()
+        clock = at(8010)
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 3 }
+    }
+
     @Test("切断前に照会が失敗して待ちを延ばしていても、回線が戻ったら直ちに読み直す")
     func reconnectAfterFailedQuery() async throws {
         let client = PresenceStub()

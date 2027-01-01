@@ -47,6 +47,11 @@ final class PresenceStore {
     @ObservationIgnored private var online = true
     /// 起動後か、最後に前面にいた後でバックグラウンドへ移ったか。次に前面へ来たときだけ、開いた操作として数える。
     @ObservationIgnored private var reopening = true
+    /// 端末のロックを解いた時刻（保護されたデータが使えるようになった）。解いた直後に前面へ戻ったのは、ロックの前に前面にあった
+    /// zoo へ戻っただけなので、開いた操作に数えない（ほかのアプリから zoo へ切り替えたときは数える）。
+    @ObservationIgnored private var unlockedAt: Date?
+    /// ロックを解いた後、この時間内に前面へ戻ったら、ロックの前に前面にあった zoo へ戻ったとみなす。
+    static let unlockReturnWindow: TimeInterval = 3
     @ObservationIgnored private var heartbeatTimer: Task<Void, Never>?
     @ObservationIgnored private var queryTimer: Task<Void, Never>?
     @ObservationIgnored private var dndTimer: Task<Void, Never>?
@@ -171,10 +176,25 @@ final class PresenceStore {
         refreshNotificationPause()
         if reopening {
             reopening = false
-            recordActivity()
+            let unlocked = unlockedAt.map { now().timeIntervalSince($0) } ?? .infinity
+            unlockedAt = nil
+            if (0...Self.unlockReturnWindow).contains(unlocked) {
+                // ロックを解いて前面へ戻っただけ（フォーカスの変化）。操作には数えず、送信は期限と操作の条件で判定する
+                // （無操作 60 分や 90 秒の期限を過ぎていれば、次の操作まで送らない）。
+                pumpHeartbeat()
+            } else {
+                recordActivity()
+            }
         }
         query.wake()
         pumpQuery()
+    }
+
+    /// 端末のロックを解いた（`UIApplication.protectedDataDidBecomeAvailableNotification`）。直後に前面へ戻っても操作に数えない。
+    /// パスコードのない端末ではこの通知がないので、ロックを解いて戻るのも開いた操作に数える。
+    func deviceUnlocked() {
+        guard !stopped else { return }
+        unlockedAt = now()
     }
 
     /// ウィンドウ（シーン）の画面が閉じた。そのウィンドウを前面の数から外す（切断の前に背面へ移らなかった場合）。
