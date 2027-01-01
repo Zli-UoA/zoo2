@@ -337,6 +337,12 @@ final class TimeZoneStore {
                 memory.value = pending
             }
         }
+        // 応答を失った検出値を、保存の後に受け取ったゾーン（取得・保存の応答・ほかの保存）が自動で示したら、反映済みとする。
+        // 前回の検出値にして送り直さない（後で別の端末が保存したゾーンを上書きしない）。読み直しを待つ間の値は数えない。
+        if zone.automatic, !awaitingRead, let name = zone.name, unsure == name {
+            clearFailure()
+            memory.value = name
+        }
         // 自動になった（自動のまま受け取った）なら、この端末の値と合っているかを確かめる。
         check()
     }
@@ -450,6 +456,8 @@ final class TimeZoneStore {
                     failedAt = now()
                     failedZone = zone
                     unsure = zone
+                    // 送る前に読み始めた取得の値では、反映を確かめない（保存より前の値かもしれない）。読み直してもらう。
+                    generation += 1
                     scheduleRetry()
                 } else {
                     // 送った後に手動になっていたら（今は自動に戻っていても）、失敗も送り直しも残さない（手動になるたびに消すのと同じ）。

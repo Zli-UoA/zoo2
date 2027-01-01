@@ -843,6 +843,76 @@ struct UserTimeZoneTests {
         #expect(harness.client.sent.last == ["time_zone": .string("Europe/Paris")])
     }
 
+    @Test("応答を失った検出値を、後の読み直しが自動で示したら反映済みとし、送り直さず、ほかの端末が後で保存したゾーンも上書きしない")
+    func readConfirmsUnsureDetection() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
+        harness.client.failures = [URLError(.timedOut)]
+        let store = harness.store()
+        store.retryDelay = .milliseconds(300)
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.sent.count == 1 && !harness.client.waiting }
+        // 応答は失ったが、サーバーでは確定していた。
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)), from: store.beginRead())
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(harness.client.sent.count == 1)
+        // ほかの端末がロンドンを自動で保存した。この端末の値は変わっていないので送らない。
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Europe/London", automatic: true)), from: store.beginRead())
+        try await settle()
+        #expect(harness.client.sent.count == 1)
+    }
+
+    @Test("送る前に読み始めた取得の値では、応答を失った検出値の反映を確かめず、読み直す")
+    func earlierReadDoesNotConfirmUnsureDetection() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
+        let store = harness.store()
+        var rereads = 0
+        store.onSuperseded = { rereads += 1 }
+        store.retryDelay = .milliseconds(300)
+        store.sceneChanged(active: true)
+        harness.client.hold = true
+        harness.client.failures = [URLError(.timedOut)]
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.waiting }
+        let earlier = store.beginRead()
+        harness.client.hold = false
+        try await waitUntil { !harness.client.waiting }
+        try await settle()
+        // 送る前に読み始めた取得（値は仮に東京）。保存より前の値かもしれないので使わない。
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)), from: earlier)
+        #expect(rereads >= 1)
+        // 読み直しがロンドンを示したら、時間をおいて送り直す。
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.sent.count == 2 }
+        #expect(harness.client.sent.last == ["time_zone": .string("Asia/Tokyo")])
+    }
+
+    @Test("送り直しの応答を待つ間に取得が東京を示し、送り直しの応答も失ったら、全部の応答の後の読み直しで反映済みとする")
+    func readDuringLostRetryConfirms() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
+        harness.client.failures = [URLError(.timedOut), URLError(.timedOut)]
+        let store = harness.store()
+        var rereads = 0
+        store.onSuperseded = { rereads += 1 }
+        store.retryDelay = .milliseconds(100)
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.sent.count == 1 && !harness.client.waiting }
+        harness.client.hold = true
+        try await waitUntil { harness.client.sent.count == 2 && harness.client.waiting }
+        let tokyo = OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        store.receiveRead(tokyo, from: store.beginRead())
+        harness.client.hold = false
+        try await waitUntil { !harness.client.waiting }
+        try await settle()
+        #expect(rereads >= 1)
+        store.receiveRead(tokyo, from: store.beginRead())
+        // ほかの端末がロンドンを自動で保存しても、この端末の古い検出で上書きしない。
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await settle()
+        #expect(harness.client.sent.count == 2)
+    }
+
     @Test("未設定のアカウントで端末の値が拒否されたら送り直さず、手動にすると UTC から選べる")
     func rejectedFirstZone() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: nil, automatic: true))
