@@ -422,6 +422,28 @@ describe("PresenceHub", () => {
     expect(hub.getOwn().presence).toBeUndefined();
   });
 
+  it("reports the first operation after the lease ran out, even within 15 seconds of the last", async () => {
+    env = setup();
+    env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    // The sends at 30, 60 and 90 s fail; an operation at 85 s is written within the lease.
+    env.server.failBeat = true;
+    await vi.advanceTimersByTimeAsync(85_000);
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(7_000);
+    const failed = env.count("/api/presence/heartbeat");
+    // Back at 92 s. The operation at 95 s is the first after the lease ran out: it is sent at
+    // once, and the periodic sends go on after it.
+    env.server.failBeat = false;
+    await vi.advanceTimersByTimeAsync(3_000);
+    env.fire(env.win, "keydown");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(failed + 1);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.count("/api/presence/heartbeat")).toBe(failed + 2);
+  });
+
   it("switches back to auto from a tab that does not send, and reports a failed send", async () => {
     const locks = new FakeLocks();
     const releaseOther = locks.occupy();
@@ -1686,6 +1708,27 @@ describe("PresenceHub", () => {
     const settled = env.client.get.mock.calls.length;
     await vi.advanceTimersByTimeAsync(120_000);
     expect(env.client.get.mock.calls.length).toBe(settled);
+  });
+
+  it("drops the retry of a held read once a read answers before it", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    env.server.patchDelay = new Promise(() => {});
+    void hub.pauseNotifications(Date.now() + 30 * 60_000).catch(() => {});
+    await vi.advanceTimersByTimeAsync(15_000);
+    env.client.get.mockRejectedValue(new Error("down"));
+    await vi.advanceTimersByTimeAsync(105_000);
+    expect(hub.getOwn().dndSettling).toBe(true);
+    const held = vi.getTimerCount();
+    // Back, and the menu opened before the retry was due: that read answers and ends the hold,
+    // and the retry's timer goes with it.
+    env.client.get.mockImplementation(async () => env.server.profile);
+    hub.retryOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hub.getOwn().dndSettling).toBe(false);
+    expect(vi.getTimerCount()).toBe(held - 1);
   });
 
   it("keeps the own lamp unknown for a save answered after going offline", async () => {
