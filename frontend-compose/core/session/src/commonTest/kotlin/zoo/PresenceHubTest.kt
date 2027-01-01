@@ -1617,6 +1617,38 @@ class PresenceHubTest {
     }
 
     @Test
+    fun unlockingTheScreenWithZooInFrontIsNotAnOperationButSwitchingBackToZooIs() = runTest {
+        val server = Server(this)
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // zoo を前面にしたまま画面を消し（画面オフの通知が先）、60分を過ぎてからロックを解除した。
+        hub.update(online = true, visible = true, interactive = false)
+        hub.update(online = true, visible = false, interactive = false)
+        advanceTimeBy(61 * minute)
+        runCurrent()
+        val beats = server.beats().size
+        hub.update(online = true, visible = false, interactive = true)
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(beats, server.beats().size, "ロックの解除で前面に戻っただけでは送らない")
+        assertNull(hub.own.value.presence)
+        // 画面オフと背面が同時に届いた場合も同じ。
+        hub.update(online = true, visible = false, interactive = false)
+        advanceTimeBy(minute)
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(beats, server.beats().size)
+        assertNull(hub.own.value.presence)
+        // ほかのアプリに切り替えてから zoo に戻したのは、zoo を開く操作。直ちに送る。
+        hub.update(online = true, visible = false, interactive = true)
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(beats + 1, server.beats().size)
+        assertEquals(Presence.Active, hub.own.value.presence)
+    }
+
+    @Test
     fun aPauseSaveWithAnUnknownResultKeepsReadingAtAnIntervalUntilAReadSucceeds() = runTest {
         val server = Server(this)
         server.rev = 5

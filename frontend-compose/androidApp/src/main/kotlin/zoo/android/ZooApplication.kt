@@ -90,6 +90,10 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
         screens.update(screen, visible, resumed)
         if (resumed) retryPinnedCleanup(app)
         sessions.current?.let {
+            // 画面オフで Activity が止まると、ACTION_SCREEN_OFF より先にここへ来ることがある。前面・背面を渡す前に今の
+            // 画面の状態を渡し、画面オフで背面になったことを在席の処理が見分けられるようにする（ロックの解除で前面に
+            // 戻っただけでは操作に数えない。docs/user-status.md）。
+            if (it.platform.env.interactive != power.isInteractive) it.interactive(power.isInteractive)
             it.platform.visible(screens.visible)
             if (hadCallScreen && screens.callScreen == null) it.phone.controller.stopCameraInBackground()
             it.updateNetworkStatus(returning && screens.onlyVisible(screen))

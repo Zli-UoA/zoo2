@@ -300,6 +300,11 @@ class PresenceHub(
         this.online = online
         this.visible = visible
         this.interactive = interactive
+        // 画面が消えたときに zoo が前面だった（画面オフで背面になった）か。ロックを解除して前面に戻っただけでは、zoo を
+        // 開く操作に数えない（デスクトップの復帰通知と同じ）。画面オンの間に背面にしたら（ほかのアプリへの切り替え）、
+        // 次に前面にしたのは開く操作。
+        if (!interactive && (wasInteractive && (wasVisible || visible) || !visible && wasVisible)) hiddenWithScreen = true
+        else if (interactive && !visible && wasVisible) hiddenWithScreen = false
         if (!interactive && wasInteractive) {
             // 画面オフでは送らない。サーバーのリースで離席になる。画面オンだけでは操作に数えない。
             heartbeatLoop?.cancel()
@@ -332,8 +337,11 @@ class PresenceHub(
             scheduleQuery(0, wake = true)
         }
         if (visible && !wasVisible) {
-            // 前面に戻したのは zoo を開く操作。別の端末での手動設定や通知の一時停止も読み直す。
-            recordActivity()
+            // 前面に戻したのは zoo を開く操作（画面オフの前から前面だった zoo がロックの解除で戻ったときは除く）。
+            // 別の端末での手動設定や通知の一時停止も読み直す。
+            val reopened = !hiddenWithScreen
+            hiddenWithScreen = false
+            if (reopened) recordActivity()
             expireDnd()
             refreshOwn(fresh = true)
             scheduleQuery(0, wake = true)
@@ -343,8 +351,11 @@ class PresenceHub(
         }
     }
 
+    /** 画面オフで zoo が背面になった。次に前面に戻っても、zoo を開く操作に数えない（[update]）。 */
+    private var hiddenWithScreen = false
+
     /**
-     * zoo での本人の操作（タップ、キー、スクロール、前面に戻す）。無操作・失効の後の最初の操作と、開いたときは直ちに送り、
+     * zoo での本人の操作（タップ、キー、スクロール、ほかのアプリから前面に戻す）。無操作・失効の後の最初の操作と、開いたときは直ちに送り、
      * それ以外は30秒ごとの送信に任せる。
      */
     fun recordActivity() {
