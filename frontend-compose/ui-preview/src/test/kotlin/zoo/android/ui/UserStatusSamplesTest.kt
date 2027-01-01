@@ -195,6 +195,25 @@ class UserStatusSamplesTest {
     }
 
     @Test
+    fun theDatePickerFollowsTheAppLanguageRatherThanTheDevice() {
+        // 端末は日本語（ja-rJP）、アプリの表示言語は英語。
+        val editor = UserStatusEditorState(UserStatus("🍱", "昼休み"))
+        ui.setContent {
+            ProvideAppTextStyle("en") {
+                UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                    now = { now }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) {}
+            }
+        }
+        ui.onNodeWithText("日時を指定").performScrollTo().performClick()
+        // 月名・日付の読み上げ・Material の見出しと操作の説明が英語になる。
+        ui.onNodeWithText("December 2026", substring = true, useUnmergedTree = true).assertExists()
+        ui.onNodeWithText("2026年12月", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        ui.onNode(hasText("December 28, 2026", substring = true) and hasClickAction()).assertExists()
+        ui.onNodeWithContentDescription("Switch to text input mode", substring = true, useUnmergedTree = true).assertExists()
+        ui.onNode(hasContentDescription("Current selection", substring = true), useUnmergedTree = true).assertExists()
+    }
+
+    @Test
     fun aRepeatedTimeIsResolvedWhenTheChoiceIsConfirmed() {
         // ニューヨークの夏時間が終わる 2026-11-01。1 回目の 1:30（EDT、05:30Z）の前の 1:20 に開き、1:30 を過ぎてから
         // 1:30 で決定すると、まだ来ていない 2 回目の 1:30（EST、06:30Z）を期限にする。
