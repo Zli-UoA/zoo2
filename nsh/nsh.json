@@ -1,0 +1,89 @@
+{
+  "name": "Zoo NSH",
+  "id": "works.zli.zoo.nsh",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "schemes": [
+    "works.zli.zoo.nsh"
+  ],
+  "build": 1,
+  "nsh": ">=0.12.0, <0.13",
+  "window": {
+    "title": "Zoo NSH",
+    "defaultSize": {
+      "width": 1080,
+      "height": 760
+    },
+    "minSize": {
+      "width": 360,
+      "height": 520
+    }
+  },
+  "statusBar": {
+    "foreground": "auto"
+  },
+  "dependencies": {
+    "zoo-native": {
+      "path": "ext/zoo-native"
+    },
+    "nsh-secure-storage": "0.6.1",
+    "nsh-extra": {
+      "version": "^0.12",
+      "features": [
+        "push"
+      ]
+    }
+  },
+  "web": {
+    "host": "./host.js"
+  },
+  "capabilities": {
+    "network": {
+      "hosts": [
+        "*"
+      ]
+    },
+    "webview": {
+      "hosts": [
+        "localhost"
+      ],
+      "media": [
+        "microphone",
+        "camera"
+      ]
+    },
+    "host": [
+      "mfm.click",
+      "push.status",
+      "push.subscribe",
+      "push.unsubscribe",
+      "camera.startQr",
+      "camera.stopQr",
+      "reauth.start",
+      "reauth.stop"
+    ],
+    "windows": true,
+    "statusBar": true,
+    "clipboard": true,
+    "picker": true,
+    "audio": true,
+    "openUrl": true,
+    "notifications": true,
+    "fs": {
+      "read": [
+        "${pluginDir}/locales"
+      ]
+    }
+  },
+  "android": {
+    "permissions": [
+      "android.permission.MODIFY_AUDIO_SETTINGS"
+    ]
+  },
+  "ios": {
+    "infoPlist": {
+      "NSMicrophoneUsageDescription": "Zoo uses the microphone for voice calls.",
+      "NSCameraUsageDescription": "Zoo uses the camera to scan verification QR codes and for video calls."
+    }
+  }
+}

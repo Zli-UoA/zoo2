@@ -1,0 +1,1585 @@
+_version: 1
+
+app:
+  name: Zoo
+
+login:
+  title: Sign in to Zoo
+  subtitle: Sign in with your AuthZ account in the browser, or connect to a development server.
+  oidcTab: Account
+  devTab: Dev server
+  serverUrl: Server URL
+  issuer: OIDC issuer
+  clientId: Client ID
+  resource: Resource
+  scope: Scope
+  reauthRedirectUri: Login and re-authentication redirect URI
+  advanced: Advanced settings
+  hideAdvanced: Hide advanced settings
+  devServerUrl: Dev server URL
+  devUserId: Dev user ID
+  signIn: Sign in
+  signInBrowser: Sign in with browser
+  signInDevice: Sign in with a verification code
+  reconnect: Reconnect
+  signingIn: Signing in…
+  connecting: Connecting…
+  beforeStarting: Checking your session…
+  browserHint: Complete sign-in in the browser. This page continues automatically when you return.
+  waitingForBrowser: Waiting for browser sign-in…
+  openBrowser: Open sign-in page
+  browserTimeout: Sign-in timed out. Try again.
+  browserOpenFailed: Couldn't open the sign-in page.
+  browserCallbackInvalid: The sign-in response didn't include an authorization code. Try again.
+  browserTokenInvalid: Couldn't verify the sign-in response. Try again.
+  oauthFailed: "Sign-in failed (%{error}). Check the server settings and try again."
+  deviceCodeHint: Open the verification page and enter this code.
+  openVerification: Open verification page
+  code: Code
+  waitingForApproval: Waiting for approval…
+  rejected: Sign-in was rejected.
+  expired: The code expired. Try again.
+  failed: Sign-in failed.
+  secureUrl: Only HTTPS URLs are allowed (HTTP is limited to localhost).
+
+chat:
+  title: Channels
+  loading: Loading…
+  loadingChannels: Loading channels…
+  loadingMessages: Loading messages…
+  emptyChannels: No channels yet.
+  emptyMessages: No messages yet.
+  join: Join
+  joined: Joined
+  membersOnly: Private
+  dm: Direct message
+  encrypted: Encrypted message
+  unavailable: Cannot decrypt this message.
+  sending: Sending…
+  send: Send
+  messagePlaceholder: "Write to #%{channel}…"
+  messagePlaceholderDm: Write a message…
+  thread: Thread
+  threadPlaceholder: Reply to thread…
+  threadEmpty: No replies yet.
+  reply: Reply
+  replies: "Replies · %{count}"
+  react: React
+  edit: Edit
+  delete: Delete
+  save: Save
+  editing: Editing message
+  editPlaceholder: Edit message…
+  edited: Edited
+  sendUnconfirmed: "Couldn't confirm it was sent"
+  restoreDraft: Back to draft
+  recheckDelivery: Check again
+  sendDraftFirst: Send the draft you're editing first
+  deleteConfirmTitle: Delete this message?
+  deleteConfirmDescription: This cannot be undone.
+  quickReactions: Quick reactions
+  emojiPicker: Choose emoji
+  emoji: Emoji
+  emojiSearch: Search emoji
+  emojiNoResults: No matching emoji
+  emojiGroups:
+    recent: Recent
+    smileysEmotion: Smileys & emotion
+    peopleBody: People & body
+    animalsNature: Animals & nature
+    foodDrink: Food & drink
+    travelPlaces: Travel & places
+    activities: Activities
+    objects: Objects
+    symbols: Symbols
+    flags: Flags
+  moreReactions: More
+  customEmoji: Custom emoji
+  kitchen: Emoji Kitchen
+  kitchenDescription: Combine two emojis with Emoji Kitchen.
+  kitchenLoading: Loading emojis...
+  kitchenLoadError: Couldn't load the emoji list.
+  kitchenFirst: First emoji
+  kitchenSecond: Second emoji
+  kitchenPreview: Combination preview
+  kitchenSearch: Search emojis
+  kitchenNoResults: No matching emojis
+  kitchenAdd: Add this combination
+  kitchenNotice: Emoji Kitchen images are loaded from Google.
+  kitchenUnsupported: This combination is not supported.
+  kitchenPreviewFallback: Preview image unavailable. You can still use this combination.
+  attach: Attach files
+  attachShort: Attach
+  uploading: Uploading…
+  attachmentTooLarge: "%{name} is too large to upload."
+  attachmentEmpty: This file is empty.
+  attachmentUnsupported: This kind of file can't be attached.
+  attachmentTooMany: You can attach up to 10 files to one message.
+  attachmentBlocked: For safety, this kind of file can't be opened.
+  attachmentTooLargeOpen: This attachment is too large to open.
+  attachmentDecrypting: Decrypting…
+  attachmentDecryptFailed: Couldn't decrypt this attachment.
+  attachmentDownloadFailed: Couldn't download this attachment.
+  attachmentPreviewUnavailable: This file type can't be previewed in the app.
+  attachmentImageFailed: Couldn't show this image.
+  attachmentPreviewTruncated: Showing the beginning of the file.
+  attachmentLoading: Loading attachment…
+  previewAttachment: Preview
+  playVideo: Play video
+  videoFailed: Couldn't play this video.
+  playAudio: Play audio
+  pauseAudio: Pause audio
+  seekAudio: Audio position
+  audioBuffering: Buffering…
+  audioFailed: Couldn't play this audio.
+  removeAttachment: Remove attachment
+  attachment: Attachment
+  openAttachment: Open attachment
+  sensitiveImage: Sensitive image
+  sensitiveAttachment: Sensitive attachment
+  showSensitive: Tap to show
+  hideSensitive: Hide
+  publicChannels: Public channels
+  selfDm: "%{name} (you)"
+  directMessage: Direct message
+  groupDm: Group DM
+  encryptedUnsupported: Sending to encrypted channels is not supported yet.
+  noChannelSelected: Choose a channel to read messages.
+  chooseChannel: Open a channel
+  back: Back
+  pin: Pin
+  unpin: Unpin
+  pinned: Pinned
+
+channels:
+  joined: Joined
+  title: Channels
+  browseShort: Browse
+  browseTitle: Browse channels
+  browseDescription: Public channels you can join.
+  browseSearch: Search by channel name
+  searchClear: Clear search
+  includeArchived: Include archived channels
+  sortLabel: Sort
+  sortCreatedDesc: Newest
+  sortCreatedAsc: Oldest
+  sortNameAsc: A–Z
+  sortNameDesc: Z–A
+  sortMembersDesc: Most members
+  sortMembersAsc: Fewest members
+  searchEmpty: No channels match your search.
+  browseEmpty: No public channels are available to join.
+  join: Join
+  joining: Joining…
+  joinError: Couldn't join this channel.
+  open: Open
+  memberCountOne: "%{count} member"
+  memberCount: "%{count} members"
+  archived: Archived
+  filterAll: All
+  filterUnread: Unread
+  filterThreads: Threads
+  pinned: Pinned
+  dms: Direct messages
+  unread: Unread messages
+  noUnreadChannels: No unread channels.
+  threadsLoading: Loading threads…
+  threadsEmpty: No active threads.
+  threadsLoadError: Couldn't load threads.
+  threadsLoadMore: Load more
+  threadReplies: "%{count} replies"
+
+notifications:
+  title: Notifications
+  short: Inbox
+  empty: No notifications yet.
+  markAllRead: Mark all read
+  markRead: Mark read
+  channel: Channel
+  channelSettings: Channel notification settings
+  channelScope: Account
+  forwardedPreview: Forwarded a message
+  notMember: Join this channel to change its notification settings.
+  levelTitle: Notification level
+  levelLoading: Loading notification settings…
+  levelAll: All messages
+  levelAllHelp: Get notified about regular posts too. Available in encrypted channels as well.
+  levelMentions: Mentions and replies (default)
+  levelMentionsHelp: Get notified about mentions, replies, DMs and reactions.
+  levelMute: Mute
+  levelMuteHelp: No regular notifications. Mentions of you and @channel / @here still reach you.
+  levelEncryptedHint: You can choose “All messages” even in encrypted channels.
+  levelError: Could not update the notification setting.
+  levelShortAll: All
+  levelShortMentions: Mentions
+  levelShortMute: Muted
+  device:
+    title: Device notifications
+    onDescription: Unread mentions, replies, DMs and other notifications appear as device notifications.
+    offDescription: Device notifications are turned off in the app.
+    permissionNeeded: Turn on device notifications to allow them in your system settings.
+    blocked: Allow notifications in your device settings.
+    unavailable: Device notifications are unavailable on this platform.
+    error: Could not update device notifications. Please try again.
+    body:
+      mention: "%{actor} mentioned you"
+      reply: "%{actor} replied to you"
+      dm: "%{actor} sent you a direct message"
+      reaction: "%{actor} reacted to your message"
+      channel_message: "%{actor} posted a message"
+      keyword: "%{actor} posted a message"
+      missed_call: "Missed call from %{actor}"
+      follow: "%{actor} followed you"
+      other: "%{actor} posted"
+  webPush:
+    title: Push notifications (Web)
+    onDescription: Notifications arrive even when Zoo is closed, through this browser's push service.
+    offDescription: Turn on to get notifications even when Zoo is closed.
+    unsupported: Push notifications aren't available in this browser. On iPhone and iPad, add Zoo to the Home Screen first.
+    unconfigured: Push notifications aren't configured on this server.
+    blocked: Allow notifications in your browser settings.
+    error: Couldn't update push notifications. Try again.
+    conflict: This browser's push subscription was used by another account. Turn it on again.
+  nativePush:
+    title: Push notifications
+    onDescription: Notifications arrive even when Zoo is closed.
+    offDescription: Turn on to get notifications even when Zoo is closed.
+    working: Updating…
+    registering: Registering this device…
+    unsupported: Push notifications aren't available on this platform.
+    unconfigured: Push notifications aren't configured on this server for this device.
+    blocked: Allow notifications in your device settings.
+    error: Couldn't update push notifications. Try again.
+    sendTest: Send test notification
+    testSending: Sending test notification…
+    testSent: Test notification sent.
+    testReceived: Test notification received.
+    testFailed: Couldn't send the test notification.
+  keywordsTitle: Keyword notifications
+  keywordsShort: Notify me when posts contain words I choose.
+  keywordsHint: Posts in channels you joined that contain a keyword appear in Zoo even when device notifications are off. Matching is case-sensitive. DMs, encrypted channels and muted channels are excluded.
+  keywordInput: Keyword
+  keywordDevice: Device notifications
+  keywordDeviceNew: Device notifications for new keyword
+  keywordDeviceRow: "Device notifications for %{keyword}"
+  keywordRemoveRow: "Remove %{keyword}"
+  keywordAdd: Add
+  keywordRemove: Remove
+  keywordReload: Reload
+  keywordDuplicate: This keyword is already registered.
+  keywordInvalid: Enter a keyword of 1–64 characters.
+  keywordLimit: You can register up to 10 keywords.
+  keywordError: Could not load your keywords. Reload to try again.
+  keywordActionError: Could not update the keywords.
+  type:
+    mention: "%{actor} mentioned you in #%{channel}"
+    reply: "%{actor} replied to you in #%{channel}"
+    dm: "%{actor} sent you a direct message"
+    reaction: "%{actor} reacted to your message in #%{channel}"
+    keyword: "%{actor} matched a keyword in #%{channel}"
+    channelMessage: "%{actor} posted in #%{channel}"
+    missedCall: "%{actor} missed a call in #%{channel}"
+    follow: "%{actor} followed you"
+    other: "%{actor} did something new in #%{channel}"
+
+  apub:
+    followRequest: requested to follow you
+    followAccepted: accepted your follow request
+    like: reacted to your post
+    reply: replied to your post
+    repost: reposted your post
+    openPost: Open post
+    approve: Approve
+    reject: Reject
+    respondError: Couldn't respond to the follow request. Try again.
+    loadOlder: Load older notifications
+    loadingMore: Loading older notifications…
+    loading: Loading notifications…
+    error: Couldn't load ActivityPub notifications. Try again.
+
+notes:
+  title: Notes
+  short: Notes
+  loading: Loading notes…
+  empty: No notes yet.
+  new: New note
+  edit: Edit
+  delete: Delete
+  save: Save
+  saving: Saving…
+  titleLabel: Title
+  contentLabel: Content
+  titlePlaceholder: Note title
+  contentPlaceholder: Write a note…
+  back: Back
+  deleteConfirmTitle: Delete this note?
+  deleteConfirmDescription: This cannot be undone.
+  loadError: Could not load notes.
+  saveError: Could not save the note.
+  deleteError: Could not delete the note.
+  notMember: Join this channel to change its notes.
+  encryptedUnavailable: Notes are not available in encrypted channels.
+  updatedAt: "Updated %{time}"
+  zeeeSynced: Synced from Zeee
+  titleRequired: Enter a title.
+  titleTooLong: The title must be 200 characters or fewer.
+  contentTooLong: The note must be 100000 characters or fewer.
+  errorTitleRequired: Enter a title.
+  errorTitleTooLong: The title must be 200 characters or fewer.
+  errorContentTooLong: The note must be 100000 characters or fewer.
+  errorNulNotAllowed: The note must not contain null characters.
+  errorCapacityExceeded: This channel has reached its note limit.
+  errorConflict: This note changed elsewhere. Reload the latest version.
+  errorNotFound: The note wasn't found.
+  errorForbidden: You can't edit notes in this channel.
+  errorNetwork: Couldn't connect. Check your connection and try again.
+  errorUnknown: Couldn't complete the note action. Try again.
+  readOnlyArchived: Archived channels can only be read.
+  readOnlyMembersOnly: Only channel members can edit notes.
+  backToList: Back to notes
+  notFound: Note not found.
+  retry: Retry
+  loadMore: Load more
+  cancel: Cancel
+  reload: Reload
+  reorder: Reorder
+  reorderHeading: Reorder notes
+  reorderHint: Use the buttons to change the order, then save.
+  moveUp: Move up
+  moveDown: Move down
+  moveUpNote: "Move up: %{title}"
+  moveDownNote: "Move down: %{title}"
+  saveOrder: Save order
+  reset: Reset
+  reorderConflict: The note order changed elsewhere. Reload the latest order.
+  reorderError: Couldn't save the order. Try again.
+  zeeeImport: Import from Zeee
+  zeeeSearch: Search Zeee pages
+  zeeeAuthor: "Created by %{author}"
+  zeeeAlready: Already synced
+  zeeeShown: "Pages shown: %{count}"
+  zeeeMissing: The selected Zeee page is no longer available.
+  zeeeEmpty: No pages found.
+  zeeeManage: Connect with AuthZ
+  zeeeDisconnect: Disconnect account
+  zeeeRevocationUnknown: Zoo disconnected this account but could not confirm revocation. Check your connected services in AuthZ.
+  zeeeStatusUnknown: Zeee was disconnected. We couldn't verify the current connection status. Try again.
+  zeeeExpired: Authorization expired. Connect to Zeee again.
+  zeeeDisconnectHelp: Stop syncing this account across all channels. Saved notes remain and sync resumes when you reconnect.
+  zeeeAccount: Sign in to Zeee with your Zoo account and authorize ongoing access in AuthZ.
+  zeeeLoading: Loading…
+  zeeeHelp: Everyone who can view this channel will see the page title, content and all future updates. Edit the page in Zeee.
+  zeeeStart: Start sync
+  zeeeOpen: Open Zeee
+  zeeeDuplicate: This page is already synced to this channel.
+  zeeeLimit: Choose a page with a title of 1–200 characters and up to 100,000 characters of content.
+  zeeeUnavailable: Could not connect to Zeee. Check the page and integration settings, then try again.
+  zeeePrivate: Sync is paused in private channels. The last copy is shown.
+  zeeeLinked: Syncing from Zeee. Edit the page in Zeee.
+  zeeeFailed: Sync failed. Showing the last successful copy. Zoo will retry automatically.
+  zeeeUnlink: Stop sync
+  zeeeUnlinkHelp: The current copy will stay in Zoo and become editable here. The page in Zeee will stay unchanged.
+
+home:
+  title: Home
+  short: Home
+  timeline:
+    home: Home
+    local: Local
+    social: Social
+  composerPlaceholder: Share something with Home…
+  post: Post
+  posting: Posting…
+  visibility:
+    public: Public
+    unlisted: Unlisted
+    followers: Followers
+  federate: Federate
+  empty: No posts yet.
+  loading: Loading posts…
+  loadMore: Load more
+  newPosts: "View new posts (%{count})"
+  publicBadge: Public
+  unlistedBadge: Unlisted
+  followersBadge: Followers
+  localBadge: Local
+  reply: Reply
+  react: React
+  replyTo: "Reply to %{name}"
+  replyingTo: "Replying to %{name}"
+  cancelReply: Cancel reply
+  replies: "%{count} replies"
+  reposts: "%{count} reposts"
+  likes: "%{count} likes"
+  like: Like
+  liked: Liked
+  repost: Repost
+  undoRepost: Undo repost
+  privateRepost: Followers-only posts cannot be reposted.
+  edit: Edit
+  editSave: Save
+  editSaving: Saving…
+  editError: Couldn't edit the post. Try again.
+  back: Back
+  open: Open
+  quote: Quote
+  quoting: "Quoting %{name}"
+  cancelQuote: Remove quote
+  quotedPost: Quoted post
+  quoteUnavailable: This quoted post is unavailable
+  openQuotedPost: Open quoted post
+  postUnavailable: This post can't be displayed
+  addImages: Add images
+  imageInvalid: Only PNG, JPEG, GIF or WebP images up to 8 MB can be added.
+  imageUploadFailed: Couldn't upload the image. Try again.
+  imageUploading: Uploading…
+  imageDescription: Description
+  imageSensitive: Sensitive
+  removeImage: Remove
+  delete: Delete
+  deleteConfirmTitle: Delete this post?
+  deleteConfirmDescription: This cannot be undone.
+
+apub:
+  search: Search users
+  searchShort: People
+  searchPlaceholder: alice / @user@example.social
+  searchSubmit: Search
+  searching: Searching people…
+  searchError: Couldn't search people. Check the name or address and try again.
+  noUsers: No users found
+  userDetails: User details
+  joinedAt: "Joined: %{date}"
+  openProfile: Open profile
+  openAuthorProfile: "Open profile for %{author}"
+  profile: Profile
+  loadingProfile: Loading profile…
+  profileUnavailable: This profile can't be displayed.
+  posts: Posts
+  postsError: Couldn't load this person's posts.
+  loadMorePosts: Load more posts
+  noPosts: No posts yet.
+  originalProfile: Original profile
+  profileEdit:
+    title: ActivityPub
+    description: Choose the display name and bio shown to other servers. Your name in channels doesn't change.
+    displayName: APub display name
+    displayNameHint: Up to 100 characters. Leave blank to use your regular display name.
+    displayNameTooLong: ActivityPub display name must be 100 characters or fewer.
+    displayNameControl: ActivityPub display name can't contain control characters.
+    bio: Bio
+    bioHint: Up to 1000 characters.
+    bioTooLong: Bio must be 1000 characters or fewer.
+    loading: Loading your ActivityPub profile…
+    loadError: Couldn't load your ActivityPub profile.
+    saveError: Couldn't save your ActivityPub profile. Try again.
+    saved: Saved
+    save: Save
+    saving: Saving…
+    editProfile: Edit profile
+  follow: Follow
+  unfollow: Unfollow
+  following: Following
+  followPending: Awaiting acceptance
+  followError: Couldn't update the follow. Try again.
+  controlsError: Couldn't load follow settings. Try again.
+  federationDisabled: Federation is disabled on this server, so remote accounts can't be followed.
+
+customEmoji:
+  title: Custom emoji
+  manageTitle: Manage custom emoji
+  manageShort: Register, edit, and delete workspace custom emoji.
+  hint: Use lowercase letters, digits, _ and -. PNG, JPEG, GIF or WebP, up to 2 MiB. Original aspect ratio is preserved.
+  newTitle: New custom emoji
+  editTitle: "Edit :%{name}:"
+  name: Name
+  category: Category
+  aliases: Aliases (comma separated)
+  image: Image
+  chooseImage: Choose image
+  changeImage: Change image
+  selectedImage: "Selected: %{name}"
+  edit: Edit
+  remove: Delete
+  cancel: Cancel
+  save: Save
+  saving: Saving…
+  uncategorized: Uncategorized
+  serviceHint: Register and edit emoji in the shared management service.
+  manageService: Open emoji management
+  sync: Sync emojis
+  syncing: Syncing…
+  loading: Loading custom emoji…
+  loadError: Couldn't load custom emoji.
+  serviceError: Couldn't check the emoji service.
+  noEmojis: No custom emoji yet.
+  nameInvalid: Use 1–64 lowercase letters, digits, _ or -.
+  categoryInvalid: Category must be 100 characters or fewer without control characters.
+  aliasesInvalid: Enter up to 32 aliases of 1–100 characters each, without colons or control characters.
+  imageRequired: Choose an image.
+  imageInvalid: Choose a PNG, JPEG, GIF or WebP image up to 2 MiB.
+  imageTooLarge: The image must be 2 MiB or smaller.
+  imageFormatMismatch: The image format doesn't match its type.
+  saveError: Couldn't save this emoji. Check the name, category, aliases, and try again.
+  deleteError: Couldn't delete this emoji. Try again.
+  permissionError: You don't have permission to manage this emoji.
+  pausedError: Custom emoji changes are paused right now. Try again later.
+  deleteConfirmTitle: "Delete :%{name}:?"
+  deleteConfirmDescription: Existing messages keep using the registered image.
+  deleteConfirm: Delete
+  reload: Reload
+  syncError: Couldn't sync emoji.
+
+create:
+  open: New channel or DM
+  title: New conversation
+  channel: Channel
+  dm: Direct message
+  channelName: Channel name
+  channelDescription: Description
+  privateChannel: Private channel
+  encryptedChannel: Encrypt end-to-end
+  encryptedChannelHelp: Only members' verified devices can read messages. For private channels only. Encryption can't be turned off later.
+  encryptDm: Encrypt end-to-end
+  encryptDmHelp: Only participants' verified devices can read messages. Encryption can't be turned off later.
+  createChannel: Create channel
+  creating: Creating…
+  dmSearch: Search people
+  dmEmpty: No people match.
+  dmSelected: "%{count} selected"
+  createDm: Start direct message
+  close: Close
+
+search:
+  title: Search
+  short: Search
+  placeholder: Search messages, files and notes…
+  all: All
+  messages: Messages
+  files: Files
+  notes: Notes
+  run: Search
+  searching: Searching…
+  empty: Nothing matched.
+  hint: Search the messages and files you can read.
+  loadMore: Load more
+  resultChannel: "#%{channel}"
+  file: File
+  note: Note
+  error: Search failed.
+
+settings:
+  title: Settings
+  account: Account
+  server: Server
+  connection: OIDC device code
+  connectionDev: Development server
+  signOut: Sign out
+  close: Close
+  language: Language
+  security: Security
+  followSystem: Follow system
+  labs: Labs
+  translation: Message translation
+  translationHint: Off by default. Translation sends the message to your Zoo server for PLaMo 3 Translate. Unavailable in encrypted conversations.
+
+translation:
+  translateMessage: Translate
+  translateDraft: Translate draft
+  translateDraftShort: Translate
+  translateDraftTo: Translate into
+  translatedDraft: Draft translated
+  undo: Undo translation
+  targetWithForm: "%{language} (%{form})"
+  targets:
+    ja: Japanese
+    en: English
+    zh-hans: Simplified Chinese
+    zh-hant: Traditional Chinese
+    ko: Korean
+  forms:
+    polite: polite
+    plain: plain
+  translating: Translating…
+  showOriginal: Show original
+  showTranslation: Show translation
+  attribution: Translated by PLaMo 3 Translate
+  errors:
+    encrypted: Messages in encrypted channels can't be translated.
+    tooLong: Too long to translate. Keep it within 4,000 characters.
+    busy: Translation is busy. Wait a moment and try again.
+    unavailable: Translation isn't available right now.
+    failed: Couldn't translate. Wait a moment and try again.
+    draftChanged: The draft changed while translating, so it wasn't replaced.
+
+e2ee:
+  title: End-to-end encryption
+  description: Messages in encrypted channels and DMs can only be read on your devices.
+  unavailable: Encryption isn't available for this account.
+  loading: Checking encryption…
+  loadPreviews: Load link previews
+  openSettings: Open encryption settings
+  device: "Device: %{id}"
+  setupTitle: Encryption isn't set up yet
+  setupDescription: Set it up to read and send messages in encrypted channels and DMs. You'll get a recovery key to save.
+  setupStart: Set up encryption
+  setupPreparing: Preparing…
+  recoveryKeyTitle: Recovery key
+  recoveryKeyDescription: Save this key somewhere safe. It unlocks encryption on your other devices. Zoo doesn't store it and can't recover it for you.
+  recoveryKeyCopy: Copy
+  recoveryKeyCopied: Copied
+  recoveryKeyConfirm: I've saved my recovery key
+  recoveryKeySaving: Saving…
+  lockedTitle: This device isn't unlocked yet
+  lockedDescription: Enter your recovery key to read and send messages in encrypted channels and DMs.
+  recoveryKeyInput: Recovery key
+  recoveryKeyPlaceholder: Spaces between groups are optional
+  unlock: Unlock with recovery key
+  unlocking: Unlocking…
+  unlockedTitle: This device is unlocked
+  unlockedDescription: You can read and send messages in encrypted channels and DMs.
+  notReadyTitle: Encryption isn't ready
+  errors:
+    notReady: Encryption isn't ready on this device yet.
+    needsSetup: Encryption isn't set up yet. Set it up in Settings to send to encrypted channels.
+    locked: Unlock encryption in Settings to send to encrypted channels.
+    invalidRecoveryKey: That recovery key isn't valid. Check for typos.
+    notSetUp: Encryption isn't set up for this account.
+    reauthRequired: Re-authenticate to save encryption keys.
+    staleEpoch: The member list kept changing, so the message wasn't sent. Try again.
+    limitExceeded: The server rejected this because an encryption limit was exceeded.
+    editUnsupported: Editing encrypted messages isn't supported yet.
+    editConflict: This message was edited elsewhere. Reload it and edit again.
+    legacyEditForbidden: Messages sent before encryption can't be edited. You can still delete them.
+    plaintextAttachment: Plaintext attachments can't be sent to encrypted channels.
+    encryptedAttachmentOnly: Encrypted attachments can only be sent to encrypted channels.
+    downgraded: This conversation was requested as encrypted, but the server returned it unencrypted. Messages won't be sent unencrypted.
+    ssssConflict: Another device started encryption setup or changed the keys first. Reload and try again.
+    wrongRecoveryKey: This recovery key can't unlock encryption.
+    lastSlot: You can't remove the last way to unlock.
+  authz:
+    beforeTitle: Before you start, in AuthZ
+    afterTitle: When finished, in AuthZ
+    revokeSessions: In “Security”, sign out all sessions except this one (within 5 minutes of signing in again).
+    disconnect: In “Connected services”, disconnect every zoo connection (Web, Android, TUI).
+    disconnectAgain: In “Connected services”, disconnect every zoo connection again (signing in during the revocation issues new tokens).
+    signOut: Finally, sign out on this device too, and sign in again.
+    note: Deleting devices does not end sign-in sessions or tokens. Issued tokens work until they expire, so if you strongly suspect a takeover, also ask an administrator to suspend the account.
+    open:
+      security: Open AuthZ security
+      services: Open AuthZ connected services
+    acknowledge: I ended the sessions and disconnected the services in AuthZ
+  devices:
+    title: Devices
+    description: Devices using encryption on your account. Deleting a device removes its keys, but isn't revocation.
+    refresh: Reload
+    loading: Loading devices…
+    empty: No devices.
+    current: This device
+    unsigned: Not signed yet
+    created: Registered
+    lastSeen: Last used
+    namePlaceholder: Device name
+    rename: Rename
+    saveName: Save
+    delete: Delete
+    deleteConfirmTitle: Delete this device?
+    deleteConfirmDescription: "Deleting a device removes its keys from the server, but it isn't revocation. If the device was lost or stolen, revoke it instead."
+    nameRequired: Enter a device name.
+    cannotDeleteCurrent: You can't delete the device you are using. Sign out to remove it.
+  slots:
+    title: Ways to unlock
+    description: Ways to unlock encryption on your account. Removing a slot here isn't revocation. Passkeys aren't available in this app yet, so you can only add a recovery key here.
+    loading: Loading ways to unlock…
+    empty: No ways to unlock yet.
+    passkey: Passkey
+    recovery: Recovery key
+    created: "Added: %{date}"
+    lastUsed: "Last used: %{date}"
+    neverUsed: Never used
+    remove: Remove %{name}
+    removePasskeyTitle: Remove this passkey?
+    removeRecoveryTitle: Remove this recovery key?
+    removePasskeyDescription: This passkey will no longer unlock encryption. You'll be asked to sign in again first. Removing a key slot isn't revocation; keys already obtained stay valid.
+    removeRecoveryDescription: You can no longer unlock with this recovery key. Keys already obtained stay valid. If the recovery key may have leaked, also revoke.
+    removeConfirm: Remove
+    regenerate: Replace recovery key
+    inputLabel: Current recovery key
+    createNew: Create new recovery key
+    newTitle: New recovery key
+    newDescription: Save this key before continuing. After saving, the old recovery key no longer unlocks. Replacing or removing a key slot isn't revocation; if the old recovery key may have leaked, also revoke.
+    save: Save new key
+    cancel: Cancel
+  revocation:
+    title: Revocation
+    description: If a device was lost or stolen, revoke it and replace your encryption keys. Deleting a device alone isn't revocation.
+    scopeTitle: What may have leaked?
+    scopeFull: Passkey, recovery key, or Secret Storage (replaces everything)
+    scopeDeviceOnly: Only a device (keeps the master key)
+    devicesTitle: Devices to delete
+    devicesHint: Optionally delete lost or unknown devices before revoking.
+    recoveryKey: Recovery key
+    recoveryPlaceholder: Recovery key to open Secret Storage
+    start: Start revocation
+    pendingTitle: Unfinished revocation
+    pendingDescription: Continue the saved revocation or discard it and start again.
+    resume: Continue
+    resumeRecoveryPlaceholder: Recovery key (enter the new one if Secret Storage was replaced)
+    discard: Discard
+    confirm: Run revocation
+    confirmWithKey: I've saved the new recovery key and will run revocation
+    newRecoveryTitle: New recovery key
+    newRecoveryDescription: Save this key before continuing. The old recovery key stops working after Secret Storage is replaced.
+    copy: Copy
+    copied: Copied
+    notesTitle: Users needing attention
+    notesHint: Users whose pins were not resigned or were replaced.
+    versionsWithoutKey: Backups that can't be migrated
+    droppedSessions: "Sessions dropped during migration: %{count}"
+    success: Revocation completed. Other devices need to unlock again.
+    pending: There is an unfinished revocation.
+    restart: This revocation must be started again.
+    conflict: Another device changed the keys at the same time. Discard the pending revocation and try again.
+    changed: The revocation was replaced by another one.
+    mismatch: The server keys differ from Secret Storage. Check the account and try again.
+    scope: Scope
+    stage: Stage
+    deletedDevices: Deleted devices
+    logoutTitle: Unfinished revocation
+    logoutDescription: Signing out clears the local revocation progress. If the revocation isn't finished, the account keys may stay in an inconsistent state. Sign out anyway?
+    logoutConfirm: Sign out anyway
+  reset:
+    title: Reset encryption
+    description: Use this only when you can't unlock encryption (for example, you lost your recovery key). All encryption keys are replaced, and past messages can't be restored.
+    start: Reset encryption
+    confirmTitle: Reset encryption?
+    confirmDescription: A new recovery key will be created. Other devices will need to unlock again, and other members will need to verify you again.
+    recoveryTitle: New recovery key
+    save: Save new keys
+    devicesTitle: Choose devices to delete
+    devicesDescription: Select unfamiliar devices to delete them. If someone else set up encryption for your account, finish this choice before resetting so the attacker's devices are not left behind.
+    devicesConfirm: I selected unfamiliar devices (or confirmed there are none)
+  sas:
+    start: Verify
+    incomingTitle: '%{name} wants to verify with you'
+    incomingDescription: You'll confirm each other's keys by scanning a QR code or by checking that the same emoji appear on both screens. Accept only when you can compare screens outside this channel, such as in person or on a call.
+    accept: Accept
+    decline: Decline
+    requestedTitle: Waiting for %{name} to accept
+    requestedDescription: We sent a verification request to their devices. The emoji appear once they accept.
+    exchanging: Exchanging keys…
+    compareTitle: Compare emoji with %{name}
+    compareDescription: Check that the same emoji appear in the same order on their screen. When you choose “They match”, you'll sign in again to confirm it's you, and then their key is saved as verified.
+    emojiList: Verification emoji
+    match: They match
+    mismatch: They don't match
+    confirmed: Waiting for them to confirm…
+    saving: Saving the verification…
+    savedTitle: You verified %{name}
+    savedDescription: '%{name}''s key is saved as verified. If this key changes, we''ll stop sharing keys with them until you verify again.'
+    reauth: We couldn't confirm it's you, so the verification wasn't saved. Sign in again to save it.
+    saveFailed: We couldn't save the verification.
+    retrySave: Save again
+    cancelledTitle: Verification stopped
+    cancelled:
+      user: You cancelled the verification.
+      userByThem: They cancelled the verification.
+      timeout: The verification didn't finish within 10 minutes, so it was stopped.
+      mismatchedSas: The emoji didn't match, so the verification was stopped. Their key may have been replaced.
+      keyMismatch: The keys didn't match, so the verification was stopped. A key may have been replaced.
+      accepted: The verification continued on another of your devices.
+      unknownMethod: Their device doesn't support this method, so the verification was stopped.
+      other: The verification was stopped.
+    needsUnlock: This device isn't unlocked, so it can't verify. Unlock it under Settings → %{section}.
+    sendFailed: We couldn't reach them. Check your connection and try again.
+    receiveFailed: We couldn't process their reply. We'll try again automatically; check your connection.
+    failed: The verification couldn't continue.
+    cancel: Stop
+    close: Close
+    emoji:
+      '0': Dog
+      '1': Cat
+      '2': Lion
+      '3': Horse
+      '4': Unicorn
+      '5': Pig
+      '6': Elephant
+      '7': Rabbit
+      '8': Panda
+      '9': Rooster
+      '10': Penguin
+      '11': Turtle
+      '12': Fish
+      '13': Octopus
+      '14': Butterfly
+      '15': Flower
+      '16': Tree
+      '17': Cactus
+      '18': Mushroom
+      '19': Globe
+      '20': Moon
+      '21': Cloud
+      '22': Fire
+      '23': Banana
+      '24': Apple
+      '25': Strawberry
+      '26': Corn
+      '27': Pizza
+      '28': Cake
+      '29': Heart
+      '30': Smiley
+      '31': Robot
+      '32': Hat
+      '33': Glasses
+      '34': Spanner
+      '35': Santa
+      '36': Thumbs Up
+      '37': Umbrella
+      '38': Hourglass
+      '39': Clock
+      '40': Gift
+      '41': Light Bulb
+      '42': Book
+      '43': Pencil
+      '44': Paperclip
+      '45': Scissors
+      '46': Lock
+      '47': Key
+      '48': Hammer
+      '49': Telephone
+      '50': Flag
+      '51': Train
+      '52': Bicycle
+      '53': Aeroplane
+      '54': Rocket
+      '55': Trophy
+      '56': Ball
+      '57': Guitar
+      '58': Trumpet
+      '59': Bell
+      '60': Anchor
+      '61': Headphones
+      '62': Folder
+      '63': Pin
+  qr:
+    title: Verify %{name}
+    codeLabel: Verification QR code
+    showHint: Ask %{name} to scan this QR code with their device. If a camera isn't available or you're apart, verify with emoji instead.
+    waitingForAccept: Once %{name} accepts the request, they can scan this QR code with their device.
+    scan: Scan their QR code
+    showOwn: Show my QR code
+    useEmoji: Verify with emoji
+    scanHint: Point the camera at the QR code on the other person's screen.
+    otherCode: This QR code isn't for this verification. Point the camera at the QR code currently on the other person's screen.
+    scannedTitle: Waiting for %{name} to confirm
+    waitingForConfirm: Waiting for the other person to confirm the scan on their screen…
+    confirmTitle: Did %{name} scan the QR code?
+    confirmDescription: Choose “Scanned” only if %{name} scanned this QR code with their device in front of you. You'll sign in again to confirm it's you, then their key will be saved as verified.
+    confirmYes: Scanned
+    confirmNo: Not scanned
+    verifiedTitle: Confirmed %{name}'s key with the QR code
+    needsLogin: Sign in again to confirm it's you and save the key as verified.
+    login: Sign in and save
+    keyMismatch: The key in the QR code didn't match the key from the server, so the verification was stopped. A key may have been replaced.
+    camera:
+      label: Camera view
+      starting: Starting the camera…
+      unsupported: The camera can't be used on this device. Ask the other person to scan this device's QR code, or verify with emoji.
+      denied: Camera access wasn't allowed. Allow it in your device settings, or verify with emoji.
+      noCamera: No camera was found. Ask the other person to scan this device's QR code, or verify with emoji.
+      failed: The camera couldn't be started. Verify with emoji instead.
+    pickImage: Choose QR code image
+    pickHint: Choose a screenshot or photo of the QR code on the other person's screen.
+    noQrImage: No QR code could be read from that image. Choose another image.
+  verification:
+    title: Verifying other people
+    description: Key status of the people you share encrypted channels with. If someone's key changes, they receive no keys until you verify them again.
+    empty: You do not share an encrypted channel with anyone.
+    trusted:
+      own: You
+      user_signing_signature: Verified
+      shared_pin: Trusting the first key seen (recorded by your other device)
+      record: Trusting the first key seen
+    reason:
+      master_key_changed: Their key changed. They receive no keys until you verify them again.
+      not_confirmed: Their key is not confirmed. They receive no keys until you verify them again.
+      user_signing_key_changed: Your signing key changed, so you need to confirm them again.
+    state:
+      no_cross_signing_keys: Has not set up encryption
+      invalid_cross_signing_keys: Their keys are broken
+      needs_unlock: Unlock to check
+      pin_pending: Checking
+      blocked: Not sending keys because your own keys could not be checked
+    reverify: Verify again
+    confirmTitle: Trust %{name}'s current key?
+    confirmDescription: Compare the fingerprint below with the one on %{name}'s screen (Settings → %{section}, “Your key fingerprint”) outside the channel (in person or another way), and trust it only if they match. You will sign in again to confirm it is you before saving.
+    currentFingerprint: Current key fingerprint
+    previousFingerprint: Previously trusted key fingerprint
+    keyChanged: This key differs from the one you trusted before. Make sure they really replaced their keys.
+    keyUnchanged: This is the same key you trusted before.
+    sasRecommended: If you can, use “Verify” instead to check with a QR code or emoji. It checks that you both see the same key without reading out the fingerprint.
+    confirmEffect: Trusting signs this key with your user-signing key, and all your devices will trust it.
+    confirmTrust: Trust this key
+    ownFingerprint: Your key fingerprint
+    ownFingerprintHelp: Others compare this fingerprint when they verify you again.
+    warning:
+      own_identity_unknown: Your master key has not been checked yet. Unlock to check it.
+      own_master_key_changed: The master key on the server differs from the one this device checked. No keys are sent to any device until you unlock again.
+      untrusted_user_signing_key: Your user-signing key could not be checked. No keys are sent to other people.
+      user_signing_key_rollback: Your user-signing key was rolled back to an old key that had been replaced. The server may have been tampered with, so no keys are sent to other people.
+      user_signing_key_changed: Your user-signing key changed. People who were not re-signed need to be verified again.
+  convert:
+    action: Encryption
+    actionDm: Encrypt this DM
+    start: Turn on encryption
+    settingHelp: Encrypt messages from now on. This can't be turned off later.
+    title: Encrypt this channel?
+    titleDm: Encrypt this DM?
+    description: "After you turn on encryption:"
+    points:
+      future: New messages and attachments can be read only by members' verified devices.
+      earlier: Earlier messages stay unencrypted on the server above the "Messages below are encrypted" divider and can no longer be edited (you can still delete them).
+      published: Posts already shared to Home or ActivityPub are not withdrawn.
+      integrations: Slack imports and sync stop. Remove apps (bots) and incoming webhooks first.
+      irreversible: Encryption can't be turned off later.
+    confirm: Encrypt
+    pending: Encrypting…
+    success: Encryption turned on
+    blockers:
+      apps: An app (bot) is a member. Remove it from the channel first.
+      webhooks: The channel has incoming webhooks. Delete them first.
+      encrypted_dm: You already have an encrypted DM with this person.
+      channel_notes: This channel has notes. Delete them first.
+    errors:
+      public: Only private channels can be encrypted.
+      disabled: Encryption isn't available on this server.
+      forbidden: Only the channel creator or a workspace admin can turn on encryption for this channel.
+      tooManyMembers: This channel has too many members to encrypt.
+      archived: Archived channels can't be encrypted.
+      notFound: The channel wasn't found.
+      retry: The channel members changed while encrypting. Try again.
+      failed: Couldn't turn on encryption. Try again.
+  legacy:
+    divider: Messages below are encrypted
+    unencryptedBadge: Not encrypted
+    unencryptedBadgeHelp: This unencrypted message appears after encrypted messages. A trustworthy server cannot create such a message in an encrypted channel, so the server may have added or changed it.
+  undecryptable:
+    loading: Decrypting…
+    keyMissing: Waiting for the key to decrypt this message.
+    locked: Unlock encryption in Settings to read this message.
+    staleEpoch: This message was encrypted for an earlier member list and can't be read.
+    invalid: This message failed verification and isn't shown.
+    failed: This message couldn't be decrypted.
+    unencrypted: This message isn't encrypted, so it isn't shown.
+  sender:
+    unverified: Unverified sender
+    unauthenticated: Sender can't be confirmed
+  revision:
+    stale: The server returned an older version. Showing the latest version
+    conflict: A different message arrived with the same version. Showing the one received first
+
+channelLink:
+  inlineMessage: "%{name}: %{channel}"
+  thread: "Thread in %{channel}"
+  encrypted: This message is encrypted
+  messageUnavailable: Message not found
+  channelUnavailable: Unable to display this channel
+  loading: Loading the linked item
+  loadFailed: Couldn't load the linked item
+  appMessage: App message
+  attachmentsOne: "%{count} attachment"
+  attachmentsMany: "%{count} attachments"
+  privateChannel: Private channel
+  encryptedChannel: Encrypted channel
+
+admin:
+  title: Administration
+  description: Manage member roles, workspace defaults, Slack imports, and integration status.
+  open: Workspace administration
+  openShort: Member roles, defaults, Slack import, and integrations
+  back: Back to administration
+  apps:
+    title: App approval and management
+    short: Review pending apps and manage installed apps
+    description: Review each app's permissions and configuration, approve or request approval, and disable or delete apps.
+    open: Open app management
+    openShort: Create apps and configure permissions, events, and credentials
+    pending: Awaiting approval
+    mine: My apps
+    installed: Installed apps
+    other: Other apps
+    empty: No apps.
+    loading: Loading apps…
+    loadError: Couldn't load apps.
+    refresh: Reload
+    back: Back to apps
+    standard: Standard app
+    notificationOnly: Notification only
+    viewOnly: View only
+    detailLoadError: Couldn't load the app.
+    accessLost: You no longer have access to manage this app.
+    revision: "Revision %{revision}"
+    developer: Developer
+    unknownDeveloper: Unknown developer
+    botUsername: Bot username
+    status: Status
+    revisionLabel: Revision
+    readOnly: Only the developer, administrators and collaborators can change this app's settings.
+    installedRevision: "Installed revision %{revision}"
+    statuses:
+      draft: Draft
+      pending: Pending approval
+      installed: Installed
+      disabled: Disabled
+    approval:
+      title: Approval
+      scope: Workspace (instance)
+      help: An administrator must approve the app configuration before it can be used. Approval applies to one revision.
+      approve: "Approve and install revision %{revision}"
+      submit: Request approval
+      waiting: Waiting for an administrator's approval.
+      stopped: Stopped until re-approval because the configuration changed
+      rateLimit: "App API limit: %{limit} requests per minute"
+      warnings: With this configuration, the app works in channels its bot has not joined
+      warning_addressed: "messages:read.addressed: receives mentions of the bot in public channels, including the message text, even where the bot has not joined."
+      warning_workspaceCommands: "Commands work in every public channel people can see: the app receives commands, shortcuts and button actions (including the text people type) even where the bot has not joined. Private channels need the bot to be invited. Not available in encrypted channels and DMs or group DMs between people (DMs with the bot still work)."
+      warning_unjoined: "messages:write.unjoined: posts to public channels the bot has not joined, in reply to a person's command, button or mention there (posts can notify @channel and @here). A reply to a mention is limited to 15 minutes from when the mention is first delivered to the app, and to 3 posts per mention. A single command, shortcut, button or form action can create a post grant that lets the app keep posting to that channel for 400 days with no limit on the number of posts (for reminders). Administrators can turn this off for every app."
+      standardHelp: Standard apps cannot be deleted, but they can be disabled. When a configuration update does not narrow the permissions, issued tokens keep working after re-approval.
+    disable:
+      action: Disable
+      help: Disable the app and bot and revoke issued credentials.
+      title: "Disable %{name}?"
+      standardHelp: Disabling stops this app's features (such as reminders) and removes the bot from every channel and DM. Issued credentials are revoked; using it again requires approval and a new token.
+    delete:
+      action: Delete app
+      title: "Delete “%{name}”?"
+      help: Deleting the app disables its integration and bot and revokes its credentials. This cannot be undone.
+    config:
+      title: App configuration
+      scopes: Permissions
+      scopesEmpty: No permissions requested.
+      events: Event subscriptions
+      eventsEmpty: No events subscribed.
+      connection: Connection
+      websocket: WebSocket
+      http: HTTP (Request URL)
+      requestUrl: Request URL
+      notificationOnly: Notification only
+      dm: Accept direct messages
+      yes: "Yes"
+      no: "No"
+      commands: Commands
+      shortcuts: Global shortcuts
+      messageShortcuts: Message shortcuts
+      linkDomains: Domains to unfurl
+      functions: Functions
+      commandAvailability: Where commands work
+      availabilityJoined: Channels the bot has joined
+      availabilityWorkspace: Every public channel people can see
+      manifest: App manifest
+      showManifest: Show manifest JSON
+      hideManifest: Hide manifest JSON
+      none: None
+    actions:
+      working: Working…
+      error: The action failed. Check permissions and connectivity.
+      forbidden: You don't have permission to change this app.
+      conflict: The app configuration changed. The latest configuration was reloaded; review it and try again.
+      notFound: The app was not found.
+    create:
+      action: Create app
+      title: Create app
+      help: After creating the app, configure permissions and events, then request approval from an administrator.
+      name: App name
+      description: Description
+      submit: Create
+      creating: Creating…
+      error: Couldn't create the app. Check the name and connectivity.
+      nameRequired: Enter an app name.
+      cancel: Cancel
+    edit:
+      title: Edit configuration
+      help: Changes apply when you save. Manifest changes return the app to draft and require administrator approval again.
+      basic: Basic information
+      profileHelp: Changes to the name, description, icon, and username apply without re-approval.
+      name: App name
+      botUsername: Bot username
+      description: Description
+      iconUrl: Icon URL (HTTPS)
+      permissions: Permissions
+      permissionsHelp: API permissions the app uses. Scopes needed by subscribed events cannot be removed.
+      requiredBy: "Used by %{names}"
+      redirectUris: Redirect URLs (HTTPS)
+      redirectUrisHelp: Enter one per line.
+      userConnections: External account connections
+      userConnectionsHelp: Lets people connect accounts from an external service. Requires users:write.
+      events: Event subscriptions
+      transport: Connection
+      websocket: WebSocket
+      http: HTTP (Request URL)
+      requestUrl: Request URL
+      includeBotEvents: Receive bot posts as events
+      includeBotEventsHelp: Usually off, so bots do not keep answering each other.
+      eventSubscriptions: "Subscribed events (%{count})"
+      eventSubscriptionsHelp: Selecting an event also adds the scope it needs.
+      eventFilter: Search events
+      needsScope: "needs %{scope}"
+      homeAndInteractivity: App home and interactivity
+      notificationOnly: Notification only
+      notificationOnlyHelp: For incoming-webhook apps that only post notifications. Cannot be enabled while direct messages are allowed.
+      dm: Accept direct messages
+      dmHelp: Lets people send DMs to the app. This also adds the required messages:read and dm:write scopes.
+      dmNotificationOnly: Notification-only apps can't receive DMs.
+      commands: Commands
+      commandsHelp: Enter one name per line without the /. Letters, digits, _ and - are allowed.
+      shortcuts: Global shortcuts
+      shortcutsHelp: Enter one action name per line; they run from the app details.
+      messageShortcuts: Message shortcuts
+      messageShortcutsHelp: Run from a message's app actions. Requires messages:read.
+      linkDomains: Domains to unfurl
+      linkDomainsHelp: Enter one domain per line to receive link.shared.
+      functions: Functions
+      functionsHelp: Enter one function name per line. Requires functions:execute.
+      availability: Channels where commands work
+      availabilityJoined: Channels the bot has joined
+      availabilityJoinedHelp: Only in channels that both the bot and the person belong to.
+      availabilityWorkspace: Every public channel people can see
+      availabilityWorkspaceHelp: Also in public channels the bot has not joined (guests only in channels they belong to). Private channels need the bot to be invited; encrypted channels and DMs or group DMs between people are excluded (DMs with the bot still work). Requires messages:read.addressed. Administrators see a warning when approving.
+      eventsLoadError: Couldn't load the event list.
+      save: Save
+      saving: Saving…
+      saved: Saved.
+      discard: Discard changes
+      nameRequired: Enter an app name.
+      saveError: Couldn't save the app. Check the fields and permissions.
+      conflict: The app was updated elsewhere, so saving was stopped to avoid overwriting it. Reload the latest configuration (unsaved changes will be discarded).
+      reload: Reload
+    tab:
+      overview: Overview
+      edit: Edit
+      credentials: Credentials
+      deliveries: Deliveries
+      collaborators: Collaborators
+      webhooks: Webhooks
+      history: History
+    credentials:
+      botToken: Bot token
+      botTokenHelp: Credentials your external bot program uses to call the API.
+      needsInstall: Available after the app is approved and installed.
+      issueToken: Issue token
+      tokenOnce: This value is shown only now. It cannot be shown again after you leave, so store it securely.
+      copy: Copy
+      copied: Copied
+      signingSecret: Signing secret
+      signingSecretHelp: Used to sign HTTP deliveries. Verify the signature on the receiving side.
+      showSecret: Show
+      rotateSecret: Regenerate
+      rotateHelp: Creates a new signing secret. Receivers that verify with the old value reject deliveries until they are updated.
+      secretAudited: Each view is recorded in the audit log. Regenerate it if you suspect a leak.
+      secretHttpOnly: Available once an app using HTTP delivery is approved.
+      issued: Issued credentials
+      none: No credentials have been issued.
+      userToken: On behalf of a user
+      botType: Bot
+      revoke: Revoke
+      expires: "expires %{time}"
+      state:
+        active: Active
+        expired: Expired
+        revoked: Revoked
+        refreshable: "Access token expired (can be refreshed until %{time})"
+      loadError: Couldn't load credentials.
+      error: The credential action failed. Check permissions and connectivity.
+    deliveries:
+      help: The latest 100 event deliveries. Undelivered ones can be retried.
+      none: No deliveries yet.
+      attempts: "%{count} attempts"
+      delivered: Delivered
+      pending: Pending
+      retry: Retry
+      loadError: Couldn't load deliveries.
+      error: The delivery action failed. Check permissions and connectivity.
+    consent:
+      title: Your access permission
+      help: Revoke the permissions you granted this app to act on your behalf.
+      revoke: Revoke my authorization
+      working: Revoking…
+      revoked: Your authorization was revoked.
+      error: Couldn't revoke your authorization. Check permissions and connectivity.
+    verify:
+      title: Verify the approved URL
+      help: Sends a challenge to the approved configuration. A URL you are editing can be verified after re-approval.
+      afterApproval: You can verify after approval.
+      httpOnly: You can verify when the approved configuration uses HTTP delivery.
+      approvedUrl: Approved URL
+      verifiedAt: Last verified
+      notVerified: Not verified
+      pendingUrl: "The URL being edited (%{url}) can be verified after re-approval."
+      action: Verify approved URL
+      working: Verifying…
+      error: Verification failed. Check that the receiver returns the challenge unchanged.
+    collaborators:
+      title: Collaborators
+      help: "Collaborators can edit settings, request approval, issue tokens, and view deliveries and history, like the developer. Only the developer and administrators can add or remove collaborators or delete the app, and only administrators can approve it."
+      developer: "Developer:"
+      empty: No collaborators yet.
+      addedBy: "Added by %{name} · %{time}"
+      remove: Remove
+      leave: Leave
+      removeTitle: "Remove %{name}?"
+      removeHelp: Only their collaborator access is removed. Administrators can still manage the app as administrators.
+      leaveTitle: Leave this app?
+      leaveHelp: You will no longer be able to manage this app.
+      add: Add
+      addHelp: Search for a member to add as a collaborator (up to 20).
+      search: Search members
+      addNamed: "Add %{name} as a collaborator"
+      noMatch: No matching members.
+      loadError: Couldn't load collaborators.
+      error: The collaborator action failed. Check permissions and connectivity.
+    webhooks:
+      create: Create webhook
+      createHelp: Create a webhook that posts as this app. Only channels you manage are listed.
+      instructions: Send Slack Incoming Webhook JSON to the webhook URL. The URL includes authentication; no signature header is required. A dedicated posting app is created automatically.
+      name: Webhook name
+      channel: Channel
+      chooseChannel: Choose a channel
+      noChannels: There is no channel where you can create a webhook. Channel creators and administrators can create them.
+      list: Webhooks for this app
+      hidden: "%{count} more webhooks are in channels you do not manage and are not shown."
+      hiddenOne: "1 more webhook is in a channel you do not manage and is not shown."
+      url: Webhook URL
+      showUrl: Show webhook URL
+      hideUrl: Hide webhook URL
+      copy: Copy
+      copyLabel: Copy webhook URL
+      copied: Copied
+      copyError: Could not copy. Copy the URL manually instead.
+      rotate: Regenerate webhook URL
+      delete: Delete
+      deleteConfirm: Delete this webhook? This URL will stop receiving notifications.
+      rotateConfirm: "Regenerate the webhook URL? The current URL will stop working. Update the sender configuration too."
+      confirm: Confirm
+      empty: No webhooks yet.
+      loadError: Couldn't load webhooks.
+      error: The webhook action failed. Check permissions and connectivity.
+      changePostingApp: Change posting app
+      choosePostingApp: No installed notification-only app can be selected.
+    history:
+      versions: Configuration revisions
+      versionsHelp: Changes to the app configuration, with the fields that changed from the previous revision.
+      versionsEmpty: No saved revisions yet.
+      approved: approved
+      revision: "Revision %{revision}"
+      audit: Audit log
+      auditEmpty: No audit entries yet.
+      posts: Posts to channels the bot has not joined
+      postsHelp: Posts, edits and deletions in channels the bot has not joined, and post grants created or revoked. Kept for 90 days.
+      loadMore: Load more
+      retry: Retry
+      loadError: Couldn't load history.
+  roles:
+    title: Member roles
+    short: Change who can administer the workspace
+    description: View Zoo members. Administrators can change roles.
+    findMember: Search members
+    loading: Loading members…
+    loadError: Could not load administrator information.
+    admin: Administrator
+    member: Member
+    makeAdmin: Make administrator
+    removeAdmin: Remove administrator
+    roleConfirm: "Change %{name} to %{role}."
+    lastAdmin: The last administrator or fixed development administrator cannot be removed.
+    writeError: Couldn't save the role. Please try again.
+    noMembers: No matching members.
+    you: You
+  defaultChannels:
+    title: Default channels for new accounts
+    short: Channels new accounts join automatically
+    description: Select public channels to join automatically when an account is created. Existing accounts are unaffected.
+    limit: You can select up to 100 public channels.
+    empty: No public channels are available.
+    refreshed: Some channels are no longer available. The list has been refreshed. Review your selection and save again.
+    saved: Saved.
+    loadError: Couldn't load default channels.
+    writeError: Couldn't save default channels. Please try again.
+  themeTopics:
+    title: Theme topics
+    short: Group channels by name prefix
+    description: Group joined channels by the start of their names. Enter the exact prefix, such as z- or z_. The longest match wins.
+    prefix: Prefix
+    displayName: Display name
+    add: Add
+    remove: Remove
+    invalid: Use a unique prefix of 1–80 channel-name characters and a display name of up to 80 characters.
+    saved: Theme topics saved.
+    loadError: Couldn't load theme topics.
+    writeError: Couldn't save theme topics. Please try again.
+  ltl:
+    title: Channel name rule for the local timeline
+    short: Which channels post to the local timeline
+    description: Use a regular expression (e.g. ^public-.*$). Use ^ and $ to match the whole name. Leave empty to disable. Applies to new messages only; excludes private channels and DMs. Posts without ActivityPub enabled are never federated.
+    inputLabel: Channel name rule for the local timeline
+    hint: Leave empty to disable. Applies to new messages only.
+    save: Save
+    saved: Saved.
+    invalid: Enter a valid regular expression of up to 200 characters.
+    forbidden: Only administrators can change the local timeline rule.
+    loadError: Couldn't load the local timeline rule.
+    writeError: Couldn't save the local timeline rule. Please try again.
+  appPosting:
+    title: App posts in channels the bot has not joined
+    short: Posts in channels the bot hasn't joined
+    description: Apps approved with messages:write.unjoined can post in public channels their bot has not joined, in reply to people's actions and mentions. Turning this off stops these posts for every app. Posts in channels the bot has joined, and deleting messages already posted, keep working.
+    toggle: Allow app posts
+    openApps: Open app approval and management
+    saved: Saved.
+    loadError: Couldn't load app posting settings.
+    writeError: Couldn't save app posting settings. Please try again.
+  integrationStatus:
+    title: Integration status
+    short: Worker and queue status
+    description: How the server runs integrations and how many jobs are due.
+    loadError: Couldn't load integration status.
+    empty: No integrations are registered.
+    service: Service
+    enabled: Enabled
+    disabled: Disabled
+    oauth: Account linking configuration
+    configuration: Configuration
+    configured: Configured
+    unconfigured: Unconfigured
+    worker: Worker mode
+    embedded: Embedded
+    dedicated: Dedicated process
+    "off": "Off"
+    queueDue: Due jobs
+    queueUnavailable: Unavailable
+    queueMore: More than %{limit}
+    slackQueueDescription: Items whose scheduled time has arrived. Lease state and wake signals do not affect this count.
+  slackImport:
+    title: Import from Slack
+    short: Upload and import Slack exports
+    description: Upload the export ZIP downloaded from Slack's admin settings to store it in Zoo. You can import any of its channels here.
+    chooseFile: Choose and upload ZIP
+    uploading: Uploading…
+    loading: Loading import history
+    history: History
+    status:
+      uploading: Uploading
+      analyzing: Analyzing
+      ready: Ready to import
+      importing: Importing
+      fetching_files: Fetching attachments
+      completed: Completed
+      failed: Failed
+      cancelled: Cancelled
+    progressMessages: "%{done} / %{total} messages"
+    progressFiles: "%{done} / %{total} attachments"
+    completed: "Imported %{count} messages."
+    pendingFiles: "%{count} attachments have not been fetched. Configure the fetch token, then fetch them."
+    failedFiles: "%{count} attachments couldn't be fetched. Check the token's permissions, then fetch again."
+    fetchFiles: Fetch attachments
+    fetchFilesFor: "Fetch attachments for %{name}"
+    cancel: Delete ZIP
+    cancelTitle: Delete the stored ZIP?
+    cancelDescription: Messages that were already imported stay, but neither admins nor members can import from this ZIP anymore.
+    summary: "Found %{channels} channels and %{users} users. Choose the channels to import."
+    private: Private
+    channelStats: "%{messages} messages · %{members} members"
+    deletedTarget: "This was imported into #%{name}, which has been deleted, so it can't be imported again."
+    actionFor: "How to import #%{name}"
+    actionCreate: New channel
+    actionExisting: Existing channel
+    actionSkip: Don't import
+    bulkCreate: New channel for all
+    bulkSkip: Skip all
+    bulkArchive: Archive all new channels after importing
+    archive: Archive after import
+    archiveFor: "Archive #%{name} after import"
+    channelName: "New channel name for #%{name}"
+    targetChannel: "Destination for #%{name}"
+    start: "Import %{count} channels"
+    forbidden: Only admins can import from Slack.
+    failed: The import request failed.
+    invalidFile: Choose a ZIP file to import.
+    dismiss: Move to history
+    runTitle: "Import from %{name}"
+    importedTo: "Imported into #%{name}"
+    importedToCreated: "Imported into #%{name} (new channel · last imported %{date})"
+    importedToExisting: "Imported into #%{name} (existing channel · last imported %{date})"
+    importedToHidden: This was imported into a channel you haven't joined. It can only be imported there.
+
+sip:
+  title: Phone (SIP)
+  sharedTitle: Shared SIP lines
+  open: Open phone (SIP)
+  settingsShort: Personal lines, shared lines, and calls
+  sharedShort: Manage shared lines, allowed members, and phones
+  description: Register a personal line and connect to it or an assigned shared line. Keep this app open to receive calls.
+  mediaUnavailable: NSH can register lines, show incoming calls, and decline or end calls, but audio calls need WebRTC and microphone access, which this NSH build does not provide yet.
+  refresh: Refresh
+  addLine: Add line
+  loading: Loading…
+  loadError: Could not load lines. Refresh to try again.
+  disabled: Phone service is not enabled yet. An administrator must configure the infrastructure.
+  line: Line for calls
+  selectLine: Select a line
+  personal: Personal
+  shared: Shared
+  scopeAccount: Account
+  scopeWorkspace: Workspace (instance)
+  connect: Connect and receive calls
+  disconnect: Disconnect
+  number: Phone or extension number
+  dial: Call
+  empty: No lines are available yet.
+  edit: Edit
+  delete: Delete
+  lineForm: Add or edit line
+  name: Line name
+  phone_number: External number (optional)
+  sip_domain: SIP domain
+  username: SIP username
+  password: SIP password
+  keepPassword: Leave blank to keep the current password
+  members: Allowed members
+  membersHelp: Only selected members may connect. Select yourself too if needed. Members share SIP credentials; rotate the password on the PBX when removing a member.
+  phones: Phone and site contacts
+  phonesHelp: Register a name and extension, then configure the displayed SIP account on the phone.
+  gatewayAccount: Site gateway SIP account
+  phoneAccount: Phone SIP account
+  phoneName: Phone or site name
+  extension: Destination number
+  removePhone: Remove contact
+  addPhone: Add phone
+  pbxHelp: Register the PBX domain and account provided by your administrator. The server handles SIP connections. Restrict outbound trunks and numbers on the PBX too.
+  writeError: Could not save. Check the values and permissions and try again.
+  save: Save
+  saving: Saving…
+  cancel: Cancel
+  deleteTitle: Delete this line?
+  deleteHelp: Removes the line and contacts from Zoo. Disable the extension and credentials on the PBX separately.
+  answer: Answer
+  hangup: End or decline call
+  mute: Mute
+  unmute: Unmute
+  dtmf: "Touch tone (0–9, *, #)"
+  sendTone: Send
+  callError: Connection or operation failed. Check line permissions, PBX, and media relay configuration.
+  unavailableMember: Unavailable member
+  status:
+    offline: Disconnected
+    connecting: Connecting…
+    ready: Ready for calls
+    dialing: Calling…
+    incoming: Incoming call
+    active: In call
+  validation:
+    name: Enter a line name of up to 100 characters.
+    websocketPath: "The SIP connection path must start with /sip/ and use only letters, digits, /, _, - and . (up to 200 characters, without ..)."
+    sipDomain: Enter a SIP domain of up to 128 characters using letters, digits, ., _ and -.
+    username: Enter a SIP username of up to 128 characters using letters, digits, ., _ and -.
+    phoneNumber: Enter an external number using up to 32 digits with an optional leading +.
+    passwordRequired: Enter the SIP password.
+    passwordTooLong: The SIP password is too long.
+    membersNotAllowed: Personal lines cannot specify allowed members.
+    tooManyMembers: Select at most 100 members.
+    tooManyPhones: Register at most 100 phones.
+    phoneName: Enter a phone or site name of up to 100 characters.
+    extension: Enter a destination number using up to 32 digits with an optional leading +.
+
+call:
+  start: Start call
+  join: Join call
+  leave: Leave call
+  inCall: In call
+  connecting: Connecting…
+  participantCount: "%{count} in call"
+  incomingDm: "Incoming call from %{name}"
+  incomingDmHint: Answer the call?
+  incomingChannel: "%{name} is inviting you to a call"
+  inviteButton: Invite members
+  inviteNobody: There is no one to invite
+  inviteFull: The call is full
+  inviteSubmit: "Call %{count}"
+  inviteFailed: Could not start the call
+  calling: "Calling %{name}…"
+  cancelInvite: "Cancel the call to %{name}"
+  mute: Mute
+  unmute: Unmute
+  muted: Muted
+  inviteEnded: This call has already ended
+  inviteAcceptFailed: Could not answer the call. Please try again
+  full: Call room is full (max 6 participants)
+  archived: Calls are disabled in archived channels
+  notFound: Channel not found or access denied
+  reconnecting: Call server is reconnecting. Please try again shortly.
+  connectError: Failed to connect to call
+  disconnected: Call was disconnected
+  micPermissionDenied: Microphone access denied. Allow microphone access in your device settings.
+  micNotFound: No microphone was found.
+  micFailed: Could not use the microphone.
+  sfuUnsupported: This call is in a mode this device cannot join. Join from a Web or Android client.
+  sfuFailed: Could not connect to the large call. Please try again.
+  sfuConnecting: Connecting to a large call…
+  sfuConnected: Connected to a large call
+  videoUnavailableSfu: Video is not available in large calls.
+  settingsTitle: Calls
+  soundsLabel: Call sounds
+  soundsDescription: Play a sound when someone joins or leaves a call, and when you mute or unmute. Incoming calls also ring.
+  cameraOn: Turn on camera
+  cameraOff: Turn off camera
+  cameraPermissionDenied: Camera access was denied. Allow camera access in your device settings.
+  cameraNotFound: No camera was found.
+  cameraFailed: Could not start the camera.
+  screenShareStart: Share screen
+  screenShareStop: Stop sharing screen
+  screenSharePermissionDenied: Screen sharing permission was denied.
+  screenShareFailed: Could not start sharing the screen.
+  videoSettings: Video settings
+  videoQuality: Video sending
+  qualityAuto: Automatic
+  qualitySave: Save data
+  qualityVoice: Prioritize voice
+  remoteVideoPause: Pause incoming video
+  remoteVideoPauseHint: Stops the video you receive to save bandwidth. Audio continues.
+  switchCamera: Switch camera
+  cameraSwitchFailed: Could not switch the camera.
+  audioSettings: Audio settings
+  noiseSuppressionLabel: Noise suppression (standard)
+  echoCancellationLabel: Echo cancellation
+  autoGainControlLabel: Automatic volume
+  audioProcessingHint: When playing music or an instrument, turn off AI noise removal, noise suppression and automatic volume for a more natural sound. Keep echo cancellation on when talking through speakers.
+  denoiseLabel: AI noise removal
+  denoiseOff: Off
+  denoiseRnnoise: Light (RNNoise)
+  denoiseDeepFilter: High quality (DeepFilterNet3)
+  denoiseDescription: Removes noise such as typing and air conditioning. Other people's voices are not removed.
+  denoiseUnavailable: AI noise removal is not available here.
+  denoiseLoading: Preparing high-quality noise removal. Light removal is used until it is ready.
+  denoiseFallback: Could not load high-quality noise removal. Light removal is used instead.
+  denoiseOverloaded: High-quality noise removal is too heavy for this device, so it switched to light.
+  audioProcessingFailed: Could not apply the audio processing change. The call is using the previous settings.
+  audioProcessingRetry: Apply again
+  systemDefault: System default
+  micLabel: Microphone
+  speakerLabel: Speaker
+  micFallback: "Microphone %{n}"
+  speakerFallback: "Speaker %{n}"
+  micSwitchFailed: Could not switch the microphone.
+  speakerSwitchFailed: Could not switch the speaker.
+  micFallbackToDefault: The selected microphone is unavailable, so the default microphone is being used.
+  speakerUnsupported: This browser cannot select a speaker.
+  adaptiveReduced: Video quality is reduced to match the connection.
+  adaptivePaused: Video sending is limited to keep the audio stable.
+  label: Call
+
+common:
+  cancel: Cancel
+  close: Close
+  retry: Retry
+  logout: Sign out
+  error: Something went wrong.
+  dismissed: Dismiss

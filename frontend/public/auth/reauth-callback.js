@@ -26,5 +26,36 @@
   } catch {
     // BroadcastChannel がない環境では postMessage だけを使う。
   }
+  // NSH クライアントは BroadcastChannel を購読できないので、同じオリジンの localStorage
+  // （NSH の Storage が使う nsh:<app id>: の領域）に一度だけ置く。NSH 側が読んだら消す。
+  // キャンセル・期限切れのあとに遅れて戻ってきた認可コードを残さないよう、待機中の印がある
+  // ときだけ保存する。既存 Web の再認証では state が nsh_ で始まらないため保存しない。
+  try {
+    if (message.state && message.state.indexOf("nsh_") === 0) {
+      var pendingKey = "nsh:works.zli.zoo.nsh:zoo.nsh.reauth.pending." + message.state;
+      var resultKey = "nsh:works.zli.zoo.nsh:zoo.nsh.reauth." + message.state;
+      var pendingValid = function () {
+        var raw = localStorage.getItem(pendingKey);
+        if (raw === null) return false;
+        var expiresAt = Number(raw);
+        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+          localStorage.removeItem(pendingKey);
+          return false;
+        }
+        return true;
+      };
+      if (pendingValid()) {
+        localStorage.setItem(resultKey, JSON.stringify(message));
+        // 書き込みの直前に待機が終わっていた場合は、書き戻しを消す。
+        if (!pendingValid()) {
+          localStorage.removeItem(resultKey);
+        } else {
+          localStorage.removeItem(pendingKey);
+        }
+      }
+    }
+  } catch {
+    // localStorage が使えない環境では上の postMessage / BroadcastChannel に任せる。
+  }
   window.close();
 })();
