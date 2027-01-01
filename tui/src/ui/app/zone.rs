@@ -123,8 +123,11 @@ pub(in crate::ui) struct ZoneSync {
     /// アカウントの最初のゾーンとして送った検出値（送った時点で置き、応答を失っても保つ）。公開の
     /// 案内は、応答か取得で反映を確かめたときに1回出す。
     pending_first: Option<String>,
-    /// 検出値の保存を送っている間に、取得が示した自動のゾーン。その保存の応答を失っても、反映は
-    /// 確かめられている。
+    /// 送っている検出値。
+    sending: Option<String>,
+    /// 検出値の保存を送っている間に、取得（または保存の応答）が自動で示した、その送っている値。
+    /// その保存の応答を失っても、反映は確かめられている。後の取得が別のゾーンを示しても、送信が
+    /// 終わるまで保つ（別の端末が後で保存したゾーンを、この値で上書きしない）。
     read_while_sending: Option<String>,
 }
 
@@ -137,7 +140,7 @@ impl ZoneSync {
         if !zone.automatic || zone.name.is_none() {
             return (None, None);
         }
-        if self.in_flight {
+        if self.in_flight && zone.name == self.sending {
             self.read_while_sending = zone.name.clone();
         }
         let mut landed = None;
@@ -320,7 +323,7 @@ impl App {
         }
         if let Some(zone) = applied {
             self.remember_detected(&zone);
-            self.notify(applied_notice(&zone));
+            self.notify_zone(applied_notice(&zone));
         }
         self.check_device_zone(true);
         self.settle_zone_saves();
@@ -361,7 +364,7 @@ impl App {
             }
             if let Some(zone) = applied {
                 self.remember_detected(&zone);
-                self.notify(applied_notice(&zone));
+                self.notify_zone(applied_notice(&zone));
             }
         }
     }
@@ -413,6 +416,7 @@ impl App {
             Action::Send => {
                 self.own.zone.in_flight = true;
                 self.own.zone.read_while_sending = None;
+                self.own.zone.sending = Some(detected.clone());
                 self.own.zone.sent_turns = self.own.zone.manual_turns;
                 self.own.zone.overlapped |= self.own.zone.others > 0;
                 // アカウントの最初のゾーン。公開の案内は、応答か取得で反映を確かめたときに1回だけ出す。
@@ -441,6 +445,7 @@ impl App {
     /// 検出値の保存の応答。`Err(true)` はサーバーが知らない名前（400）。
     pub(super) fn finish_time_zone(&mut self, detected: String, result: Result<MyProfile, bool>) {
         self.own.zone.in_flight = false;
+        self.own.zone.sending = None;
         self.own.zone.unsure = None;
         match result {
             Ok(profile) => {
@@ -452,7 +457,7 @@ impl App {
                     && profile.time_zone_automatic == Some(true)
                     && profile.time_zone.as_deref() == Some(detected.as_str())
                 {
-                    self.notify(applied_notice(&detected));
+                    self.notify_zone(applied_notice(&detected));
                 }
             }
             // 同じ値は、端末の設定が変わるまで送らない。
@@ -1602,6 +1607,50 @@ mod tests {
         app.retry_device_zone();
         app.check_device_zone(true);
         assert!(!app.own.zone.in_flight);
+    }
+
+    #[tokio::test]
+    async fn a_retry_confirmed_by_a_read_stays_confirmed_after_a_later_read_of_another_zone() {
+        let server = MockServer::start().await;
+        let mut app = paris_sent_without_an_answer(&server).await;
+        app.own.zone.retry_at = Some(Instant::now());
+        app.retry_device_zone();
+        assert!(app.own.zone.in_flight);
+        // While the retry is on its way, a read shows Paris applied, then another device saves
+        // Chicago and the next read shows it; the retry's answer is lost after that.
+        app.zone_read_started();
+        app.zone_read(&first_read(Some("Europe/Paris"), true));
+        app.zone_read_started();
+        app.zone_read(&first_read(Some("America/Chicago"), true));
+        app.finish_time_zone("Europe/Paris".into(), Err(false));
+        assert!(app.own.zone.unsure.is_none());
+        app.own.zone.retry_at = Some(Instant::now());
+        app.retry_device_zone();
+        app.check_device_zone(true);
+        assert!(!app.own.zone.in_flight);
+    }
+
+    #[tokio::test]
+    async fn the_notice_of_an_own_menu_save_keeps_the_first_zone_notice_it_confirmed() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        app.own.zone.fixed = Some("Asia/Tokyo".into());
+        app.own.network = true;
+        app.zone_read(&first_read(None, true));
+        app.finish_time_zone("Asia/Tokyo".into(), Err(false));
+        assert!(app.notice.is_none());
+        // Resuming notifications answers with the first zone applied: both are said, once.
+        app.on_app_event(AppEvent::OwnSaved {
+            seq: 0,
+            action: crate::ui::app::presence::OwnAction::Resume,
+            result: Ok(first_read(Some("Asia/Tokyo"), true)),
+        });
+        let notice = app.notice.as_ref().map(|(text, _)| text.clone()).unwrap();
+        assert!(notice.contains("通知を再開しました"), "{notice}");
+        assert!(notice.contains(&applied_notice("Asia/Tokyo")), "{notice}");
+        // A later notice is not joined to it.
+        app.notify("別の通知");
+        assert_eq!(app.notice.as_ref().unwrap().0, "別の通知");
     }
 
     #[tokio::test]

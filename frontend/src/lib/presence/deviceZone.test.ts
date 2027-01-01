@@ -385,6 +385,38 @@ describe("syncDeviceZone", () => {
     stop();
   });
 
+  it("keeps a retry confirmed by a read when a later read shows another device's zone before it fails", async () => {
+    vi.useFakeTimers();
+    deviceZone("Asia/Tokyo");
+    const { hub, saves } = fakeHub({ name: "Asia/Tokyo", automatic: true });
+    const stop = syncDeviceZone(hub as unknown as PresenceHub);
+    await vi.advanceTimersByTimeAsync(0);
+    hub.saveZone.mockImplementationOnce(async (name: string): Promise<OwnProfile> => {
+      saves.push(name);
+      throw new Error("no answer");
+    });
+    vi.restoreAllMocks();
+    deviceZone("Europe/Paris");
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS);
+    let fail: (error: Error) => void = () => {};
+    hub.saveZone.mockImplementationOnce(async (name: string) => {
+      saves.push(name);
+      return new Promise<OwnProfile>((_, reject) => {
+        fail = reject;
+      });
+    });
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS + 100);
+    expect(saves).toEqual(["Europe/Paris", "Europe/Paris"]);
+    // While the retry is on its way, a read shows Paris applied, then another device saves
+    // Chicago and the next read shows it; the retry's answer is lost after that.
+    hub.set({ name: "Europe/Paris", automatic: true });
+    hub.set({ name: "America/Chicago", automatic: true });
+    fail(new Error("no answer"));
+    await vi.advanceTimersByTimeAsync(ZONE_CHECK_MS * 3);
+    expect(saves).toEqual(["Europe/Paris", "Europe/Paris"]);
+    stop();
+  });
+
   it("says once that the first zone is public when a read shows it applied after a lost answer", async () => {
     vi.useFakeTimers();
     deviceZone("Asia/Tokyo");
