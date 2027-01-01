@@ -220,7 +220,7 @@ class AndroidNotifications(
             val denied = app.repo.channelsWithoutAccess
             // 本人のプロフィールを読んだとき、停止・再開・期限で設定が変わったときに、保留していた新着を判断し直す。
             launch { app.presence.own.collect(::trackPause) }
-            val pause = app.presence.own.map { listOf(it.loaded, it.dndUntil, it.dndResumedAt, it.expiredUnconfirmed, it.pauseUnsettled, it.behindRoster) }
+            val pause = app.presence.own.map { listOf(it.loaded, it.dndUntil, it.dndResumedAt, it.expiredUnconfirmed, it.pauseUnsettled, it.behindRoster, it.reconnectUnconfirmed) }
                 .distinctUntilChanged()
             combine(table.connectionRows, table.displaySources, denied, pause) { rows, source, blocked, _ ->
                 Triple(rows, source, blocked)
@@ -273,7 +273,8 @@ class AndroidNotifications(
         // 通知の一時停止中に作られた新着は、サーバーと同じく端末に出さない（期限後や再開後にも出し直さない）。
         // 本人のプロフィールを読むまでと停止中は、停止の終わりが分からないので判断を保留する（PausedArrivals）。
         // 停止・再開の保存中と、その結果を確かめるまでも、サーバーの設定が分からないので保留する。採用した設定の版が
-        // 名簿で見た本人の版に追いつくまで（古い応答を捨てて読み直している間）も保留する。
+        // 名簿で見た本人の版に追いつくまで（古い応答を捨てて読み直している間）も保留する。切断の後、今の接続で本人の設定を
+        // 確かめるまで（名簿の本人の版か、切断の後に始めた読み込み）も保留する（通知の同期が名簿より先に終わることがある）。
         val own = app.presence.own.value
         val now = System.currentTimeMillis()
         trackPause(own)
@@ -281,7 +282,7 @@ class AndroidNotifications(
         val targets = inbox.update(rows).filter { unread[it.text("id")]?.notifiesDevice() == true }
         // 既読になった（消えた）保留中の行を、上限を判断する前に外す。
         arrivals.prune(unread.filterValues { it.notifiesDevice() }.keys)
-        val admitted = arrivals.admit(targets, own.loaded && !own.pauseUnsettled && !own.behindRoster, own.notificationsPaused(now), pauseEnd, now,
+        val admitted = arrivals.admit(targets, own.loaded && !own.pauseUnsettled && !own.behindRoster && !own.reconnectUnconfirmed, own.notificationsPaused(now), pauseEnd, now,
             unconfirmedUntil = own.unconfirmedEnd(now))
         readPauseIfBehind()
         for (arrival in admitted) {

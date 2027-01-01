@@ -1106,6 +1106,18 @@ class Session(
             repo.users.connectionRows.map { rows -> rows?.firstOrNull { it.text("id") == config.userId }?.profileRev() }
                 .distinctUntilChanged().collect { presence.noticeRev(it) }
         }
+        // 名簿が再接続で取り直した後に追いついたら、切断の後の本人の設定をその版で確かめる（通知の同期が先に終わっても、
+        // 確かめるまで新着の判断を保留する）。
+        scope.launch {
+            var synced = false
+            repo.users.connectionRows.collect { rows ->
+                if (rows == null) synced = false
+                else if (!synced) {
+                    synced = true
+                    presence.rosterSynced(rows.firstOrNull { it.text("id") == config.userId }?.profileRev())
+                }
+            }
+        }
         // 名簿に本人の行がない間は、メニューを開いたとき・オンラインに戻ったときに本人の設定を読み直す。
         presence.followOwnListing(scope, repo.users.connectionRows)
         scope.launch {
