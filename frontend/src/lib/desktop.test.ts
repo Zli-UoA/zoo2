@@ -323,6 +323,13 @@ describe("desktopSetDnd", () => {
       dnd: { user_id: "me", dnd_until: null, profile_rev: 7, settling: true },
     });
     releases[2]?.(false);
+    // After going offline, until this connection confirms the settings, it holds them too.
+    desktopSetDnd("me", null, 7, false, true);
+    await vi.waitFor(() => expect(internals.invoke).toHaveBeenCalledTimes(4));
+    expect(internals.invoke).toHaveBeenLastCalledWith("zoo_set_dnd", {
+      dnd: { user_id: "me", dnd_until: null, profile_rev: 7, unconfirmed: true },
+    });
+    releases[3]?.(false);
   });
 });
 
