@@ -428,11 +428,14 @@ impl Presences {
     }
 
     /// 接続が戻った（heartbeat が届いた）。切断中に不明にした相手を、次の tick で読み直す。
-    pub(in crate::ui) fn reconnected(&mut self) {
-        if std::mem::take(&mut self.offline) {
+    /// 接続が戻った（heartbeat が届いた）。切れていたなら true。
+    pub(in crate::ui) fn reconnected(&mut self) -> bool {
+        let was_offline = std::mem::take(&mut self.offline);
+        if was_offline {
             self.delay = QUERY_INTERVAL;
             self.next = None;
         }
+        was_offline
     }
 
     #[cfg(test)]
@@ -510,6 +513,11 @@ pub(in crate::ui) struct Own {
     /// 本人の設定を読む時刻。None なら次の復帰まで読まない。
     pub(super) profile_due: Option<Instant>,
     pub(super) profile_in_flight: bool,
+    /// 最後の取得が失敗した。
+    profile_failed: bool,
+    /// 取得中に、読み直しを求められた（接続の復帰・メニュー・前面への復帰）。取得の完了時に、
+    /// その時点で古いかを判断して、もう 1 回読む。
+    profile_again: bool,
     /// 最後に読んだ（または保存の応答で受け取った）本人のプロフィール。Shape に自分の行が
     /// ないとき、ステータスの編集はこれを使い、同じものを取り直さない。
     pub(in crate::ui) profile: Option<MyProfile>,
@@ -550,6 +558,8 @@ impl Default for Own {
             generation: 0,
             profile_due: Some(Instant::now()),
             profile_in_flight: false,
+            profile_failed: false,
+            profile_again: false,
             profile: None,
             beats: 0,
             profile_beats: 0,
@@ -760,7 +770,10 @@ impl App {
             if alive && self.own.heartbeat.answered_in_time() {
                 self.own.beats += 1;
             }
-            self.own.presences.reconnected();
+            // 接続が戻ったら、分からないままの本人の設定を読み直す（Web の online と同じ）。
+            if self.own.presences.reconnected() {
+                self.retry_own_profile();
+            }
         } else {
             // Web の offline と同じく、相手の在席も不明にする（戻ったら読み直す）。
             self.own.presences.disconnected();
@@ -847,6 +860,7 @@ impl App {
         result: Result<MyProfile, String>,
     ) {
         self.own.profile_in_flight = false;
+        self.own.profile_failed = result.is_err();
         match &result {
             Ok(profile) => {
                 // 読み始めた後に保存が確定していたら、版が古いので使わない（旧サーバーでは、
@@ -901,22 +915,50 @@ impl App {
             }
             Err(_) => self.own.profile_due = Some(Instant::now() + PROFILE_RETRY),
         }
+        // 取得中に読み直しを求められていたら、この取得の後で古いか（失敗した、まだ読めていない、
+        // 名簿 Shape に自分の行がない）を判断して、もう 1 回読む。
+        if std::mem::take(&mut self.own.profile_again) && self.own_profile_stale() {
+            self.own.profile_due = Some(Instant::now());
+        }
         // この取得を待っているステータスの編集を開く。
         self.finish_own_status(result);
     }
 
-    /// 本人のプロフィールを今すぐ読む。取得中なら、その完了を待つ（要求は 1 つだけ）。
+    /// 本人の設定が古いかもしれないか。最後の取得が失敗したか、まだ読めていないか、名簿 Shape に
+    /// 自分の行がない（別の端末の保存を版で知れない）。
+    fn own_profile_stale(&self) -> bool {
+        self.own.profile_failed
+            || self.own.profile.is_none()
+            || self.store.user(&self.me.id).is_none()
+    }
+
+    /// 接続が戻ったとき。古いかもしれない本人の設定を読み直す（取得中なら、その完了後に判断する）。
+    fn retry_own_profile(&mut self) {
+        if self.own.profile_in_flight {
+            self.own.profile_again = true;
+        } else if self.own_profile_stale() {
+            self.own.profile_due = Some(Instant::now());
+        }
+    }
+
+    /// 本人のプロフィールを今すぐ読む。取得中なら、その完了後に、古ければもう 1 回読む
+    /// （要求は 1 つだけ）。
     pub(super) fn load_own_profile(&mut self) {
-        if !self.own.profile_in_flight {
+        if self.own.profile_in_flight {
+            self.own.profile_again = true;
+        } else {
             self.own.profile_due = Some(Instant::now());
             self.poll_own_profile();
         }
     }
 
-    /// 前面に戻ったとき。相手の照会と本人の設定を読み直す。
+    /// 前面に戻ったとき。相手の照会と本人の設定を読み直す（取得中なら、その完了後に、古ければ
+    /// もう 1 回読む）。
     pub(super) fn wake_presence(&mut self) {
         self.own.presences.wake();
-        if !self.own.profile_in_flight {
+        if self.own.profile_in_flight {
+            self.own.profile_again = true;
+        } else {
             self.own.profile_due = Some(Instant::now());
         }
     }
@@ -1049,6 +1091,9 @@ impl App {
     }
 
     fn save_own(&mut self, action: OwnAction) {
+        // 結果を知らせるのは最後の操作だけ。前の「アクティブに変更」の heartbeat の結果は、後から
+        // 届いても知らせない（後の操作の成功の後に、前の操作の失敗を出さない）。
+        self.own.confirm_auto = None;
         self.profile_save_started();
         let menu = &mut self.own.menu;
         menu.busy = true;
@@ -1466,6 +1511,43 @@ mod tests {
         assert_eq!(beat.start(at(t0, 100)), None);
         assert!(beat.input(at(t0, 110)));
         assert_eq!(beat.start(at(t0, 110)), Some(3600));
+    }
+
+    #[tokio::test]
+    async fn only_the_latest_own_operation_reports_its_outcome() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        // "Set active" was saved and its heartbeat is in flight when the user sets away again.
+        let generation = app.own.generation;
+        app.own.confirm_auto = Some(generation);
+        app.save_own(OwnAction::Away);
+        // The earlier heartbeat fails after that: no message about the earlier operation.
+        app.finish_heartbeat(generation, None, Err(()));
+        assert!(app.notice.is_none(), "{:?}", app.notice);
+    }
+
+    #[tokio::test]
+    async fn the_own_settings_are_read_once_more_after_a_read_that_failed_while_reconnecting() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        // The read started while disconnected; the connection comes back (a heartbeat answers)
+        // before the read fails. It reads once more right after, not 60 seconds later.
+        app.own.presences.disconnected();
+        app.own.profile_due = None;
+        app.own.profile_in_flight = true;
+        app.own.mark_read_start();
+        let generation = app.own.generation;
+        answer_heartbeat(&mut app, Ok(beat("active", Some("active"))));
+        app.finish_own_profile(generation, Err("offline".into()));
+        assert!(app.own.profile_due.is_some_and(|due| due <= Instant::now()));
+        // A read asked for from the menu during a read that then answers: judged as of its end.
+        // Without an own row in the roster, it reads once more; a failed one also does.
+        app.own.profile_due = None;
+        app.own.profile_in_flight = true;
+        app.load_own_profile();
+        let auto: MyProfile =
+            serde_json::from_value(json!({"presence":"active","presence_override":"auto"}))
+                .unwrap();
+        app.finish_own_profile(app.own.generation, Ok(auto));
+        assert!(app.own.profile_due.is_some_and(|due| due <= Instant::now()));
     }
 
     #[tokio::test]

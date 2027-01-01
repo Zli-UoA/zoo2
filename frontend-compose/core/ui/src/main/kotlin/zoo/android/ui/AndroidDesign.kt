@@ -250,6 +250,63 @@ object SearchDesign {
     val tileShape = RoundedCornerShape(14.dp)
 }
 
+object OmikujiDesign {
+    val headerPadding = 20.dp
+    val cornerInset = 16.dp
+    val cornerBadge = 40.dp
+    val cornerBadgeGlyph = 22.dp
+    val badge = 52.dp
+    val badgeGlyph = 30.dp
+    val titleSize = 20.sp
+    val descriptionSize = 12.sp
+    val rankSize = 40.sp
+    val rankLineHeight = 48.sp
+    val messageSize = 14.sp
+    val messageLineHeight = 22.sp
+    val wishSize = 12.sp
+    val paperInset = 16.dp
+    val paperPadding = 18.dp
+    val paperCorner = 20.dp
+    val sealSize = 44.dp
+    val sealCorner = 6.dp
+    val sealGlyph = 14.sp
+    val sunCenterY = 132.dp
+    val sunRadius = 58.dp
+    val sunGlowRadius = 78.dp
+    val rayInner = 70.dp
+    val rayOuter = 92.dp
+    val rayWidth = 2.5.dp
+    val mountainTop = 96.dp
+    val mountainBase = 190.dp
+    val skyHeight = 200.dp
+    val dotSize = 5.dp
+    val dotGap = 5.dp
+    val diamondSize = 4.dp
+    val hankoRotation = -6f
+    val borderWidth = 1.dp
+    val sealBorderWidth = 2.dp
+    val cornerTextSize = 10.dp
+    val cornerTextLineHeight = 12.dp
+    val titleLineHeight = 26.sp
+    val descriptionLineHeight = 16.sp
+    val headerGap = 6.dp
+    val paperTop = 16.dp
+    val rankRowTop = 14.dp
+    val rankGap = 10.dp
+    val messageTop = 14.dp
+    val paperFooterTop = 18.dp
+    val wishTop = 16.dp
+    val wishGap = 6.dp
+    val closeTop = 12.dp
+    val contentBottom = 16.dp
+    val rayCount = 14
+    val narrowTopControlsWidth = 380.dp
+    val labelTracking = 1.sp
+    val rankTracking = 4.sp
+    val dividerHeight = 1.dp
+    val headerHorizontalInset = 48.dp
+}
+
 object CallDesign {
     val outerInset = 20.dp
     val minimizedInset = 16.dp

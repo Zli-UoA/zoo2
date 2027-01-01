@@ -177,6 +177,11 @@ class AndroidPlatform(
     private val prefs = context.getSharedPreferences("preferences", 0)
     private fun accountPreferenceKey(key: String) = "$base:$userId:$key"
 
+    override fun omikujiSeenYear(): String? = prefs.getString(accountPreferenceKey("zoo:omikuji:v1"), null)
+    override fun saveOmikujiSeenYear(year: Int) {
+        prefs.edit().putString(accountPreferenceKey("zoo:omikuji:v1"), year.toString()).apply()
+    }
+
     private val translationKey = accountPreferenceKey("zoo:labs:v1:messageTranslation")
     private val detectedTimeZoneKey = accountPreferenceKey(DetectedTimeZoneKey)
     override var messageTranslationEnabled by mutableStateOf(prefs.all[translationKey] == true)

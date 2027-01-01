@@ -1,5 +1,5 @@
 import { cleanup } from "@testing-library/react";
-import { afterAll, afterEach, beforeAll } from "vite-plus/test";
+import { afterAll, afterEach, beforeAll, beforeEach } from "vite-plus/test";
 import { http, HttpResponse } from "msw";
 import { setupWorker } from "msw/browser";
 
@@ -85,6 +85,17 @@ beforeAll(async () => {
   }
   localStorage.setItem("zoo-locale", "ja");
   await document.fonts.ready;
+});
+
+beforeEach(() => {
+  // 元日に実行しても、おみくじを確認するテスト以外は AppShell の自動表示を開かない。
+  try {
+    const year = String(new Date().getFullYear());
+    localStorage.setItem("zoo:omikuji:v1:user-alice", year);
+    localStorage.setItem("zoo:omikuji:v1:user-1", year);
+  } catch {
+    // localStorage を使えないテスト環境では何もしない。
+  }
 });
 
 afterEach(async () => {

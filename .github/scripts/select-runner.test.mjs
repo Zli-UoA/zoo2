@@ -221,6 +221,7 @@ const dockerJobs = {"cd-db-erd.yaml": ["build"], "ci-github-bot.yaml": ["test", 
 const hostedJobs = {"cd-images.yaml": ["plan"], "pr-review-relay.yaml": ["relay"], "pr-images.yaml": ["test", "publish", "cleanup"], "select-tests.yaml": ["select"], "select-apple-tests.yaml": ["select"], "ci-android.yaml": ["android", "publish-main"], "ci-ios.yaml": ["capture-skipped"], "cd-storybook-label.yaml": ["label"], "cd-storybook.yaml": ["check", "build"],
   "ci-desktop-tauri.yaml": ["check"],
   "ci-frontend.yaml": ["browser-test", "storybook-test"],
+  "ci-nsh.yaml": ["check"],
   // merge_group には fork の情報がなく、キューに入った PR のコードを self-hosted で動かさない。
   "merge-queue.yaml": ["changes", "all-passed"]};
 // macOS 向けのビルドがあるため、GitHub ホストの実行先だけを使うジョブ。PR では動かないワークフローに限る。
@@ -230,7 +231,8 @@ const windowsJobs = {"ci-desktop-tauri.yaml": ["windows"]};
 // Pin the hosted image for benchmarks and for the RPC Swift toolchain.
 const pinnedLinuxJobs = {"ci-home-query-budget.yaml": {"query-budget": "ubuntu-24.04"}, "ci-read-state-worker-budget.yaml": {"query-budget": "ubuntu-24.04"}, "ci-phone-query-budget.yaml": {"query-budget": "ubuntu-24.04"}, "ci-search-query-budget.yaml": {"query-budget": "ubuntu-24.04"}, "ci-components-query-budget.yaml": {"query-budget": "ubuntu-24.04"}, "ci-rpc.yaml": {"schema": "ubuntu-24.04"}};
 const releaseJobs = {"cd-tui-release.yaml": ["version", "build", "release"],
-  "cd-desktop-tauri-release.yaml": ["version", "build", "release"]};
+  "cd-desktop-tauri-release.yaml": ["version", "build", "release"],
+  "cd-nsh-release.yaml": ["version", "linux", "tui", "android", "ota", "release"]};
 const queued = new Set(['merge-queue.yaml', ...[...readFileSync(new URL('.github/workflows/merge-queue.yaml', root), 'utf8')
   .matchAll(/^    uses: \.\/\.github\/workflows\/([\w-]+\.yaml)$/gm)].map(m => m[1])]);
 test('SQL and migration changes require the budget gate in the merge queue', () => {

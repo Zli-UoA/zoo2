@@ -115,6 +115,8 @@ export function syncDeviceZone(
   // The first zone of the account, sent: the notice that it is public waits until an answer or
   // a read shows it applied, and whichever comes first shows it (once).
   let pendingFirst: string | null = null;
+  // A zone a read showed applied while a save was on its way.
+  let shownWhileSending: string | null = null;
   // A detection the account no longer waits for (it turned manual): the device's zone now is kept
   // as its last, so nothing is sent over another device's zone until the device's zone changes.
   const settle = () => {
@@ -145,6 +147,7 @@ export function syncDeviceZone(
     if (action === "keep") writeDetected(userId, detected);
     if (action !== "send" || Date.now() - failedAt < ZONE_CHECK_MS) return;
     sending = true;
+    shownWhileSending = null;
     if (zone.name === null) pendingFirst = detected;
     const sentTurns = manualTurns;
     hub
@@ -179,6 +182,10 @@ export function syncDeviceZone(
             unsure = null;
             pendingFirst = null;
             settle();
+          } else if (shownWhileSending === detected) {
+            // A read already showed it applied while this save was on its way.
+            unsure = null;
+            writeDetected(userId, detected);
           } else {
             unsure = detected;
             failedAt = Date.now();
@@ -196,11 +203,15 @@ export function syncDeviceZone(
       });
   };
   let settling = false;
+  let lastZone: OwnZone | undefined;
   const follow = () => {
     const zone = hub.getOwn().zone;
     const automatic = zone?.automatic === true;
     const wasSettling = settling;
     settling = hub.getOwn().zoneSettling === true;
+    // The hub makes a new zone each time it takes one from a read, an answer or another tab.
+    const taken = zone !== lastZone;
+    lastZone = zone;
     if (zone && !automatic) {
       manualTurns += 1;
       // Every time it is manual, watching or not: switching back to automatic in the settings
@@ -209,16 +220,21 @@ export function syncDeviceZone(
       unsure = null;
       pendingFirst = null;
       clearTimeout(retry);
-    } else if (automatic && pendingFirst !== null && !settling && zone?.name === pendingFirst) {
-      // A read shows the first zone applied after all: say once that it is public.
-      const applied = pendingFirst;
-      pendingFirst = null;
-      if (unsure === applied) {
+    } else if (automatic && !settling && zone?.name && (taken || wasSettling)) {
+      // A read (or an answer) shows a save without an answer applied after all: it is this
+      // device's last detection, and it is not sent again over a zone another device saves later.
+      // Only a zone newly taken: one shown from before the save may be older than the server's.
+      if (sending) shownWhileSending = zone.name;
+      if (unsure === zone.name) {
         unsure = null;
         clearTimeout(retry);
-        writeDetected(userId, applied);
+        writeDetected(userId, zone.name);
       }
-      if (!stopped) onFirst?.(applied);
+      // The first zone: say once that it is public.
+      if (pendingFirst === zone.name) {
+        pendingFirst = null;
+        if (!stopped) onFirst?.(zone.name);
+      }
     }
     if (automatic && !unwatch) unwatch = watchDeviceZone(check);
     else if (!automatic && unwatch) {

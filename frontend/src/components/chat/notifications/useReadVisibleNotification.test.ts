@@ -2,6 +2,7 @@
 import { act, createElement, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
+import { OmikujiOpenContext } from "../../layout/omikuji-context";
 import { useReadVisibleNotification } from "./useReadVisibleNotification";
 
 it("reads only intersecting cards in a focused visible tab and disconnects on unmount", async () => {
@@ -63,6 +64,46 @@ it("reads only intersecting cards in a focused visible tab and disconnects on un
     expect(onRead).not.toHaveBeenCalled();
     expect(disconnect).toHaveBeenCalled();
   } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("defers acknowledging visible cards while the omikuji dialog is open and reads them on close", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const callbacks: ((entries: { isIntersecting: boolean }[]) => void)[] = [];
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+        callbacks.push(callback);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const scrollRoot = createRef<HTMLDivElement>();
+  scrollRoot.current = document.createElement("div");
+  const onRead = vi.fn();
+  const root = createRoot(document.createElement("div"));
+  function Probe() {
+    const { ref } = useReadVisibleNotification(["visible-1"], onRead, scrollRoot);
+    return createElement("li", { ref });
+  }
+  function Screen({ open }: { open: boolean }) {
+    return createElement(OmikujiOpenContext.Provider, { value: open }, createElement(Probe));
+  }
+  try {
+    await act(async () => root.render(createElement(Screen, { open: true })));
+    await act(async () => callbacks.at(-1)!([{ isIntersecting: true }]));
+    expect(onRead).not.toHaveBeenCalled();
+    await act(async () => root.render(createElement(Screen, { open: false })));
+    await act(async () => callbacks.at(-1)!([{ isIntersecting: true }]));
+    expect(onRead).toHaveBeenCalledWith(["visible-1"]);
+  } finally {
+    await act(async () => root.unmount());
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }

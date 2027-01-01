@@ -26,7 +26,10 @@ test('component filters and common inputs', () => {
   // zoobot は apps/zoobot/ と、パス依存の SDK・部品の crate から作る。テストと統合テスト用の compose はイメージに入らない。
   assert.deepEqual(changedComponents(['apps/zoobot/src/main.rs', 'apps/zoobot/migrations/1_a.sql']), ['zoobot']);
   assert.deepEqual(changedComponents(['crates/zoo-app-sdk/src/client.rs']), ['zoobot']);
-  assert.deepEqual(changedComponents(['crates/zoo-components/src/lib.rs']), ['backend', 'zoobot']);
+  assert.deepEqual(changedComponents(['crates/zoo-components/src/lib.rs']), ['frontend', 'backend', 'zoobot']);
+  // NSH Web は既存 frontend イメージに同梱する。
+  assert.deepEqual(changedComponents(['nsh/App.tsx']), ['frontend']);
+  assert.deepEqual(changedComponents(['client-types/src/mfm.rs']), ['frontend']);
   assert.deepEqual(changedComponents(['apps/zoobot/tests/store.rs', 'apps/zoobot/compose.test.yaml', 'crates/zoo-app-sdk/tests/client.rs']), []);
   assert.deepEqual(changedComponents(['apps/github-bot/src/server.ts']), []);
   assert.equal(changedComponents(['.github/scripts/image-plan.mjs']).length, 5);
@@ -205,7 +208,7 @@ test('Android-only inputs, test files and DB measurement tooling do not build ap
 });
 
 test('wantsPreview needs a frontend change', () => {
-  for (const filename of ['frontend/src/main.tsx', 'infra/Dockerfile-frontend-deploy', 'infra/frontend-nginx.conf', 'infra/csp-hashes.mjs', 'infra/frontend-entrypoint.sh']) {
+  for (const filename of ['frontend/src/main.tsx', 'infra/Dockerfile-frontend-deploy', 'infra/frontend-nginx.conf', 'infra/csp-hashes.mjs', 'infra/frontend-entrypoint.sh', 'nsh/App.tsx', 'client-types/src/mfm.rs']) {
     assert.equal(wantsPreview([{filename}]), true, filename);
     // Preview に反映されるよう、frontend イメージもビルドする。
     assert.deepEqual(pullRequestComponents([{filename}]), ['frontend'], filename);

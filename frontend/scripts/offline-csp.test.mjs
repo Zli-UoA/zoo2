@@ -38,9 +38,14 @@ const registrationSource = stripTypeScriptTypes(
 );
 const nginx = await readFile(new URL("../../infra/frontend-nginx.conf", import.meta.url), "utf8");
 // Android の再認証の案内のページ（/android/reauth-callback。script を持たない）の CSP は SPA と別なので数えない。
+// Zoo NSH（/nsh/）の CSP も NSH 専用で、SPA の文書・Worker と一致させる対象ではないため数えない。
 const policies = [...nginx.matchAll(/add_header Content-Security-Policy "([^"]+)" always;/g)]
   .map((match) => match[1].replace(/\$\{CSP_[A-Z0-9_]+\}/g, ""))
-  .filter((policy) => !policy.startsWith("default-src 'none'"));
+  .filter(
+    (policy) =>
+      !policy.startsWith("default-src 'none'") &&
+      !policy.includes("script-src 'self' 'wasm-unsafe-eval' blob:;"),
+  );
 assert.equal(policies.length, 2);
 for (const policy of policies)
   assert.equal(policies[0], policy, "Document and Worker policies must agree");

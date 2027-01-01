@@ -1,0 +1,1615 @@
+_version: 1
+
+app:
+  name: Zoo
+
+login:
+  title: Zoo にサインイン
+  subtitle: ブラウザーで AuthZ アカウントにログインするか、開発用サーバーに接続します。
+  oidcTab: アカウント
+  devTab: 開発用
+  serverUrl: サーバー URL
+  issuer: OIDC 発行者
+  clientId: クライアント ID
+  resource: リソース
+  scope: スコープ
+  reauthRedirectUri: ログインと再認証のリダイレクト URI
+  advanced: 詳細設定
+  hideAdvanced: 詳細設定を閉じる
+  devServerUrl: 開発サーバー URL
+  devUserId: 開発ユーザー ID
+  signIn: ログイン
+  signInBrowser: ブラウザーでログイン
+  signInDevice: 確認コードでログイン
+  reconnect: 再接続
+  signingIn: ログイン中…
+  connecting: 接続中…
+  beforeStarting: セッションを確認しています…
+  browserHint: ブラウザーでログインを完了してください。この画面に戻ると自動的に続行します。
+  waitingForBrowser: ブラウザーでのログインを待っています…
+  openBrowser: ログインページを開く
+  browserTimeout: ログインが時間内に終わりませんでした。もう一度お試しください。
+  browserOpenFailed: ログインページを開けませんでした。
+  browserCallbackInvalid: ログインの応答に認可コードがありませんでした。もう一度お試しください。
+  browserTokenInvalid: ログインの応答を確認できませんでした。もう一度お試しください。
+  oauthFailed: "ログインできませんでした（%{error}）。サーバーの設定を確認してください。"
+  deviceCodeHint: ブラウザーで確認ページを開き、このコードを入力してください。
+  openVerification: 確認ページを開く
+  code: コード
+  waitingForApproval: 承認を待っています…
+  rejected: ログインが拒否されました。
+  expired: コードの有効期限が切れました。もう一度お試しください。
+  failed: ログインに失敗しました。
+  secureUrl: HTTPS の URL を使ってください（HTTP は localhost のみ）。
+chat:
+  title: チャンネル
+  loading: 読み込み中…
+  loadingChannels: チャンネルを読み込み中…
+  loadingMessages: メッセージを読み込み中…
+  emptyChannels: チャンネルがありません。
+  emptyMessages: まだメッセージがありません。
+  join: 参加
+  joined: 参加中
+  membersOnly: 非公開
+  dm: ダイレクトメッセージ
+  encrypted: 暗号化されたメッセージ
+  unavailable: このメッセージは復号できません。
+  sending: 送信中…
+  send: 送信
+  messagePlaceholder: "#%{channel} に書く…"
+  messagePlaceholderDm: メッセージを書く…
+  thread: スレッド
+  threadPlaceholder: スレッドに返信…
+  threadEmpty: まだ返信がありません。
+  reply: 返信
+  replies: "返信 %{count} 件"
+  react: リアクション
+  edit: 編集
+  delete: 削除
+  save: 保存
+  editing: メッセージを編集
+  editPlaceholder: メッセージを編集…
+  edited: 編集済み
+  sendUnconfirmed: 送信を確認できませんでした
+  restoreDraft: 下書きに戻す
+  recheckDelivery: 確認し直す
+  sendDraftFirst: 編集中の下書きを先に送信してください
+  deleteConfirmTitle: このメッセージを削除しますか？
+  deleteConfirmDescription: 元に戻せません。
+  quickReactions: リアクションを選ぶ
+  emojiPicker: 絵文字を選ぶ
+  emoji: 絵文字
+  emojiSearch: 絵文字を検索
+  emojiNoResults: 一致する絵文字はありません
+  emojiGroups:
+    recent: 最近使った絵文字
+    smileysEmotion: 笑顔・感情
+    peopleBody: 人・体
+    animalsNature: 動物・自然
+    foodDrink: 食べ物・飲み物
+    travelPlaces: 旅行・場所
+    activities: アクティビティ
+    objects: もの
+    symbols: 記号
+    flags: 旗
+  moreReactions: その他
+  customEmoji: カスタム絵文字
+  kitchen: Emoji Kitchen
+  kitchenDescription: Emoji Kitchen で2つの絵文字を組み合わせます。
+  kitchenLoading: 絵文字を読み込み中…
+  kitchenLoadError: 絵文字の一覧を読み込めませんでした。
+  kitchenFirst: 1つ目の絵文字
+  kitchenSecond: 2つ目の絵文字
+  kitchenPreview: 組み合わせのプレビュー
+  kitchenSearch: 絵文字を検索
+  kitchenNoResults: 一致する絵文字はありません
+  kitchenAdd: この組み合わせを追加
+  kitchenNotice: Emoji Kitchen の画像は Google から読み込みます。
+  kitchenUnsupported: この組み合わせは対応していません。
+  kitchenPreviewFallback: プレビュー画像を読み込めませんでしたが、この組み合わせを使えます。
+  attach: ファイルを添付
+  attachShort: 添付
+  uploading: 送信中…
+  attachmentTooLarge: "%{name} は大きすぎて添付できません。"
+  attachmentEmpty: このファイルは空です。
+  attachmentUnsupported: この種類のファイルは添付できません。
+  attachmentTooMany: 1 つのメッセージに添付できるファイルは 10 個までです。
+  attachmentBlocked: 安全のため、この種類のファイルは開けません。
+  attachmentTooLargeOpen: この添付ファイルは大きすぎて開けません。
+  attachmentDecrypting: 復号しています…
+  attachmentDecryptFailed: この添付ファイルを復号できませんでした。
+  attachmentDownloadFailed: この添付ファイルをダウンロードできませんでした。
+  attachmentPreviewUnavailable: この形式のファイルはアプリ内でプレビューできません。
+  attachmentImageFailed: この画像を表示できませんでした。
+  attachmentPreviewTruncated: ファイルの先頭だけを表示しています。
+  attachmentLoading: 添付ファイルを読み込んでいます…
+  previewAttachment: プレビュー
+  playVideo: 動画を再生
+  videoFailed: この動画を再生できませんでした。
+  playAudio: 音声を再生
+  pauseAudio: 音声を一時停止
+  seekAudio: 音声の再生位置
+  audioBuffering: バッファリング中…
+  audioFailed: この音声を再生できませんでした。
+  removeAttachment: 添付を削除
+  attachment: 添付ファイル
+  openAttachment: 添付ファイルを開く
+  sensitiveImage: センシティブな画像
+  sensitiveAttachment: センシティブな添付ファイル
+  showSensitive: タップして表示
+  hideSensitive: 隠す
+  publicChannels: 公開チャンネル
+  selfDm: "%{name}（自分）"
+  directMessage: ダイレクトメッセージ
+  groupDm: グループ DM
+  encryptedUnsupported: 暗号化チャンネルへの送信はまだ対応していません。
+  noChannelSelected: チャンネルを選ぶとメッセージが表示されます。
+  chooseChannel: チャンネルを開く
+  back: 戻る
+  pin: ピン留め
+  unpin: ピン留めを解除
+  pinned: ピン留め済み
+channels:
+  joined: 参加中
+  title: チャンネル
+  browseShort: 探す
+  browseTitle: チャンネルを探す
+  browseDescription: 参加できる公開チャンネルの一覧です。
+  browseSearch: チャンネル名で検索
+  searchClear: 検索をクリア
+  includeArchived: アーカイブ済みのチャンネルを含める
+  sortLabel: 並び替え
+  sortCreatedDesc: 新しい順
+  sortCreatedAsc: 古い順
+  sortNameAsc: A → Z
+  sortNameDesc: Z → A
+  sortMembersDesc: メンバーが多い順
+  sortMembersAsc: メンバーが少ない順
+  searchEmpty: 一致するチャンネルがありません。
+  browseEmpty: 参加できる公開チャンネルはありません。
+  join: 参加
+  joining: 参加中…
+  joinError: チャンネルに参加できませんでした。
+  open: 開く
+  memberCountOne: "メンバー %{count} 人"
+  memberCount: "メンバー %{count} 人"
+  archived: アーカイブ済み
+  filterAll: すべて
+  filterUnread: 未読
+  filterThreads: スレッド
+  pinned: ピン留め
+  dms: ダイレクトメッセージ
+  unread: 未読メッセージあり
+  noUnreadChannels: 未読のチャンネルはありません。
+  threadsLoading: スレッドを読み込み中…
+  threadsEmpty: 参加中のスレッドはありません。
+  threadsLoadError: スレッドを読み込めませんでした。
+  threadsLoadMore: さらに読み込む
+  threadReplies: "返信 %{count} 件"
+
+notifications:
+  title: 通知
+  short: 通知
+  empty: 通知はまだありません。
+  markAllRead: すべて既読にする
+  markRead: 既読にする
+  channel: チャンネル
+  channelSettings: チャンネルの通知設定
+  channelScope: アカウント
+  forwardedPreview: メッセージを転送しました
+  notMember: このチャンネルに参加していないため、通知設定を変更できません。
+  levelTitle: 通知レベル
+  levelLoading: 通知設定を読み込み中…
+  levelAll: すべてのメッセージ
+  levelAllHelp: 通常の投稿もすべて通知します。暗号化チャンネルでも選べます。
+  levelMentions: メンションと返信（既定）
+  levelMentionsHelp: メンション・返信・DM・リアクションを通知します。
+  levelMute: ミュート
+  levelMuteHelp: 通常の通知は届きません。自分へのメンションと @channel / @here は届きます。
+  levelEncryptedHint: 暗号化チャンネルでも「すべてのメッセージ」を選べます。
+  levelError: 通知設定を変更できませんでした。
+  levelShortAll: すべて
+  levelShortMentions: メンション
+  levelShortMute: ミュート
+  device:
+    title: 端末通知
+    onDescription: 未読のメンション・返信・DM などを端末の通知として表示します。
+    offDescription: アプリ内の端末通知はオフです。
+    permissionNeeded: 端末通知をオンにすると、システムの許可を求めます。
+    blocked: 端末の設定で通知を許可してください。
+    unavailable: この環境では端末通知を利用できません。
+    error: 端末通知の設定を変更できませんでした。もう一度お試しください。
+    body:
+      mention: "%{actor} さんがあなたにメンションしました"
+      reply: "%{actor} さんがあなたに返信しました"
+      dm: "%{actor} さんがダイレクトメッセージを送りました"
+      reaction: "%{actor} さんがリアクションしました"
+      channel_message: "%{actor} さんがメッセージを投稿しました"
+      keyword: "%{actor} さんがメッセージを投稿しました"
+      missed_call: "%{actor} さんからの不在着信"
+      follow: "%{actor} さんがあなたをフォローしました"
+      other: "%{actor} さんが投稿しました"
+  webPush:
+    title: プッシュ通知（Web）
+    onDescription: Zoo を閉じていてもブラウザーの Push サービス経由で通知が届きます。
+    offDescription: オンにすると、Zoo を閉じていても通知が届きます。
+    unsupported: このブラウザーではプッシュ通知を利用できません。iPhone と iPad では Zoo をホーム画面に追加してから有効にします。
+    unconfigured: このサーバーではプッシュ通知が設定されていません。
+    blocked: ブラウザーの設定で通知を許可してください。
+    error: プッシュ通知を更新できませんでした。もう一度お試しください。
+    conflict: このブラウザーの Push 購読は別のアカウントで使われていました。もう一度オンにしてください。
+  nativePush:
+    title: プッシュ通知
+    onDescription: Zoo を閉じていても通知が届きます。
+    offDescription: 有効にすると Zoo を閉じていても通知が届きます。
+    working: 更新中…
+    registering: この端末を登録しています…
+    unsupported: このプラットフォームではプッシュ通知を利用できません。
+    unconfigured: この端末とサーバーではプッシュ通知が設定されていません。
+    blocked: 端末の設定で通知を許可してください。
+    error: プッシュ通知を更新できませんでした。もう一度お試しください。
+    sendTest: テスト通知を送信
+    testSending: テスト通知を送信中…
+    testSent: テスト通知を送信しました。
+    testReceived: テスト通知を受信しました。
+    testFailed: テスト通知を送信できませんでした。
+  keywordsTitle: キーワード通知
+  keywordsShort: 選んだ語を含む投稿を通知します。
+  keywordsHint: 参加中のチャンネルで、登録した語を含む投稿が届くと Zoo に表示されます。端末通知をオフにしていても一覧には届きます。大文字と小文字は区別します。DM・暗号化チャンネル・ミュート中のチャンネルは対象外です。
+  keywordInput: キーワード
+  keywordDevice: 端末通知
+  keywordDeviceNew: 新しいキーワードの端末通知
+  keywordDeviceRow: "%{keyword} の端末通知"
+  keywordRemoveRow: "%{keyword} を削除"
+  keywordAdd: 追加
+  keywordRemove: 削除
+  keywordReload: 再読み込み
+  keywordDuplicate: このキーワードはすでに登録されています。
+  keywordInvalid: 1〜64 文字のキーワードを入力してください。
+  keywordLimit: 登録できるキーワードは 10 個までです。
+  keywordError: キーワードを読み込めませんでした。再読み込みしてください。
+  keywordActionError: キーワードを更新できませんでした。
+  type:
+    mention: "%{actor} が #%{channel} であなたにメンションしました"
+    reply: "%{actor} が #%{channel} であなたに返信しました"
+    dm: "%{actor} がダイレクトメッセージを送りました"
+    reaction: "%{actor} が #%{channel} であなたの投稿にリアクションしました"
+    keyword: "%{actor} が #%{channel} でキーワードに一致しました"
+    channelMessage: "%{actor} が #%{channel} に投稿しました"
+    missedCall: "%{actor} からの不在着信が #%{channel} にありました"
+    follow: "%{actor} があなたをフォローしました"
+    other: "%{actor} が #%{channel} で新しい動きをしました"
+
+  apub:
+    followRequest: さんからフォロー申請が届きました
+    followAccepted: さんへのフォローが承認されました
+    like: さんが投稿にリアクションしました
+    reply: さんが投稿に返信しました
+    repost: さんが投稿をリノートしました
+    openPost: 投稿を開く
+    approve: 承認
+    reject: 拒否
+    respondError: フォロー申請に応答できませんでした。もう一度お試しください。
+    loadOlder: 過去の通知を読む
+    loadingMore: 過去の通知を読み込んでいます…
+    loading: 通知を読み込んでいます…
+    error: ActivityPub の通知を読み込めませんでした。もう一度お試しください。
+
+notes:
+  title: ノート
+  short: ノート
+  loading: ノートを読み込み中…
+  empty: ノートはまだありません。
+  new: 新しいノート
+  edit: 編集
+  delete: 削除
+  save: 保存
+  saving: 保存中…
+  titleLabel: タイトル
+  contentLabel: 本文
+  titlePlaceholder: ノートのタイトル
+  contentPlaceholder: ノートを書く…
+  back: 戻る
+  deleteConfirmTitle: このノートを削除しますか？
+  deleteConfirmDescription: 元に戻せません。
+  loadError: ノートを読み込めませんでした。
+  saveError: ノートを保存できませんでした。
+  deleteError: ノートを削除できませんでした。
+  notMember: このチャンネルに参加するとノートを編集できます。
+  encryptedUnavailable: 暗号化チャンネルではノートを利用できません。
+  updatedAt: "更新 %{time}"
+  zeeeSynced: Zeee から同期中
+  titleRequired: タイトルを入力してください。
+  titleTooLong: タイトルは 200 文字以内にしてください。
+  contentTooLong: 本文は 100000 文字以内にしてください。
+  errorTitleRequired: タイトルを入力してください。
+  errorTitleTooLong: タイトルは 200 文字以内にしてください。
+  errorContentTooLong: 本文は 100000 文字以内にしてください。
+  errorNulNotAllowed: ノートに NUL 文字は含められません。
+  errorCapacityExceeded: このチャンネルはノートの上限に達しています。
+  errorConflict: ほかの場所でこのノートが変更されました。最新の版を読み込んでください。
+  errorNotFound: ノートが見つかりませんでした。
+  errorForbidden: このチャンネルのノートは編集できません。
+  errorNetwork: 接続できませんでした。通信状態を確認して再度お試しください。
+  errorUnknown: ノートの操作を完了できませんでした。もう一度お試しください。
+  readOnlyArchived: アーカイブ済みのチャンネルは閲覧のみです。
+  readOnlyMembersOnly: チャンネルの参加者だけがノートを編集できます。
+  backToList: ノート一覧に戻る
+  notFound: ノートが見つかりません。
+  retry: 再試行
+  loadMore: さらに読み込む
+  cancel: キャンセル
+  reload: 再読み込み
+  reorder: 並べ替え
+  reorderHeading: ノートを並べ替え
+  reorderHint: ボタンで順番を変えてから保存してください。
+  moveUp: 上へ移動
+  moveDown: 下へ移動
+  moveUpNote: "%{title} を上へ移動"
+  moveDownNote: "%{title} を下へ移動"
+  saveOrder: 順番を保存
+  reset: 元に戻す
+  reorderConflict: ほかの場所で並び順が変わりました。最新の順番を再読み込みしてください。
+  reorderError: 並び順を保存できませんでした。もう一度お試しください。
+  zeeeImport: Zeee から取り込む
+  zeeeSearch: Zeee のページを検索
+  zeeeAuthor: "作成者 %{author}"
+  zeeeAlready: 同期中
+  zeeeShown: "%{count} 件のページを表示しています。"
+  zeeeMissing: 選択した Zeee のページを取得できなくなりました。
+  zeeeEmpty: ページが見つかりません。
+  zeeeManage: AuthZ で連携
+  zeeeDisconnect: アカウント連携を解除
+  zeeeRevocationUnknown: Zoo での連携を解除しました。AuthZ 側の失効を確認できなかったため、AuthZ の連携サービスをご確認ください。
+  zeeeStatusUnknown: Zeee の連携を解除しました。現在の連携状態を確認できませんでした。再試行してください。
+  zeeeExpired: 認可の有効期限が切れました。もう一度 Zeee と連携してください。
+  zeeeDisconnectHelp: 全チャンネルでこのアカウントからの同期を停止します。保存済みのノートは残り、再連携すると同期を再開します。
+  zeeeAccount: Zoo と同じアカウントで Zeee にログインし、AuthZ でページの取得と継続的な同期を許可してください。
+  zeeeLoading: 読み込み中…
+  zeeeHelp: このチャンネルを閲覧できる全員に、ページのタイトルと本文を共有します。今後の変更も自動で反映されます。編集は Zeee で行ってください。
+  zeeeStart: 同期を開始
+  zeeeOpen: Zeee を開く
+  zeeeDuplicate: このページはこのチャンネルですでに同期しています。
+  zeeeLimit: タイトルは 1〜200 文字、本文は 100,000 文字以内のページを指定してください。
+  zeeeUnavailable: Zeee との連携に失敗しました。ページと連携設定を確認して、もう一度お試しください。
+  zeeePrivate: 非公開チャンネルでは同期を停止しています。最後に取得した内容を表示しています。
+  zeeeLinked: Zeee から自動同期中です。編集は Zeee で行ってください。
+  zeeeFailed: 同期できませんでした。最後に取得した内容を表示しています。自動で再試行します。
+  zeeeUnlink: 同期を解除
+  zeeeUnlinkHelp: 今の内容を Zoo に残し、以後はこのノートを Zoo で編集できます。Zeee のページには影響しません。
+
+home:
+  title: ホーム
+  short: ホーム
+  timeline:
+    home: ホーム
+    local: ローカル
+    social: ソーシャル
+  composerPlaceholder: ホームに投稿する…
+  post: 投稿
+  posting: 投稿中…
+  visibility:
+    public: パブリック
+    unlisted: ホーム（未収載）
+    followers: フォロワー限定
+  federate: 連合する
+  empty: まだ投稿がありません。
+  loading: 投稿を読み込み中…
+  loadMore: さらに読み込む
+  newPosts: "新しい投稿を見る（%{count}件）"
+  publicBadge: パブリック
+  unlistedBadge: 未収載
+  followersBadge: フォロワー限定
+  localBadge: ローカル
+  reply: 返信
+  react: リアクション
+  replyTo: "%{name} への返信"
+  replyingTo: "%{name} に返信"
+  cancelReply: 返信をやめる
+  replies: "返信 %{count}"
+  reposts: "リポスト %{count}"
+  likes: "いいね %{count}"
+  like: いいね
+  liked: いいね済み
+  repost: リポスト
+  undoRepost: リポストを取り消す
+  privateRepost: フォロワー限定の投稿はリポストできません。
+  edit: 編集
+  editSave: 保存
+  editSaving: 保存しています…
+  editError: 投稿を編集できませんでした。もう一度お試しください。
+  back: 戻る
+  open: 開く
+  quote: 引用
+  quoting: "%{name}さんの投稿を引用"
+  cancelQuote: 引用元を外す
+  quotedPost: 引用元の投稿
+  quoteUnavailable: 引用元の投稿を表示できません
+  openQuotedPost: 引用元を開く
+  postUnavailable: 投稿を表示できません
+  addImages: 画像を追加
+  imageInvalid: PNG・JPEG・GIF・WebP の 8 MB 以内の画像だけ追加できます。
+  imageUploadFailed: 画像をアップロードできませんでした。もう一度お試しください。
+  imageUploading: アップロードしています…
+  imageDescription: 説明
+  imageSensitive: センシティブ
+  removeImage: 削除
+  delete: 削除
+  deleteConfirmTitle: この投稿を削除しますか？
+  deleteConfirmDescription: 元に戻せません。
+
+apub:
+  search: ユーザーを検索
+  searchShort: ユーザー
+  searchPlaceholder: alice / @user@example.social
+  searchSubmit: 検索
+  searching: ユーザーを検索しています…
+  searchError: ユーザーを検索できませんでした。名前やアドレスを確認して、もう一度お試しください。
+  noUsers: ユーザーが見つかりません
+  userDetails: ユーザー詳細
+  joinedAt: "登録日: %{date}"
+  openProfile: プロフィールを開く
+  openAuthorProfile: "「%{author}」のプロフィールを開く"
+  profile: プロフィール
+  loadingProfile: プロフィールを読み込んでいます…
+  profileUnavailable: このプロフィールを表示できません。
+  posts: 投稿
+  postsError: このユーザーの投稿を読み込めませんでした。
+  loadMorePosts: 投稿をさらに読み込む
+  noPosts: まだ投稿がありません。
+  originalProfile: 元のプロフィール
+  profileEdit:
+    title: ActivityPub
+    description: 他のサーバーに表示される表示名と自己紹介を設定します。チャンネル内の名前は変わりません。
+    displayName: APub 表示名
+    displayNameHint: 100 文字以内。空欄にすると通常の表示名を使います。
+    displayNameTooLong: ActivityPub の表示名は 100 文字以内にしてください。
+    displayNameControl: 表示名に制御文字は使えません。
+    bio: 自己紹介
+    bioHint: 1000 文字以内。
+    bioTooLong: 自己紹介は 1000 文字以内にしてください。
+    loading: ActivityPub プロフィールを読み込んでいます…
+    loadError: ActivityPub プロフィールを読み込めませんでした。
+    saveError: ActivityPub プロフィールを保存できませんでした。もう一度お試しください。
+    saved: 保存しました
+    save: 保存
+    saving: 保存しています…
+    editProfile: プロフィールを編集
+  follow: フォロー
+  unfollow: フォロー解除
+  following: フォロー中
+  followPending: 承認待ち
+  followError: フォローを変更できませんでした。もう一度お試しください。
+  controlsError: フォロー設定を読み込めませんでした。もう一度お試しください。
+  federationDisabled: このサーバーでは連合が無効なため、リモートのユーザーはフォローできません。
+
+customEmoji:
+  title: カスタム絵文字
+  manageTitle: カスタム絵文字を管理
+  manageShort: ワークスペースのカスタム絵文字を登録・編集・削除します。
+  hint: 英小文字・数字・_・-の名前で登録できます。PNG・JPEG・GIF・WebP、最大2 MiB。縦横比はそのまま保存します。
+  newTitle: カスタム絵文字を追加
+  editTitle: ":%{name}: を編集"
+  name: 名前
+  category: カテゴリ
+  aliases: エイリアス（カンマ区切り）
+  image: 画像
+  chooseImage: 画像を選ぶ
+  changeImage: 画像を変更
+  selectedImage: "選択中: %{name}"
+  edit: 編集
+  remove: 削除
+  cancel: キャンセル
+  save: 保存
+  saving: 保存しています…
+  uncategorized: 未分類
+  serviceHint: 絵文字の登録・編集は共通の管理サービスで行います。
+  manageService: 絵文字管理サービスを開く
+  sync: 絵文字を同期
+  syncing: 同期中…
+  loading: カスタム絵文字を読み込んでいます…
+  loadError: カスタム絵文字を読み込めませんでした。
+  serviceError: 絵文字サービスの状態を確認できませんでした。
+  noEmojis: まだカスタム絵文字がありません。
+  nameInvalid: 英小文字・数字・_・- の 1〜64 文字で入力してください。
+  categoryInvalid: カテゴリは制御文字を含めず 100 文字以内にしてください。
+  aliasesInvalid: エイリアスは最大 32 件、各 1〜100 文字で、コロンと制御文字を含めないでください。
+  imageRequired: 画像を選んでください。
+  imageInvalid: PNG・JPEG・GIF・WebP の 2 MiB 以内の画像を選んでください。
+  imageTooLarge: 画像は 2 MiB 以内にしてください。
+  imageFormatMismatch: 画像の形式が種類と一致しません。
+  saveError: この絵文字を保存できませんでした。名前・カテゴリ・別名を確認して、もう一度お試しください。
+  deleteError: この絵文字を削除できませんでした。もう一度お試しください。
+  permissionError: この絵文字を管理する権限がありません。
+  pausedError: カスタム絵文字の変更は現在停止中です。時間をおいてお試しください。
+  deleteConfirmTitle: ":%{name}: を削除しますか？"
+  deleteConfirmDescription: 既存のメッセージは登録済みの画像を使い続けます。
+  deleteConfirm: 削除
+  reload: 再読み込み
+  syncError: 絵文字を同期できませんでした。
+
+create:
+  open: 新しいチャンネルまたは DM
+  title: 新しい会話
+  channel: チャンネル
+  dm: ダイレクトメッセージ
+  channelName: チャンネル名
+  channelDescription: 説明
+  privateChannel: 非公開チャンネル
+  encryptedChannel: エンドツーエンド暗号化
+  encryptedChannelHelp: メンバーの検証済み端末だけが読めます。非公開チャンネルでのみ使えます。後から暗号化を解除することはできません。
+  encryptDm: エンドツーエンド暗号化
+  encryptDmHelp: 参加者の検証済み端末だけが読めます。後から暗号化を解除することはできません。
+  createChannel: チャンネルを作成
+  creating: 作成中…
+  dmSearch: ユーザーを検索
+  dmEmpty: 一致するユーザーがいません。
+  dmSelected: "%{count} 人選択中"
+  createDm: ダイレクトメッセージを開始
+  close: 閉じる
+
+search:
+  title: 検索
+  short: 検索
+  placeholder: メッセージ・ファイル・ノートを検索…
+  all: すべて
+  messages: メッセージ
+  files: ファイル
+  notes: ノート
+  run: 検索
+  searching: 検索中…
+  empty: 一致するものがありません。
+  hint: 閲覧できるメッセージとファイルを検索します。
+  loadMore: さらに読み込む
+  resultChannel: "#%{channel}"
+  file: ファイル
+  note: ノート
+  error: 検索に失敗しました。
+
+settings:
+  title: 設定
+  account: アカウント
+  server: サーバー
+  connection: OIDC デバイスコード
+  connectionDev: 開発用サーバー
+  signOut: ログアウト
+  close: 閉じる
+  language: 言語
+  security: セキュリティ
+  followSystem: 端末に従う
+  labs: Labs
+  translation: メッセージ翻訳
+  translationHint: 既定ではオフです。翻訳すると本文が接続先の Zoo サーバーへ送られ、PLaMo 3 Translate で訳されます。暗号化された会話では使えません。
+
+translation:
+  translateMessage: 翻訳
+  translateDraft: 下書きを翻訳
+  translateDraftShort: 翻訳
+  translateDraftTo: 翻訳する言語
+  translatedDraft: 下書きを翻訳しました
+  undo: 翻訳を元に戻す
+  targetWithForm: "%{language}（%{form}）"
+  targets:
+    ja: 日本語
+    en: 英語
+    zh-hans: 簡体字中国語
+    zh-hant: 繁体字中国語
+    ko: 韓国語
+  forms:
+    polite: です・ます
+    plain: だ・である
+  translating: 翻訳しています…
+  showOriginal: 原文を表示
+  showTranslation: 翻訳を表示
+  attribution: PLaMo 3 Translate による翻訳
+  errors:
+    encrypted: 暗号化チャンネルのメッセージは翻訳できません。
+    tooLong: 長すぎるため翻訳できません。4000 文字以内にしてください。
+    busy: 翻訳が混み合っています。しばらく待ってからもう一度お試しください。
+    unavailable: 翻訳は今使えません。
+    failed: 翻訳できませんでした。しばらく待ってからもう一度お試しください。
+    draftChanged: 翻訳中に下書きが変わったため、置き換えませんでした。
+e2ee:
+  title: エンドツーエンド暗号化
+  description: 暗号化されたチャンネルと DM のメッセージは、あなたの端末でだけ読めます。
+  unavailable: このアカウントでは暗号化を利用できません。
+  loading: 暗号化を確認しています…
+  loadPreviews: リンクプレビューを読み込む
+  openSettings: 暗号化の設定を開く
+  device: "端末: %{id}"
+  setupTitle: 暗号化はまだ設定されていません
+  setupDescription: 設定すると、暗号化されたチャンネルと DM でメッセージを読んだり送ったりできます。リカバリーキーを表示するので、安全な場所に保存してください。
+  setupStart: 暗号化を設定
+  setupPreparing: 準備しています…
+  recoveryKeyTitle: リカバリーキー
+  recoveryKeyDescription: このキーを安全な場所に保存してください。ほかの端末で暗号化を解錠するのに使います。Zoo はこのキーを保存しないため、失くしても復元できません。
+  recoveryKeyCopy: コピー
+  recoveryKeyCopied: コピーしました
+  recoveryKeyConfirm: リカバリーキーを保存した
+  recoveryKeySaving: 保存しています…
+  lockedTitle: この端末はまだ解錠されていません
+  lockedDescription: リカバリーキーを入力すると、暗号化されたチャンネルと DM のメッセージを読んだり送ったりできます。
+  recoveryKeyInput: リカバリーキー
+  recoveryKeyPlaceholder: グループ間の空白は省略できます
+  unlock: リカバリーキーで解錠
+  unlocking: 解錠しています…
+  unlockedTitle: この端末は解錠されています
+  unlockedDescription: 暗号化されたチャンネルと DM のメッセージを読んだり送ったりできます。
+  notReadyTitle: 暗号化の準備ができていません
+  errors:
+    notReady: この端末ではまだ暗号化の準備ができていません。
+    needsSetup: 暗号化はまだ設定されていません。暗号化チャンネルに送るには設定画面で設定してください。
+    locked: 暗号化チャンネルに送るには、設定画面で暗号化を解錠してください。
+    invalidRecoveryKey: リカバリーキーが正しくありません。入力し直してください。
+    notSetUp: このアカウントでは暗号化が設定されていません。
+    reauthRequired: 暗号鍵を保存するには再認証が必要です。
+    staleEpoch: メンバー一覧が変わり続けたため、メッセージを送信できませんでした。もう一度お試しください。
+    limitExceeded: 暗号化の上限を超えたため、サーバーに拒否されました。
+    editUnsupported: 暗号化されたメッセージの編集にはまだ対応していません。
+    editConflict: このメッセージは別の場所で編集されました。再読み込みしてから編集し直してください。
+    legacyEditForbidden: 暗号化される前に送ったメッセージは編集できません。削除はできます。
+    plaintextAttachment: 暗号化チャンネルに平文の添付ファイルは送れません。
+    encryptedAttachmentOnly: 暗号化した添付ファイルは暗号化チャンネルにだけ送れます。
+    downgraded: 暗号化を指定しましたが、サーバーが暗号化されていない会話を返しました。平文では送信しません。
+    ssssConflict: 別の端末が先に暗号化の設定や鍵の変更をしました。読み直してからやり直してください。
+    wrongRecoveryKey: このリカバリーキーでは解錠できません。
+    lastSlot: 最後の解錠の手段は削除できません。
+  authz:
+    beforeTitle: 始める前に AuthZ で行うこと
+    afterTitle: 終わったら AuthZ で行うこと
+    revokeSessions: 「セキュリティ」で、この端末以外のすべてのセッションをログアウトする（ログインし直してから 5 分以内）。
+    disconnect: 「サービス接続」で、zoo（Web、Android、TUI）の接続をすべて停止する。
+    disconnectAgain: 「サービス接続」で、zoo の接続をもう一度すべて停止する（途中の本人確認でトークンが発行されるため）。
+    signOut: 最後に、この端末でもログアウトし、ログインし直す。
+    note: 端末の削除だけでは、ログインのセッションとトークンは残ります。発行済みのトークンは期限まで使えるので、乗っ取りの疑いが強いときは管理者にアカウントの停止も頼んでください。
+    open:
+      security: AuthZ のセキュリティを開く
+      services: AuthZ のサービス接続を開く
+    acknowledge: AuthZ でセッションとサービス接続を停止した
+  devices:
+    title: 端末
+    description: このアカウントで暗号化を使っている端末です。端末の削除は鍵を消しますが、失効ではありません。
+    refresh: 再読み込み
+    loading: 端末を読み込んでいます…
+    empty: 端末がありません。
+    current: この端末
+    unsigned: 未署名
+    created: 登録
+    lastSeen: 最後に使った日時
+    namePlaceholder: 端末名
+    rename: 名前を変更
+    saveName: 保存
+    delete: 削除
+    deleteConfirmTitle: この端末を削除しますか？
+    deleteConfirmDescription: 端末を削除するとサーバーから鍵が消えますが、失効ではありません。端末をなくした・盗まれた場合は失効してください。
+    nameRequired: 端末名を入力してください。
+    cannotDeleteCurrent: 使用中の端末は削除できません。ログアウトすると削除できます。
+  slots:
+    title: 解錠の手段
+    description: このアカウントで暗号化を解錠する手段です。ここでスロットを消しても失効にはなりません。このアプリはパスキーにまだ対応していないため、ここではリカバリーキーだけを作り直せます。
+    loading: 解錠の手段を読み込んでいます…
+    empty: 解錠の手段がありません。
+    passkey: パスキー
+    recovery: リカバリーキー
+    created: "追加: %{date}"
+    lastUsed: "最後に使った日時: %{date}"
+    neverUsed: まだ使っていません
+    remove: "%{name} を削除"
+    removePasskeyTitle: このパスキーを削除しますか？
+    removeRecoveryTitle: このリカバリーキーを削除しますか？
+    removePasskeyDescription: このパスキーでは解錠できなくなります。削除の前に、もう一度ログインしてもらいます。鍵スロットの削除は失効ではないので、すでに取得された鍵は無効になりません。
+    removeRecoveryDescription: このリカバリーキーでは解錠できなくなります。すでに取得された鍵は無効になりません。リカバリーキーが漏れた可能性があれば、失効も行ってください。
+    removeConfirm: 削除する
+    regenerate: リカバリーキーを作り直す
+    inputLabel: 今のリカバリーキー
+    createNew: 新しいリカバリーキーを作る
+    newTitle: 新しいリカバリーキー
+    newDescription: 続ける前にこのキーを保存してください。保存すると、古いリカバリーキーでは解錠できなくなります。鍵スロットの削除や作り直しは失効ではないので、古いリカバリーキーが漏れた可能性があれば失効も行ってください。
+    save: 新しいキーを保存
+    cancel: キャンセル
+  revocation:
+    title: 失効
+    description: 端末をなくした・盗まれたときは、失効して暗号鍵を作り直します。端末の削除だけでは失効になりません。
+    scopeTitle: 何が漏れた可能性がありますか？
+    scopeFull: パスキー・リカバリーキー・Secret Storage（すべて作り直す）
+    scopeDeviceOnly: 端末だけ（マスター鍵は残す）
+    devicesTitle: 削除する端末
+    devicesHint: 失効の前に、なくした端末や見覚えのない端末を削除できます。
+    recoveryKey: リカバリーキー
+    recoveryPlaceholder: Secret Storage を開くリカバリーキー
+    start: 失効を始める
+    pendingTitle: 終わっていない失効
+    pendingDescription: 保存した失効を続けるか、捨ててやり直します。
+    resume: 続ける
+    resumeRecoveryPlaceholder: リカバリーキー（Secret Storage を作り直したあとは新しいキー）
+    discard: 捨てる
+    confirm: 失効を実行
+    confirmWithKey: 新しいリカバリーキーを保存して失効を実行
+    newRecoveryTitle: 新しいリカバリーキー
+    newRecoveryDescription: 続ける前にこのキーを保存してください。Secret Storage を作り直すと古いリカバリーキーは使えなくなります。
+    copy: コピー
+    copied: コピーしました
+    notesTitle: 確認が必要な相手
+    notesHint: ピンを署名し直さなかった、または記録で置き換えた相手です。
+    versionsWithoutKey: 新しい版に移せないバックアップ
+    droppedSessions: "移行で捨てたセッション: %{count}"
+    success: 失効が完了しました。ほかの端末は解錠し直しが必要です。
+    pending: 終わっていない失効があります。
+    restart: この失効は最初からやり直す必要があります。
+    conflict: 別の端末が同時に鍵を変更しました。たまった失効を捨ててやり直してください。
+    changed: 失効が別のものに置き換わりました。
+    mismatch: サーバーの鍵が Secret Storage と一致しません。アカウントを確かめてやり直してください。
+    scope: 範囲
+    stage: 段
+    deletedDevices: 削除した端末
+    logoutTitle: 終わっていない失効があります
+    logoutDescription: ログアウトすると、この端末に保存した失効の進み具合が消えます。失効が途中のままだと、アカウントの鍵が中途半端な状態のまま残ることがあります。ログアウトしますか？
+    logoutConfirm: ログアウトする
+  reset:
+    title: 暗号化をリセット
+    description: リカバリーキーをなくしたなど、暗号化を解錠できないときだけ使います。すべての暗号鍵を作り直すため、過去のメッセージは復元できません。
+    start: 暗号化をリセット
+    confirmTitle: 暗号化をリセットしますか？
+    confirmDescription: 新しいリカバリーキーを作成します。ほかの端末は解錠し直しが必要になり、ほかのメンバーはあなたを再検証する必要があります。
+    recoveryTitle: 新しいリカバリーキー
+    save: 新しい鍵を保存
+    devicesTitle: 削除する端末を選ぶ
+    devicesDescription: 見覚えのない端末を選んで削除してください。他人が作った暗号化の設定が登録されていたときは、攻撃者の端末が残らないよう、この選択を済ませないとリセットを終えられません。
+    devicesConfirm: 見覚えのない端末を選んだ（なければ、選ばずに確かめた）
+  sas:
+    start: 検証する
+    incomingTitle: '%{name} さんが検証を求めています'
+    incomingDescription: QR コードを読み取るか、互いの画面に同じ絵文字が出るかを見比べて、相手の鍵を確かめます。対面や通話など、チャンネルの外で相手と画面を見比べられるときに受け入れてください。
+    accept: 受け入れる
+    decline: 断る
+    requestedTitle: '%{name} さんの承認を待っています'
+    requestedDescription: 相手の端末に検証の要求を送りました。相手が受け入れると、絵文字が出ます。
+    exchanging: 鍵を交換しています…
+    compareTitle: '%{name} さんと絵文字を見比べてください'
+    compareDescription: 相手の画面に、同じ絵文字が同じ順に並んでいるかを確かめてください。「一致する」を押すと、ログインし直して本人確認をしてから、相手の鍵を検証済みとして保存します。
+    emojiList: 検証の絵文字
+    match: 一致する
+    mismatch: 一致しない
+    confirmed: 相手の確認を待っています…
+    saving: 検証を保存しています…
+    savedTitle: '%{name} さんを検証しました'
+    savedDescription: '%{name} さんの鍵を検証済みとして保存しました。この鍵が変わったら、再検証するまで鍵を配りません。'
+    reauth: 本人確認ができなかったため、検証を保存できませんでした。ログインし直して保存してください。
+    saveFailed: 検証を保存できませんでした。
+    retrySave: 保存し直す
+    cancelledTitle: 検証を中止しました
+    cancelled:
+      user: 検証を取りやめました。
+      userByThem: 相手が検証を取りやめました。
+      timeout: 10 分以内に終わらなかったため、検証を中止しました。
+      mismatchedSas: 絵文字が一致しなかったため、検証を中止しました。鍵が置き換えられている可能性があります。
+      keyMismatch: 鍵が一致しなかったため、検証を中止しました。鍵が置き換えられている可能性があります。
+      accepted: あなたの別の端末で検証が始まりました。
+      unknownMethod: 相手の端末が対応していない方式のため、検証を中止しました。
+      other: 検証を中止しました。
+    needsUnlock: この端末は解錠していないため、検証できません。設定の「%{section}」で解錠してください。
+    sendFailed: 相手に送れませんでした。通信を確かめてから、やり直してください。
+    receiveFailed: 相手からの応答を処理できませんでした。自動で試し直します。通信を確かめてください。
+    failed: 検証を進められませんでした。
+    cancel: 中止する
+    close: 閉じる
+    emoji:
+      '0': 犬
+      '1': 猫
+      '2': ライオン
+      '3': 馬
+      '4': ユニコーン
+      '5': 豚
+      '6': 象
+      '7': うさぎ
+      '8': パンダ
+      '9': にわとり
+      '10': ペンギン
+      '11': 亀
+      '12': 魚
+      '13': タコ
+      '14': 蝶
+      '15': 花
+      '16': 木
+      '17': サボテン
+      '18': きのこ
+      '19': 地球
+      '20': 月
+      '21': 雲
+      '22': 火
+      '23': バナナ
+      '24': りんご
+      '25': いちご
+      '26': とうもろこし
+      '27': ピザ
+      '28': ケーキ
+      '29': ハート
+      '30': 笑顔
+      '31': ロボット
+      '32': 帽子
+      '33': 眼鏡
+      '34': スパナ
+      '35': サンタ
+      '36': いいね
+      '37': 傘
+      '38': 砂時計
+      '39': 時計
+      '40': プレゼント
+      '41': 電球
+      '42': 本
+      '43': 鉛筆
+      '44': クリップ
+      '45': はさみ
+      '46': 錠前
+      '47': 鍵
+      '48': ハンマー
+      '49': 電話
+      '50': 旗
+      '51': 電車
+      '52': 自転車
+      '53': 飛行機
+      '54': ロケット
+      '55': トロフィー
+      '56': ボール
+      '57': ギター
+      '58': トランペット
+      '59': ベル
+      '60': 錨
+      '61': ヘッドホン
+      '62': フォルダー
+      '63': 画びょう
+  qr:
+    title: '%{name} さんを検証します'
+    codeLabel: 検証の QR コード
+    showHint: '%{name} さんの端末で、この QR コードを読み取ってもらってください。カメラが使えないときや、離れた相手とは、絵文字で検証できます。'
+    waitingForAccept: '%{name} さんが要求を受け入れると、相手の端末でこの QR コードを読み取れます。'
+    scan: 相手の QR を読み取る
+    showOwn: 自分の QR を出す
+    useEmoji: 絵文字で検証する
+    scanHint: 相手の画面の QR コードを、カメラに映してください。
+    otherCode: この QR コードは、今の検証のものではありません。相手の画面に出ている QR コードを映してください。
+    scannedTitle: '%{name} さんの確認を待っています'
+    waitingForConfirm: 相手の画面で、読み取れたことを確かめてもらっています…
+    confirmTitle: '%{name} さんが QR コードを読み取りましたか？'
+    confirmDescription: '%{name} さんの端末で、目の前でこの QR コードを読み取ったときだけ「読み取った」を押してください。押すと、ログインし直して本人確認をしてから、相手の鍵を検証済みとして保存します。'
+    confirmYes: 読み取った
+    confirmNo: 読み取っていない
+    verifiedTitle: '%{name} さんの鍵を QR コードで確かめました'
+    needsLogin: 検証済みとして保存するには、ログインし直して本人確認をしてください。
+    login: ログインして保存
+    keyMismatch: QR コードの鍵が、サーバーから届いた鍵と一致しなかったため、検証を中止しました。鍵が置き換えられている可能性があります。
+    camera:
+      label: カメラの映像
+      starting: カメラを起動しています…
+      unsupported: この端末ではカメラを使えません。相手にこの端末の QR コードを読み取ってもらうか、絵文字で検証してください。
+      denied: カメラの使用が許可されませんでした。端末の設定で許可するか、絵文字で検証してください。
+      noCamera: カメラが見つかりません。相手にこの端末の QR コードを読み取ってもらうか、絵文字で検証してください。
+      failed: カメラを起動できませんでした。絵文字で検証してください。
+    pickImage: QR コードの画像を選ぶ
+    pickHint: 相手の画面の QR コードのスクリーンショットか写真を選んでください。
+    noQrImage: 画像から QR コードを読み取れませんでした。別の画像を選んでください。
+  verification:
+    title: 他のユーザーの検証
+    description: 暗号化チャンネルを共有する相手の鍵の状態です。鍵が変わった相手には、再検証するまで鍵を配りません。
+    empty: 暗号化チャンネルを共有している相手はいません。
+    trusted:
+      own: 自分
+      user_signing_signature: 検証済み
+      shared_pin: 最初に見た鍵を信頼（自分の別の端末の記録）
+      record: 最初に見た鍵を信頼
+    reason:
+      master_key_changed: 鍵が変わりました。再検証するまで鍵を配りません。
+      not_confirmed: 鍵を確認していません。再検証するまで鍵を配りません。
+      user_signing_key_changed: あなたの署名鍵が変わったため、確認し直す必要があります。
+    state:
+      no_cross_signing_keys: 暗号化を設定していません
+      invalid_cross_signing_keys: 鍵が壊れています
+      needs_unlock: 解錠すると確かめられます
+      pin_pending: 確かめています
+      blocked: 自分の鍵を確かめられないため、配っていません
+    reverify: 再検証する
+    confirmTitle: '%{name} さんの今の鍵を信頼しますか'
+    confirmDescription: 下の指紋を、%{name} さんの画面（設定の「%{section}」の「あなたの鍵の指紋」）と、チャンネルの外（対面や別の連絡手段）で読み合わせ、同じときだけ信頼してください。ログインし直して本人確認をしてから保存します。
+    currentFingerprint: 今の鍵の指紋
+    previousFingerprint: 前に信頼した鍵の指紋
+    keyChanged: 前に信頼した鍵から変わっています。相手が本当に鍵を作り直したか確かめてください。
+    keyUnchanged: 前に信頼した鍵と同じです。
+    sasRecommended: できれば「検証する」から、QR コードか絵文字で検証してください。指紋を読み合わせなくても、相手と同じ鍵を見ているか確かめられます。
+    confirmEffect: 信頼すると、あなたの署名鍵でこの鍵に署名し、あなたのすべての端末がこの鍵を信頼します。
+    confirmTrust: この鍵を信頼する
+    ownFingerprint: あなたの鍵の指紋
+    ownFingerprintHelp: 相手があなたを再検証するときに、読み合わせる指紋です。
+    warning:
+      own_identity_unknown: 自分のマスター鍵をまだ確かめていません。解錠すると確かめられます。
+      own_master_key_changed: サーバーにあるあなたのマスター鍵が、この端末で確かめた鍵と違います。解錠し直すまで、どの端末にも鍵を配りません。
+      untrusted_user_signing_key: あなたのユーザー署名鍵を確かめられません。他のユーザーには鍵を配りません。
+      user_signing_key_rollback: あなたのユーザー署名鍵が、一度置き換わった古い鍵に戻されています。サーバーが書き換えられた可能性があるので、他のユーザーには鍵を配りません。
+      user_signing_key_changed: あなたのユーザー署名鍵が変わりました。署名し直されていない相手は再検証が必要です。
+  convert:
+    action: 暗号化
+    actionDm: この DM を暗号化
+    start: 暗号化を有効にする
+    settingHelp: これからのメッセージを暗号化します。あとから解除できません。
+    title: このチャンネルを暗号化しますか？
+    titleDm: この DM を暗号化しますか？
+    description: "暗号化すると、次のようになります。"
+    points:
+      future: これからのメッセージと添付は、メンバーの検証済みの端末だけが読めます。
+      earlier: これまでのメッセージは暗号化されず、「ここから暗号化されています」の区切りより前に平文のまま残ります。編集できなくなります（削除はできます）。
+      published: Home や ActivityPub にすでに出した投稿は、取り消されません。
+      integrations: Slack からの取り込みと同期は止まります。App（Bot）と Incoming Webhook は、先に外してください。
+      irreversible: 暗号化はあとから解除できません。
+    confirm: 暗号化する
+    pending: 暗号化しています…
+    success: 暗号化しました
+    blockers:
+      apps: App（Bot）がメンバーにいます。先にチャンネルから外してください。
+      webhooks: Incoming Webhook があります。先に削除してください。
+      encrypted_dm: この相手との暗号化 DM がすでにあります。
+      channel_notes: このチャンネルにはノートがあります。先に削除してください。
+    errors:
+      public: 公開チャンネルは暗号化できません。
+      disabled: このサーバーでは暗号化を利用できません。
+      forbidden: このチャンネルを暗号化できるのは、作成者かワークスペースの管理者だけです。
+      tooManyMembers: メンバーが多すぎるため暗号化できません。
+      archived: アーカイブ済みのチャンネルは暗号化できません。
+      notFound: チャンネルが見つかりませんでした。
+      retry: 暗号化している間にメンバーが変わりました。もう一度お試しください。
+      failed: 暗号化を有効にできませんでした。もう一度お試しください。
+  legacy:
+    divider: ここから暗号化されています
+    unencryptedBadge: 暗号化されていません
+    unencryptedBadgeHelp: 暗号化したメッセージより後ろにある、暗号化されていないメッセージです。暗号化したチャンネルでは、正しいサーバーはこのようなメッセージを作れません。サーバーが足したか、書き換えたおそれがあります。
+  undecryptable:
+    loading: 復号しています…
+    keyMissing: このメッセージを復号する鍵が届くのを待っています。
+    locked: このメッセージを読むには、設定画面で暗号化を解錠してください。
+    staleEpoch: このメッセージは以前のメンバー一覧向けに暗号化されているため読めません。
+    invalid: このメッセージは検証に失敗したため表示しません。
+    failed: このメッセージは復号できませんでした。
+    unencrypted: このメッセージは暗号化されていないため表示しません。
+  sender:
+    unverified: 未検証の送信者
+    unauthenticated: 送信者を確かめられない
+  revision:
+    stale: サーバーが古い版を返しました。最新の版を表示しています
+    conflict: 同じ版で内容の違うメッセージが届きました。先に受け取ったものを表示しています
+
+channelLink:
+  inlineMessage: "%{name}さん: %{channel}"
+  thread: "%{channel} 内のスレッド"
+  encrypted: このメッセージは暗号化されています
+  messageUnavailable: メッセージが見つかりません
+  channelUnavailable: チャンネルを表示できません
+  loading: リンク先を読み込み中
+  loadFailed: リンク先を読み込めませんでした
+  appMessage: Appのメッセージ
+  attachmentsOne: "添付ファイル %{count} 件"
+  attachmentsMany: "添付ファイル %{count} 件"
+  privateChannel: 非公開チャンネル
+  encryptedChannel: 暗号化チャンネル
+
+admin:
+  title: 管理者向け
+  description: メンバー権限、ワークスペースの既定値、Slack 取り込み、統合の状態を管理します。
+  open: ワークスペースの管理
+  openShort: メンバー権限・既定値・Slack 取り込み・統合
+  back: 管理者向けに戻る
+  apps:
+    title: App の承認と管理
+    short: 承認待ちの App を確認し、インストール済みの App を管理する
+    description: App の権限と設定を確認し、承認・承認申請・無効化・削除を行います。
+    open: App 管理を開く
+    openShort: App の作成、権限・イベント・認証情報の設定
+    pending: 承認待ち
+    mine: 自分の App
+    installed: インストール済みの App
+    other: そのほかの App
+    empty: App はありません。
+    loading: App を読み込み中…
+    loadError: App を読み込めませんでした。
+    refresh: 再読み込み
+    back: App 一覧に戻る
+    standard: 標準 App
+    notificationOnly: 通知専用
+    viewOnly: 閲覧のみ
+    detailLoadError: App を読み込めませんでした。
+    accessLost: この App を管理する権限がなくなりました。
+    revision: "リビジョン %{revision}"
+    developer: 開発者
+    unknownDeveloper: 不明な開発者
+    botUsername: Bot のユーザー名
+    status: 状態
+    revisionLabel: リビジョン
+    readOnly: この App の設定を変更できるのは、開発者・管理者・コラボレーターだけです。
+    installedRevision: "インストール済みリビジョン %{revision}"
+    statuses:
+      draft: 下書き
+      pending: 承認待ち
+      installed: インストール済み
+      disabled: 無効
+    approval:
+      title: 承認
+      scope: "ワークスペース（インスタンス）"
+      help: App の設定は管理者の承認を受けてから使えます。承認はリビジョン単位です。
+      approve: "リビジョン %{revision} を承認してインストール"
+      submit: 承認を申請
+      waiting: 管理者の承認を待っています。
+      stopped: 設定が変わったため再承認まで停止中
+      rateLimit: "App API の上限: 1 分あたり %{limit} リクエスト"
+      warnings: この設定では、Bot が参加していないチャンネルでも App が動作します
+      warning_addressed: "messages:read.addressed: 公開チャンネルで Bot へのメンションを、Bot が参加していなくても受け取ります（メッセージの本文を含みます）。"
+      warning_workspaceCommands: "コマンドを使えるチャンネルが「利用者が見られるすべての公開チャンネル」です: Bot が参加していなくても、コマンド・ショートカット・ボタンの操作（入力した文字を含みます）を受け取ります。非公開チャンネルでは Bot の招待が必要です。暗号化チャンネルと人間同士の DM・グループ DM では使えません（Bot との DM では使えます）。"
+      warning_unjoined: "messages:write.unjoined: 利用者のコマンド・ボタンの操作やメンションに答えて、Bot が参加していない公開チャンネルにも投稿します（@channel・@here の通知も送れます）。メンションに答えるときは、そのメンションを App に初めて配信してから 15 分、1 件のメンションにつき 3 件までです。コマンド・ショートカット・ボタン・フォームの操作 1 回から投稿グラントを作ると、そのチャンネルへ 400 日間、回数の上限なく投稿できます（リマインダーなど）。管理者は全 App についてこの投稿を止められます。"
+      standardHelp: 標準 App は削除できませんが、無効化はできます。設定の更新で権限が狭まらない場合は、再承認しても発行済みのトークンをそのまま使えます。
+    disable:
+      action: 無効化
+      help: App と Bot を無効にし、発行済みの認証情報を失効させます。
+      title: "%{name} を無効にしますか？"
+      standardHelp: 無効化すると、この App の機能（リマインダーなど）が止まり、Bot はすべてのチャンネルと DM から外れます。発行済みの認証情報は失効し、再び使うには承認とトークンの再発行が必要です。
+    delete:
+      action: Appを削除
+      title: "「%{name}」を削除しますか？"
+      help: Appを削除すると、連携とBotが無効になり、発行済みの認証情報も失効します。この操作は取り消せません。
+    config:
+      title: App の設定
+      scopes: 権限
+      scopesEmpty: 要求する権限はありません。
+      events: イベント購読
+      eventsEmpty: 購読しているイベントはありません。
+      connection: 接続方式
+      websocket: WebSocket
+      http: HTTP（リクエスト URL）
+      requestUrl: リクエスト URL
+      notificationOnly: 通知専用
+      dm: ダイレクトメッセージを受け付ける
+      yes: はい
+      no: いいえ
+      commands: コマンド
+      shortcuts: グローバルショートカット
+      messageShortcuts: メッセージショートカット
+      linkDomains: 展開するドメイン
+      functions: 関数
+      commandAvailability: コマンドを使えるチャンネル
+      availabilityJoined: Bot が参加しているチャンネル
+      availabilityWorkspace: 利用者が見られるすべての公開チャンネル
+      manifest: App Manifest
+      showManifest: Manifest の JSON を表示
+      hideManifest: Manifest の JSON を隠す
+      none: なし
+    actions:
+      working: 実行中…
+      error: 操作に失敗しました。権限と接続を確認してください。
+      forbidden: この App を変更する権限がありません。
+      conflict: App の設定が別の場所で更新されました。最新の設定を読み込んだので、確認してからもう一度お試しください。
+      notFound: App が見つかりませんでした。
+    create:
+      action: Appを作成
+      title: App を作成
+      help: 作成後に権限やイベントを設定し、管理者に承認を申請します。
+      name: App 名
+      description: 説明
+      submit: 作成
+      creating: 作成中…
+      error: App を作成できませんでした。名前と接続を確認してください。
+      nameRequired: App 名を入力してください。
+      cancel: キャンセル
+    edit:
+      title: 設定を編集
+      help: 保存すると反映されます。Manifest を変更すると App は下書きに戻り、管理者の再承認が必要です。
+      basic: 基本情報
+      profileHelp: 名前・説明・アイコン・ユーザー名の変更は再承認なしで反映されます。
+      name: App 名
+      botUsername: Bot のユーザー名
+      description: 説明
+      iconUrl: アイコン URL（HTTPS）
+      permissions: 権限
+      permissionsHelp: App が使う API の権限です。購読中のイベントが必要とする Scope は外せません。
+      requiredBy: "%{names} が使用中"
+      redirectUris: リダイレクト URL（HTTPS）
+      redirectUrisHelp: 1 行に 1 つ入力します。
+      userConnections: 外部アカウント接続
+      userConnectionsHelp: 利用者が外部サービスのアカウントを接続できるようにします。users:write が必要です。
+      events: イベント購読
+      transport: 接続方式
+      websocket: WebSocket
+      http: HTTP（リクエスト URL）
+      requestUrl: リクエスト URL
+      includeBotEvents: Bot の投稿もイベントとして受け取る
+      includeBotEventsHelp: Bot 同士の応答が続かないよう、通常は無効にします。
+      eventSubscriptions: "購読するイベント（%{count} 件）"
+      eventSubscriptionsHelp: イベントを選ぶと、必要な Scope も追加されます。
+      eventFilter: イベントを検索
+      needsScope: "必要: %{scope}"
+      homeAndInteractivity: App ホームと操作
+      notificationOnly: 通知専用
+      notificationOnlyHelp: 通知だけを投稿する受信 Webhook 向けの App です。DM を受け付ける設定のときは有効にできません。
+      dm: DM を受け付ける
+      dmHelp: 有効にすると、利用者が App に DM を送れるようになります。必要な権限 messages:read と dm:write も追加されます。
+      dmNotificationOnly: 通知専用 App では DM を受け付けられません。
+      commands: コマンド
+      commandsHelp: "/ を除いた名前を 1 行に 1 つ入力します。英数字・_・- が使えます。"
+      shortcuts: グローバルショートカット
+      shortcutsHelp: App 詳細から実行できる操作の名前を 1 行に 1 つ入力します。
+      messageShortcuts: メッセージショートカット
+      messageShortcutsHelp: メッセージの App 操作から実行できます。messages:read が必要です。
+      linkDomains: リンクを展開するドメイン
+      linkDomainsHelp: link.shared を受け取るドメインを 1 行に 1 つ入力します。
+      functions: 関数
+      functionsHelp: 関数名を 1 行に 1 つ入力します。functions:execute が必要です。
+      availability: コマンドを使えるチャンネル
+      availabilityJoined: Bot が参加しているチャンネル
+      availabilityJoinedHelp: Bot と利用者の両方が参加しているチャンネルでだけ使えます。
+      availabilityWorkspace: 利用者が見られるすべての公開チャンネル
+      availabilityWorkspaceHelp: "Bot が参加していない公開チャンネルでも使えます（ゲストはメンバーのチャンネルだけ）。非公開チャンネルでは Bot の招待が必要で、暗号化チャンネルと人間同士の DM・グループ DM では使えません（Bot との DM では使えます）。messages:read.addressed が必要です。管理者の承認画面に警告が出ます。"
+      eventsLoadError: イベント一覧を読み込めませんでした。
+      save: 保存
+      saving: 保存中…
+      saved: 保存しました。
+      discard: 編集を破棄
+      nameRequired: App 名を入力してください。
+      saveError: App を保存できませんでした。入力内容と権限を確認してください。
+      conflict: App が別の場所で更新されたため、上書きを避けて保存を止めました。最新の設定を読み込んでください（未保存の編集は破棄されます）。
+      reload: 再読み込み
+    tab:
+      overview: 概要
+      edit: 編集
+      credentials: 認証情報
+      deliveries: 配信
+      collaborators: コラボレーター
+      webhooks: Webhook
+      history: 履歴
+    credentials:
+      botToken: Bot トークン
+      botTokenHelp: 外部の Bot プログラムが API を呼ぶための認証情報です。
+      needsInstall: 承認されてインストールされると利用できます。
+      issueToken: トークンを発行
+      tokenOnce: この値は今だけ表示されます。画面を離れると再表示できないので、安全な場所に保存してください。
+      copy: コピー
+      copied: コピーしました
+      signingSecret: 署名 Secret
+      signingSecretHelp: HTTP 配信の署名に使います。受信側で署名を検証してください。
+      showSecret: 表示
+      rotateSecret: 作り直す
+      rotateHelp: 新しい署名 Secret を作ります。古い値で検証している受信側は、新しい値に更新するまで配信を受け付けられなくなります。
+      secretAudited: 表示するたびに監査履歴に記録されます。漏えいが疑われる場合は作り直してください。
+      secretHttpOnly: HTTP 配信の App が承認されると利用できます。
+      issued: 発行済みの認証情報
+      none: 発行済みの認証情報はありません。
+      userToken: ユーザー代理
+      botType: Bot
+      revoke: 失効
+      expires: "期限 %{time}"
+      state:
+        active: 有効
+        expired: 期限切れ
+        revoked: 失効済み
+        refreshable: "アクセストークンは期限切れ（%{time} まで更新可能）"
+      loadError: 認証情報を読み込めませんでした。
+      error: 認証情報の操作に失敗しました。権限と接続を確認してください。
+    deliveries:
+      help: 直近 100 件のイベント配信です。未配信のものは再送できます。
+      none: 配信履歴はありません。
+      attempts: "%{count} 回試行"
+      delivered: 配信済み
+      pending: 配信待ち
+      retry: 再送
+      loadError: 配信履歴を読み込めませんでした。
+      error: 配信の操作に失敗しました。権限と接続を確認してください。
+    consent:
+      title: 自分のアクセス許可
+      help: ユーザー代理操作で自分が許可した権限を取り消します。
+      revoke: 自分のアクセス許可を取り消す
+      working: 取り消し中…
+      revoked: 自分のアクセス許可を取り消しました。
+      error: アクセス許可を取り消せませんでした。権限と接続を確認してください。
+    verify:
+      title: 承認済み URL の検証
+      help: 承認済みの設定に対して challenge を送ります。編集中の URL は再承認後に検証できます。
+      afterApproval: 承認後に検証できます。
+      httpOnly: 承認済みの設定が HTTP 配信のときに検証できます。
+      approvedUrl: 承認済み URL
+      verifiedAt: 最終検証
+      notVerified: 未検証
+      pendingUrl: "編集中の URL（%{url}）は再承認後に検証できます。"
+      action: 承認済み URL を検証
+      working: 検証中…
+      error: 検証できませんでした。受信側が challenge をそのまま返しているか確認してください。
+    collaborators:
+      title: コラボレーター
+      help: "コラボレーターは、開発者と同じように設定の編集、承認の申請、トークンの発行、配信と履歴の確認ができます。コラボレーターの追加・削除と App の削除ができるのは開発者と管理者だけで、承認ができるのは管理者だけです。"
+      developer: "開発者:"
+      empty: コラボレーターはまだいません。
+      addedBy: "%{name} が追加 · %{time}"
+      remove: 外す
+      leave: 抜ける
+      removeTitle: "%{name} を外しますか？"
+      removeHelp: コラボレーターとしての権限だけを取り消します。管理者の場合は、管理者として引き続き管理できます。
+      leaveTitle: この App から抜けますか？
+      leaveHelp: この App を管理できなくなります。
+      add: 追加
+      addHelp: コラボレーターにするメンバーを検索します（最大 20 人）。
+      search: メンバーを検索
+      addNamed: "%{name} をコラボレーターに追加"
+      noMatch: 該当するメンバーがいません。
+      loadError: コラボレーターを読み込めませんでした。
+      error: コラボレーターの操作に失敗しました。権限と接続を確認してください。
+    webhooks:
+      create: Webhook を作成
+      createHelp: この App として投稿する Webhook を作成します。管理できるチャンネルだけを選べます。
+      instructions: Webhook URLにSlack Incoming Webhook形式のJSONを送信してください。URLに認証情報を含むため、署名ヘッダーは不要です。専用の投稿Appは自動作成されます。
+      name: Webhook名
+      channel: 投稿先チャンネル
+      chooseChannel: チャンネルを選択
+      noChannels: Webhook を作成できるチャンネルがありません。チャンネルの作成者か管理者が作成できます。
+      list: この App の Webhook
+      hidden: "ほかに %{count} 件あります（管理できないチャンネルの Webhook は表示しません）。"
+      hiddenOne: "ほかに 1 件あります（管理できないチャンネルの Webhook は表示しません）。"
+      url: Webhook URL
+      showUrl: Webhook URLを表示
+      hideUrl: Webhook URLを隠す
+      copy: コピー
+      copyLabel: Webhook URLをコピー
+      copied: コピーしました
+      copyError: コピーできませんでした。URLを手動でコピーしてください。
+      rotate: Webhook URLを再発行
+      delete: 削除
+      deleteConfirm: このWebhookを削除しますか？このURLからの通知は受信できなくなります。
+      rotateConfirm: Webhook URLを再発行しますか？現在のURLは無効になります。送信元の設定も更新してください。
+      confirm: 実行
+      empty: Webhookはまだありません。
+      loadError: Webhookを読み込めませんでした。
+      error: Webhookの操作に失敗しました。権限と接続を確認してください。
+      changePostingApp: 投稿Appを変更
+      choosePostingApp: 選択できるインストール済みの通知専用 App がありません。
+    history:
+      versions: 設定のリビジョン
+      versionsHelp: App 設定を変更した履歴です。前のリビジョンから変わった項目を表示します。
+      versionsEmpty: 保存されたリビジョンはまだありません。
+      approved: 承認済み
+      revision: "リビジョン %{revision}"
+      audit: 監査履歴
+      auditEmpty: 監査履歴はまだありません。
+      posts: 参加していないチャンネルへの投稿の記録
+      postsHelp: Bot が参加していないチャンネルへの投稿・編集・削除と、投稿グラントの作成・取り消しの記録です。90 日で消えます。
+      loadMore: さらに読み込む
+      retry: 再読み込み
+      loadError: 履歴を読み込めませんでした。
+  roles:
+    title: メンバー権限
+    short: ワークスペースの管理者を変更する
+    description: Zooのメンバーを確認できます。管理者は権限を変更できます。
+    findMember: メンバーを検索
+    loading: メンバーを読み込み中…
+    loadError: 管理者情報を読み込めませんでした。
+    admin: 管理者
+    member: メンバー
+    makeAdmin: 管理者にする
+    removeAdmin: 管理者を外す
+    roleConfirm: "%{name} の権限を「%{role}」に変更します。"
+    lastAdmin: 最後の管理者、または開発用の固定管理者は外せません。
+    writeError: 権限を変更できませんでした。もう一度お試しください。
+    noMembers: 該当するメンバーがいません。
+    you: あなた
+  defaultChannels:
+    title: 新規アカウントの参加チャンネル
+    short: 新規アカウントが自動で参加するチャンネル
+    description: アカウント作成時に自動参加する公開チャンネルを選択します。既存アカウントには適用されません。
+    limit: 公開チャンネルは100件まで選択できます。
+    empty: 選択できる公開チャンネルがありません。
+    refreshed: 参加先に選べないチャンネルがあったため、一覧を更新しました。選択を確認して保存し直してください。
+    saved: 保存しました。
+    loadError: 既定のチャンネルを読み込めませんでした。
+    writeError: 既定のチャンネルを保存できませんでした。もう一度お試しください。
+  themeTopics:
+    title: テーマトピック
+    short: チャンネル名の先頭でフォルダ分けする
+    description: 参加中のチャンネルは、名前の先頭が登録した文字列（例：z-、z_）と一致するフォルダに入ります。複数一致すると、最も長いプレフィックスが使われます。
+    prefix: プレフィックス
+    displayName: 表示名
+    add: 追加
+    remove: 削除
+    invalid: プレフィックスにはチャンネル名に使える文字を1〜80文字入力し、それぞれ異なる値にしてください。表示名は80文字以内で入力してください。
+    saved: テーマトピックを保存しました。
+    loadError: テーマトピックを読み込めませんでした。
+    writeError: テーマトピックを保存できませんでした。もう一度お試しください。
+  ltl:
+    title: LTLに流すチャンネル名のルール
+    short: ローカルタイムラインに流すチャンネルのルール
+    description: "正規表現で指定（例: ^public-.*$）。部分一致のため、名前全体を指定する場合は ^ と $ を使います。空欄で無効。変更後の新規メッセージから適用し、非公開・DMは除外します。Apubを有効にしない投稿は外部へ配送しません。"
+    inputLabel: LTLに流すチャンネル名のルール
+    hint: 空欄で無効。変更後の新規メッセージから適用します。
+    save: 保存
+    saved: 保存しました。
+    invalid: 200文字以内の正しい正規表現を入力してください。
+    forbidden: LTLのルールを変更できるのは管理者だけです。
+    loadError: LTLのルールを読み込めませんでした。
+    writeError: LTLのルールを保存できませんでした。もう一度お試しください。
+  appPosting:
+    title: Bot が参加していないチャンネルへの App の投稿
+    short: Bot が参加していないチャンネルへの投稿
+    description: messages:write.unjoined を承認した App は、利用者の操作やメンションに答えて、Bot が参加していない公開チャンネルにも投稿できます。オフにすると、すべての App のこの投稿を止めます。Bot が参加しているチャンネルへの投稿と、投稿済みのメッセージの削除は続けられます。
+    toggle: App の投稿を許可する
+    openApps: App の承認・管理を開く
+    saved: 保存しました。
+    loadError: App の投稿設定を読み込めませんでした。
+    writeError: App の投稿設定を保存できませんでした。もう一度お試しください。
+  integrationStatus:
+    title: 統合の状態
+    short: ワーカーとキューの状態
+    description: サーバーで統合をどう動かしているかと、期限が来た処理の件数です。
+    loadError: 統合の状態を取得できませんでした。
+    empty: 登録された統合がありません。
+    service: サービス
+    enabled: 有効
+    disabled: 無効
+    oauth: アカウント連携の設定
+    configuration: 設定
+    configured: 設定済み
+    unconfigured: 未設定
+    worker: ワーカーモード
+    embedded: 組み込み
+    dedicated: 専用プロセス
+    "off": "停止"
+    queueDue: 期限が来た処理
+    queueUnavailable: 取得できません
+    queueMore: "%{limit}件超"
+    slackQueueDescription: 予定時刻に達した項目です。リースや前倒しの通知は反映しません。
+  slackImport:
+    title: Slack から取り込む
+    short: Slack のエクスポートをアップロードして取り込む
+    description: Slack の管理画面で書き出したエクスポートの ZIP をアップロードすると、Zoo に保存します。ここでは任意のチャンネルを取り込めます。
+    chooseFile: ZIP を選んでアップロード
+    uploading: アップロード中…
+    loading: 取り込みの履歴を読み込み中
+    history: 履歴
+    status:
+      uploading: アップロード中
+      analyzing: 解析中
+      ready: 取り込み可能
+      importing: 取り込み中
+      fetching_files: 添付ファイルを取得中
+      completed: 完了
+      failed: 失敗
+      cancelled: 取り消し済み
+    progressMessages: "メッセージ %{done} / %{total} 件"
+    progressFiles: "添付ファイル %{done} / %{total} 件"
+    completed: "%{count} 件のメッセージを取り込みました。"
+    pendingFiles: "%{count} 件の添付ファイルが未取得です。取得用のトークンを設定してから取得してください。"
+    failedFiles: "%{count} 件の添付ファイルを取得できませんでした。トークンの権限を確かめてから取得し直してください。"
+    fetchFiles: 添付ファイルを取得
+    fetchFilesFor: "%{name} の添付ファイルを取得"
+    cancel: ZIP を削除
+    cancelTitle: 保存した ZIP を削除しますか？
+    cancelDescription: 取り込み済みのメッセージは残りますが、この ZIP からは管理者もメンバーも取り込めなくなります。
+    summary: "%{channels} チャンネル、%{users} ユーザーが見つかりました。取り込むチャンネルを選んでください。"
+    private: 非公開
+    channelStats: "%{messages} 件・%{members} 人"
+    deletedTarget: "以前の取り込み先 #%{name} が削除されているため、取り込み直せません。"
+    actionFor: "#%{name} の取り込み方"
+    actionCreate: 新しいチャンネル
+    actionExisting: 既存のチャンネル
+    actionSkip: 取り込まない
+    bulkCreate: すべて新しいチャンネル
+    bulkSkip: すべて取り込まない
+    bulkArchive: 新しいチャンネルは、取り込み後にすべてアーカイブする
+    archive: 取り込み後にアーカイブ
+    archiveFor: "#%{name} を取り込み後にアーカイブする"
+    channelName: "#%{name} の新しいチャンネル名"
+    targetChannel: "#%{name} の取り込み先"
+    start: "%{count} チャンネルを取り込む"
+    forbidden: 取り込みは管理者だけが行えます。
+    failed: 取り込みの操作に失敗しました。
+    invalidFile: 取り込む ZIP ファイルを選んでください。
+    dismiss: 履歴に移す
+    runTitle: "%{name} からの取り込み"
+    importedTo: "取り込み先: #%{name}"
+    importedToCreated: "取り込み先: #%{name}（新規作成・最後の取り込み %{date}）"
+    importedToExisting: "取り込み先: #%{name}（既存・最後の取り込み %{date}）"
+    importedToHidden: 以前、参加していないチャンネルに取り込みました。取り込めるのはそのチャンネルだけです。
+
+sip:
+  title: 電話（SIP）
+  sharedTitle: 共有 SIP 回線の管理
+  open: 電話（SIP）を開く
+  settingsShort: 個人回線・共有回線・発着信
+  sharedShort: 共有回線と利用メンバー・電話機を管理する
+  description: 個人回線を登録し、個人回線または許可された共有回線を選んで発着信します。着信にはこのアプリを開いたままにしてください。
+  mediaUnavailable: NSH では回線の登録・着信の表示・拒否や終了まで対応しています。音声通話には WebRTC とマイクが必要ですが、この NSH ビルドではまだ利用できません。
+  refresh: 更新
+  addLine: 回線を登録
+  loading: 読み込み中…
+  loadError: 回線を取得できませんでした。更新して再試行してください。
+  disabled: 電話機能はまだ有効になっていません。管理者による基盤設定が必要です。
+  line: 発着信に使う回線
+  selectLine: 回線を選択
+  personal: 個人用
+  shared: 共有
+  scopeAccount: アカウント
+  scopeWorkspace: "ワークスペース（インスタンス）"
+  connect: 接続して待ち受け
+  disconnect: 切断
+  number: 電話番号・内線番号
+  dial: 発信
+  empty: 利用できる回線はまだありません。
+  edit: 編集
+  delete: 削除
+  lineForm: 回線の登録・編集
+  name: 回線名
+  phone_number: 外線番号（任意）
+  sip_domain: SIP ドメイン
+  username: SIP ユーザー名
+  password: SIP パスワード
+  keepPassword: 空欄で現在のパスワードを保持
+  members: 利用できるメンバー
+  membersHelp: チェックしたメンバーだけが接続できます。管理者も利用する場合は選択してください。共有する SIP 認証情報は全員が利用できるため、メンバー削除時には PBX 側でもパスワードを変更してください。
+  phones: 電話機・拠点の連絡先
+  phonesHelp: 名前と内線番号を登録します。保存後に表示される SIP アカウントを電話機へ設定してください。
+  gatewayAccount: 拠点ゲートウェイの SIP アカウント
+  phoneAccount: 電話機の SIP アカウント
+  phoneName: 電話機・拠点名
+  extension: 発信先番号
+  removePhone: 連絡先を削除
+  addPhone: 電話機を追加
+  pbxHelp: 管理者が指定した PBX のドメインとアカウントを登録します。SIP 接続はサーバーが処理します。発信できる外線回線・番号は PBX 側でも制限してください。
+  writeError: 保存できませんでした。入力内容と権限を確認して再試行してください。
+  save: 保存
+  saving: 保存中…
+  cancel: キャンセル
+  deleteTitle: 回線を削除しますか？
+  deleteHelp: 回線と連絡先を Zoo から削除します。PBX の内線や認証情報は残るため、PBX 側でも無効化してください。
+  answer: 応答
+  hangup: 通話を終了・拒否
+  mute: ミュート
+  unmute: ミュート解除
+  dtmf: プッシュ音（0–9・*・#）
+  sendTone: 送信
+  callError: 接続または操作に失敗しました。回線の権限・PBX・音声中継設定を確認してください。
+  unavailableMember: 利用できないメンバー
+  status:
+    offline: 未接続
+    connecting: 接続中…
+    ready: 待ち受け中
+    dialing: 呼び出し中…
+    incoming: 着信中
+    active: 通話中
+  validation:
+    name: 回線名は1〜100文字で入力してください。
+    websocketPath: "SIP 接続パスは /sip/ で始まり、英数字・/・_・-・. だけを使った200文字以内（.. を含まない）にしてください。"
+    sipDomain: SIP ドメインは英数字・.・_・- の128文字以内で入力してください。
+    username: SIP ユーザー名は英数字・.・_・- の128文字以内で入力してください。
+    phoneNumber: 外線番号は先頭の + を任意とした1〜32桁の数字で入力してください。
+    passwordRequired: SIP パスワードを入力してください。
+    passwordTooLong: SIP パスワードが長すぎます。
+    membersNotAllowed: 個人回線では利用できるメンバーを指定できません。
+    tooManyMembers: メンバーは100人まで選択できます。
+    tooManyPhones: 電話機は100台まで登録できます。
+    phoneName: 電話機・拠点名は1〜100文字で入力してください。
+    extension: 発信先番号は先頭の + を任意とした1〜32桁の数字で入力してください。
+
+call:
+  start: 通話を開始
+  join: 通話に参加
+  leave: 通話から退出
+  inCall: 通話中
+  connecting: 接続中…
+  participantCount: "%{count}人が参加中"
+  incomingDm: "%{name} さんから着信"
+  incomingDmHint: 通話に応答しますか？
+  incomingChannel: "%{name} さんが通話に招待しています"
+  inviteButton: メンバーを招待
+  inviteNobody: 招待できるメンバーがいません
+  inviteFull: 通話の定員に達しています
+  inviteSubmit: "%{count} 人を呼び出す"
+  inviteFailed: 呼び出せませんでした
+  calling: "%{name} さんを呼び出し中…"
+  cancelInvite: "%{name} さんの呼び出しを取り消す"
+  mute: ミュート
+  unmute: ミュート解除
+  muted: ミュート中
+  inviteEnded: この着信はすでに終了しました
+  inviteAcceptFailed: 応答できませんでした。もう一度お試しください
+  full: 通話が満員です（最大6人）
+  archived: アーカイブされたチャンネルでは通話できません
+  notFound: チャンネルが見つからないか、参加権限がありません
+  reconnecting: 通話サーバーが再接続中です。しばらく待ってから再度お試しください
+  connectError: 通話への接続に失敗しました
+  disconnected: 通話が切断されました
+  micPermissionDenied: マイクの使用が拒否されました。端末の設定でマイクのアクセスを許可してください
+  micNotFound: マイクが見つかりませんでした
+  micFailed: マイクを使用できませんでした
+  sfuUnsupported: この通話はこの端末から参加できない形式です。Web または Android クライアントから参加してください
+  sfuFailed: 大人数の通話に接続できませんでした。もう一度お試しください
+  sfuConnecting: 大人数の通話に接続中…
+  sfuConnected: 大人数の通話に接続済み
+  videoUnavailableSfu: 大人数の通話では映像を使えません
+  settingsTitle: 通話
+  soundsLabel: 通話の効果音
+  soundsDescription: 入室・退出・ミュート切替時に音を鳴らします。着信時と発信時にも音が鳴ります。
+  cameraOn: カメラをオンにする
+  cameraOff: カメラをオフにする
+  cameraPermissionDenied: カメラの使用が拒否されました。端末の設定でカメラのアクセスを許可してください
+  cameraNotFound: カメラが見つかりませんでした
+  cameraFailed: カメラを開始できませんでした
+  screenShareStart: 画面を共有する
+  screenShareStop: 画面共有を止める
+  screenSharePermissionDenied: 画面共有の許可が得られませんでした
+  screenShareFailed: 画面共有を開始できませんでした
+  videoSettings: 映像設定
+  videoQuality: 映像の送信
+  qualityAuto: 自動
+  qualitySave: 通信量を節約
+  qualityVoice: 音声優先
+  remoteVideoPause: 相手の映像を一時停止
+  remoteVideoPauseHint: 受信する映像を止めて通信量を減らします。音声は続きます。
+  switchCamera: カメラを切り替える
+  cameraSwitchFailed: カメラを切り替えられませんでした。
+  audioSettings: 音声設定
+  noiseSuppressionLabel: ノイズ抑制（標準）
+  echoCancellationLabel: エコー除去
+  autoGainControlLabel: 自動音量調整
+  audioProcessingHint: 音楽や楽器を流すときは、AI ノイズ除去・ノイズ抑制・自動音量調整をオフにすると音が自然になります。スピーカーで話すときは、エコー除去をオンのままにしてください。
+  denoiseLabel: AI ノイズ除去
+  denoiseOff: オフ
+  denoiseRnnoise: 軽量（RNNoise）
+  denoiseDeepFilter: 高品質（DeepFilterNet3）
+  denoiseDescription: キーボードの音や空調などの雑音を消します。周りの人の話し声は消えません。
+  denoiseUnavailable: この環境では AI ノイズ除去を使えません。
+  denoiseLoading: 高品質のノイズ除去を準備しています。準備ができるまでは軽量で除去します。
+  denoiseFallback: 高品質のノイズ除去を読み込めませんでした。今は軽量で除去しています。
+  denoiseOverloaded: この端末では高品質のノイズ除去が重いため、軽量に切り替えました。
+  audioProcessingFailed: 音声処理の変更を反映できませんでした。今は変更前の設定で通話しています。
+  audioProcessingRetry: もう一度反映する
+  systemDefault: システム既定
+  micLabel: マイク
+  speakerLabel: スピーカー
+  micFallback: "マイク %{n}"
+  speakerFallback: "スピーカー %{n}"
+  micSwitchFailed: マイクを切り替えられませんでした。
+  speakerSwitchFailed: スピーカーを切り替えられませんでした。
+  micFallbackToDefault: 選択したマイクを使えなかったため、既定のマイクに切り替えました。
+  speakerUnsupported: このブラウザではスピーカーを選択できません。
+  adaptiveReduced: 回線状況に合わせて映像の画質を下げています。
+  adaptivePaused: 音声を優先するため、映像の送信を制限しています。
+  label: 通話
+
+common:
+  cancel: キャンセル
+  close: 閉じる
+  retry: 再試行
+  logout: ログアウト
+  error: エラーが発生しました。
+  dismissed: 閉じる
+
+updater:
+  title: 更新
+  currentVersion: "バージョン %{version}（ビルド %{build}）"
+  runningPackage: "適用中のコード %{version}（ビルド %{build}）"
+  runtime: "NSH ランタイム %{version}"
+  autoCheck: 自動で更新を確認する
+  autoCheckHint: 起動時、一定時間ごと、前面に戻ったときに確認します。
+  check: 更新を確認
+  checking: 更新を確認しています…
+  upToDate: 最新の状態です。
+  packageAvailable: "更新 %{version}（ビルド %{build}）があります。"
+  shellAvailable: "バージョン %{version} があります。"
+  downloading: "ダウンロード中… %{percent}%"
+  downloadingUnknown: ダウンロード中…
+  downloadingShort: ダウンロード中…
+  installing: インストール中…
+  packageReady: 更新の準備ができました。次回の起動時に適用されます。
+  restartNow: 再起動して適用
+  restarting: 再起動しています…
+  restartConfirmTitle: 今すぐ更新を適用しますか？
+  restartConfirmDescription: Zoo を再起動します。下書きと設定は残りますが、進行中の通話やアップロードは停止します。
+  shellInstallQuit: 終了時にインストール
+  shellInstallRestart: 再起動してインストール
+  shellInstalledOnQuit: Zoo を終了するときに更新をインストールします。
+  openDownload: ダウンロードページを開く
+  errors:
+    network: 更新サーバーに接続できませんでした。通信状況を確認して、もう一度お試しください。
+    signature: 更新の署名またはチェックサムを検証できなかったため、適用しませんでした。
+    unavailable: この端末ではこの更新を自動インストールできません。
+    permission: Android の設定で Zoo に「不明なアプリのインストール」を許可してから、もう一度お試しください。
+    cancelled: 更新はキャンセルされました。
+    failed: 更新に失敗しました。しばらくしてからもう一度お試しください。
