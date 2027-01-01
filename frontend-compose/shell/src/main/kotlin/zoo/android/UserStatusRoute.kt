@@ -249,7 +249,9 @@ internal fun UserStatusSheets(
                 val row = usersById[detail.userId]
                 val name = row?.dmUserName() ?: detail.item?.title ?: row?.text("user_name").orEmpty()
                 val handle = (row?.text("user_name") ?: detail.item?.detail)?.removePrefix("@")?.takeIf { it.isNotEmpty() }?.let { "@$it" }
-                UserDetailSheet(name, handle, row?.let { timelineAvatarUrl(session.config.apiBaseUrl, it) },
+                // 名簿に行がなければ、開いた一覧の項目（スレッドの参加者など）のアバターを引き継ぐ。
+                val avatar = row?.let { timelineAvatarUrl(session.config.apiBaseUrl, it) } ?: detail.item?.avatar
+                UserDetailSheet(name, handle, avatar,
                     memberStatus.status, colors, load = memberStatus.load, retry = memberStatus.retry,
                     dismiss = { if (state.channelWindow.userDetail === detail) state.channelWindow.userDetail = null },
                     remove = detail.removal?.let { item ->
