@@ -1150,6 +1150,19 @@ struct UserTimeZoneTests {
         #expect(workspace.memberTimeZoneLoad(shown) == .known(nil))
     }
 
+    @Test("自分のメンバー詳細は、本人の設定を読めていない間は読み込み中、失敗なら失敗を示し（未設定と区別する）、再読み込みで本人のプロフィールを読み直す")
+    func ownDetailSeparatesFailedRead() async throws {
+        let client = PreviewChatClient()
+        client.failingKinds = ["ownStatus"]
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.loadOwnProfile()
+        #expect(workspace.memberTimeZoneLoad(client.currentUser) == .failed)
+        client.failingKinds = []
+        await workspace.loadMemberProfile(client.currentUser, retry: true)
+        #expect(workspace.memberTimeZoneLoad(client.currentUser) == .known("Asia/Tokyo"))
+        #expect(client.requests("memberProfile").isEmpty)
+    }
+
     // MARK: - 補助
 
     /// 条件を満たすまで、少しずつ待つ（上限 2 秒）。

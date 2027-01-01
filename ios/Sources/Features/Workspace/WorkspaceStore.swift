@@ -465,7 +465,7 @@ final class WorkspaceStore {
     /// 読んだ値も取得中の応答も捨て、名簿にいない相手として読み直す（閲覧できなければ失敗と示す）。
     @ObservationIgnored private var memberProfileInRoster: Set<String> = []
     /// 詳細を開いている間に共有名簿から外れた相手。全件名簿は取り直すまで古いので、その行で名簿にいるとみなさず、ステータスも
-    /// 現地時刻も読み直したプロフィールだけで示す（閉じるか、共有名簿に戻るまで）。
+    /// 現地時刻も読み直したプロフィールだけで示す（詳細を閉じて開き直しても。共有名簿に戻るか、取り直した全件名簿にいるまで）。
     private(set) var memberLeftRoster: Set<String> = []
 
     /// 全件名簿の行。詳細を開いている間に共有名簿から外れた相手は、古い全件名簿の行を使わない。
@@ -509,7 +509,15 @@ final class WorkspaceStore {
     /// メンバー詳細の現地時刻の欄。本人は本人のプロフィールの設定、ほかの人は開いたときに読んだ値。名簿にいる人は、読むまで
     /// 読み込み中を、失敗したら再読み込みを示す（未設定と区別する）。名簿にいない人の読み込み中と失敗はステータスの欄が示す。
     func memberTimeZoneLoad(_ row: Person) -> MemberTimeZoneLoad {
-        if row.id == user.id { return .known(timeZone.setting?.name) }
+        if row.id == user.id {
+            // 本人の設定を読めていない間（失敗を含む）は、未設定と区別する（旧サーバーでは欄を出さない）。
+            switch timeZone.readState {
+            case .known: return .known(timeZone.setting?.name)
+            case .loading: return .loading
+            case .failed: return .failed
+            case .unsupported: return .known(nil)
+            }
+        }
         if let profile = memberProfiles[row.id] { return .known(profile.time_zone) }
         guard sharedPerson(row.id) != nil || directoryRow(row.id) != nil else { return .known(nil) }
         return memberProfileFailed.contains(row.id) ? .failed : .loading
@@ -536,6 +544,14 @@ final class WorkspaceStore {
 
     private func loadMemberProfile(id: String, retry: Bool = false) async {
         guard active else { return }
+        // 本人は相手のプロフィールを読まない。再読み込みは本人のプロフィールを読み直す。
+        if id == user.id {
+            if retry {
+                reloadOwnProfileForSettings()
+                await ownStatusTask?.value
+            }
+            return
+        }
         if retry { memberProfileFailed.remove(id) }
         startMemberProfileLoad(id: id)
         await memberProfileTasks[id]?.value
@@ -572,7 +588,7 @@ final class WorkspaceStore {
         memberProfiles[id] = nil
         memberProfileFailed.remove(id)
         memberProfileInRoster.remove(id)
-        memberLeftRoster.remove(id)
+        // 共有名簿から外れた相手は、閉じても古い全件名簿の行を使わない（共有名簿に戻るか、全件名簿を取り直して確かめるまで）。
     }
 
     private func inRoster(_ id: String) -> Bool {
@@ -1150,6 +1166,12 @@ final class WorkspaceStore {
                 return
             }
             guard active, sessionToken == token else { return }
+            // 取り直した全件名簿にいる相手は、閲覧できると確かめられたので、共有名簿から外れた後も全件名簿の行を使う。
+            if fresh {
+                let listed = Set(all.map(\.id))
+                let confirmed = memberLeftRoster.intersection(listed)
+                if !confirmed.isEmpty { memberLeftRoster.subtract(confirmed) }
+            }
             // 保存済みの名簿を復元しただけのときは、古い一覧の案内と再読み込みを出す。
             directoryFailed = !fresh
             var next = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })

@@ -1212,7 +1212,7 @@ struct UserStatusTests {
         #expect(workspace.memberTimeZone(shown) == nil)
     }
 
-    @Test("全件名簿を読んだ後でも、詳細の相手が共有名簿から外れたら古い全件名簿の行を使わず読み直し、閲覧できなければステータスも現地時刻も示さない")
+    @Test("全件名簿を読んだ後でも、詳細の相手が共有名簿から外れたら古い全件名簿の行を使わず読み直し、閲覧できなければステータスも現地時刻も示さない。開き直しても、全件名簿を取り直すまで使わない")
     func memberLeavingRosterIgnoresStaleDirectory() async throws {
         let client = PreviewChatClient()
         let sakura = "44444444-4444-4444-8444-444444444444"
@@ -1231,8 +1231,16 @@ struct UserStatusTests {
         try await waitUntil { client.requests("memberProfile").count == 2 && workspace.memberStatusLoad(shown) == .failed }
         #expect(workspace.memberTimeZone(shown) == nil)
         #expect(workspace.statusRow(shown).status_text.isEmpty)
-        // 閉じたら、全件名簿の行をまた使う。
+        // 閉じて開き直しても、古い全件名簿の行は使わない。読み直しが拒否されたら失敗と示す。
         workspace.forgetMemberProfile(id: sakura)
+        #expect(workspace.memberStatusLoad(shown) != .known)
+        await workspace.loadMemberProfile(shown)
+        #expect(client.requests("memberProfile").count == 3)
+        #expect(workspace.memberStatusLoad(shown) == .failed)
+        #expect(workspace.statusRow(shown).status_text.isEmpty)
+        // 取り直した全件名簿にいれば、閲覧できると確かめたので、全件名簿の行を使う。
+        workspace.forgetMemberProfile(id: sakura)
+        await workspace.loadDirectory()
         #expect(workspace.memberStatusLoad(shown) == .known)
     }
 
