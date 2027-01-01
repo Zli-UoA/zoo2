@@ -235,6 +235,8 @@ class DeviceZoneSync(
         val current = zone.value ?: return
         if (!current.automatic) return
         if (cooling) return
+        // 送れなかった検出の送り直しは前面でだけ（読み直しの後・オンラインへの復帰の確認でも、背面なら前面に戻るまで待つ）。
+        if (unsure != null && !foreground()) return
         // 端末が値を返さなければ、最後の有効な値を保つ。
         val detected = device()?.takeIf { it.isNotBlank() } ?: return
         when (if (unsure != null) ZoneAction.Send else zoneAction(detected, store.read(), current)) {

@@ -343,6 +343,35 @@ class TimeZonesTest {
     }
 
     @Test
+    fun aFailedDetectionIsNotResentInTheBackgroundAfterAReadEnds() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        val settling = MutableStateFlow(false)
+        var foreground = true
+        val sync = DeviceZoneSync(account.zone, account::save, { "Europe/Paris" }, store, backgroundScope, { foreground },
+            settling = settling)
+        // 保存も、その後の読み直しも切断で失敗し、待ちが残った。アプリは背面に移った。
+        account.fail = IllegalStateException("offline")
+        sync.start()
+        runCurrent()
+        settling.value = true
+        runCurrent()
+        foreground = false
+        account.fail = null
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        runCurrent()
+        // 背面のままオンラインに戻り、読み直しが答えた。前面に戻るまで送り直さない。
+        settling.value = false
+        runCurrent()
+        assertEquals(1, account.sent.size)
+        foreground = true
+        sync.check()
+        runCurrent()
+        assertEquals(2, account.sent.size)
+        assertEquals("Europe/Paris", store.value)
+    }
+
+    @Test
     fun aFirstZoneResentAfterALostAnswerIsAnnouncedExactlyOnce() = runTest {
         val account = Account()
         val first = mutableListOf<String>()
