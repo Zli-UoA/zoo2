@@ -150,9 +150,14 @@ def channel_manifest(repo: str) -> dict | None:
                 f"公開済みの {CHANNEL_TAG}/latest.json を取得できませんでした。{detail}"
             )
         try:
-            return json.loads((Path(directory) / "latest.json").read_text())
+            manifest = json.loads((Path(directory) / "latest.json").read_text())
         except (OSError, json.JSONDecodeError) as error:
             raise RuntimeError(f"公開済みの latest.json を読み取れません: {error}") from error
+        if not isinstance(manifest, dict):
+            raise RuntimeError(
+                f"公開済みの {CHANNEL_TAG}/latest.json の形式が想定と違います。"
+            )
+        return manifest
 
 
 def main(argv: list[str] | None = None) -> int:

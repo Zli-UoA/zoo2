@@ -18,7 +18,7 @@ macOS / Windows / iOS は環境を用意できるまで公開しません。
 ## バージョンとリリース
 
 - [nsh/nsh.json](../nsh/nsh.json) の `version`（semver）と `build`（正の整数）を上げて main に入れると、`cd-nsh-release.yaml` が `nsh-v<version>` の GitHub Release を作ります。同じタグがすでにある場合は何もしません。
-- 公開の前に、`nsh-updater` にある公開済みの `latest.json` の version/build と比べ、version が古い場合や build が下がる・再利用する場合は失敗させます（`reuse_assets` は同じ version/build の再公開だけ許可。初回は比較対象なし）。比較は `version` ジョブだけでなく `release` ジョブでも公開直前に最新の manifest を取得して行うため、古い実行の失敗したジョブだけを再実行しても巻き戻せません。リリースや manifest が存在しないと確認できたときだけ比較を省略し、通信障害などで取得できないときは公開を中止します。
+- 公開の前に、`nsh-updater` にある公開済みの `latest.json` の version/build と比べ、version が古い場合や build が下がる・再利用する場合は失敗させます（`reuse_assets` は同じ version/build の再公開だけ許可。初回は比較対象なし）。比較は `version` ジョブだけでなく `release` ジョブでも公開直前に最新の manifest を取得して行うため、古い実行の失敗したジョブだけを再実行しても巻き戻せません。リリースや manifest が存在しないと確認できたときだけ比較を省略し、通信障害などで取得できないときや、取得した manifest がオブジェクトでないときは公開を中止します。
 - `build` は shell と OTA パッケージで共通の単調増加カウンターです。下げない・再利用しないでください。
 - GitHub の「Latest」は TUI のままにし、NSH のリリースは `--latest=false` で作ります。
 - 毎回、同じ version/build で shell 成果物と OTA パッケージ（`.nshpkg`）を作り、1 つの manifest に `platforms` と `package` を両方載せます。

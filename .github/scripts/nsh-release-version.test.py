@@ -118,6 +118,40 @@ class ChannelTest(unittest.TestCase):
                     1,
                 )
 
+    def test_non_object_manifest_aborts(self):
+        release = {"assets": [{"name": "latest.json"}]}
+        for manifest in ["null", "[]", '"text"', "1", "true"]:
+            def run(args, **kwargs):
+                if "download" in args:
+                    directory = Path(args[args.index("--dir") + 1])
+                    (directory / "latest.json").write_text(manifest)
+                    return completed()
+                return completed(0, json.dumps(release), "")
+
+            with self.subTest(manifest=manifest):
+                with mock.patch.object(module.subprocess, "run", side_effect=run):
+                    with self.assertRaises(RuntimeError):
+                        module.channel_manifest("owner/repo")
+
+    def test_main_rejects_null_published_manifest(self):
+        release = {"assets": [{"name": "latest.json"}]}
+
+        def run(args, **kwargs):
+            if "download" in args:
+                directory = Path(args[args.index("--dir") + 1])
+                (directory / "latest.json").write_text("null")
+                return completed()
+            return completed(0, json.dumps(release), "")
+
+        stderr = io.StringIO()
+        with mock.patch.object(module.subprocess, "run", side_effect=run):
+            with mock.patch("sys.stderr", stderr):
+                self.assertEqual(
+                    module.main(["--version", "0.2.0", "--build", "2", "--repo", "owner/repo"]),
+                    1,
+                )
+        self.assertIn("latest.json", stderr.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
