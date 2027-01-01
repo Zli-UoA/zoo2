@@ -86,6 +86,8 @@ class PresenceSamplesTest {
             ), ChannelSectionKind.DirectMessages)))
         }
         ui.onNodeWithContentDescription("アクティブ", useUnmergedTree = true).assertExists()
+        // 読み上げでは、アバターの画像の子として隠さず、押せる行の一部として在席の状態名を読む。
+        ui.onNodeWithContentDescription("アクティブ", substring = true).assertHasClickAction()
         // 会話を閉じたら、会話だけに出ていた相手は照会から外す。
         ui.runOnIdle { assertEquals(setOf("mizuki", "nagi"), retained) }
         capture("presence-dm-list-light")

@@ -785,6 +785,9 @@ class PresenceHub(
                 return false
             }
             if (stopped) return false
+            // 読み込みが答えたので、保留中の読み直しの予約は要らない（後の保留は、その失敗で予約し直す）。
+            heldReadTimer?.cancel()
+            heldReadTimer = null
             // 読む間にタイムゾーンを保存していれば、その応答のほうが新しい（タイムゾーンの保存では版が進まない）。
             // 版が分かれば版で、分からなければ読む間に保存がなかったかで、古い読み込みが新しい値を戻さないようにする。
             val rev = profile.profileRev()
@@ -831,7 +834,7 @@ class PresenceHub(
     /**
      * 結果の分からない通知の一時停止の保存が新着を保留している間に、本人の設定の読み込みが失敗した（応答がない場合を含む）。
      * オンラインの通知なしに接続が戻ることもあるので、前面・オンラインへの復帰やメニューを待たずに
-     * [PRESENCE_HELD_READ_RETRY_MS] ごとに読み直し、読めたら（保留が解けたら）やめる。
+     * [PRESENCE_HELD_READ_RETRY_MS] ごとに読み直す。どの読み込みでも答えが届いたら予約を取り消す。
      */
     private fun retryHeldRead() {
         if (stopped || pauseUnknownSince == null || heldReadTimer?.isActive == true) return
