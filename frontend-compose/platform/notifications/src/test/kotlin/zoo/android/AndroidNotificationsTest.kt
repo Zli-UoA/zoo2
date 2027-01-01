@@ -15,6 +15,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.respondError
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -263,6 +264,53 @@ class AndroidNotificationsTest {
             f.notifications.update(rows)
             assertEquals(listOf(notificationTag("me", "after")), shownTags(f),
                 "再開の後に作られた行だけを、設定が届いたときに出す")
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun afterAReconnectRowsSyncedBeforeTheOwnSettingsWaitForAPauseMadeOnAnotherDeviceMeanwhile() = runTest {
+        val now = System.currentTimeMillis()
+        val until = kotlinx.datetime.Instant.fromEpochMilliseconds(now + 3_600_000).toString()
+        // 切断の間に、ほかの端末が通知を一時停止した（版 6）。戻った後の本人の設定の読み込みは遅い。
+        var pausedElsewhere = false
+        val gate = CompletableDeferred<Unit>()
+        val f = Fixture(backgroundScope, engine = MockEngine { request ->
+            if (request.method.value != "GET" || request.url.encodedPath != "/api/users/me/profile") {
+                return@MockEngine respondError(io.ktor.http.HttpStatusCode.ServiceUnavailable)
+            }
+            if (!pausedElsewhere) return@MockEngine respond(obj("presence_override" to "auto", "profile_rev" to 5).toString())
+            gate.await()
+            respond(obj("presence_override" to "auto", "profile_rev" to 6, "dnd_until" to until).toString())
+        })
+        fun waitFor(done: () -> Boolean) {
+            val end = System.currentTimeMillis() + 5_000
+            while (!done() && System.currentTimeMillis() < end) {
+                Thread.sleep(10)
+                runCurrent()
+            }
+            assertTrue(done())
+        }
+        try {
+            f.app.presence.start(online = true, visible = false, interactive = false)
+            waitFor { f.app.presence.settingsRev == 5L }
+            f.app.update(f.app.env.copy(online = false))
+            runCurrent()
+            pausedElsewhere = true
+            f.app.update(f.app.env.copy(online = true), reconnect = true)
+            runCurrent()
+            // 通知の同期が名簿と本人の設定より先に終わった。切断前の設定（通知はオン）では出さない。
+            val rows = listOf(rowAt("during", now + 1_000))
+            f.notifications.update(rows)
+            runCurrent()
+            assertTrue(shownTags(f).isEmpty(), "今の接続で本人の設定を確かめるまで出さない")
+            // 読めたら、停止中に作られた行は出さない。
+            gate.complete(Unit)
+            waitFor { f.app.presence.own.value.dndUntil != null && !f.app.presence.own.value.reconnectUnconfirmed }
+            f.notifications.update(rows)
+            runCurrent()
+            assertTrue(shownTags(f).isEmpty())
         } finally {
             f.close()
         }

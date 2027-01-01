@@ -1681,6 +1681,54 @@ class PresenceHubTest {
     }
 
     @Test
+    fun afterAReconnectTheOwnSettingsStayUnconfirmedUntilTheRosterOrAReadOfThisConnection() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertFalse(hub.own.value.reconnectUnconfirmed)
+        // 切断した。戻った後の読み込みは遅い。名簿が今の接続で同じ版を示したら、読み込みを待たずに確かめ済みにする。
+        hub.update(online = false, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.own.value.reconnectUnconfirmed)
+        hub.rosterSynced(5)
+        assertTrue(hub.own.value.reconnectUnconfirmed, "切断中の名簿では確かめない")
+        server.profileGate = CompletableDeferred()
+        val reads = server.reads().size
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(reads + 1, server.reads().size, "戻ったら本人の設定を読む")
+        assertTrue(hub.own.value.reconnectUnconfirmed)
+        hub.rosterSynced(5)
+        assertFalse(hub.own.value.reconnectUnconfirmed)
+        assertFalse(hub.own.value.behindRoster)
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+
+        // 名簿より先に、切断の後に始めた読み込みが答えたら確かめ済みにする。
+        hub.update(online = false, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.own.value.reconnectUnconfirmed)
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertFalse(hub.own.value.reconnectUnconfirmed)
+
+        // 名簿が新しい版を示したら、その版の設定を読むまで behindRoster で保留を続ける。
+        hub.update(online = false, visible = true, interactive = true)
+        runCurrent()
+        server.failProfile = true
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.own.value.reconnectUnconfirmed, "読み込みが失敗したら確かめていない")
+        hub.rosterSynced(6)
+        runCurrent()
+        assertFalse(hub.own.value.reconnectUnconfirmed)
+        assertTrue(hub.own.value.behindRoster)
+    }
+
+    @Test
     fun anAnsweredReadCancelsTheHeldReadRetrySoALaterHoldWaitsTheFullInterval() = runTest {
         val server = Server(this)
         server.rev = 5

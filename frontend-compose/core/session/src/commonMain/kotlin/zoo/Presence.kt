@@ -70,6 +70,12 @@ data class OwnPresence(
      * 名簿の版の設定はまだ読んでいない（読み直している）ので、新着の判断を保留する。
      */
     val behindRoster: Boolean = false,
+    /**
+     * 切断した後、今の接続で本人の設定を確かめていない（名簿 Shape が今の接続で本人の版を示すか、切断の後に始めた
+     * 本人の設定の読み込みが答えるまで）。切断の間にほかの端末で停止していても、切断前の設定では分からないので、
+     * 新着の判断を保留する（通知の同期が名簿より先に終わることがある）。
+     */
+    val reconnectUnconfirmed: Boolean = false,
 ) {
     fun notificationsPaused(now: Long): Boolean = dndUntil != null && dndUntil > now
 }
@@ -317,6 +323,9 @@ class PresenceHub(
             scope.launch { heartbeat(Beat.Periodic) }
         }
         if (!online && wasOnline) {
+            // 今の接続で本人の設定を確かめるまで、新着の判断を保留する。この後に始めた読み込みの答えで確かめる。
+            connectionMark = readStarts
+            ownState.update { if (it.reconnectUnconfirmed) it else it.copy(reconnectUnconfirmed = true) }
             // 切断中の送信の応答でランプを戻さない。進行中の照会も取り消し、相手のランプも消す（切断中は確かめられない。
             // オンラインに戻ったら直ちに照会し直す）。
             pauseGen++
@@ -331,9 +340,8 @@ class PresenceHub(
             // 名簿で見た版の設定を読めていない（切断で読み直しに失敗した）ときも読み直す。同じ名簿の版は再び知らされない。
             // 結果の分からない通知の一時停止の保存を、まだ読み込みで確かめていないときも読み直す。
             // 名簿に本人の行がなく、ほかの端末の保存を版で知れないときも読み直す。
-            if (!ownState.value.loaded || ownState.value.behindRoster || pauseUnknownSince != null || ownUnlisted) {
-                refreshOwn(fresh = true)
-            }
+            // 切断の間のほかの端末の変更を確かめる（名簿が先に今の接続で本人の版を示せば、その時点で保留を解く）。
+            if (ownStale()) refreshOwn(fresh = true)
             scheduleQuery(0, wake = true)
         }
         if (visible && !wasVisible) {
@@ -588,7 +596,21 @@ class PresenceHub(
     /** 本人の設定が古いかもしれない（[retryOwn] の条件）。 */
     private fun ownStale(): Boolean {
         val own = ownState.value
-        return !own.loaded || own.behindRoster || pauseUnknownSince != null || ownUnlisted
+        return !own.loaded || own.behindRoster || pauseUnknownSince != null || ownUnlisted || own.reconnectUnconfirmed
+    }
+
+    /** 切断したときの読み込みの通し番号。これより後に始めた読み込みが答えたら、今の接続で確かめた。 */
+    private var connectionMark = 0
+
+    /**
+     * 名簿 Shape が今の接続でサーバーに追いついた（再接続で取り直した後、同期を終えた）。[rev] は本人の行の版（行がなければ
+     * null）。切断の後なら、この版で本人の設定を確かめる（新しい版なら [noticeRev] で読み直し、追いつくまで
+     * [OwnPresence.behindRoster] で保留する）。本人の行がなければ、名簿では確かめられないので読み込みを待つ。
+     */
+    fun rosterSynced(rev: Long?) {
+        if (stopped || !online || !ownState.value.reconnectUnconfirmed || rev == null) return
+        noticeRev(rev)
+        ownState.update { it.copy(reconnectUnconfirmed = false) }
     }
 
     /** 読み込み中に [retryOwn] が求められた。その読み込みの後で [ownStale] を確かめる。 */
@@ -653,6 +675,9 @@ class PresenceHub(
             // 読み込みが答えたので、保留中の読み直しの予約は要らない（後の保留は、その失敗で予約し直す）。
             heldReadTimer?.cancel()
             heldReadTimer = null
+            // 切断の後に始めた読み込みが答えた。今の接続で本人の設定を確かめた（版の古い応答は採用しないが、その版より
+            // 新しい設定は behindRoster・採用済みの版で分かっている）。設定を反映してから保留を解く。
+            val confirmsConnection = started > connectionMark
             // 版が分かれば版で、分からなければ読む間に保存がなかったかで、古い読み込みが新しい値を戻さないようにする。
             val rev = profile.profileRev()
             val adopted = if (rev != null) !olderThanKnown(rev) else gen == ownGen
@@ -666,6 +691,7 @@ class PresenceHub(
             val confirmed = adopted || rev != null && ownRev.let { it != null && rev <= it }
             pauseUnknownSince?.let { since -> if (started > since && confirmed) pauseUnknownSince = null }
             markPauseUnsettled()
+            if (confirmsConnection) ownState.update { if (it.reconnectUnconfirmed) it.copy(reconnectUnconfirmed = false) else it }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -751,6 +777,7 @@ class PresenceHub(
                 loaded = true,
                 pauseUnsettled = it.pauseUnsettled,
                 behindRoster = it.behindRoster,
+                reconnectUnconfirmed = it.reconnectUnconfirmed,
             )
         }
         // 新しい版が手動の設定を変えた（ほかの端末での保存）。その前に送った heartbeat は古い設定で答えるので、応答を使わない。
