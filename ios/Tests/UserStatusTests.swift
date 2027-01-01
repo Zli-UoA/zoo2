@@ -599,6 +599,34 @@ struct UserStatusTests {
         client.failingKinds.remove("ownStatus")
     }
 
+    @Test("設定を読めた後の、名簿の新しい版による読み直しの間に本人メニューを開き、その読み直しが失敗したら、もう 1 回だけ読む")
+    func menuDuringRereadRetriesAfterFailure() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        #expect(workspace.presence.own.profileKnown)
+        let reads = client.requests("ownStatus").count
+        client.failingKinds.insert("ownStatus")
+        client.heldKinds = ["ownStatus"]
+        client.previewManualAway = true
+        client.previewRev += 1
+        try await sync(workspace)
+        try await waitUntil { client.requests("ownStatus").count == reads + 1 }
+        // 読み直しの間に本人メニューを開いた。その取得を待ち、ここでは重ねて読まない。
+        let menu = Task { await workspace.reloadOwnProfileIfStale() }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(client.requests("ownStatus").count == reads + 1)
+        // 読み直しが失敗した。メニューを開いた後なので、もう 1 回だけ読む。
+        client.heldKinds = []
+        client.heldRequests.removeAll()
+        await menu.value
+        try await waitUntil { client.requests("ownStatus").count == reads + 2 }
+        try await waitUntil { workspace.ownProfileFailed }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.requests("ownStatus").count == reads + 2)
+        client.failingKinds.remove("ownStatus")
+    }
+
     @Test("設定を読めた後の、名簿の新しい版による読み直しの間に回線が戻り、その読み直しが失敗したら、もう 1 回だけ読む")
     func reconnectDuringRereadRetriesAfterFailure() async throws {
         let client = PreviewChatClient()

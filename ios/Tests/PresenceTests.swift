@@ -2017,6 +2017,36 @@ struct PresenceStoreTests {
         try await until { client.heartbeats.count == 3 }
     }
 
+    @Test("ロックを解いた直後でも、通知を押して開いたのは操作に数える（前面化の前後どちらに届いても）")
+    func notificationTapAfterUnlockIsActivity() async throws {
+        let client = PresenceStub()
+        var clock = at(0)
+        let store = PresenceStore(client: client, userID: "me", now: { clock })
+        defer { store.shutdown() }
+        store.sceneChanged(active: true)
+        try await until { store.own.presence == .active }
+        // 無操作 60 分を過ぎてから、ロック画面の通知を押した。前面へ来た後に通知の操作が届く。
+        store.sceneChanged(active: false, background: true)
+        clock = at(4000)
+        store.deviceUnlocked()
+        clock = at(4001)
+        store.sceneChanged(active: true)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(client.heartbeats.count == 1)
+        store.explicitlyOpened()
+        try await until { client.heartbeats.count == 2 && store.own.presence == .active }
+        // 無操作 60 分の後、前面へ来る前に通知の操作が届いた場合も数え、前面化で重ねて送らない。
+        store.sceneChanged(active: false, background: true)
+        clock = at(9000)
+        store.deviceUnlocked()
+        store.explicitlyOpened()
+        clock = at(9001)
+        store.sceneChanged(active: true)
+        try await until { client.heartbeats.count == 3 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(client.heartbeats.count == 3)
+    }
+
     @Test("切断前に照会が失敗して待ちを延ばしていても、回線が戻ったら直ちに読み直す")
     func reconnectAfterFailedQuery() async throws {
         let client = PresenceStub()
