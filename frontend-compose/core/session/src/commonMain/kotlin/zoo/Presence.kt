@@ -91,6 +91,8 @@ const val PRESENCE_MAX_TARGETS = 100
 const val PRESENCE_MAX_BACKOFF_MS = 5 * 60_000L
 /** 本人のプロフィールの読み込み（GET）の応答をこれ以上待たず、失敗として扱う。 */
 const val PRESENCE_PROFILE_READ_TIMEOUT_MS = 15_000L
+/** 結果の分からない通知の一時停止の保存が新着を保留している間、本人の設定の読み込みに失敗したら、この間隔で読み直す。 */
+const val PRESENCE_HELD_READ_RETRY_MS = 30_000L
 /** 照会の応答をこれ以上待たず、失敗として扱う（共通の HTTP の上限 120 秒より短い）。 */
 const val PRESENCE_QUERY_TIMEOUT_MS = 15_000L
 /** heartbeat の応答をこれ以上待たず、失敗として扱う。応答のない送信が後の送信や「アクティブに変更」を止めないようにする。 */
@@ -382,6 +384,8 @@ class PresenceHub(
         cancelQuery()
         dndTimer?.cancel()
         ownLoad?.cancel()
+        heldReadTimer?.cancel()
+        heldReadTimer = null
         targets.clear()
         othersState.value = emptyMap()
     }
@@ -395,6 +399,11 @@ class PresenceHub(
         this.online = online
         this.visible = visible
         this.interactive = interactive
+        // 画面が消えたときに zoo が前面だった（画面オフで背面になった）か。ロックを解除して前面に戻っただけでは、zoo を
+        // 開く操作に数えない（デスクトップの復帰通知と同じ）。画面オンの間に背面にしたら（ほかのアプリへの切り替え）、
+        // 次に前面にしたのは開く操作。
+        if (!interactive && (wasInteractive && (wasVisible || visible) || !visible && wasVisible)) hiddenWithScreen = true
+        else if (interactive && !visible && wasVisible) hiddenWithScreen = false
         if (!interactive && wasInteractive) {
             // 画面オフでは送らない。サーバーのリースで離席になる。画面オンだけでは操作に数えない。
             heartbeatLoop?.cancel()
@@ -429,8 +438,11 @@ class PresenceHub(
             scheduleQuery(0, wake = true)
         }
         if (visible && !wasVisible) {
-            // 前面に戻したのは zoo を開く操作。別の端末での手動設定や通知の一時停止も読み直す。
-            recordActivity()
+            // 前面に戻したのは zoo を開く操作（画面オフの前から前面だった zoo がロックの解除で戻ったときは除く）。
+            // 別の端末での手動設定や通知の一時停止も読み直す。
+            val reopened = !hiddenWithScreen
+            hiddenWithScreen = false
+            if (reopened) recordActivity()
             expireDnd()
             refreshOwn(fresh = true)
             scheduleQuery(0, wake = true)
@@ -440,8 +452,11 @@ class PresenceHub(
         }
     }
 
+    /** 画面オフで zoo が背面になった。次に前面に戻っても、zoo を開く操作に数えない（[update]）。 */
+    private var hiddenWithScreen = false
+
     /**
-     * zoo での本人の操作（タップ、キー、スクロール、前面に戻す）。無操作・失効の後の最初の操作と、開いたときは直ちに送り、
+     * zoo での本人の操作（タップ、キー、スクロール、ほかのアプリから前面に戻す）。無操作・失効の後の最初の操作と、開いたときは直ちに送り、
      * それ以外は30秒ごとの送信に任せる。
      */
     fun recordActivity() {
@@ -659,17 +674,30 @@ class PresenceHub(
     /**
      * 本人の設定のメニュー（設定のアカウント・通知の一時停止のシート）を開いた。まだ読めていない、名簿で見た新しい版の
      * 読み込みに失敗した（設定は分かっていても古い）、結果の分からない通知の一時停止の保存を確かめていないときだけ読み直す。
-     * 読み込み中なら何もしない。
+     * 読み込み中なら、その読み込みが終わった時点で同じ条件を確かめ、まだ当てはまれば 1 回だけ読み直す（読み込み中の
+     * 要求は、切断中に始めて失敗する読み込みや、読む間のほかの端末の保存を見逃すことがある）。
      */
     fun retryOwn() {
-        if (stopped || ownLoad?.isActive == true) return
-        val own = ownState.value
-        // 全部の保存の応答の後に読み直すのを待っている間は、先に読まない（その読み直しが失敗したら読む）。
-        val zoneUnread = zoneSettlingState.value && !readAfterSaves
-        if (!own.loaded || own.behindRoster || pauseUnknownSince != null || ownUnlisted || zoneUnread) {
-            refreshOwn(fresh = true)
+        if (stopped) return
+        if (ownLoad?.isActive == true) {
+            retryAfterRead = true
+            return
         }
+        if (ownStale()) refreshOwn(fresh = true)
     }
+
+    /**
+     * 本人の設定が古いかもしれない（[retryOwn] の条件）。全部の保存の応答の後に読み直すのを待っている間は、先に読まない
+     * （その読み直しが失敗したら読む）。[zoneAnswered] なら、今の読み込みが答えてタイムゾーンの読み直しの待ちを終える。
+     */
+    private fun ownStale(zoneAnswered: Boolean = false): Boolean {
+        val own = ownState.value
+        val zoneUnread = zoneSettlingState.value && !readAfterSaves && !zoneAnswered
+        return !own.loaded || own.behindRoster || pauseUnknownSince != null || ownUnlisted || zoneUnread
+    }
+
+    /** 読み込み中に [retryOwn] が求められた。その読み込みの後で [ownStale] を確かめる。 */
+    private var retryAfterRead = false
 
     /**
      * 名簿 Shape に本人の行がない（参加チャンネルがない）。ほかの端末の保存を版で知れないので、設定を読めた後もメニューを
@@ -717,6 +745,12 @@ class PresenceHub(
                     staleReread = true
                     reloadOwn = true
                 }
+                // 読む間にメニューを開いた。この読み込みの後でも古ければ、もう 1 回読む（答えた読み込みは、タイムゾーンの
+                // 読み直しの待ちを終えるので、その待ちでは読み直さない）。
+                if (retryAfterRead) {
+                    retryAfterRead = false
+                    if (!stopped && ownStale(zoneAnswered = answered)) reloadOwn = true
+                }
             } while (reloadOwn && !stopped)
             // 最後の読み直しが応答したら、示しているタイムゾーンが分かっている最新の値（読み直しの待ちを終える）。
             // 繰り返しの最後の確かめと同じ流れで終えるので、その後の読み直しの依頼は新しい読み込みを始める。
@@ -742,7 +776,11 @@ class PresenceHub(
             // 応答のない読み込みで、待っている読み直しや保存の前の読み込みを止めない（期限を過ぎたら失敗とし、
             // 待っている読み直しへ進む）。
             val profile = awaitWithin(scope, PRESENCE_PROFILE_READ_TIMEOUT_MS) { request("/api/users/me/profile", "GET", null) }
-                as? JsonObject ?: return false
+                as? JsonObject
+            if (profile == null) {
+                retryHeldRead()
+                return false
+            }
             if (stopped) return false
             // 読む間にタイムゾーンを保存していれば、その応答のほうが新しい（タイムゾーンの保存では版が進まない）。
             // 版が分かれば版で、分からなければ読む間に保存がなかったかで、古い読み込みが新しい値を戻さないようにする。
@@ -782,9 +820,25 @@ class PresenceHub(
             throw cancelled
         } catch (_: Exception) {
             // 最後に分かった値を使い続ける。次に前面へ戻したときに読み直す。
+            retryHeldRead()
             return false
         }
     }
+
+    /**
+     * 結果の分からない通知の一時停止の保存が新着を保留している間に、本人の設定の読み込みが失敗した（応答がない場合を含む）。
+     * オンラインの通知なしに接続が戻ることもあるので、前面・オンラインへの復帰やメニューを待たずに
+     * [PRESENCE_HELD_READ_RETRY_MS] ごとに読み直し、読めたら（保留が解けたら）やめる。
+     */
+    private fun retryHeldRead() {
+        if (stopped || pauseUnknownSince == null || heldReadTimer?.isActive == true) return
+        heldReadTimer = scope.launch {
+            delay(PRESENCE_HELD_READ_RETRY_MS)
+            heldReadTimer = null
+            if (!stopped && pauseUnknownSince != null) refreshOwn(fresh = true)
+        }
+    }
+    private var heldReadTimer: Job? = null
 
     /** 本人のプロフィールの最新の版（この処理が受け取った版と、名簿・ステータスの保存から分かった版の新しいほう）。 */
     private fun latestRev(): Long? {
