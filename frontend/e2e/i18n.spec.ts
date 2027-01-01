@@ -131,7 +131,10 @@ test("switches all seven languages, saves the selection and survives reload", as
 
 test("can switch language when storage reads and writes fail", async ({ page }) => {
   await page.addInitScript(() => {
-    Storage.prototype.getItem = () => {
+    const seenYear = String(new Date().getFullYear());
+    Storage.prototype.getItem = (key: string) => {
+      // 元日でもおみくじの自動表示だけは表示済みとして扱い、他の読み取りは失敗させる。
+      if (typeof key === "string" && key.startsWith("zoo:omikuji:v1:")) return seenYear;
       throw new DOMException("Blocked", "SecurityError");
     };
     Storage.prototype.setItem = () => {

@@ -98,6 +98,12 @@ html[data-pane-resizing="true"] * {
   --color-brand-foreground: var(--brand-foreground);
   --color-brand-muted: var(--brand-muted);
   --color-brand-muted-foreground: var(--brand-muted-foreground);
+  --color-omikuji-sky: var(--omikuji-sky);
+  --color-omikuji-sun: var(--omikuji-sun);
+  --color-omikuji-mountain: var(--omikuji-mountain);
+  --color-omikuji-paper: var(--omikuji-paper);
+  --color-omikuji-paper-foreground: var(--omikuji-paper-foreground);
+  --color-omikuji-vermilion: var(--omikuji-vermilion);
   --color-highlight: var(--highlight);
   --color-highlight-foreground: var(--highlight-foreground);
   --color-mention: var(--mention);
@@ -148,6 +154,13 @@ html[data-pane-resizing="true"] * {
   --brand-foreground: #ffffff;
   --brand-muted: #fff6cc;
   --brand-muted-foreground: #000000;
+  /* 元旦のおみくじ。初日の出の空・和紙・朱印の色。 */
+  --omikuji-sky: #ffe8c2;
+  --omikuji-sun: #f59e3d;
+  --omikuji-mountain: #c58f63;
+  --omikuji-paper: #fffbf2;
+  --omikuji-paper-foreground: #2c1c10;
+  --omikuji-vermilion: #b9382d;
   /* 検索語の強調（<mark>）。メンションの brand-muted より濃く、本文の文字と 4.5:1 以上。 */
   --highlight: #ffe680;
   --highlight-foreground: #000000;
@@ -207,6 +220,9 @@ html[data-pane-resizing="true"] * {
   --brand-foreground: #000000;
   --brand-muted: #303030;
   --brand-muted-foreground: #e5e5e5;
+  --omikuji-sky: #17203a;
+  --omikuji-sun: #ffb65c;
+  --omikuji-mountain: #0b1120;
   --highlight: #5c4a00;
   --highlight-foreground: #ffffff;
   --mention: #f0b232;

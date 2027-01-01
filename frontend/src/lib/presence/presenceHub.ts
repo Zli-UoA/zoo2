@@ -51,6 +51,8 @@ export const IDLE_MS = 60 * 60_000;
 /** One heartbeat keeps the user active for at most this long on the server. */
 export const LEASE_MS = 90_000;
 export const HEARTBEAT_MS = 30_000;
+/** How often the own settings are read again while a failed pause save holds notifications. */
+const HELD_READ_RETRY_MS = 30_000;
 export const QUERY_MS = 30_000;
 /** Extra queries for a changed set of targets wait at least this long after the previous one. */
 export const MIN_QUERY_GAP_MS = 5_000;
@@ -601,6 +603,8 @@ export class PresenceHub {
   stop() {
     this.suspend();
     this.stopped = true;
+    window.clearTimeout(this.heldReadTimer);
+    this.heldReadTimer = undefined;
     this.abort.abort();
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     this.listeners.clear();
@@ -956,15 +960,26 @@ export class PresenceHub {
   /**
    * Reads the own settings again on coming back online and on opening the own menu: while they
    * are still unknown (the first read failed), and while the Shape shows no own row (a user
-   * without channels), since then no revision tells of a save on another device. Nothing when
-   * they are being read.
+   * without channels), since then no revision tells of a save on another device. While they
+   * are being read, this is judged again once that read ends (it may fail, having started
+   * offline, or miss a save made meanwhile).
    */
   retryOwn() {
-    if (this.stopped || this.ownRead) return;
-    // A zone waiting to be read again (see `zoneSettling`) is read too.
-    if (this.own.dndKnown && !this.readFailed && this.ownRow && !this.own.zoneSettling) return;
+    if (this.stopped) return;
+    if (this.ownRead) {
+      this.retryAfterRead = true;
+      return;
+    }
+    if (!this.ownStale()) return;
     void this.loadOwn();
   }
+  /** Whether the own settings may be out of date (see `retryOwn`). */
+  private ownStale() {
+    // A zone waiting to be read again (see `zoneSettling`) is read too.
+    return !this.own.dndKnown || this.readFailed || !this.ownRow || this.own.zoneSettling === true;
+  }
+  /** `retryOwn` was asked for while a read was in flight. */
+  private retryAfterRead = false;
   /**
    * The latest read of the own profile failed. A newer revision it was asked for stays unread
    * (`askedRev` already passed it), so coming back online or opening the menu reads again.
@@ -987,6 +1002,11 @@ export class PresenceHub {
           read = await this.readOwn();
           // A newer revision the Shape showed during the read (also before the first answer).
           if (!this.stopped && this.needsRead()) this.readAgain = true;
+          // Back online or the menu opened during the read: judged as of its end.
+          if (this.retryAfterRead) {
+            this.retryAfterRead = false;
+            if (!this.stopped && this.ownStale()) this.readAgain = true;
+          }
         } while (this.readAgain && !this.stopped);
       } finally {
         // In the same step as the last check of `readAgain`: a request after it starts a new
@@ -1064,8 +1084,21 @@ export class PresenceHub {
       this.readFailed = true;
       // Keep the last known values; a missing own status can be retried.
       if (!this.stopped && !this.own.status) this.setOwn({ profileFailed: true });
+      // A pause save whose outcome is unknown holds the desktop app's notifications until a read
+      // answers: keep reading at an interval (the connection may come back without an `online`
+      // event), not only on opening the menu.
+      if (!this.stopped && this.pauseUnknownSince !== null) this.retryHeldRead();
       return false;
     }
+  }
+  /** The next read while a failed pause save holds notifications (see `readOwn`). */
+  private heldReadTimer: number | undefined;
+  private retryHeldRead() {
+    if (this.heldReadTimer !== undefined) return;
+    this.heldReadTimer = window.setTimeout(() => {
+      this.heldReadTimer = undefined;
+      if (!this.stopped && this.pauseUnknownSince !== null) void this.loadOwn();
+    }, HELD_READ_RETRY_MS);
   }
 
   /**

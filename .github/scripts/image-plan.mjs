@@ -48,6 +48,8 @@ export function changedComponents(files) {
 
 // infra/Dockerfile-frontend-deploy が frontend/ のほかに COPY するファイル。
 const frontendInfraFiles = ['infra/frontend-nginx.conf', 'infra/csp-hashes.mjs', 'infra/frontend-entrypoint.sh'];
+// Web イメージは NSH クライアントの Web 版も同梱する（nsh/ とその Rust 依存）。
+const frontendNshInputs = ['nsh/', 'client-types/', 'crates/zoo-components/'];
 
 // infra/Dockerfile-zoobot-deploy が apps/zoobot/ のほかに COPY する crate（パス依存）。
 const zoobotCrates = ['crates/zoo-app-sdk/', 'crates/zoo-components/'];
@@ -67,6 +69,7 @@ function componentFile(c, f) {
     (c === 'migrate' ? (f.startsWith('infra/db/migrations/') || migrationFiles.includes(f)) : c === 'zoobot' ? f.startsWith('apps/zoobot/') : f.startsWith(`${c}/`)) ||
     (c === 'zoobot' && zoobotCrates.some(prefix => f.startsWith(prefix))) ||
     (c === 'frontend' && frontendInfraFiles.includes(f)) ||
+    (c === 'frontend' && frontendNshInputs.some(prefix => f.startsWith(prefix))) ||
     (c === 'frontend' && (f.startsWith('crates/zoo-crypto/') || f.startsWith('crates/zoo-crypto-wasm/') || f.startsWith('crates/zoo-deepfilter-wasm/') || f === 'rust-toolchain.toml')) ||
     (c === 'backend' && (f === 'docs/slack-event-coverage.json' || f === 'frontend/src/lib/emoji/emoji-kitchen.json' || f.startsWith('crates/zoo-crypto/') || f.startsWith('crates/zoo-components/')));
 }

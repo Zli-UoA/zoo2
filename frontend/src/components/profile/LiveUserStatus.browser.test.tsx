@@ -412,6 +412,32 @@ describe("LiveUserStatus", () => {
     await waitFor(() => expect(state.get).toHaveBeenCalledTimes(2));
   });
 
+  it("reports only the latest of presence operations in a row", async () => {
+    state.profile = { ...state.profile, presence: "away", presence_override: "away" };
+    renderSlots();
+    await waitFor(() => expect(screen.getByTestId("me").textContent).toBe("離席中"));
+    await waitFor(() => expect(calls("/api/presence/heartbeat").length).toBeGreaterThan(0));
+    // The report of "set active" hangs and then fails, after the user set away again.
+    const respond = state.request.getMockImplementation()!;
+    let fail!: () => void;
+    state.request.mockImplementation(async (path: string, options: Call[1]) => {
+      if (path !== "/api/presence/heartbeat") return respond(path, options);
+      await new Promise<void>((resolve) => (fail = resolve));
+      throw new Error("offline");
+    });
+    const beats = calls("/api/presence/heartbeat").length;
+    await openMenu();
+    await userEvent.click(await screen.findByRole("menuitem", { name: /アクティブに変更/ }));
+    await waitFor(() => expect(calls("/api/presence/heartbeat")).toHaveLength(beats + 1));
+    await openMenu();
+    await userEvent.click(await screen.findByRole("menuitem", { name: /離席中に変更/ }));
+    await waitFor(() => expect(patchBodies()).toHaveLength(2));
+    fail();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The older operation's failed report does not warn after the later one succeeded.
+    expect(state.toasts).toEqual([]);
+  });
+
   it("keeps an automatic away from an older tab out of manual away", async () => {
     renderSlots();
     await waitFor(() => expect(screen.getByTestId("me").textContent).toBe("アクティブ"));

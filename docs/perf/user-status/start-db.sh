@@ -12,4 +12,6 @@ if ! docker container inspect "$PG_CONTAINER" >/dev/null 2>&1; then
     postgres -c wal_level=logical -c shared_preload_libraries=pg_stat_statements >/dev/null
 fi
 docker start "$PG_CONTAINER" >/dev/null
-until docker exec "$PG_CONTAINER" pg_isready -U root -d postgres -q; do sleep 1; done
+# On the first start the image's entrypoint runs a temporary server for initialisation, reachable only
+# through the Unix socket, and then restarts. Wait on TCP so that only the final server counts.
+until docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U root -d postgres -q; do sleep 1; done

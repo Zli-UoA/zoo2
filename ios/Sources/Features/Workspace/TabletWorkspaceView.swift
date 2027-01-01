@@ -28,7 +28,8 @@ struct TabletWorkspaceView: View {
                 GlobalSearchScreen(workspace: workspace)
             case .notifications:
                 NavigationStack {
-                    InboxView(store: workspace.inbox, workspace: workspace, isActive: scenePhase == .active,
+                    InboxView(store: workspace.inbox, workspace: workspace,
+                              isActive: scenePhase == .active && !workspace.omikujiPresented,
                               openChat: workspace.openInboxMessage)
                         .safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
                 }
@@ -51,6 +52,19 @@ struct TabletWorkspaceView: View {
             destination("通知", symbol: "bell.fill", tab: .notifications)
             destination("検索", symbol: "magnifyingglass", tab: .search)
             Spacer(minLength: 16)
+            if !AppSession.isUITesting, workspace.omikujiYear != nil {
+                Button { workspace.openOmikuji() } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: "sparkles").font(.title3)
+                        Text("おみくじ").font(.caption2).lineLimit(2).minimumScaleFactor(0.8)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 58)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("おみくじを見る")
+                .accessibilityIdentifier("workspace-omikuji")
+            }
             destination("プロフィール", symbol: "person.crop.circle.fill", tab: .profile)
         }
         .padding(.horizontal, 8).padding(.vertical, 12)
