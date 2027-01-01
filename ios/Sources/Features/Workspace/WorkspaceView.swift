@@ -281,6 +281,10 @@ private struct PresenceLifecycle: ViewModifier {
             .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidChangeNotification)) { (_: Notification) in
                 presence.recordActivity()
             }
+            // ロックを解いて前面へ戻っただけなら、開いた操作に数えない（ロックの前に前面にあった zoo へ戻っただけ）。
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { (_: Notification) in
+                presence.deviceUnlocked()
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)) { (notification: Notification) in
                 sceneDisconnected(notification)
             }
