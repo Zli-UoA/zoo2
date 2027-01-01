@@ -804,6 +804,22 @@ class TimeZonesTest {
     }
 
     @Test
+    fun theHubCountsEachTakeOfTheSameZone() = runTest {
+        val answer = obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
+            "time_zone" to "Asia/Tokyo", "time_zone_automatic" to true)
+        val hub = PresenceHub("me", backgroundScope, { path, _, _ ->
+            if (path == "/api/presence/heartbeat") obj("presence" to "active") else answer
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        val before = hub.zoneTakes
+        // 同じゾーンを採り直しても（値は変わらない）、保存の後に採ったことを数える。
+        hub.saveZone("Asia/Tokyo")
+        assertEquals(before + 1, hub.zoneTakes)
+        hub.stop()
+    }
+
+    @Test
     fun theHubCountsEachTurnToManual() = runTest {
         var answer = obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
             "time_zone" to "Asia/Tokyo", "time_zone_automatic" to true)
