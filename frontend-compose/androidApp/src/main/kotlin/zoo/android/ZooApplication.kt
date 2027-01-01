@@ -60,9 +60,29 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
         return { retryListeners.remove(listener) }
     }
 
+    private val power = app.getSystemService(android.os.PowerManager::class.java)
+    /** 画面のオン・オフ。オフの間は在席の heartbeat を止める（docs/user-status.md）。 */
+    private val screenState = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+            sessions.current?.interactive(intent.action != android.content.Intent.ACTION_SCREEN_OFF)
+        }
+    }
+
     fun attach(screen: ActivityActions, calls: Boolean) {
-        if (screens.empty) connectivity.registerDefaultNetworkCallback(networkCallback)
+        if (screens.empty) {
+            connectivity.registerDefaultNetworkCallback(networkCallback)
+            androidx.core.content.ContextCompat.registerReceiver(app, screenState, android.content.IntentFilter().apply {
+                addAction(android.content.Intent.ACTION_SCREEN_ON)
+                addAction(android.content.Intent.ACTION_SCREEN_OFF)
+            }, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+            sessions.current?.interactive(power.isInteractive)
+        }
         screens.attach(screen, calls)
+    }
+
+    /** zoo の画面での本人の操作（タップ・キー・スクロール）。在席の最終操作を更新する。 */
+    fun userInteraction() {
+        sessions.current?.session?.presence?.recordActivity()
     }
 
     fun update(screen: ActivityActions, visible: Boolean, returning: Boolean, resumed: Boolean) {
@@ -70,6 +90,10 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
         screens.update(screen, visible, resumed)
         if (resumed) retryPinnedCleanup(app)
         sessions.current?.let {
+            // 画面オフで Activity が止まると、ACTION_SCREEN_OFF より先にここへ来ることがある。前面・背面を渡す前に今の
+            // 画面の状態を渡し、画面オフで背面になったことを在席の処理が見分けられるようにする（ロックの解除で前面に
+            // 戻っただけでは操作に数えない。docs/user-status.md）。
+            if (it.platform.env.interactive != power.isInteractive) it.interactive(power.isInteractive)
             it.platform.visible(screens.visible)
             if (hadCallScreen && screens.callScreen == null) it.phone.controller.stopCameraInBackground()
             it.updateNetworkStatus(returning && screens.onlyVisible(screen))
@@ -86,6 +110,7 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
 
     private fun release() {
         connectivity.unregisterNetworkCallback(networkCallback)
+        runCatching { app.unregisterReceiver(screenState) }
         startupChannels = null
         if (logoutJob == null) sessions.clear()
         imagesFor(null)
@@ -284,6 +309,7 @@ internal class AndroidSessions(private val app: Application) : StartupHost<Runni
             val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             release = { lifetime.cancel(); platform.close() }
             platform.visible(screens.visible)
+            platform.interactive(power.isInteractive)
             val config = Config(
                 connection.base, "/api/shapes", me.text("id"), me.flag("is_admin"),
                 assetsBaseUrl = connection.base,
@@ -385,6 +411,15 @@ internal class RunningSession(
             }
         }
         updateNetworkStatus()
+    }
+
+    /**
+     * 画面のオン・オフを Session にすぐ渡す。背面では Compose のフレームが止まり、画面の側からは反映されないため、
+     * ここで `Session.update` まで行う（画面オフで在席の送信を止める）。
+     */
+    fun interactive(value: Boolean) {
+        platform.interactive(value)
+        session.update(platform.env)
     }
 
     fun updateNetworkStatus(returning: Boolean = false, unblockedNetwork: android.net.Network? = null) {

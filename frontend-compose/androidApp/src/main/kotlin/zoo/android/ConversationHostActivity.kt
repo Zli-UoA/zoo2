@@ -37,6 +37,12 @@ internal class WindowRequest<T> {
 
 /** File pickers and their results belong to the window that launched them. */
 abstract class ConversationHostActivity : ComponentActivity() {
+    /** タップ・キー・スクロールの始まり。在席の最終操作に数える（ほかのアプリでの操作や通知の受信は数えない）。 */
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        (application as ZooApplication).sessions.userInteraction()
+    }
+
     private val recentPhotos by lazy { RecentPhotos(this) }
     private val photoPermissionResult = WindowRequest<Unit>()
     private val photoPermissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {

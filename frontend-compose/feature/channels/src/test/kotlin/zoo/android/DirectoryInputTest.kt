@@ -29,7 +29,8 @@ class DirectoryInputTest {
         denied = setOf("revoked"), people = listOf(other),
         bubble = listOf(SelectionItem("me", "本人"), SelectionItem("guest", "Guest")),
         thread = obj(), targets = emptySet(), encrypted = false, pending = emptyList(), canInvite = canInvite,
-    ) { it }.prepare().items
+        text = { it },
+    ).prepare().items
 
     @Test fun browseExcludesUnavailableAndDirectChannelsBeforeReturningMatches() {
         assertEquals(listOf("team"), rows(DirectoryKind.Browse, "dev").map { it.id })

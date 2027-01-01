@@ -15,6 +15,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.mock.respondError
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -52,6 +53,8 @@ class AndroidNotificationsTest {
         channels: List<Row> = emptyList(),
         initialNotifications: List<Row>? = emptyList(),
         engine: MockEngine? = null,
+        /** 本人のプロフィール（通知の一時停止）を読み終えているか。読むまでは新着の OS 通知を保留する。 */
+        profileLoaded: Boolean = true,
         messages: List<Row>? = null,
         blocked: kotlinx.coroutines.flow.StateFlow<Set<String>>? = null,
         preview: suspend (String) -> ByteArray? = { null },
@@ -103,6 +106,7 @@ class AndroidNotificationsTest {
 
         init {
             shadowOf(activity.application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            if (profileLoaded) app.presence.adoptProfile(obj("presence_override" to "auto"))
             notifications = AndroidNotifications(activity, app, avatarDispatcher)
             notifications.update(initialNotifications)
         }
@@ -119,6 +123,556 @@ class AndroidNotificationsTest {
             "avatar_url" to if (avatar) "https://media.test/alice.png" else ""),
             "channel" to obj("channel_name" to channel), "message" to obj("content" to "body-$id")),
     )
+
+    @Test @Config(sdk = [35])
+    fun newRowsWaitForTheOwnPauseAndRowsThatArriveWhilePausedNeverNotify() = runTest {
+        val f = Fixture(backgroundScope, profileLoaded = false)
+        try {
+            // 本人のプロフィールを読む前の新着は、停止中か分からないので出さずに保留する。
+            f.notifications.update(listOf(row("held")))
+            assertTrue(f.rows().isEmpty())
+            val until = kotlinx.datetime.Instant.fromEpochMilliseconds(System.currentTimeMillis() + 3_600_000).toString()
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "dnd_until" to until))
+            f.notifications.update(listOf(row("held"), row("paused")))
+            assertTrue(f.rows().isEmpty(), "停止中と分かったら、保留した行も停止中の行も出さない")
+            // 再開しても、停止中に届いた行は出さない。再開（サーバーの時刻）の後に作られた新着だけを出す。
+            f.app.presence.adoptProfile(obj("presence_override" to "auto",
+                "dnd_resumed_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(System.currentTimeMillis()).toString()))
+            val after = obj(*row("after").map { it.key to it.value }.toTypedArray(),
+                "created_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(System.currentTimeMillis() + 1_000).toString())
+            f.notifications.update(listOf(row("held"), row("paused"), after))
+            assertEquals(listOf(notificationTag("me", "after")), f.rows().filter {
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag })
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun heldRowsThatArrivedBeforeAnExpiredPauseEndedNeverNotify() = runTest {
+        // 前回の起動で知った停止の終わり（00:30）。起動後のプロフィールは、期限を過ぎた停止を null で返す。
+        val pauseEnd = kotlinx.datetime.Instant.parse("2026-11-16T00:30:00Z").toEpochMilliseconds()
+        org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0).edit()
+            .putLong("https://zoo.test|me", pauseEnd).commit()
+        val f = Fixture(backgroundScope, profileLoaded = false)
+        try {
+            val later = obj(*row("later").map { it.key to it.value }.toTypedArray(), "created_at" to "2026-11-16T01:00:00Z")
+            f.notifications.update(listOf(row("during"), later))
+            assertTrue(f.rows().isEmpty())
+            f.app.presence.adoptProfile(obj("presence_override" to "auto"))
+            f.notifications.update(listOf(row("during"), later))
+            assertEquals(listOf(notificationTag("me", "later")), f.rows().filter {
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag },
+                "停止中（00:00）に届いた行は出さず、停止の後に届いた行だけを出す")
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun aPauseThatArrivesAlreadyExpiredHoldsTheRowsBeforeItsDeadlineUntilConfirmed() = runTest {
+        // 端末に停止の終わりの記録がない。最初に受け取った停止が、端末の時計ではすでに期限を過ぎていた。
+        val f = Fixture(backgroundScope, profileLoaded = false)
+        val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0)
+        try {
+            val deadline = System.currentTimeMillis() - 60_000
+            f.notifications.update(listOf(row("during")))
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "dnd_until" to instant(deadline)))
+            assertEquals(deadline, f.app.presence.own.value.expiredUnconfirmed)
+            val after = rowAt("after", deadline + 1_000)
+            f.notifications.update(listOf(row("during"), after))
+            assertEquals(deadline, prefs.getLong("https://zoo.test|me", -1), "確かめていない期限も記録する")
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f),
+                "停止中（期限の前）に作られた行は、サーバーで終わりを確かめるまで出さない")
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun heldRowsReadElsewhereDoNotPushUnreadRowsOutOfTheHold() = runTest {
+        val f = Fixture(backgroundScope, profileLoaded = false)
+        try {
+            // 本人の設定を読む前に、上限まで新着を保留した。そのうち先頭以外は、ほかの端末で既読になった。
+            val held = (0 until PausedArrivals.MAX_HELD).map { row("held-$it") }
+            f.notifications.update(held)
+            val read = listOf(held[0]) + held.drop(1).map { obj(*it.map { e -> e.key to e.value }.toTypedArray(), "is_read" to true) }
+            f.notifications.update(read)
+            // さらに新着が届いても、未読の先頭の行を押し出さない。
+            f.notifications.update(read + row("next"))
+            f.app.presence.adoptProfile(obj("presence_override" to "auto"))
+            f.notifications.update(read + row("next"))
+            assertEquals(setOf(notificationTag("me", "held-0"), notificationTag("me", "next")), shownTags(f).toSet())
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun theServerTimeOfAnEarlyResumeEndsTheKnownPauseAndAnExpiryKeepsItsDeadline() = runTest {
+        val f = Fixture(backgroundScope)
+        val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0)
+        fun known() = prefs.getLong("https://zoo.test|me", -1)
+        fun at(text: String) = kotlinx.datetime.Instant.parse(text).toEpochMilliseconds()
+        try {
+            val first = System.currentTimeMillis() + 3_600_000
+            f.app.presence.adoptProfile(obj("presence_override" to "auto",
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(first).toString()))
+            f.notifications.update(emptyList())
+            assertEquals(first, known())
+            // どの端末で再開しても、サーバーが返す再開の時刻（サーバーの時計）を終わりにする。
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "dnd_resumed_at" to "2026-11-16T00:10:00Z"))
+            val before = obj(*row("before").map { it.key to it.value }.toTypedArray(), "created_at" to "2026-11-16T00:09:59Z")
+            val after = obj(*row("after").map { it.key to it.value }.toTypedArray(), "created_at" to "2026-11-16T00:10:00Z")
+            f.notifications.update(listOf(before, after))
+            assertEquals(at("2026-11-16T00:10:00Z"), known())
+            assertEquals(listOf(notificationTag("me", "after")), f.rows().filter {
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag },
+                "再開より前に作られ、遅れて届いた行は出さない")
+            // 次の停止が期限で終わったら（再開の時刻は null に戻る）、その期限を残す。
+            val second = System.currentTimeMillis() + 7_200_000
+            f.app.presence.adoptProfile(obj("presence_override" to "auto",
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(second).toString()))
+            f.notifications.update(emptyList())
+            f.app.presence.adoptProfile(obj("presence_override" to "auto"))
+            f.notifications.update(emptyList())
+            assertEquals(second, known())
+        } finally {
+            f.close()
+        }
+    }
+
+    private fun rowAt(id: String, at: Long) = obj(*row(id).map { it.key to it.value }.toTypedArray(),
+        "created_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(at).toString())
+
+    private fun shownTags(f: Fixture) = f.rows().filter {
+        it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag }.sorted()
+
+    @Test @Config(sdk = [35])
+    fun rowsSyncedBeforeAResumeOnAnotherDeviceReachesThisDeviceNotifyOnceItDoes() = runTest {
+        val f = Fixture(backgroundScope)
+        try {
+            val now = System.currentTimeMillis()
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5,
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(now + 3_600_000).toString()))
+            // ほかの端末が now に再開した。この端末の設定はまだ停止中のまま、再開の前後に作られた行が同期した。
+            val rows = listOf(rowAt("during", now - 1_000), rowAt("after", now + 1_000))
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty(), "停止の終わりが分かるまで出さない")
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 6,
+                "dnd_resumed_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(now).toString()))
+            f.notifications.update(rows)
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f),
+                "再開の後に作られた行だけを、設定が届いたときに出す")
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun afterAReconnectRowsSyncedBeforeTheOwnSettingsWaitForAPauseMadeOnAnotherDeviceMeanwhile() = runTest {
+        val now = System.currentTimeMillis()
+        val until = kotlinx.datetime.Instant.fromEpochMilliseconds(now + 3_600_000).toString()
+        // 切断の間に、ほかの端末が通知を一時停止した（版 6）。戻った後の本人の設定の読み込みは遅い。
+        var pausedElsewhere = false
+        val gate = CompletableDeferred<Unit>()
+        val f = Fixture(backgroundScope, engine = MockEngine { request ->
+            if (request.method.value != "GET" || request.url.encodedPath != "/api/users/me/profile") {
+                return@MockEngine respondError(io.ktor.http.HttpStatusCode.ServiceUnavailable)
+            }
+            if (!pausedElsewhere) return@MockEngine respond(obj("presence_override" to "auto", "profile_rev" to 5).toString())
+            gate.await()
+            respond(obj("presence_override" to "auto", "profile_rev" to 6, "dnd_until" to until).toString())
+        })
+        fun waitFor(done: () -> Boolean) {
+            val end = System.currentTimeMillis() + 5_000
+            while (!done() && System.currentTimeMillis() < end) {
+                Thread.sleep(10)
+                runCurrent()
+            }
+            assertTrue(done())
+        }
+        try {
+            f.app.presence.start(online = true, visible = false, interactive = false)
+            waitFor { f.app.presence.settingsRev == 5L }
+            f.app.update(f.app.env.copy(online = false))
+            runCurrent()
+            pausedElsewhere = true
+            f.app.update(f.app.env.copy(online = true), reconnect = true)
+            runCurrent()
+            // 通知の同期が名簿と本人の設定より先に終わった。切断前の設定（通知はオン）では出さない。
+            val rows = listOf(rowAt("during", now + 1_000))
+            f.notifications.update(rows)
+            runCurrent()
+            assertTrue(shownTags(f).isEmpty(), "今の接続で本人の設定を確かめるまで出さない")
+            // 読めたら、停止中に作られた行は出さない。
+            gate.complete(Unit)
+            waitFor { f.app.presence.own.value.dndUntil != null && !f.app.presence.own.value.reconnectUnconfirmed }
+            f.notifications.update(rows)
+            runCurrent()
+            assertTrue(shownTags(f).isEmpty())
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun aHeldRowIsDecidedOnceTheRosterShowsANewerRevisionWhileThisDeviceStaysInFront() = runTest {
+        val now = System.currentTimeMillis()
+        var reads = 0
+        val f = Fixture(backgroundScope, engine = MockEngine { request ->
+            check(request.method.value == "GET" && request.url.encodedPath == "/api/users/me/profile")
+            reads++
+            respond(obj("presence_override" to "auto", "profile_rev" to 6,
+                "dnd_resumed_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(now).toString()).toString())
+        })
+        try {
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5,
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(now + 3_600_000).toString()))
+            runCurrent()
+            // ほかの端末が now に再開した。この端末は前面のままで設定を読み直さず、再開の後に作られた行が同期した。
+            val rows = listOf(rowAt("during", now - 1_000), rowAt("after", now + 1_000))
+            f.notifications.update(rows)
+            runCurrent()
+            assertTrue(shownTags(f).isEmpty())
+            assertEquals(0, reads, "名簿の版が設定の版と同じ間は読まない")
+            // 名簿の本人の版が進んだ。保留している新着があるので、本人の設定を 1 回だけ読む。
+            f.app.presence.noticeRev(6)
+            runCurrent()
+            val end = System.currentTimeMillis() + 5_000
+            while (f.app.presence.own.value.dndResumedAt == null && System.currentTimeMillis() < end) {
+                Thread.sleep(10)
+                runCurrent()
+            }
+            assertEquals(now, f.app.presence.own.value.dndResumedAt)
+            f.notifications.update(rows)
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f))
+            // 同じ版では読み直さない。
+            f.app.presence.noticeRev(6)
+            f.notifications.update(rows)
+            runCurrent()
+            assertEquals(1, reads)
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun heldRowsOutliveADeadlineReachedOnThisDeviceUntilTheServerConfirmsTheEnd() = runTest {
+        val now = System.currentTimeMillis()
+        val resumedAt = now - 10_000
+        var reads = 0
+        val f = Fixture(backgroundScope, engine = MockEngine {
+            reads++
+            // 1 回目の読み込みは失敗する。
+            if (reads == 1) return@MockEngine respond("{}", io.ktor.http.HttpStatusCode.ServiceUnavailable)
+            respond(obj("presence_override" to "auto", "profile_rev" to 6,
+                "dnd_resumed_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(resumedAt).toString()).toString())
+        })
+        suspend fun TestScope.waitUntil(check: () -> Boolean) {
+            val end = System.currentTimeMillis() + 5_000
+            while (!check() && System.currentTimeMillis() < end) {
+                Thread.sleep(10)
+                runCurrent()
+            }
+        }
+        try {
+            // ほかの端末が resumedAt に早めに再開したが、この端末の設定はまだ期限 deadline までの停止のまま。
+            // Fixture の準備の後に期限を決める（準備が遅くても、同期より先に期限切れにしない）。
+            val deadline = System.currentTimeMillis() + 300
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5,
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(deadline).toString()))
+            val rows = listOf(rowAt("during", resumedAt - 1_000), rowAt("after", resumedAt + 1_000))
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty())
+            // 再開の時刻を読む前に、この端末の時計で期限に達した。
+            Thread.sleep(400)
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals(deadline, f.app.presence.own.value.expiredUnconfirmed)
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty(), "期限より前の行は、サーバーで終わりを確かめるまで捨てずに保留する")
+            waitUntil { reads == 1 }
+            runCurrent()
+            assertEquals(1, reads, "期限ごとに 1 回だけ読む")
+            // 読み込みに失敗したら保留したまま、同じ期限では繰り返さない。
+            f.notifications.update(rows)
+            runCurrent()
+            assertTrue(shownTags(f).isEmpty())
+            assertEquals(1, reads)
+            // 次に読めたとき（前面への復帰など）に判断する。
+            // 実際の通信の応答を待つ間に、テストの仮想時計で読み込みの期限（15秒）を進めない。
+            backgroundScope.launch { f.app.presence.loadOwn(fresh = true) }
+            waitUntil { f.app.presence.own.value.dndResumedAt != null }
+            assertNull(f.app.presence.own.value.expiredUnconfirmed)
+            f.notifications.update(rows)
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f))
+        } finally {
+            f.close()
+        }
+    }
+
+    /** 本人の設定の GET に [answer] を返す Fixture。読んだ回数を [reads] で数える。 */
+    private class ProfileServer(val answer: (Int) -> String?) {
+        var reads = 0
+        val engine = MockEngine { request ->
+            check(request.method.value == "GET" && request.url.encodedPath == "/api/users/me/profile")
+            val body = answer(++reads) ?: return@MockEngine respond("{}", io.ktor.http.HttpStatusCode.ServiceUnavailable)
+            respond(body)
+        }
+    }
+
+    private suspend fun TestScope.awaitReal(check: () -> Boolean) {
+        val end = System.currentTimeMillis() + 5_000
+        while (!check() && System.currentTimeMillis() < end) {
+            Thread.sleep(10)
+            runCurrent()
+        }
+        // 待つ条件が期限までに成り立たなければ失敗にする（確かめる処理が終わらない回帰を見逃さない）。
+        assertTrue(check(), "5秒待っても待つ条件が成り立たない")
+    }
+
+    private fun instant(at: Long) = kotlinx.datetime.Instant.fromEpochMilliseconds(at).toString()
+
+    @Test @Config(sdk = [35])
+    fun rowsSyncedAfterTheDeadlineButBeforeTheTimerWaitForTheServer() = runTest {
+        val now = System.currentTimeMillis()
+        val resumedAt = now - 10_000
+        val server = ProfileServer { obj("presence_override" to "auto", "profile_rev" to 6,
+            "dnd_resumed_at" to instant(resumedAt)).toString() }
+        val f = Fixture(backgroundScope, engine = server.engine)
+        try {
+            // Fixture の準備の後に期限を決める（準備が遅くても、同期より先に期限切れにしない）。
+            val deadline = System.currentTimeMillis() + 300
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5, "dnd_until" to instant(deadline)))
+            // 期限を過ぎたが、端末のタイマーはまだ動いていない（仮想時間を進めない）。
+            Thread.sleep(400)
+            assertEquals(deadline, f.app.presence.own.value.dndUntil)
+            assertNull(f.app.presence.own.value.expiredUnconfirmed)
+            val rows = listOf(rowAt("during", resumedAt - 1_000), rowAt("after", resumedAt + 1_000), rowAt("later", deadline + 1))
+            f.notifications.update(rows)
+            assertEquals(listOf(notificationTag("me", "later")), shownTags(f), "期限以後の行はすぐに出し、期限前の行は保留する")
+            awaitReal { f.app.presence.own.value.dndResumedAt != null }
+            assertEquals(1, server.reads)
+            f.notifications.update(rows)
+            assertEquals(listOf(notificationTag("me", "after"), notificationTag("me", "later")), shownTags(f))
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun aProfileReadBeforeTheDeadlineThatArrivesAfterItDoesNotConfirmTheEnd() = runTest {
+        val now = System.currentTimeMillis()
+        val resumedAt = now - 10_000
+        val deadline = now - 1_000
+        val server = ProfileServer { obj("presence_override" to "auto", "profile_rev" to 6,
+            "dnd_resumed_at" to instant(resumedAt)).toString() }
+        val f = Fixture(backgroundScope, engine = server.engine)
+        try {
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 4,
+                "dnd_until" to instant(deadline + 3_600_000)))
+            val rows = listOf(rowAt("during", resumedAt - 1_000), rowAt("after", resumedAt + 1_000))
+            f.notifications.update(rows)
+            // 期限前に読んだ（dnd_until を含む）応答が、期限の後に届いた。終わりは確かめていない。
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5, "dnd_until" to instant(deadline)))
+            assertEquals(deadline, f.app.presence.own.value.expiredUnconfirmed)
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty())
+            awaitReal { f.app.presence.own.value.dndResumedAt != null }
+            assertEquals(1, server.reads)
+            f.notifications.update(rows)
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f))
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun aPauseConfirmedToHaveRunToItsDeadlineDropsTheRowsBeforeIt() = runTest {
+        val server = ProfileServer { obj("presence_override" to "auto", "profile_rev" to 5).toString() }
+        val f = Fixture(backgroundScope, engine = server.engine)
+        try {
+            // Fixture の準備の後に期限を決める（準備が遅くても、同期より先に期限切れにしない）。
+            val deadline = System.currentTimeMillis() + 300
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5, "dnd_until" to instant(deadline)))
+            Thread.sleep(400)
+            advanceTimeBy(1_000)
+            runCurrent()
+            val rows = listOf(rowAt("during", deadline - 1_000))
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty())
+            // 期限の後に読んだ応答に dnd_until も dnd_resumed_at もない（期限まで停止していた）。
+            awaitReal { f.app.presence.own.value.expiredUnconfirmed == null }
+            assertEquals(1, server.reads)
+            f.notifications.update(rows + rowAt("next", deadline + 1_000))
+            assertEquals(listOf(notificationTag("me", "next")), shownTags(f), "停止中の行は捨て、後の行だけを出す")
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun rowsThatAreNotDeviceNotificationsDoNotPushHeldRowsOut() = runTest {
+        val f = Fixture(backgroundScope)
+        try {
+            val now = System.currentTimeMillis()
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5,
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(now + 3_600_000).toString()))
+            val target = rowAt("after", now + 1_000)
+            f.notifications.update(listOf(target))
+            // OS 通知の対象外の行（アプリ内だけの通知）が保留の上限を超えて届いた。
+            val inApp = (0..PausedArrivals.MAX_HELD).map {
+                obj(*rowAt("in-app-$it", now + 2_000).map { e -> e.key to e.value }.toTypedArray(), "in_app_only" to true)
+            }
+            f.notifications.update(listOf(target) + inApp)
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 6,
+                "dnd_resumed_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(now).toString()))
+            f.notifications.update(listOf(target) + inApp)
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f))
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test
+    fun onlyRowsWaitingForADecisionAreCapped() {
+        val rows = (0..PausedArrivals.MAX_HELD).map { obj("id" to "n$it", "created_at" to "2026-11-16T01:00:00Z") }
+        // 判断できるときは、上限を超える件数でも捨てずに判断する。
+        assertEquals(rows.size, PausedArrivals().admit(rows, loaded = true, paused = false, pauseEnd = null, now = 0).size)
+        // 保留する間だけ上限を当て、古く届いた行から捨てる。
+        val held = PausedArrivals()
+        assertTrue(held.admit(rows, loaded = true, paused = true, pauseEnd = null, now = 0).isEmpty())
+        val admitted = held.admit(emptyList(), loaded = true, paused = false, pauseEnd = null, now = 0)
+        assertEquals(PausedArrivals.MAX_HELD, admitted.size)
+        assertEquals("n1", admitted.first().text("id"))
+    }
+
+    @Test @Config(sdk = [35])
+    fun rowsSyncedBeforeTheResponseToAResumeOnThisDeviceNotifyOnceItArrives() = runTest {
+        val resumedAt = System.currentTimeMillis()
+        val answer = CompletableDeferred<Unit>()
+        val f = Fixture(backgroundScope, engine = MockEngine {
+            answer.await()
+            respond(obj("presence_override" to "auto", "profile_rev" to 6,
+                "dnd_resumed_at" to kotlinx.datetime.Instant.fromEpochMilliseconds(resumedAt).toString()).toString())
+        })
+        try {
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5,
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(resumedAt + 3_600_000).toString()))
+            val resume = launch(Dispatchers.Default) { f.app.presence.pauseNotifications(null) }
+            // 再開の保存の応答より先に、再開の後に作られた行が同期した。
+            val rows = listOf(rowAt("during", resumedAt - 1_000), rowAt("after", resumedAt + 1_000))
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty())
+            answer.complete(Unit)
+            resume.join()
+            f.notifications.update(rows)
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f))
+        } finally {
+            answer.complete(Unit)
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun rowsSyncedWhileAPauseIsBeingSavedWaitForItsAnswer() = runTest {
+        val pausedAt = System.currentTimeMillis()
+        val answer = CompletableDeferred<Unit>()
+        val f = Fixture(backgroundScope, engine = MockEngine {
+            answer.await()
+            respond(obj("presence_override" to "auto", "profile_rev" to 6,
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(pausedAt + 3_600_000).toString()).toString())
+        })
+        try {
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5))
+            val pause = launch(Dispatchers.Default) { f.app.presence.pauseNotifications(pausedAt + 3_600_000) }
+            // サーバーで停止が確定してから応答が届くまでに、新着が同期した。停止前の設定では出さず、応答を待つ。
+            withTimeout(5_000) { while (!f.app.presence.own.value.pauseUnsettled) yield() }
+            val rows = listOf(rowAt("during", pausedAt + 1_000))
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty())
+            answer.complete(Unit)
+            pause.join()
+            // 停止中に作られた行と分かったので、出さない。
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty())
+        } finally {
+            answer.complete(Unit)
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun aStaleSaveAnswerKeepsRowsHeldUntilTheReadOfTheRosterRevisionArrives() = runTest {
+        val pausedAt = System.currentTimeMillis()
+        val until = kotlinx.datetime.Instant.fromEpochMilliseconds(pausedAt + 3_600_000).toString()
+        val patched = CompletableDeferred<Unit>()
+        val read = CompletableDeferred<Unit>()
+        val f = Fixture(backgroundScope, engine = MockEngine { request ->
+            if (request.method.value == "PATCH") {
+                patched.await()
+                respond(obj("presence_override" to "auto", "profile_rev" to 6, "dnd_until" to until).toString())
+            } else {
+                read.await()
+                respond(obj("presence_override" to "auto", "profile_rev" to 7, "dnd_until" to until).toString())
+            }
+        })
+        try {
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5))
+            // 版 5（通知はオン）から停止を保存する（版 6）。その応答より先に、ほかの端末のステータスの変更（版 7）が
+            // 名簿に届き、版 7 の読み込みは遅い。
+            val pause = launch(Dispatchers.Default) { f.app.presence.pauseNotifications(pausedAt + 3_600_000) }
+            withTimeout(5_000) { while (!f.app.presence.own.value.pauseUnsettled) yield() }
+            f.app.presence.noticeRev(7)
+            patched.complete(Unit)
+            pause.join()
+            // 版 6 の応答は捨てた。版 5 の設定（オン）で停止中の新着を出さず、版 7 を読むまで保留する。
+            val rows = listOf(rowAt("during", pausedAt + 1_000))
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty())
+            read.complete(Unit)
+            awaitReal { f.app.presence.settingsRev == 7L }
+            f.notifications.update(rows)
+            assertTrue(shownTags(f).isEmpty(), "版 7 の設定で停止中と分かったので出さない")
+        } finally {
+            patched.complete(Unit)
+            read.complete(Unit)
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun rowsCreatedDuringAKnownPauseThatSyncLateNeverNotify() = runTest {
+        val pauseEnd = kotlinx.datetime.Instant.parse("2026-11-16T00:30:00Z").toEpochMilliseconds()
+        org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0).edit()
+            .putLong("https://zoo.test|me", pauseEnd).commit()
+        val f = Fixture(backgroundScope)
+        try {
+            // 設定を読んだ後に、停止中（00:00）に作られた行が遅れて届いた。停止の後（01:00）の行だけを出す。
+            val later = obj(*row("later").map { it.key to it.value }.toTypedArray(), "created_at" to "2026-11-16T01:00:00Z")
+            f.notifications.update(listOf(row("during"), later))
+            assertEquals(listOf(notificationTag("me", "later")), f.rows().filter {
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag })
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun rowsHeldBeforeTheProfileIsReadNotifyOnceItShowsNoPause() = runTest {
+        val f = Fixture(backgroundScope, profileLoaded = false)
+        try {
+            f.notifications.update(listOf(row("held")))
+            assertTrue(f.rows().isEmpty())
+            f.app.presence.adoptProfile(obj("presence_override" to "auto"))
+            f.notifications.update(listOf(row("held")))
+            assertEquals(listOf(notificationTag("me", "held")), f.rows().filter {
+                it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag })
+        } finally {
+            f.close()
+        }
+    }
 
     @Test @Config(sdk = [35])
     fun pushConfigurationIsSharedUntilTheConnectionChangesAndLateRegistrationIsIgnored() = runTest {

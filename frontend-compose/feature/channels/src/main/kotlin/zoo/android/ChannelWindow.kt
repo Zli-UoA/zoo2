@@ -8,6 +8,9 @@ import zoo.android.ui.*
 
 internal typealias ChannelListHost = ListHost<ChannelWindow, *>
 
+/** [item] は名簿にない相手（未同期・共有範囲外）でも名前・@名・アバターを出すための一覧の行。 */
+data class UserDetailRequest(val userId: String, val item: SelectionItem? = null, val removal: SelectionItem? = null)
+
 /** 一覧と編集ページが共有する操作。送信中に表示先が替わったら元の訪問の編集を閉じない。 */
 interface ChannelWindow : ListWindow, EncryptionWindow {
     val app: Session
@@ -21,6 +24,8 @@ interface ChannelWindow : ListWindow, EncryptionWindow {
     val encryptedDm: Boolean
     var channelSaveError: String?
     var memberToRemove: SelectionItem?
+    /** 一覧で選んだメンバーの詳細（ステータスなど）。削除できる相手なら [UserDetailRequest.removal] を持つ。 */
+    var userDetail: UserDetailRequest?
     var leaveTarget: Pair<String, String?>?
     fun request(block: suspend () -> Unit)
     suspend fun loadThread(id: String, operation: String? = null, refreshList: Boolean = true)

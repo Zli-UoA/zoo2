@@ -232,6 +232,8 @@ data class Environment(
     val operationHaptics: Boolean = true,
     /** 「ホームを表示」。false なら、ホームと ActivityPub（連合）の UI と通知を隠す（端末だけの設定）。 */
     val homeVisible: Boolean = true,
+    /** 端末の画面がオン（Android の PowerManager.isInteractive）。オフの間は在席を送らない。 */
+    val interactive: Boolean = true,
 )
 
 fun endpoint(base: String, path: String): String = base.trimEnd('/') + "/" + path.trimStart('/')

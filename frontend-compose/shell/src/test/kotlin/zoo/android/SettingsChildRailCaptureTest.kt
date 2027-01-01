@@ -172,7 +172,8 @@ class SettingsChildRailCaptureTest {
             val groups = state.category("account", platform.env, null)!!.groups
             val profile = groups.first().entries.map { it.title }
             assertEquals("Account", groups.first().title)
-            assertEquals(listOf("Edit name and icon", "Edit profile", "View public page"), profile)
+            // 本人の設定を読めるまで（オフライン）は、通知を「確認中…」として示し、在席の切り替えは出さない。
+            assertEquals(listOf("Update your status", "Notifications", "Edit name and icon", "Edit profile", "View public page"), profile)
             val nodes = render("settings-profile-rows-en-light") {
                 SessionTranslation(session) {
                     zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.Settings(groups), false, true,

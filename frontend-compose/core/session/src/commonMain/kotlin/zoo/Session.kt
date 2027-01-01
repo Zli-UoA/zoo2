@@ -182,6 +182,119 @@ class Session(
         return profile
     }
 
+    /** 名簿（users Shape）から読むステータス。アカウントで 1 つのタイマーが期限と復帰時に読み直す。 */
+    private val userStatusClock by lazy {
+        val users = repo.users
+        UserStatusClock(users.displayRows, config.userId, snapshotFlow { env.visible }, scope, users.connectionRows) {
+            // 所属 0 件などで名簿に本人がいないときだけ使う。編集に要る版（profile_rev）も返る。在席の処理が起動時に読む
+            // 本人のプロフィールと同じ 1 本の読み込みを使い、別に GET しない。
+            presence.ownProfile(reload = reloadOwnProfile.also { reloadOwnProfile = false }).ownUserStatus()
+        }
+    }
+    private var reloadOwnProfile = false
+
+    /**
+     * 名簿（users Shape）にいない相手のステータス。ゲストの名簿は共通のチャンネルの相手だけなので、共通のチャンネルを
+     * 離れた相手などが当たる。メンバーの詳細を開いたときに 1 回だけ読み、名簿にいる相手には使わない。
+     */
+    suspend fun readUserStatus(userId: String): UserStatus =
+        (api.request("/api/users/${userId.encodeURLParameter()}/profile") as JsonObject).userStatus()
+
+    /** 本人の値の読み込み（名簿に本人がいないとき）に失敗していれば、読み直す。 */
+    fun retryOwnUserStatus() {
+        if (userStatusClock.own.value.loadFailed) reloadOwnProfile = true
+        userStatusClock.retry()
+    }
+    val userStatuses: StateFlow<UserStatuses> get() = userStatusClock.statuses
+
+    /**
+     * 本人のステータスの編集の可否と初期値。今の接続で受け取った行か保存の応答から、版（profile_rev）が分かるまでは
+     * 開かない。受け取った名簿に本人がいなければ GET /api/users/me/profile で読む。
+     * 保存の応答を待つ間も開かず、応答の値（名簿に届くまで）から始める。
+     */
+    val ownUserStatus: StateFlow<OwnUserStatusState> get() = userStatusClock.own
+
+    /**
+     * 本人のプロフィールの保存（ステータス・手動の離席・通知の一時停止）を 1 件ずつ送り、先に送った PATCH が後から
+     * 完了して、後の保存を上書きしないようにする。
+     */
+    private val ownProfileWrite = Mutex()
+
+    /**
+     * 本人のステータスを保存する。応答（保存済みのプロフィールと版）を、名簿に同じ版以上の行が届くまで表示と編集に使う。
+     * [baseRev] は編集を開いたときの版。保存されているプロフィールがこの版より新しければ（別の端末か、応答を待てなかった
+     * 自分の保存かは区別できない）、サーバーは書き込まずに 409 を返すので、現在値を本人の値として受け取り、[UserStatusConflict] を投げる。[USER_STATUS_SAVE_TIMEOUT_MS] で応答がなければ失敗とする
+     * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
+     */
+    suspend fun saveUserStatus(status: UserStatus, baseRev: Long?): OwnUserStatus = userStatusClock.saving {
+        ownProfileWrite.withLock {
+            val users = repo.users
+            val before = (users.connectionRows.value ?: users.displayRows.value)
+                .firstOrNull { it.text("id") == config.userId }?.userStatus()
+            val body = JsonObject(status.payload() + listOfNotNull(baseRev?.let { "base_rev" to JsonPrimitive(it) }))
+            // 保存の間に受理した heartbeat の在席を、応答の在席で戻さない。
+            val beats = presence.saveMark()
+            val response = try {
+                // トークンの更新が遅くても、認証の準備から応答を読み終えるまでを15秒だけ待つ（保存は最後まで送る）。
+                awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false) {
+                    api.request("/api/users/me/profile", "PATCH", body)
+                } as? JsonObject ?: error("Profile save timed out")
+            } catch (failure: ApiException) {
+                val current = failure.profileConflict() ?: throw failure
+                userStatusClock.saved(current, before)
+                failure.conflictProfile()?.let { presence.adoptProfile(it, beats) }
+                // 応答より先に、より新しい版の行（別の端末の保存）や保存の応答を受け取っていれば、そちらを今の値として示す。
+                val row = (users.connectionRows.value ?: users.displayRows.value)
+                    .firstOrNull { it.text("id") == config.userId }?.ownUserStatus()
+                throw UserStatusConflict(userStatusClock.newestKnown(current, row))
+            }
+            // 手動の離席・通知の一時停止とその版も、同じ応答から受け取る。
+            presence.adoptProfile(response, beats)
+            response.ownUserStatus().also { userStatusClock.saved(it, before) }
+        }
+    }
+
+    /**
+     * 在席（docs/user-status.md）。アカウントで 1 つの処理が本人の heartbeat と、表示中の相手の一括照会を受け持つ。
+     * Session の終了（ログアウト・アカウントの切り替え）で scope とともに止まる。
+     */
+    private val presenceState = lazy {
+        PresenceHub(config.userId, scope, { path, method, body -> api.request(path, method, body) },
+            { kotlin.time.Clock.System.now().toEpochMilliseconds() }, ownProfileWrite, ::guestChannelLookup,
+            knownRev = { userStatusClock.own.value.current?.rev },
+            onProfile = ::adoptPresenceSave,
+            onRead = { profile -> userStatusClock.read(profile.ownUserStatus()) },
+            heartbeatSend = { body, beforeSend ->
+                api.request("/api/presence/heartbeat", "POST", body, beforeSend = beforeSend,
+                    timeoutMillis = PRESENCE_HEARTBEAT_TIMEOUT_MS)
+            })
+    }
+    val presence: PresenceHub by presenceState
+
+    /**
+     * 手動の離席・通知の一時停止の保存の応答（409 の現在値を含む）も版を進めるので、ステータスの値と版として受け取る。
+     * 次のステータスの保存がこの版を `base_rev` に送り、名簿に届くまで古い版の行を使わない。版のない旧サーバーでは渡さない。
+     */
+    private fun adoptPresenceSave(profile: JsonObject) {
+        val saved = profile.ownUserStatus()
+        if (saved.rev == null) return
+        val users = repo.users
+        val before = (users.synchronizedRows.value ?: users.displayRows.value)
+            .firstOrNull { it.text("id") == config.userId }?.userStatus()
+        userStatusClock.saved(saved, before)
+    }
+
+    /**
+     * ゲストは相手と共有するチャンネルを照会に添える（サーバーが双方の所属を確かめる）。照会と答えの反映のたびに 1 回、
+     * 今の所属と閲覧可否から相手ごとの共有チャンネルをまとめ、候補（表示箇所のチャンネル）のうち今も共有しているものを
+     * 優先して選ぶ。ゲスト以外は添えない。
+     */
+    private fun guestChannelLookup(): (String, List<String>) -> String? {
+        val me = config.userId
+        if (repo.users.displayRows.value.firstOrNull { it.text("id") == me }?.flag("is_guest") != true) return { _, _ -> null }
+        return sharedChannels(me, repo.members.rows.value, repo.channels.rows.value, repo.channelsWithoutAccess.value)
+    }
+
     val channelPins by lazy { ChannelPins(this) }
     private val pinRevision = MutableStateFlow(0L)
 
@@ -728,6 +841,8 @@ class Session(
     fun update(next: Environment, reconnect: Boolean = false): Unit = androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
         val old = env
         env = next
+        // 背面では Compose のフレームが止まるので、画面のオン・オフなどを待たずに在席の処理へ渡す。
+        if (presenceState.isInitialized()) presence.update(next.online, next.visible, next.interactive)
         toastController.setVisible(next.visible)
         if (old.path.substringBefore('?') != next.path.substringBefore('?')) {
             // アプリ内のリンクで別のチャンネルのスレッドを開くときは、移動先のパスで決まる。
@@ -949,17 +1064,29 @@ class Session(
             }
         }
         scope.launch { refreshAdmins() }
+        presence.start(env.online, env.visible, env.interactive)
+        // 名簿の本人の版が進んだら（ほかの端末の変更）、名簿にない手動の離席と通知の一時停止を読み直す。
         scope.launch {
-            while (isActive) {
-                if (env.online && env.visible) {
-                    try {
-                        api.request("/api/presence/heartbeat", "POST", obj())
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {}
+            repo.users.connectionRows.map { rows -> rows?.firstOrNull { it.text("id") == config.userId }?.profileRev() }
+                .distinctUntilChanged().collect { presence.noticeRev(it) }
+        }
+        // 名簿が再接続で取り直した後に追いついたら、切断の後の本人の設定をその版で確かめる（通知の同期が先に終わっても、
+        // 確かめるまで新着の判断を保留する）。
+        scope.launch {
+            var synced = false
+            repo.users.connectionRows.collect { rows ->
+                if (rows == null) synced = false
+                else if (!synced) {
+                    synced = true
+                    presence.rosterSynced(rows.firstOrNull { it.text("id") == config.userId }?.profileRev())
                 }
-                delay(30_000)
             }
+        }
+        // 名簿に本人の行がない間は、メニューを開いたとき・オンラインに戻ったときに本人の設定を読み直す。
+        presence.followOwnListing(scope, repo.users.connectionRows)
+        scope.launch {
+            snapshotFlow { Triple(env.online, env.visible, env.interactive) }
+                .collect { (online, visible, interactive) -> presence.update(online, visible, interactive) }
         }
         scope.launch {
             pollWhileVisible(snapshotFlow { env.online && env.visible }, surfaceChanges, 2000, 30000) {
@@ -1211,6 +1338,7 @@ class Session(
         if (restoredBitmaps == null) bitmapCache.close()
         imageCache.close()
         assetClient.close()
+        if (presenceState.isInitialized()) presence.stop()
         repo.close()
     }
 }

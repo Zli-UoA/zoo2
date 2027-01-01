@@ -14,7 +14,9 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import zoo.*
 import zoo.android.ui.ConversationBubbleDesign
 
@@ -97,6 +99,52 @@ class AndroidNotifications(
     private val binding = store.identity().takeIf { it.server == app.config.apiBaseUrl && it.user == app.config.userId }?.binding
     internal val token = java.util.UUID.randomUUID().toString()
     private val inbox = NotificationInbox()
+    private val arrivals = PausedArrivals()
+    /**
+     * 最後に分かった通知の一時停止の終わり（エポックミリ秒）。API は期限を過ぎた停止を返さないので、端末に残し、
+     * 起動直後に保留した新着や遅れて同期した行が停止中に作られたものかを判断する。
+     */
+    private val pausePrefs = context.getSharedPreferences("notification-pause", Context.MODE_PRIVATE)
+    private val pauseKey = "${app.config.apiBaseUrl}|${app.config.userId}"
+    private var pauseEnd: Long? = pausePrefs.getLong(pauseKey, -1L).takeIf { it >= 0 }
+
+    /**
+     * 最新の停止の終わりを記録する。停止中はその期限、期限の前に（どの端末かによらず）再開されていればサーバーが返す
+     * 再開の時刻（`dnd_resumed_at`。最新の停止のものなので、知っている期限より優先する）、どちらもなければ
+     * 知っている期限（期限で終わった）のまま。時刻はどれもサーバーの時刻で、通知の `created_at` と比べられる。
+     */
+    private fun trackPause(own: OwnPresence) {
+        if (!own.loaded) return
+        // 端末の時計で期限を過ぎて届いた停止（まだサーバーで終わりを確かめていない）も、その期限を記録する。
+        val next = own.dndUntil ?: own.expiredUnconfirmed ?: own.dndResumedAt ?: return
+        if (next == pauseEnd) return
+        pauseEnd = next
+        pausePrefs.edit().putLong(pauseKey, next).apply()
+    }
+
+    /** 端末の時計で達した期限を確かめるために読み直した期限。同じ期限では読み直さない。 */
+    private var expiryReadFor: Long? = null
+
+    /**
+     * 新着を保留している間に停止の期限を過ぎたら、本人の設定を 1 回読み直す（在席の処理の読み込みと同じ 1 本。読み込み中なら
+     * それが終わった後の 1 回にまとめる）。読み直しは版の検査を通して採用され、設定が変われば保留した新着を判断し直す。
+     * 名簿の本人の版が進んだときの読み直しは、Session が在席の処理に渡す（[PresenceHub.noticeRev]）。
+     */
+    private fun readPauseIfBehind() {
+        if (closed || !arrivals.holding) return
+        // この端末の時計で期限に達した停止は、早めの再開がなかったかを期限ごとに 1 回確かめる。失敗したら保留したまま、
+        // 次に読めたとき（前面への復帰・オンラインへの復帰・名簿の版の進み。名簿の版は Session が見ている）に判断する。
+        val expired = app.presence.own.value.unconfirmedEnd(System.currentTimeMillis())
+        if (expired == null || expiryReadFor == expired) return
+        expiryReadFor = expired
+        app.scope.launch { app.presence.loadOwn(fresh = true) }
+    }
+
+    /**
+     * 終わりをサーバーで確かめていない停止の期限。端末のタイマーを待たず、期限を過ぎた `dndUntil` も含める
+     * （期限からタイマーが動くまでの間に同期した行も、早めの再開の後のものかもしれない）。
+     */
+    private fun OwnPresence.unconfirmedEnd(now: Long): Long? = expiredUnconfirmed ?: dndUntil?.takeIf { it <= now }
 
     private fun Row.alreadyRead(): Boolean = rootAt()?.let {
         store.alreadyRead(app.config.apiBaseUrl, app.config.userId, text("channel_id"), it)
@@ -170,7 +218,13 @@ class AndroidNotifications(
             // 端末通知は今回の同期結果だけを使う。履歴の復元で鳴らさず、失効した通知はすぐに消す。
             val table = app.repo.notifications
             val denied = app.repo.channelsWithoutAccess
-            combine(table.connectionRows, table.displaySources, denied, ::Triple).collectLatest { (rows, source, blocked) ->
+            // 本人のプロフィールを読んだとき、停止・再開・期限で設定が変わったときに、保留していた新着を判断し直す。
+            launch { app.presence.own.collect(::trackPause) }
+            val pause = app.presence.own.map { listOf(it.loaded, it.dndUntil, it.dndResumedAt, it.expiredUnconfirmed, it.pauseUnsettled, it.behindRoster, it.reconnectUnconfirmed) }
+                .distinctUntilChanged()
+            combine(table.connectionRows, table.displaySources, denied, pause) { rows, source, blocked, _ ->
+                Triple(rows, source, blocked)
+            }.collectLatest { (rows, source, blocked) ->
                 if (denied.value !== blocked) return@collectLatest
                 // 通知の再同期を待っている間にも、退出が確認された会話の通知は残さない。
                 if (blocked.isNotEmpty()) dismissBlocked(blocked)
@@ -216,15 +270,33 @@ class AndroidNotifications(
                 if (previous != row) post(row, refreshSummary = false, batch = posted)
             }
         }
-        for (row in inbox.update(rows)) {
-            if (row.text("id") !in unread) continue
-            if (allowed() && row.text("channel_id").isNotEmpty() && row.text("notification_type") != "missed_call") {
+        // 通知の一時停止中に作られた新着は、サーバーと同じく端末に出さない（期限後や再開後にも出し直さない）。
+        // 本人のプロフィールを読むまでと停止中は、停止の終わりが分からないので判断を保留する（PausedArrivals）。
+        // 停止・再開の保存中と、その結果を確かめるまでも、サーバーの設定が分からないので保留する。採用した設定の版が
+        // 名簿で見た本人の版に追いつくまで（古い応答を捨てて読み直している間）も保留する。切断の後、今の接続で本人の設定を
+        // 確かめるまで（名簿の本人の版か、切断の後に始めた読み込み）も保留する（通知の同期が名簿より先に終わることがある）。
+        val own = app.presence.own.value
+        val now = System.currentTimeMillis()
+        trackPause(own)
+        // OS 通知の対象の新着だけを保留・判断する（対象外の行で保留の枠を使わない）。
+        val targets = inbox.update(rows).filter { unread[it.text("id")]?.notifiesDevice() == true }
+        // 既読になった（消えた）保留中の行を、上限を判断する前に外す。
+        arrivals.prune(unread.filterValues { it.notifiesDevice() }.keys)
+        val admitted = arrivals.admit(targets, own.loaded && !own.pauseUnsettled && !own.behindRoster && !own.reconnectUnconfirmed, own.notificationsPaused(now), pauseEnd, now,
+            unconfirmedUntil = own.unconfirmedEnd(now))
+        readPauseIfBehind()
+        for (arrival in admitted) {
+            val row = unread[arrival.text("id")] ?: continue
+            if (allowed() && row.notifiesDevice()) {
                 shown[row.text("id")] = row
                 post(row, refreshSummary = false, batch = posted, newPost = true)
             }
         }
         updateSummaries(posted)
     }
+
+    /** 端末の OS 通知の対象（会話の通知。不在着信は着信の処理が出す）。 */
+    private fun Row.notifiesDevice(): Boolean = text("channel_id").isNotEmpty() && text("notification_type") != "missed_call"
 
     fun allowed(): Boolean = manager.areNotificationsEnabled() &&
         (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)

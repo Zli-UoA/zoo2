@@ -42,6 +42,7 @@ internal class DirectoryInput(
     private val canInvite: Boolean,
     private val access: Any? = null,
     private val text: (String) -> String,
+    private val avatarUrl: (Row) -> String? = { null },
 ) : ListProjection<DirectoryRows> {
     override fun prepare(): DirectoryRows {
         val results = when (kind) {
@@ -52,13 +53,13 @@ internal class DirectoryInput(
                 .filter { it.text("id") !in denied && !it.isDmChannel() && it.text("channel_name").contains(query, true) }
                 .map { SelectionItem(it.text("id"), it.text("channel_name"), it.text("description")) }.toList()
             DirectoryKind.Thread -> if (thread.text("id") != scope) emptyList() else
-                thread.array("participants").rows().filter { author(it).contains(query, true) }.map(::person)
+                thread.array("participants").rows().filter { author(it).contains(query, true) }.map(::member)
             DirectoryKind.Members, DirectoryKind.Invite -> {
                 val joined = members.asSequence().filter { it.text("channel_id") == scope && !it.present("deleted_at") }
                     .map { it.text("user_id") }.toSet()
                 if (kind == DirectoryKind.Members) users.filter {
                     it.text("id") in joined && author(it).contains(query, true)
-                }.map(::person) else users.filter {
+                }.map(::member) else users.filter {
                     author(it).contains(query, true) || it.text("user_name").contains(query, true)
                 }.map { user ->
                     person(user).copy(unavailable = when {
@@ -73,6 +74,9 @@ internal class DirectoryInput(
     }
 
     private fun person(row: Row) = SelectionItem(row.text("id"), author(row), row.text("user_name"), isUserName = true)
+
+    /** メンバー一覧と参加者は、アバターと在席のランプを添える（docs/user-status.md）。 */
+    private fun member(row: Row) = person(row).copy(showAvatar = true, avatar = avatarUrl(row))
 
     private fun dms(): DirectoryRows {
         val id = targets.singleOrNull()?.let { peer ->
@@ -154,7 +158,9 @@ private fun directoryInput(
     return remember(state, kind, query, scope, locale, access, ListRef(users), ListRef(channels), ListRef(members),
         ListRef(denied), ListRef(people), ListRef(bubble), ListRef(thread), targets, encrypted, ListRef(pending), canInvite) {
         DirectoryInput(kind, query, scope, host.me, users, channels, members, denied, people, bubble, thread,
-            targets, encrypted, pending, canInvite, access, host.platform.conversationLabels(locale))
+            targets, encrypted, pending, canInvite, access, host.platform.conversationLabels(locale)) { row ->
+            timelineAvatarUrl(host.session.config.apiBaseUrl, row)
+        }
     }
 }
 
@@ -178,14 +184,15 @@ private fun ChannelListHost.directoryAction(
             is AndroidUiAction.SelectResult -> {
                 val item = rows.items.firstOrNull { it.id == action.id && it.unavailable == null } ?: return
                 when (input.kind) {
-                    DirectoryKind.Members -> if (canChangeMember(channel, item.id, removing = true)) {
-                        state.memberToRemove = item
-                    }
+                    // 詳細のシートを開く。削除できる相手は、シートから削除の確認へ進む。
+                    DirectoryKind.Members -> state.userDetail =
+                        UserDetailRequest(item.id, item, item.takeIf { canChangeMember(channel, item.id, removing = true) })
+                    DirectoryKind.Thread -> state.userDetail = UserDetailRequest(item.id, item)
                     DirectoryKind.Invite -> if (canChangeMember(channel, item.id, removing = false)) {
                         state.addMember(checkNotNull(channel), item.id)
                     }
                     DirectoryKind.Browse, DirectoryKind.Dm, DirectoryKind.People -> perform(action, intent.source)
-                    DirectoryKind.Thread, DirectoryKind.Bubble -> Unit
+                    DirectoryKind.Bubble -> Unit
                 }
             }
             is AndroidUiAction.OpenSetting -> if (input.kind == DirectoryKind.Dm) {

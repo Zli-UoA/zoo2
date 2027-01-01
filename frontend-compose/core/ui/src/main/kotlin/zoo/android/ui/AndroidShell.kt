@@ -92,6 +92,8 @@ class AndroidColors(internal val dark: Boolean) {
     val reactionUnselectedSurface = if (dark) inputSurface else background
     val reactionSelectedBoundary = if (dark) Color(0xffffd45a) else Color(0xff806100)
     val renote = if (dark) Color(0xff52d9a1) else Color(0xff007747)
+    /** 在席のランプ（アクティブ）。Web の `--success-solid`。 */
+    val presenceActive = if (dark) Color(0xff34d399) else Color(0xff047857)
     val destructive = if (dark) Color(0xffff9494) else Color(0xffb91c1c)
     val unread = destructive
     val accent = Color(0xffffd400)
@@ -171,6 +173,30 @@ fun ProvideAppTextStyle(language: String?, content: @Composable () -> Unit) {
         fontFamily = FontFamily.SansSerif,
         localeList = LocaleList(locale),
     ), content)
+}
+
+/**
+ * 端末の設定から言語を読む Material の部品（日付・時刻の選択の月名・曜日・見出し・読み上げの説明など）を、
+ * [ProvideAppTextStyle] の表示言語に合わせる。Material は `LocalConfiguration` のロケールと `LocalContext` の
+ * リソースを読むので、その 2 つを表示言語に置き換える。表示言語が端末と同じ（または未指定）なら何もしない。
+ */
+@Composable
+fun ProvideAppLocale(content: @Composable () -> Unit) {
+    val locales = androidx.compose.material3.LocalTextStyle.current.localeList
+    val base = androidx.compose.ui.platform.LocalConfiguration.current
+    val locale = locales?.takeUnless { it.isEmpty() }?.let { java.util.Locale.forLanguageTag(it[0].toLanguageTag()) }
+    if (locale == null || locale == base.locales[0]) return content()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val configuration = remember(base, locale) { android.content.res.Configuration(base).apply { setLocale(locale) } }
+    // Activity への親の連なりを保つため、設定だけを差し替えた ContextThemeWrapper にする。
+    val localized = remember(context, configuration) {
+        android.view.ContextThemeWrapper(context, 0).apply { applyOverrideConfiguration(configuration) }
+    }
+    CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalConfiguration provides configuration,
+        androidx.compose.ui.platform.LocalContext provides localized,
+        content = content,
+    )
 }
 
 @Composable

@@ -12,6 +12,7 @@
     "hour": "In an hour",
     "today": "End of today",
     "custom": "Choose date and time",
+    "pastExpiry": "The chosen date and time has passed. Choose it again.",
     "never": "Never",
     "zone": "Time zone",
     "unset": "Not set",

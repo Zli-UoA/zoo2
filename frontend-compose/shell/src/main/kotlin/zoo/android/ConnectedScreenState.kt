@@ -83,6 +83,86 @@ class ConnectedScreenState(
             currentOverlay = value
         }
     override var inputMenu by mutableStateOf<InputTool?>(null)
+    /** 本人のステータスの編集シート（設定の「ステータスを更新する」から開く）。 */
+    var statusEditor by mutableStateOf<UserStatusEditorState?>(null)
+    /** ステータスの編集中に、共通の絵文字シートを開いているか。 */
+    var pickingStatusEmoji by mutableStateOf(false)
+    private var statusEditorOpening: Job? = null
+    override fun openStatusEditor() {
+        // 本人の値が分かる前や、先の保存（PATCH）の応答を待つ間に開くと、古い値で保存して絵文字や期限を戻してしまう。
+        // 応答（最長で保存の上限の 15 秒）を待ち、その時点の本人の値と版で開く。待機はこのアカウント設定の訪問に結び付け、
+        // 離れたら取り消す（[cancelStatusEditorOpening]）。移動先の画面にシートを出さない。
+        if (app.ownUserStatus.value.current == null) return
+        // 名簿にいない本人の値の読み込みに失敗していたら、押したときに読み直す。
+        app.retryOwnUserStatus()
+        if (statusEditorOpening?.isActive == true) return
+        val visit = SettingsVisit(this)
+        statusEditorOpening = app.scope.launch {
+            val own = app.ownUserStatus.first { it.editable }.current ?: return@launch
+            if (!visit.current(this@ConnectedScreenState)) return@launch
+            // サーバーの清掃前に期限を過ぎた行は、開いた時刻で未設定として始める（版は保つ）。
+            statusEditor = own.activeAt(System.currentTimeMillis()).let { UserStatusEditorState(it.status, it.rev) }
+        }
+    }
+    /** 通知の一時停止のシート（設定 → アカウントの「通知」から開く）。 */
+    var pausingNotifications by mutableStateOf(false)
+    /** 手動の離席・通知の一時停止を保存中。続けて押しても 1 件ずつにする。 */
+    var savingPresence by mutableStateOf(false)
+        private set
+    /**
+     * 通知の一時停止のシートを開いたときの停止の期限（停止していなければ null）。シートの項目はこの値で決め、開いている間に
+     * ほかの端末の変更があっても、指の下の項目を入れ替えない。
+     */
+    var pauseMenuUntil: Long? by mutableStateOf(null)
+        private set
+    /** シートを開いたときの本人の設定の版。選んだ保存の `base_rev` に送り、開いた後のほかの端末の変更を 409 で知る。 */
+    private var pauseMenuRev: Long? = null
+    override fun openNotificationPause() {
+        // 名簿で見た新しい版の読み込みに失敗していたら、また名簿に本人の行がなければ読み直す（シートの項目は開いた時点の値で決め、読み直した値は次に開いたときに使う）。
+        app.presence.retryOwn()
+        val own = app.presence.own.value
+        if (!own.loaded) return
+        val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
+        pauseMenuUntil = own.dndUntil?.takeIf { own.notificationsPaused(now) }
+        pauseMenuRev = app.presence.settingsRev
+        pausingNotifications = true
+    }
+    override fun setManualAway(away: Boolean, baseRev: Long?) {
+        if (!app.presence.own.value.loaded) return
+        savePresence { if (!app.presence.setManualAway(away, baseRev)) app.toast = app.t("userStatus.presenceFailed") }
+    }
+    /** [minutes] 分、押した時刻から通知を一時停止する。null で再開する。 */
+    fun pauseNotifications(minutes: Int?) {
+        val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
+        pausingNotifications = false
+        // 押す前に期限を過ぎて「通知を再開」が消えていたら、何もしない（ほかの操作に置き換えない）。
+        if (minutes == null && !app.presence.own.value.notificationsPaused(now)) return
+        val until = minutes?.let { now + it * 60_000L }
+        val rev = pauseMenuRev
+        savePresence { app.presence.pauseNotifications(until, baseRev = rev) }
+    }
+    private fun savePresence(block: suspend () -> Unit) {
+        if (savingPresence) return
+        savingPresence = true
+        app.scope.launch {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: OwnProfileConflict) {
+                // 別の端末などの変更が先に保存されていた。現在値を受け取ったので、確かめてから選び直してもらう。
+                app.toast = app.t("userStatus.settingConflict")
+            } catch (_: Exception) {
+                app.toast = app.t("userStatus.saveFailed")
+            } finally {
+                savingPresence = false
+            }
+        }
+    }
+    override fun cancelStatusEditorOpening() {
+        statusEditorOpening?.cancel()
+        statusEditorOpening = null
+    }
     override var forwardingId by mutableStateOf<String?>(null)
     override var editing by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
         private set
@@ -106,6 +186,9 @@ class ConnectedScreenState(
 
     fun openedFromNotification() {
         if (overlay == "navigation-tabs") overlay = null
+        // 元の会話で開いたメンバーの詳細を、移動先の会話に残さない（削除の確認が別の会話に向かないように）。
+        // 本人のステータスの編集（statusEditor）は設定に戻ったときに続けられるよう残し、設定の外では描かない。
+        channelWindow.userDetail = null
         closePreviews()
     }
 

@@ -514,11 +514,19 @@ private fun timelineIcon(url: String?): ImageBitmap? =
 fun TimelineAvatar(
     author: String, url: String?, colors: AndroidColors, size: Dp = AndroidControlSize.timelineAvatar, openProfile: (() -> Unit)? = null,
     avatarAlignment: Alignment = Alignment.TopStart,
+    /** 右下に在席のランプを重ねる相手（[openProfile] のない Zoo のユーザーのアバターだけ）。 */
+    presenceUserId: String? = null,
+    presenceChannelId: String? = null,
 ) {
     val image = timelineIcon(url)
     val imageContent: @Composable () -> Unit = {
-        UserAvatar(author, image, Modifier.size(size).then(if (image == null) Modifier else Modifier.testTag("timeline-avatar")),
-            colors.background, colors.secondary, 13.sp)
+        val avatar = Modifier.size(size).then(if (image == null) Modifier else Modifier.testTag("timeline-avatar"))
+        if (presenceUserId.isNullOrEmpty() || openProfile != null) UserAvatar(author, image, avatar, colors.background, colors.secondary, 13.sp)
+        else Box {
+            UserAvatar(author, image, avatar, colors.background, colors.secondary, 13.sp)
+            // ランプは円の外側に少しはみ出すので、アバターの切り抜きの外に重ねる。
+            PresenceLamp(presenceUserId, colors, size, Modifier.align(Alignment.BottomEnd), presenceChannelId)
+        }
     }
     if (openProfile == null) imageContent()
     else {
