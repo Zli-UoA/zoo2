@@ -308,6 +308,11 @@ pub struct DndState {
     /// （`dnd_until` は保存の前の値かもしれないため）。旧版の画面は送らない（`false`）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub settling: bool,
+    /// 画面がオフラインになった後、今の接続で本人の設定をまだ確かめていない（オフラインの後に
+    /// 始めた読み込みが答えるまで）。切断の間にほかの端末で一時停止したかもしれないので、この間の
+    /// 新着の OS 通知は保留し、確かめた設定で出すかを決める。旧版の画面は送らない（`false`）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unconfirmed: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -206,6 +206,7 @@ let dndPending: {
   dnd_until: string | null;
   profile_rev?: number;
   settling?: true;
+  unconfirmed?: true;
 } | null = null;
 
 /**
@@ -216,18 +217,23 @@ let dndPending: {
  * 同じく、前の呼び出しの完了を待ってから最後の値だけ送る。古い版のアプリでは何も起きない。
  * `settling` は、通知の一時停止・再開の保存の結果がまだ分からない間（`OwnPresence.dndSettling`）。
  * アプリはその間、新着の OS 通知を出さない。
+ * `unconfirmed` は、オフラインになった後、今の接続で本人の設定をまだ確かめていない間
+ * （`OwnPresence.reconnectUnconfirmed`）。アプリはその間の新着の OS 通知を保留し、確かめた設定で
+ * 出すかを決める。
  */
 export function desktopSetDnd(
   userId: string,
   dndUntil: string | null,
   profileRev?: number,
   settling = false,
+  unconfirmed = false,
 ): void {
   dndPending = {
     user_id: userId,
     dnd_until: dndUntil,
     ...(profileRev !== undefined && { profile_rev: profileRev }),
     ...(settling && { settling: true }),
+    ...(unconfirmed && { unconfirmed: true }),
   };
   if (dndInFlight) return;
   dndInFlight = true;
