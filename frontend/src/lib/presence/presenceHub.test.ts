@@ -1319,6 +1319,24 @@ describe("PresenceHub", () => {
     expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
   });
 
+  it("reads the own settings once more when back online during a read that then fails", async () => {
+    env = setup();
+    // The first read started offline and fails only after the connection came back.
+    let fail!: () => void;
+    env.client.get.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => (fail = () => reject(new Error("offline")))) as never,
+    );
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(1);
+    env.fire(env.win, "online");
+    fail();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    expect(hub.getOwn().dndKnown).toBe(true);
+  });
+
   it("gives up a query on going offline or hidden and reads again when back", async () => {
     env = setup();
     env.server.others.peer = "active";

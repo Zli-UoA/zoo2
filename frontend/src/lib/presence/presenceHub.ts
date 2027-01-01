@@ -849,14 +849,25 @@ export class PresenceHub {
   /**
    * Reads the own settings again on coming back online and on opening the own menu: while they
    * are still unknown (the first read failed), and while the Shape shows no own row (a user
-   * without channels), since then no revision tells of a save on another device. Nothing when
-   * they are being read.
+   * without channels), since then no revision tells of a save on another device. While they
+   * are being read, this is judged again once that read ends (it may fail, having started
+   * offline, or miss a save made meanwhile).
    */
   retryOwn() {
-    if (this.stopped || this.ownRead) return;
-    if (this.own.dndKnown && !this.readFailed && this.ownRow) return;
+    if (this.stopped) return;
+    if (this.ownRead) {
+      this.retryAfterRead = true;
+      return;
+    }
+    if (!this.ownStale()) return;
     void this.loadOwn();
   }
+  /** Whether the own settings may be out of date (see `retryOwn`). */
+  private ownStale() {
+    return !this.own.dndKnown || this.readFailed || !this.ownRow;
+  }
+  /** `retryOwn` was asked for while a read was in flight. */
+  private retryAfterRead = false;
   /**
    * The latest read of the own profile failed. A newer revision it was asked for stays unread
    * (`askedRev` already passed it), so coming back online or opening the menu reads again.
@@ -877,6 +888,11 @@ export class PresenceHub {
         await this.readOwn();
         // A newer revision the Shape showed during the read (also before the first answer).
         if (!this.stopped && this.needsRead()) this.readAgain = true;
+        // Back online or the menu opened during the read: judged as of its end.
+        if (this.retryAfterRead) {
+          this.retryAfterRead = false;
+          if (!this.stopped && this.ownStale()) this.readAgain = true;
+        }
       } while (this.readAgain && !this.stopped);
     };
     this.ownRead = run().finally(() => {
