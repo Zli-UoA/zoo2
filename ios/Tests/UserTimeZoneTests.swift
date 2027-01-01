@@ -862,6 +862,26 @@ struct UserTimeZoneTests {
         #expect(harness.client.sent.count == 1)
     }
 
+    @Test("応答を失った検出値を、ほかと重ならない保存の応答が自動で示したら反映済みとし、送り直さない")
+    func otherSaveAnswerConfirmsUnsureDetection() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
+        harness.client.failures = [URLError(.timedOut)]
+        let store = harness.store()
+        store.retryDelay = .milliseconds(300)
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.sent.count == 1 && !harness.client.waiting }
+        // ステータスの保存の応答が、自動の東京を示した（ほかの保存とは重ならない）。
+        store.saveStarted()
+        store.receiveOtherSave(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)))
+        store.saveEnded()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(harness.client.sent.count == 1)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await settle()
+        #expect(harness.client.sent.count == 1)
+    }
+
     @Test("送る前に読み始めた取得の値では、応答を失った検出値の反映を確かめず、読み直す")
     func earlierReadDoesNotConfirmUnsureDetection() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
