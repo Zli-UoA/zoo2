@@ -195,6 +195,32 @@ class UserStatusSamplesTest {
     }
 
     @Test
+    fun aRepeatedTimeIsResolvedWhenTheChoiceIsConfirmed() {
+        // ニューヨークの夏時間が終わる 2026-11-01。1 回目の 1:30（EDT、05:30Z）の前の 1:20 に開き、1:30 を過ぎてから
+        // 1:30 で決定すると、まだ来ていない 2 回目の 1:30（EST、06:30Z）を期限にする。
+        val first = 1_793_511_000_000L // 2026-11-01T05:30:00Z
+        val second = first + hour
+        val editor = UserStatusEditorState(UserStatus("🍱", "昼休み"))
+        var clock = first - 10 * 60_000L
+        ui.runOnIdle {
+            editor.customAt = second
+            editor.expiry = StatusExpiry.Custom
+        }
+        ui.setContent {
+            UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                now = { clock }, zone = kotlinx.datetime.TimeZone.of("America/New_York")) {}
+        }
+        ui.onNodeWithText("日時を指定").performScrollTo().performClick()
+        ui.onNode(hasText("OK") and hasClickAction()).performClick()
+        ui.onNodeWithTag("user-status-custom-time").assertExists()
+        // 時刻の選択を開いたまま 1 回目の 1:30 を過ぎた。
+        clock = first + 10 * 60_000L
+        ui.onNode(hasText("OK") and hasClickAction()).performClick()
+        ui.runOnIdle { assertEquals(second, editor.customAt) }
+        ui.onNodeWithTag("user-status-past-expiry").assertDoesNotExist()
+    }
+
+    @Test
     fun aChosenDateAndTimeThatPassesWhileOpenCannotBeSavedAndIsResetByUseSaved() {
         val editor = UserStatusEditorState(UserStatus("🍱", "昼休み"), baseRev = 4)
         var clock = now
