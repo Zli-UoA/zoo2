@@ -256,7 +256,7 @@ fun UserStatusEditorSheet(
         val at = now()
         val zoneId = ZoneId.of(zone.id)
         // 過ぎた日時（開いたまま日付が変わったなど）から選び直すときは、次の正時から始める。
-        StatusDateTimePicker(state.customAt?.takeIf { it > at } ?: nextWholeHour(at, zoneId), at, zoneId, colors,
+        StatusDateTimePicker(state.customAt?.takeIf { it > at } ?: nextWholeHour(at, zoneId), at, now, zoneId, colors,
             { pickingCustom = false }) {
             pickingCustom = false
             state.customAt = it
@@ -495,17 +495,28 @@ fun UserDetailSheet(
     }
 }
 
+/**
+ * 「日時を指定」で選んだ現地日時 [local] の時刻。夏時間の終わりで同じ現地時刻が 2 回あるときは、[now] より後になる
+ * 方（なければ後の方）を使う（標準時に戻った後の 1:10 に当日の 1:30 を選んだら、20 分後の 1:30）。夏時間の始まりで
+ * 存在しない時刻は、その分だけ後にずらす。
+ */
+internal fun customExpiryAt(local: java.time.LocalDateTime, zone: ZoneId, now: Long): Long {
+    val times = zone.rules.getValidOffsets(local).map { local.toInstant(it).toEpochMilli() }.sorted()
+    return times.firstOrNull { it > now } ?: times.lastOrNull() ?: local.atZone(zone).toInstant().toEpochMilli()
+}
+
 /** 「日時を指定」の初期値。[now] の、端末の現地時刻 [zone] での次の正時（1時間以内）。 */
 private fun nextWholeHour(now: Long, zone: ZoneId): Long =
     Instant.ofEpochMilli(now).atZone(zone).truncatedTo(java.time.temporal.ChronoUnit.HOURS).plusHours(1).toInstant().toEpochMilli()
 
 /**
  * 「日時を指定」の選択。Material の日付の選択（今日以降）の後に時刻の選択を出し、端末の現地日時 [zone] から求めた時刻を
- * [pick] に渡す。過去の時刻を選んだ場合は、編集で保存できないことを示す（docs/user-status.md）。
+ * [pick] に渡す。[now] は開いた時刻（選べる最初の日付）、[clock] は決定を押した時刻を返す。過去の時刻を選んだ場合は、
+ * 編集で保存できないことを示す（docs/user-status.md）。
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun StatusDateTimePicker(initial: Long, now: Long, zone: ZoneId, colors: AndroidColors, dismiss: () -> Unit, pick: (Long) -> Unit) {
+private fun StatusDateTimePicker(initial: Long, now: Long, clock: () -> Long, zone: ZoneId, colors: AndroidColors, dismiss: () -> Unit, pick: (Long) -> Unit) {
     val start = remember(initial, zone) { Instant.ofEpochMilli(initial).atZone(zone) }
     val today = remember(now, zone) { Instant.ofEpochMilli(now).atZone(zone).toLocalDate() }
     var day by remember { mutableStateOf<java.time.LocalDate?>(null) }
@@ -570,7 +581,8 @@ private fun StatusDateTimePicker(initial: Long, now: Long, zone: ZoneId, colors:
             DialogAction(androidLabel("common.cancel", "キャンセル"), UiIcon.Close, click = dismiss)
         }) {
             DialogAction(androidLabel("common.ok", "OK"), UiIcon.Check) {
-                pick(chosen.atTime(time.hour, time.minute).atZone(zone).toInstant().toEpochMilli())
+                // 重なる時刻のどちらを使うかは、開いた時刻ではなく決定を押した時刻で決める。
+                pick(customExpiryAt(chosen.atTime(time.hour, time.minute), zone, clock()))
             }
         }
     }
