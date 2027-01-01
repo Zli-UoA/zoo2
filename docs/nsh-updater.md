@@ -18,11 +18,13 @@ macOS / Windows / iOS は環境を用意できるまで公開しません。
 ## バージョンとリリース
 
 - [nsh/nsh.json](../nsh/nsh.json) の `version`（semver）と `build`（正の整数）を上げて main に入れると、`cd-nsh-release.yaml` が `nsh-v<version>` の GitHub Release を作ります。同じタグがすでにある場合は何もしません。
+- 公開の前に、`nsh-updater` にある公開済みの `latest.json` の version/build と比べ、version が古い場合や build が下がる・再利用する場合は失敗させます（`reuse_assets` は同じ版の再公開だけ許可。初回は比較対象なし）。
 - `build` は shell と OTA パッケージで共通の単調増加カウンターです。下げない・再利用しないでください。
 - GitHub の「Latest」は TUI のままにし、NSH のリリースは `--latest=false` で作ります。
 - 毎回、同じ version/build で shell 成果物と OTA パッケージ（`.nshpkg`）を作り、1 つの manifest に `platforms` と `package` を両方載せます。
 - リリースノートは [nsh/CHANGES.md](../nsh/CHANGES.md)（既定）と [nsh/CHANGES.ja.md](../nsh/CHANGES.ja.md)（日本語）を更新します。
 - 手動で検証するときは `workflow_dispatch` の `verify_only` を有効にします。ビルド・署名・manifest 生成だけを行い、Release は公開しません。
+- `nsh-v<version>` は作れたが `nsh-updater` への manifest 公開だけが失敗したときは、`workflow_dispatch` の `reuse_assets` を有効にします。既存リリースの成果物をダウンロードし直して manifest だけを再生成・公開し、ビルドは行いません。`verify_only` とは同時に指定できません。
 
 ### 成果物の置き場所
 
@@ -51,8 +53,8 @@ macOS / Windows / iOS は環境を用意できるまで公開しません。
 
 - [nsh/src/updater.ts](../nsh/src/updater.ts) が `nsh/updater` の確認・ダウンロード・適用をまとめ、設定を NSH Storage の `zoo.nsh.updater`（`{"auto_check": true|false}`）に保存します。
 - [nsh/settings/UpdaterSettings.tsx](../nsh/settings/UpdaterSettings.tsx) が設定画面の「更新」に現在の shell version/build、実行中の OTA パッケージ、NSH runtime、自動確認、手動確認、進捗、再起動・終了時インストールを表示します。ロケールは `ja.yml` / `en.yml` です。
-- 起動 30 秒後、6 時間ごと、前面復帰時（前回の確認から 15 分以上経過したときだけ）に自動確認します。確認は起動をブロックせず、重複しません。開発ビルド・Web・TUI では無効です。
-- 確認は `checkForPackage` → なければ `checkForUpdate` の順です。OTA パッケージが見つかれば自動でダウンロードして検証し、次回起動で適用します。設定画面から確認付きで「再起動して適用」もできます（通話中はボタンを無効化）。
+- 起動 30 秒後、6 時間ごと、前面復帰時（前回の確認から 15 分以上経過したときだけ）に自動確認します。確認は起動をブロックせず、重複しません。自動確認はログインや接続の状態と切り離して起動直後から始まるため、ログインできない環境でも修正版の OTA パッケージを受け取れます。開発ビルド・Web・TUI では無効です。
+- 確認は `checkForPackage` → なければ `checkForUpdate` の順です。OTA パッケージが見つかれば自動でダウンロードして検証し、次回起動で適用します。設定画面から確認付きで「再起動して適用」もできます（通話・SIP 通話中はボタンを無効化）。
 - OTA パッケージがないときは shell 更新を確認し、デスクトップは「終了時にインストール」または確認付きの「再起動してインストール」、Android は同じ署名の APK をダウンロードしてシステムのインストーラーを開きます。`canInstall` が false の更新はダウンロードページを開きます。
 - 署名・SHA-256・バージョン・アプリ ID の検証は NSH updater が Rust 側で行い、失敗した更新は適用しません。エラーは通信・署名/チェックサム・未対応・Android のインストール権限・キャンセル・その他に分けて表示します。
 - OTA パッケージが適用されない場合（Rust の nshm や NSH runtime が足りない等）は NSH updater がそのパッケージを提示しないので、shell 更新へフォールバックします。
@@ -67,3 +69,4 @@ macOS / Windows / iOS は環境を用意できるまで公開しません。
 - 不具合のあるバージョンは、修正版の `version` と `build` を上げてすぐにリリースします。版の再利用や build の巻き戻しはしません。
 - OTA パッケージは NSH の trial（起動後の 10 秒間）に失敗すると自動で前のコードへ戻ります。ロールバック保護のため、一度受け入れた版より古い build は配れません。
 - `nsh-v<version>` のタグと成果物は書き換えず、manifest の差し替えで対応します。manifest の署名が合わない更新はアプリが拒否します。
+- manifest の公開だけが失敗した場合は、`workflow_dispatch` の `reuse_assets` で既存の `nsh-v<version>` の成果物から manifest だけを再生成・公開します。再公開は公開済み manifest より古い version/build を拒否し、同じ版の `reuse_assets` だけ許可します。

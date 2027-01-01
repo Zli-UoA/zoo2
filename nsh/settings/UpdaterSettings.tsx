@@ -22,7 +22,11 @@ export function UpdaterSettingsPanel(props: {
     s().downloadingPackage ||
     s().downloadingShell ||
     s().installing;
-  const inCall = () => props.session.callState().phase !== "idle";
+  const inCall = () => {
+    if (props.session.callState().phase !== "idle") return true;
+    const sip = props.session.sipState().status;
+    return sip === "dialing" || sip === "incoming" || sip === "active";
+  };
   const currentShell = () => {
     const shell = s().shell;
     if (!shell || shell.version === null || shell.version === undefined) return null;

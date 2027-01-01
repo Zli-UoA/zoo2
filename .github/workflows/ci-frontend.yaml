@@ -181,9 +181,18 @@ jobs:
           printf "%s" "$headers" | grep -q "Content-Security-Policy:"
           printf "%s" "$headers" | grep -q "script-src 'self' 'wasm-unsafe-eval' blob:"
           printf "%s" "$headers" | grep -q "connect-src 'self' data: blob: https:"
+          redirect=$(docker compose --project-directory . -f infra/compose.stack.yaml exec -T frontend \
+            wget -S -O /dev/null "http://127.0.0.1:3000/nsh" 2>&1)
+          printf "%s" "$redirect" | grep -q "301 Moved Permanently"
+          printf "%s" "$redirect" | grep -Eiq "Location: /nsh/"
+          if printf "%s" "$redirect" | grep -Eiq "Location: https?://"; then
+            echo "expected a relative redirect without an internal port" >&2
+            exit 1
+          fi
           manifest=$(docker compose --project-directory . -f infra/compose.stack.yaml exec -T frontend \
             wget -S -O - "http://127.0.0.1:3000/nsh/manifest.webmanifest" 2>&1)
           printf "%s" "$manifest" | grep -qi "Content-Type: application/manifest+json"
+          printf "%s" "$manifest" | grep -qi "Cache-Control: no-cache"
           printf "%s" "$manifest" | grep -q "Zoo NSH"
           worker=$(docker compose --project-directory . -f infra/compose.stack.yaml exec -T frontend \
             find /usr/share/nginx/html/nsh -maxdepth 1 -name 'host.*.js' -print -quit)
@@ -191,6 +200,10 @@ jobs:
           headers=$(docker compose --project-directory . -f infra/compose.stack.yaml exec -T frontend \
             wget -S -O /dev/null "http://127.0.0.1:3000/nsh/${worker##*/}" 2>&1)
           printf "%s" "$headers" | grep -Eqi "Content-Type: (text|application)/javascript"
+          printf "%s" "$headers" | grep -qi "Cache-Control: public, max-age=31536000, immutable"
+          missing=$(docker compose --project-directory . -f infra/compose.stack.yaml exec -T frontend \
+            sh -c 'wget -S -O /dev/null http://127.0.0.1:3000/nsh/missing-0123456789.js 2>&1 || true')
+          printf "%s" "$missing" | grep -q "404 Not Found"
 
       - name: Check .mjs assets are served as JavaScript
         run: |

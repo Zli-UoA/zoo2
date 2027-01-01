@@ -195,3 +195,28 @@ test("records signature failures without offering the update", async () => {
   expect(controller.state().error).toBe("signature");
   expect(controller.state().packageUpdate).toBeNull();
 });
+
+test("runs the automatic check on startup and cancels it when disposed", async () => {
+  let checks = 0;
+  const controller = createUpdaterController(
+    deps({
+      autoStartDelayMs: 30,
+      intervalMs: 60_000,
+      checkForPackage: async () => {
+        checks += 1;
+        return null;
+      },
+    }),
+  );
+  const cancelled = controller.startAutoCheck();
+  cancelled();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(checks).toBe(0);
+  const dispose = controller.startAutoCheck();
+  const deadline = Date.now() + 1000;
+  while (checks === 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  expect(checks).toBe(1);
+  dispose();
+});

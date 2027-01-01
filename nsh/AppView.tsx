@@ -1,4 +1,4 @@
-import { effect, signal, Text, View, Storage } from "nsh";
+import { effect, lifecycle, signal, Text, View, Storage } from "nsh";
 import { IncomingCallPrompt } from "./calls/IncomingCallPrompt";
 import { ConfirmDialogHost } from "./ui/confirm";
 import { setLocale, t } from "nsh/i18n";
@@ -29,8 +29,11 @@ export function App() {
     void updater.loadPreferences();
   });
   effect(() => {
-    if (session.phase() !== "ready") return;
     return updater.startAutoCheck();
+  });
+  effect(() => {
+    if (lifecycle() === "background") return;
+    void Promise.resolve().then(() => updater.onForeground());
   });
 
   return (
@@ -50,7 +53,7 @@ export function App() {
         <FailedScreen session={session} />
       </If>
       <If when={session.phase() === "ready"}>
-        <SignedInApp session={session} updater={updater} settingsOpen={settingsOpen} />
+        <SignedInApp session={session} settingsOpen={settingsOpen} />
         <IncomingCallPrompt session={session} />
         <SettingsSheet session={session} updater={updater} open={settingsOpen} />
         <PlainAttachmentViewer session={session} />

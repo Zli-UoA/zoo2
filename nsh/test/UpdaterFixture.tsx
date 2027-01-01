@@ -1,6 +1,7 @@
 import { effect, locale, mount, signal, Storage, View } from "nsh";
 import { initialCallState } from "../src/call";
 import type { Session } from "../src/session";
+import { initialSipState } from "../src/sip";
 import { createUpdaterController } from "../src/updater";
 import { UpdaterSettingsPanel } from "../settings/UpdaterSettings";
 import { ConfirmDialogHost } from "../ui/confirm";
@@ -66,7 +67,15 @@ function UpdaterFixture() {
     void updater.loadPreferences();
   });
   const callState = signal({ ...initialCallState });
-  const session = { callState } as unknown as Session;
+  const sipState = signal({ ...initialSipState });
+  effect(() => {
+    void Storage.getItem("test.nsh.updater.sip").then((status) => {
+      if (status === "dialing" || status === "incoming" || status === "active") {
+        sipState.set({ ...sipState(), status });
+      }
+    });
+  });
+  const session = { callState, sipState } as unknown as Session;
   return (
     <View class="flex-1 gap-4 p-4">
       <UpdaterSettingsPanel session={session} updater={updater} />

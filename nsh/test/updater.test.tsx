@@ -14,6 +14,7 @@ test("checks for an OTA update, downloads it, and offers a restart", async () =>
 
   await app.press("id:updater-check");
   await app.waitFor("id:updater-package-ready");
+  expect(app.enabled("id:updater-restart-package")).toBe(true);
   expect(app.texts("id:updater-package").join(" ")).toContain(
     "Update 0.2.0 (build 2) is available.",
   );
@@ -79,4 +80,19 @@ test("shows a localized signature error and hides updater settings in the app by
   await real.press("text:Settings");
   await real.waitFor("text:Alice");
   expect(real.shows("id:updater-settings")).toBe(false);
+});
+
+test("disables restarting while a SIP call is dialing, ringing, or active", async () => {
+  for (const status of ["dialing", "incoming", "active"]) {
+    const app = await open("./UpdaterFixture.tsx", {
+      locale: "en-US",
+      storage: { "test.nsh.updater.sip": status },
+    });
+    await app.waitFor("id:updater-settings");
+    await app.press("id:updater-check");
+    await app.waitFor("id:updater-restart-package");
+    await app.waitUntil(() => app.enabled("id:updater-restart-package") === false);
+    expect(app.enabled("id:updater-restart-package")).toBe(false);
+    app.dispose();
+  }
 });
