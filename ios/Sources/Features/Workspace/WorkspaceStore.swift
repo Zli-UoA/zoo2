@@ -872,7 +872,8 @@ final class WorkspaceStore {
     /// （名簿の版で別の端末の変更を知れない）ときに読み直す。読んでいる間は、その取得を待つ。
     func reloadOwnProfileIfStale() async {
         guard active, ownProfileStale else { return }
-        if !ownProfileReading { startOwnStatus() }
+        // 読んでいる間なら、その取得を待つ。取得の後もまだ読み直すべき（失敗した・名簿に本人の行がない）なら、もう 1 回だけ読む。
+        if ownProfileReading { ownProfileRecheck = true } else { startOwnStatus() }
         await ownStatusTask?.value
     }
 
@@ -884,11 +885,11 @@ final class WorkspaceStore {
         guard sessionToken == token else { return }
         ownProfileReading = false
         let forced = ownProfileForcedAgain
-        let reconnected = ownProfileReconnected
-        ownProfileReconnected = false
+        let recheck = ownProfileRecheck
+        ownProfileRecheck = false
         guard active else { return }
-        // 読んでいる間に回線が戻り、まだ読み直すべき（失敗した・名簿に本人の行がない）なら、もう 1 回だけ読む。
-        if reconnected, lastOnline, ownProfileStale {
+        // 読んでいる間に回線が戻った・本人メニューを開いた後も、まだ読み直すべき（失敗した・名簿に本人の行がない）なら、もう 1 回だけ読む。
+        if recheck, lastOnline, ownProfileStale {
             ownProfileReadAgain = false
             ownProfileForcedAgain = false
             startOwnStatus()
@@ -969,7 +970,7 @@ final class WorkspaceStore {
         // 読んでいる間なら、その取得が終わった後に、まだ読み直すべきなら 1 回だけ読む（失敗した取得を回線の復帰の後に試し直す）。
         // 読んでいる間は失敗の印を消しているので、読み直すべきかは読み終えた後に判定する（設定を読めた後の読み直しも含む）。
         if ownProfileReading {
-            ownProfileReconnected = true
+            ownProfileRecheck = true
             return
         }
         guard ownProfileStale else { return }
@@ -983,8 +984,8 @@ final class WorkspaceStore {
     @ObservationIgnored private var ownProfileReadAgain = false
     /// 版によらない読み直し（`rereadOwnProfile`）を、読んでいる間に求められたか。
     @ObservationIgnored private var ownProfileForcedAgain = false
-    /// 読んでいる間に回線が戻った。読み終えた後に、まだ読み直すべきなら 1 回だけ読む。
-    @ObservationIgnored private var ownProfileReconnected = false
+    /// 読んでいる間に回線が戻った、または本人メニューを開いた。読み終えた後に、まだ読み直すべきなら 1 回だけ読む。
+    @ObservationIgnored private var ownProfileRecheck = false
     /// 名簿の版で読み直しを求めた最後の版。
     @ObservationIgnored private var ownProfileRequestedRev: Int64?
     /// 本人のプロフィールの取得の期限（認証の待ちから応答の受信まで）。過ぎたら失敗とし、待っている読み直しがあれば進む
@@ -2342,7 +2343,7 @@ final class WorkspaceStore {
         statusClockTask?.cancel(); statusClockTask = nil; statusClockTarget = nil; shownStatusRows = [:]; shownStatusDeadlines = [:]
         ownStatus = OwnStatusTracker()
         ownStatusTask?.cancel(); ownStatusTask = nil; ownRowMissing = false; ownStatusFailed = false; ownStatusConfirmed = false; ownProfileFailed = false
-        ownProfileReading = false; ownProfileReadAgain = false; ownProfileForcedAgain = false; ownProfileReconnected = false; ownProfileRequestedRev = nil
+        ownProfileReading = false; ownProfileReadAgain = false; ownProfileForcedAgain = false; ownProfileRecheck = false; ownProfileRequestedRev = nil
         presence.shutdown()
         timeZone.shutdown()
         directoryFailed = false
