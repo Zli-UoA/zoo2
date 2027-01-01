@@ -836,6 +836,56 @@ class TimeZonesTest {
     }
 
     @Test
+    fun anotherSaveAnswerConfirmsALostZoneSave() = runTest {
+        var zone = "Asia/Tokyo"
+        var rev = 3
+        var readsFail = false
+        val zonePatches = mutableListOf<String>()
+        fun profile() = obj("presence" to "active", "presence_override" to "auto", "profile_rev" to rev,
+            "time_zone" to zone, "time_zone_automatic" to true)
+        val hub = PresenceHub("me", backgroundScope, { path, method, body ->
+            when {
+                path == "/api/presence/heartbeat" -> obj("presence" to "active")
+                method == "GET" -> if (readsFail) throw ApiException(503) else profile()
+                (body as? JsonObject)?.containsKey("time_zone") == true -> {
+                    // 保存は届いたが、応答を失った。
+                    zonePatches += (body as JsonObject)["time_zone"]!!.jsonPrimitive.content
+                    zone = "Europe/Paris"
+                    throw ApiException(503)
+                }
+                else -> { rev++; profile() }
+            }
+        }, { testScheduler.currentTime })
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        val store = Store().apply { value = "Asia/Tokyo" }
+        val sync = DeviceZoneSync(hub.zone, hub::saveZone, { "Europe/Paris" }, store, backgroundScope, { true },
+            manualTurns = { hub.manualZoneTurns }, settling = hub.zoneSettling, readAgain = hub::retryOwn,
+            zoneTakes = { hub.zoneTakes })
+        readsFail = true
+        sync.start()
+        runCurrent()
+        assertEquals(1, zonePatches.size)
+        // 読み直しも失敗した後、重ならなかった別の保存の応答が、自動の同じゾーンを示した。反映済みとする。
+        hub.setManualAway(true)
+        runCurrent()
+        assertEquals(OwnZone("Europe/Paris", true), hub.zone.value)
+        assertEquals("Europe/Paris", store.value)
+        // 後で別の端末が選んだゾーンを、この端末の古い検出で上書きしない。
+        zone = "Asia/Tokyo"
+        readsFail = false
+        hub.openOwnSettings()
+        runCurrent()
+        advanceTimeBy(5 * minute)
+        sync.check()
+        runCurrent()
+        assertEquals(1, zonePatches.size)
+        assertEquals(OwnZone("Asia/Tokyo", true), hub.zone.value)
+        sync.stop()
+        hub.stop()
+    }
+
+    @Test
     fun theHubCountsEachTakeOfTheSameZone() = runTest {
         val answer = obj("presence" to "active", "presence_override" to "auto", "profile_rev" to 3,
             "time_zone" to "Asia/Tokyo", "time_zone_automatic" to true)
