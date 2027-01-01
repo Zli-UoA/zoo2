@@ -134,7 +134,8 @@ impl Fixture {
         let message = uuid::Uuid::new_v4().to_string();
         sql(
             &self.state,
-            "INSERT INTO messages(id,user_id,channel_id,content,created_at,import_team_id,import_channel_id) VALUES($1,$2,$3,$4,'2026-01-01 00:00:00',$5,'FILES') \
+            // 検索は現在月から 12 か月だけをたどるため、固定の日付ではなく現在月に置く。
+            "INSERT INTO messages(id,user_id,channel_id,content,created_at,import_team_id,import_channel_id) VALUES($1,$2,$3,$4,date_trunc('month', LOCALTIMESTAMP),$5,'FILES') \
              RETURNING json_build_object('ok',true)::text",
             &[&message, &self.user, &self.channel, row.content,&self.team],
         )

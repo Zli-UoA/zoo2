@@ -1,0 +1,33 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "nsh-extra",
+      "version": "0.12.0",
+      "source": "crates.io",
+      "checksum": "sha256-4e96809ccd87954e4ae4e071bc26e2eec8e05dc5d9e48c7de852c5fe05e53903",
+      "dir": "nsh-extra/0.12.0",
+      "module": "nsh-extra"
+    },
+    {
+      "name": "nsh-secure-storage",
+      "version": "0.6.1",
+      "source": "crates.io",
+      "checksum": "sha256-90a11abc89da1cc8c43b1fe113327c6ac877a224cbca492e16d3c1e8b1ef16a3",
+      "dir": "nsh-secure-storage/0.6.1",
+      "module": "nsh-secure-storage/native",
+      "exports": {
+        "nsh-secure-storage": "tsx/index.ts",
+        "nsh-secure-storage/host": "tsx/host.ts",
+        "nsh-secure-storage/memory": "tsx/memory.ts",
+        "nsh-secure-storage/rust": "tsx/rust.ts"
+      }
+    },
+    {
+      "name": "zoo-native",
+      "version": "0.1.0",
+      "path": "ext/zoo-native",
+      "module": "zoo-native"
+    }
+  ]
+}

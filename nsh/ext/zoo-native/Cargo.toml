@@ -1,0 +1,23 @@
+[package]
+name = "zoo-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+base64 = "0.22"
+blurhash = "0.2"
+getrandom = "0.4.3"
+nsh-core = "0.12.0"
+# TextView の数式組版（RaTeX）とコード色付けをテストランナーでも有効にする。
+nsh-base = { version = "0.12.0", default-features = false, features = ["math", "highlight"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1.9.0"
+zoo-crypto = { path = "../../../crates/zoo-crypto" }
+zoo2-client-types = { path = "../../../client-types" }
+qrcodegen = "1.8.0"
+rqrr = "0.11.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

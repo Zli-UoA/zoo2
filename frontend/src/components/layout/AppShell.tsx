@@ -1,5 +1,6 @@
 import { StartupShell } from "./StartupShell";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
+import { OmikujiProvider } from "./OmikujiDialog";
 import { OnboardingProvider } from "./OnboardingTour";
 import "./navigation";
 import { useRouter, useRouterState } from "@tanstack/react-router";
@@ -430,7 +431,14 @@ function AppShellContent({ children }: { children: ReactNode }) {
   );
 }
 
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({
+  children,
+  now,
+}: {
+  children: ReactNode;
+  /** 元日のおみくじの日付。テストと Storybook で固定する。 */
+  now?: () => Date;
+}) {
   const router = useRouter();
   const channelId = useRouterState({
     select: (state) => {
@@ -447,30 +455,32 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { currentUserId, isLoading } = useCurrentUser();
   if (isLoading && currentUserId === null) return <StartupShell />;
   return (
-    <OnboardingProvider
-      key={currentUserId ?? "anonymous"}
-      userId={currentUserId}
-      channelSelected={!!channelId}
-      onStepChange={async (step) => {
-        if (step === "welcome" || step === "channels") await router.navigate({ to: "/" });
-        if (step === "messages" && lastChannel.current)
-          await router.navigate({
-            to: "/channels/$channelId",
-            params: { channelId: lastChannel.current },
-          });
-        if (step === "notifications") await router.navigate({ to: "/notifications" });
-        if (step === "slack")
-          await router.navigate({
-            to: "/settings",
-            search: { tab: "workspace", section: "slack" },
-          });
-        if (step === "settings")
-          await router.navigate({ to: "/settings", search: { tab: "display" } });
-      }}
-    >
-      <CallScreenProvider>
-        <AppShellContent>{children}</AppShellContent>
-      </CallScreenProvider>
-    </OnboardingProvider>
+    <OmikujiProvider key={currentUserId ?? "anonymous"} userId={currentUserId} now={now}>
+      <OnboardingProvider
+        key={currentUserId ?? "anonymous"}
+        userId={currentUserId}
+        channelSelected={!!channelId}
+        onStepChange={async (step) => {
+          if (step === "welcome" || step === "channels") await router.navigate({ to: "/" });
+          if (step === "messages" && lastChannel.current)
+            await router.navigate({
+              to: "/channels/$channelId",
+              params: { channelId: lastChannel.current },
+            });
+          if (step === "notifications") await router.navigate({ to: "/notifications" });
+          if (step === "slack")
+            await router.navigate({
+              to: "/settings",
+              search: { tab: "workspace", section: "slack" },
+            });
+          if (step === "settings")
+            await router.navigate({ to: "/settings", search: { tab: "display" } });
+        }}
+      >
+        <CallScreenProvider>
+          <AppShellContent>{children}</AppShellContent>
+        </CallScreenProvider>
+      </OnboardingProvider>
+    </OmikujiProvider>
   );
 }

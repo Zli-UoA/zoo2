@@ -95,6 +95,7 @@ Compose for Android に廃止予定はなく、開発・検証・配布を継続
 | [共通カスタム絵文字サービス](docs/custom-emojis.md) | `Zli-UoA/emoji` 連携、停止・移行手順、gemoji ショートコード辞書 |
 | [AuthZ アカウントの絵文字とメンション](docs/account-emojis.md) | AuthZ 連携のアカウント絵文字・メンション表示仕様 |
 | [メッセージ翻訳](docs/translation.md) | 受信メッセージと送信前下書きの翻訳仕様 |
+| [元旦のおみくじ](docs/new-year-omikuji.md) | 元日の自動表示、ユーザーごとの固定結果、再表示の入口 |
 
 ### 通話・電話・外部連携・連合
 
