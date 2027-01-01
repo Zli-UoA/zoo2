@@ -106,6 +106,11 @@ class DeviceZoneSync(
     private val settling: StateFlow<Boolean>? = null,
     /** 読み直しが失敗して待ちが残っているときに、もう一度読む（[PresenceHub.retryOwn]）。 */
     private val readAgain: () -> Unit = {},
+    /**
+     * 保存の応答・読み込みからタイムゾーンを採った回数（[PresenceHub.zoneTakes]）。同じ値を採り直しても進むので、保存の
+     * 後に採った値かを知る。null なら [zone] の収集で数える。
+     */
+    private val zoneTakes: (() -> Int)? = null,
 ) {
     private var started = false
     private var stopped = false
@@ -127,6 +132,13 @@ class DeviceZoneSync(
      * 400 なら捨てる。
      */
     private var pendingFirst: String? = null
+    /** [unsure] を残したときの [takes]。これより後に採ったゾーンだけが、その検出の反映を確かめる。 */
+    private var unsureMark = 0
+    /** 送る間に、後の読み直しが [unsure] の反映を確かめた。その送り直しの応答も失ったら、反映済みとする。 */
+    private var confirmedWhileSending: String? = null
+    /** [zoneTakes] がないときに [zone] の収集で数える、タイムゾーンを採った回数。 */
+    private var seenTakes = 0
+    private fun takes() = zoneTakes?.invoke() ?: seenTakes
     /** 送る間に確かめ直しを頼まれた。送り終えたら確かめる。 */
     private var recheck = false
     /** [manualTurns] がないときに [zone] の収集で数える、手動になった回数。 */
@@ -174,6 +186,22 @@ class DeviceZoneSync(
         }
         if (!stopped) onFirst(applied)
     }
+
+    /**
+     * 応答を失った検出値を、保存の後に採ったゾーン（読み直し・保存の応答）が自動で同じ値を示したら、反映済みとして前回の
+     * 検出値に残し、送り直さない（後で別の端末が保存したゾーンを上書きしない）。保存の前から示していた値では確かめない。
+     */
+    private fun confirmUnsure() {
+        val sent = unsure ?: return
+        val current = zone.value ?: return
+        if (settling?.value == true || !current.automatic || current.name != sent || takes() <= unsureMark) return
+        unsure = null
+        retry?.cancel()
+        cooling = false
+        retryAfterRead = false
+        store.write(sent)
+        if (sending) confirmedWhileSending = sent
+    }
     private var retry: Job? = null
     private var watch: Job? = null
     private var settle: Job? = null
@@ -187,9 +215,11 @@ class DeviceZoneSync(
         watch = scope.launch {
             zone.collect {
                 if (it?.automatic == false) seenManual++
+                seenTakes++
                 // 手動になったら、待っている送り直しもやめる。
                 forgetIfTurnedManual()
                 confirmPendingFirst()
+                confirmUnsure()
                 if (it?.automatic == true) check()
             }
         }
@@ -199,6 +229,7 @@ class DeviceZoneSync(
                 flow.collect {
                     if (it) return@collect
                     confirmPendingFirst()
+                    confirmUnsure()
                     // 待ってから送り直す確認が読み直しを待っていたら、その送り直しとして確かめる（ほかの契機には持ち越さない）。
                     retrying = retryAfterRead
                     retryAfterRead = false
@@ -232,6 +263,8 @@ class DeviceZoneSync(
         }
         // 読み直しの後の確認でなければ、待っていた送り直しの印を持ち越さない。
         retryAfterRead = false
+        // 同じゾーンを採り直したときは収集が動かないので、ここでも確かめる。
+        confirmUnsure()
         val current = zone.value ?: return
         if (!current.automatic) return
         if (cooling) return
@@ -245,6 +278,7 @@ class DeviceZoneSync(
             ZoneAction.Send -> Unit
         }
         sending = true
+        confirmedWhileSending = null
         if (current.name == null) pendingFirst = detected
         val turns = knownTurns
         val again = retrying
@@ -274,8 +308,13 @@ class DeviceZoneSync(
                     unsure = null
                     pendingFirst = null
                     settleDetection()
+                } else if (confirmedWhileSending == detected) {
+                    // 送る間に、後の読み直しが自動で同じゾーンを示した。この応答を失っても反映済みとする（前回の検出値は
+                    // 確かめたときに残した）。
+                    unsure = null
                 } else {
                     unsure = detected
+                    unsureMark = takes()
                     cooling = true
                     retry?.cancel()
                     retry = scope.launch {
@@ -290,6 +329,7 @@ class DeviceZoneSync(
                 }
             } finally {
                 sending = false
+                confirmedWhileSending = null
             }
             // 送る間に端末の値が変わっていれば（ACTION_TIMEZONE_CHANGED など）、送り終えたところで確かめる。
             if (recheck) {

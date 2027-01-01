@@ -372,6 +372,77 @@ class TimeZonesTest {
     }
 
     @Test
+    fun aLostDetectionShownByALaterReadIsKeptAndNotResent() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        val sync = sync(account, store, { "Europe/Paris" })
+        account.fail = IllegalStateException("timeout")
+        sync.start()
+        runCurrent()
+        assertEquals(1, account.sent.size)
+        // 保存の後の読み直しが、自動で同じゾーンを示した。届いていたので、前回の検出値にして送り直さない。
+        account.fail = null
+        account.zone.value = OwnZone("Europe/Paris", true)
+        runCurrent()
+        assertEquals("Europe/Paris", store.value)
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        runCurrent()
+        sync.check()
+        runCurrent()
+        assertEquals(1, account.sent.size)
+    }
+
+    @Test
+    fun aZoneShownBeforeTheSaveDoesNotConfirmIt() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        var device = "Europe/Paris"
+        val sync = sync(account, store, { device })
+        account.fail = IllegalStateException("timeout")
+        sync.start()
+        runCurrent()
+        // 端末が前回の値に戻った。結果の分からない保存の後なので送るが、その応答も失った。
+        device = "Asia/Tokyo"
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        runCurrent()
+        assertEquals(listOf("Europe/Paris" to null, "Asia/Tokyo" to null), account.sent)
+        // 示している Asia/Tokyo は保存の前から示していた値。反映を確かめたことにせず、次の確認で送る。
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        account.fail = null
+        sync.check()
+        runCurrent()
+        assertEquals(3, account.sent.size)
+        assertEquals("Asia/Tokyo", store.value)
+    }
+
+    @Test
+    fun aReadShownDuringARetryWhoseAnswerIsAlsoLostCountsAsApplied() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        val sync = sync(account, store, { "Europe/Paris" })
+        account.fail = IllegalStateException("timeout")
+        sync.start()
+        runCurrent()
+        // 送り直しの応答を待つ間に、読み直しが自動で同じゾーンを示した。送り直しの応答も失った。
+        account.gate = CompletableDeferred()
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        runCurrent()
+        assertEquals(2, account.sent.size)
+        account.zone.value = OwnZone("Europe/Paris", true)
+        runCurrent()
+        account.gate!!.complete(Unit)
+        runCurrent()
+        // 反映済みとし、後の確認でも送らない。
+        account.gate = null
+        account.fail = null
+        advanceTimeBy(5 * minute)
+        sync.check()
+        runCurrent()
+        assertEquals(2, account.sent.size)
+        assertEquals("Europe/Paris", store.value)
+    }
+
+    @Test
     fun aFirstZoneResentAfterALostAnswerIsAnnouncedExactlyOnce() = runTest {
         val account = Account()
         val first = mutableListOf<String>()

@@ -250,8 +250,13 @@ class PresenceHub(
         zoneState.value = null
     }
 
+    /** 保存の応答・読み込みからタイムゾーンを採った回数（同じ値でも進める）。[DeviceZoneSync] が、保存の後に採った値かを知る。 */
+    var zoneTakes = 0
+        private set
+
     private fun showZone(value: OwnZone) {
         if (!value.automatic && zoneState.value?.automatic != false) manualZoneTurns++
+        zoneTakes++
         zoneState.value = value
     }
     /**

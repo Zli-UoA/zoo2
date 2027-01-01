@@ -289,7 +289,8 @@ class Session(
             // 初めて自動で設定したら、全員に公開され、地域を推測できることを伝える（Web・TUI と同じ文）。
             // 長い文なので Web と同じく 15 秒示す。
             onFirst = { zone -> showToast(t("userStatus.zoneApplied", "zone" to zone), durationMillis = 15_000L) },
-            manualTurns = { presence.manualZoneTurns }, settling = presence.zoneSettling, readAgain = presence::retryOwn)
+            manualTurns = { presence.manualZoneTurns }, settling = presence.zoneSettling, readAgain = presence::retryOwn,
+            zoneTakes = { presence.zoneTakes })
     }
 
     /**
