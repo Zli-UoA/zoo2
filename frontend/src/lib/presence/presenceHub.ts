@@ -676,8 +676,10 @@ export class PresenceHub {
    */
   private recordActivity(immediate = false) {
     const now = Date.now();
-    if (!immediate && now - this.lastActivityWrite < ACTIVITY_WRITE_MS) return;
+    // The first operation after the lease ran out resumes the sender even within the write
+    // interval (an operation just before the lapse was written while sends were failing).
     const resumed = !shouldSend(now, this.lastActivity(), this.lastSent);
+    if (!immediate && !resumed && now - this.lastActivityWrite < ACTIVITY_WRITE_MS) return;
     this.writeActivity(now);
     if (immediate || resumed) void this.heartbeat("immediate");
   }
@@ -1041,6 +1043,9 @@ export class PresenceHub {
       // generation). A heartbeat accepted meanwhile is newer than the presence read here.
       const current = profile.profile_rev !== undefined || gen === this.ownGen;
       this.readFailed = false;
+      // A read answered: the retry of a held read is not needed (a later hold arms its own).
+      window.clearTimeout(this.heldReadTimer);
+      this.heldReadTimer = undefined;
       const before = { rev: this.own.rev, override: this.own.override };
       // A clear of the own lamp meanwhile is newer too: the read does not light it again.
       if (!this.stopped && current) {

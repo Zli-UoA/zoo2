@@ -2961,7 +2961,7 @@ dependencies = [
 
 [[package]]
 name = "zoo2-tui"
-version = "0.36.11"
+version = "0.37.0"
 dependencies = [
  "anyhow",
  "crossterm",
