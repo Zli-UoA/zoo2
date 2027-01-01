@@ -11,8 +11,9 @@ import { SearchPane } from "../search/SearchPane";
 import { TopBar } from "./LoginScreen";
 import { NoticeBanner } from "./Notices";
 import type { Pane } from "./prelude";
+import type { UpdaterController } from "../src/updater";
 
-export function SignedInApp(props: { session: Session; settingsOpen: Signal<boolean> }) {
+export function SignedInApp(props: { session: Session; updater: UpdaterController; settingsOpen: Signal<boolean> }) {
   const session = props.session;
   const pane = signal<Pane>("channels");
   const homeOpenRequest = signal<{
@@ -54,6 +55,7 @@ export function SignedInApp(props: { session: Session; settingsOpen: Signal<bool
       session.refreshApubNotifications();
       session.refreshNotificationPermission();
       session.refreshDndUntil();
+      props.updater.onForeground();
     });
   });
   effect(() => {

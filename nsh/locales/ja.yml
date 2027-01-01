@@ -1580,3 +1580,36 @@ common:
   logout: ログアウト
   error: エラーが発生しました。
   dismissed: 閉じる
+
+updater:
+  title: 更新
+  currentVersion: "バージョン %{version}（ビルド %{build}）"
+  runningPackage: "適用中のコード %{version}（ビルド %{build}）"
+  runtime: "NSH ランタイム %{version}"
+  autoCheck: 自動で更新を確認する
+  autoCheckHint: 起動時、一定時間ごと、前面に戻ったときに確認します。
+  check: 更新を確認
+  checking: 更新を確認しています…
+  upToDate: 最新の状態です。
+  packageAvailable: "更新 %{version}（ビルド %{build}）があります。"
+  shellAvailable: "バージョン %{version} があります。"
+  downloading: "ダウンロード中… %{percent}%"
+  downloadingUnknown: ダウンロード中…
+  downloadingShort: ダウンロード中…
+  installing: インストール中…
+  packageReady: 更新の準備ができました。次回の起動時に適用されます。
+  restartNow: 再起動して適用
+  restarting: 再起動しています…
+  restartConfirmTitle: 今すぐ更新を適用しますか？
+  restartConfirmDescription: Zoo を再起動します。下書きと設定は残りますが、進行中の通話やアップロードは停止します。
+  shellInstallQuit: 終了時にインストール
+  shellInstallRestart: 再起動してインストール
+  shellInstalledOnQuit: Zoo を終了するときに更新をインストールします。
+  openDownload: ダウンロードページを開く
+  errors:
+    network: 更新サーバーに接続できませんでした。通信状況を確認して、もう一度お試しください。
+    signature: 更新の署名またはチェックサムを検証できなかったため、適用しませんでした。
+    unavailable: この端末ではこの更新を自動インストールできません。
+    permission: Android の設定で Zoo に「不明なアプリのインストール」を許可してから、もう一度お試しください。
+    cancelled: 更新はキャンセルされました。
+    failed: 更新に失敗しました。しばらくしてからもう一度お試しください。

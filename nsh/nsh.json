@@ -8,6 +8,15 @@
   ],
   "build": 1,
   "nsh": ">=0.12.0, <0.13",
+  "updater": {
+    "url": "https://github.com/Zli-UoA/zoo2/releases/download/nsh-updater/latest.json",
+    "publicKey": "shcwBbLMcZlddTOMHKCwfwzBBJ+FctclvhXSdNtu/Vw=",
+    "packages": {
+      "roots": [
+        "1q09ZJEDJfB4vdHWPclQEguf1x81LCh2V78wrXRUHB4="
+      ]
+    }
+  },
   "window": {
     "title": "Zoo NSH",
     "defaultSize": {

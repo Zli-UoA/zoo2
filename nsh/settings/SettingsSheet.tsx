@@ -15,8 +15,10 @@ import { AppsSettingsScreen } from "../apps/AppsPanel";
 import { EmojiSettingsPanel, NativePushSettings, WebPushSettings } from "./EmojiSettingsPanel";
 import { NotificationKeywordsPanel } from "./NotificationKeywordsPanel";
 import { EncryptionSettingsPanel } from "./EncryptionSettingsPanel";
+import { UpdaterSettingsPanel } from "./UpdaterSettings";
+import type { UpdaterController } from "../src/updater";
 
-export function SettingsSheet(props: { session: Session; open: Signal<boolean> }) {
+export function SettingsSheet(props: { session: Session; updater: UpdaterController; open: Signal<boolean> }) {
   const session = props.session;
   const selectedLocale = signal<string | null>(null);
   const view = signal<"main" | "keywords" | "emojis" | "admin" | "apps" | "sip">("main");
@@ -329,6 +331,9 @@ export function SettingsSheet(props: { session: Session; open: Signal<boolean> }
               : t("settings.connection")}
           </Text>
         </View>
+        <If when={props.updater.state().supported}>
+          <UpdaterSettingsPanel session={session} updater={props.updater} />
+        </If>
         <EncryptionSettingsPanel session={session} open={props.open} revStarted={revStarted} />
         <View class="gap-2 rounded-xl border border-border p-3">
           <Text class="text-xs font-medium uppercase tracking-wide text-muted-foreground">

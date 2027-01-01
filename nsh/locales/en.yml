@@ -1583,3 +1583,36 @@ common:
   logout: Sign out
   error: Something went wrong.
   dismissed: Dismiss
+
+updater:
+  title: Updates
+  currentVersion: "Version %{version} (build %{build})"
+  runningPackage: "Code package %{version} (build %{build})"
+  runtime: "NSH runtime %{version}"
+  autoCheck: Automatically check for updates
+  autoCheckHint: Check at startup, periodically, and when Zoo returns to the foreground.
+  check: Check for updates
+  checking: Checking for updates…
+  upToDate: Zoo is up to date.
+  packageAvailable: "Update %{version} (build %{build}) is available."
+  shellAvailable: "Version %{version} is available."
+  downloading: "Downloading… %{percent}%"
+  downloadingUnknown: Downloading…
+  downloadingShort: Downloading…
+  installing: Installing…
+  packageReady: The update is ready. It will be applied the next time you start Zoo.
+  restartNow: Restart and apply
+  restarting: Restarting…
+  restartConfirmTitle: Apply the update now?
+  restartConfirmDescription: Zoo will restart. Drafts and settings are kept, but calls and uploads in progress will stop.
+  shellInstallQuit: Install on quit
+  shellInstallRestart: Restart and install
+  shellInstalledOnQuit: The update will be installed when you quit Zoo.
+  openDownload: Open download page
+  errors:
+    network: Couldn't reach the update server. Check your connection and try again.
+    signature: The update signature or checksum couldn't be verified. The update wasn't applied.
+    unavailable: This update can't be installed automatically on this device.
+    permission: 'Allow "Install unknown apps" for Zoo in Android settings, then try again.'
+    cancelled: The update was cancelled.
+    failed: The update failed. Try again later.

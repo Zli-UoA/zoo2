@@ -169,6 +169,29 @@ jobs:
             case "$images $connect" in *avater.zliusercontent.com*) echo "Avatar CSP override was ignored" >&2; exit 1 ;; esac
           done
 
+      - name: Check NSH Web under /nsh/
+        run: |
+          headers=$(docker compose --project-directory . -f infra/compose.stack.yaml exec -T frontend \
+            wget -S -O - "http://127.0.0.1:3000/nsh/" 2>&1)
+          printf "%s" "$headers" | grep -q "<html"
+          printf "%s" "$headers" | grep -qi "X-Content-Type-Options: nosniff"
+          printf "%s" "$headers" | grep -qi "Referrer-Policy: strict-origin-when-cross-origin"
+          printf "%s" "$headers" | grep -qi "X-Frame-Options: DENY"
+          printf "%s" "$headers" | grep -qi "Cache-Control: no-cache"
+          printf "%s" "$headers" | grep -q "Content-Security-Policy:"
+          printf "%s" "$headers" | grep -q "script-src 'self' 'wasm-unsafe-eval' blob:"
+          printf "%s" "$headers" | grep -q "connect-src 'self' data: blob: https:"
+          manifest=$(docker compose --project-directory . -f infra/compose.stack.yaml exec -T frontend \
+            wget -S -O - "http://127.0.0.1:3000/nsh/manifest.webmanifest" 2>&1)
+          printf "%s" "$manifest" | grep -qi "Content-Type: application/manifest+json"
+          printf "%s" "$manifest" | grep -q "Zoo NSH"
+          worker=$(docker compose --project-directory . -f infra/compose.stack.yaml exec -T frontend \
+            find /usr/share/nginx/html/nsh -maxdepth 1 -name 'host.*.js' -print -quit)
+          test -n "$worker"
+          headers=$(docker compose --project-directory . -f infra/compose.stack.yaml exec -T frontend \
+            wget -S -O /dev/null "http://127.0.0.1:3000/nsh/${worker##*/}" 2>&1)
+          printf "%s" "$headers" | grep -Eqi "Content-Type: (text|application)/javascript"
+
       - name: Check .mjs assets are served as JavaScript
         run: |
           # PDF.js の worker（.mjs）は module worker として読み込むため、JavaScript の

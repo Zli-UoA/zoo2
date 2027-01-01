@@ -1,0 +1,363 @@
+name: CD NSH Release
+on:
+  workflow_dispatch:
+    inputs:
+      verify_only:
+        description: ビルドと署名・manifest 生成だけを検証し、GitHub Release を公開しない
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "nsh/**"
+      - "crates/zoo-crypto/**"
+      - "client-types/**"
+      - "flake.nix"
+      - "flake.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - ".github/workflows/cd-nsh-release.yaml"
+permissions:
+  contents: read
+concurrency:
+  group: ${{ inputs.verify_only && format('nsh-release-verify-{0}', github.ref) || 'nsh-release' }}
+  cancel-in-progress: false
+# nsh/nsh.json の version を上げて main に入れると、nsh-v<version> の GitHub Release を作り、
+# 署名付きの latest.json を固定のプリリリース nsh-updater へ置き直します。
+# 同じ version のリリースがすでにあれば何もしません。
+# 秘密鍵は zoo2-infra の github/zoo2-nsh/*.sops.yaml が正本です。
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'workflow_dispatch' && inputs.verify_only)
+    environment: nsh-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
+      tag: ${{ steps.version.outputs.tag }}
+      run_build: ${{ steps.version.outputs.run_build }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check version and signing keys
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERIFY_ONLY: ${{ inputs.verify_only || false }}
+          HAS_UPDATE_KEY: ${{ secrets.NSH_UPDATE_KEY != '' }}
+          HAS_RELEASE_KEY: ${{ secrets.NSH_RELEASE_KEY != '' }}
+          HAS_RELEASE_CERT: ${{ secrets.NSH_RELEASE_CERT != '' }}
+          HAS_ANDROID_KEYSTORE: ${{ secrets.NSH_ANDROID_KEYSTORE_BASE64 != '' }}
+          HAS_ANDROID_PASSWORD: ${{ secrets.NSH_ANDROID_KEYSTORE_PASSWORD != '' }}
+          HAS_ANDROID_ALIAS: ${{ secrets.NSH_ANDROID_KEY_ALIAS != '' }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import json; print(json.load(open("nsh/nsh.json"))["version"])')
+          build=$(python3 -c 'import json; print(json.load(open("nsh/nsh.json"))["build"])')
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::nsh/nsh.json の version が semver ではありません: $version"
+            exit 1
+          fi
+          if ! [[ "$build" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::nsh/nsh.json の build が正の整数ではありません: $build"
+            exit 1
+          fi
+          tag="nsh-v$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+          keys_ok=true
+          if [ "$HAS_UPDATE_KEY" != true ] || [ "$HAS_RELEASE_KEY" != true ] || [ "$HAS_RELEASE_CERT" != true ] || [ "$HAS_ANDROID_KEYSTORE" != true ] || [ "$HAS_ANDROID_PASSWORD" != true ] || [ "$HAS_ANDROID_ALIAS" != true ]; then
+            keys_ok=false
+          fi
+
+          if [ "$VERIFY_ONLY" = true ]; then
+            if [ "$keys_ok" != true ]; then
+              echo "::error::検証に必要な署名鍵の Secrets が不足しています（nsh-release Environment）。"
+              exit 1
+            fi
+            echo "run_build=true" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "ビルドと署名・manifest 生成だけを検証し、Release は公開しません。" >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$keys_ok" != true ]; then
+            echo "署名鍵の Secrets が不足しているため、リリースを作りません（nsh-release Environment）。" >> "$GITHUB_STEP_SUMMARY"
+            echo "run_build=false" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          elif gh release view "$tag" > /dev/null 2>&1; then
+            echo "$tag はリリース済みです。nsh/nsh.json の version を上げると次のリリースを作ります。" >> "$GITHUB_STEP_SUMMARY"
+            echo "run_build=false" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_build=true" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  linux:
+    needs: version
+    if: needs.version.outputs.run_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Build Linux package
+        run: |
+          set -euo pipefail
+          mkdir -p dist/linux
+          nix develop -c bash -euo pipefail -c 'cd nsh && nsh package --target linux -o "$GITHUB_WORKSPACE/dist/linux"'
+          ls -l dist/linux
+          test "$(find dist/linux -maxdepth 1 -name 'Zoo-NSH-*-linux-*.tar.gz' | wc -l)" -eq 1
+      - name: Upload Linux package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nsh-linux
+          path: dist/linux/Zoo-NSH-*-linux-*.tar.gz
+          if-no-files-found: error
+
+  tui:
+    needs: version
+    if: needs.version.outputs.run_build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Build TUI package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/tui
+          nix develop -c bash -euo pipefail -c 'cd nsh && nsh package --target tui -o "$GITHUB_WORKSPACE/dist/tui"'
+          mv dist/tui/"Zoo NSH.tar.gz" "dist/tui/Zoo-NSH-${VERSION}-tui-linux-x86_64.tar.gz"
+          ls -l dist/tui
+          test -s "dist/tui/Zoo-NSH-${VERSION}-tui-linux-x86_64.tar.gz"
+      - name: Upload TUI package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nsh-tui
+          path: dist/tui/Zoo-NSH-*-tui-linux-*.tar.gz
+          if-no-files-found: error
+
+  android:
+    needs: version
+    if: needs.version.outputs.run_build == 'true'
+    environment: nsh-release
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, armeabi-v7a, x86_64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Build signed Android APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.NSH_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.NSH_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.NSH_ANDROID_KEY_ALIAS }}
+          ABI: ${{ matrix.abi }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KEYSTORE="$RUNNER_TEMP/nsh-release.p12"
+          cleanup() { rm -f "$KEYSTORE"; }
+          trap cleanup EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE"
+          export NSH_KEYSTORE_PASSWORD="$KEYSTORE_PASSWORD"
+          export NSH_KEYSTORE_PATH="$KEYSTORE" NSH_KEY_ALIAS="$KEY_ALIAS" NSH_ABI="$ABI"
+          mkdir -p dist/android
+          nix develop .#android -c bash -euo pipefail -c '
+            cd nsh
+            nsh package --target android --abi "$NSH_ABI" --keystore "$NSH_KEYSTORE_PATH" --key-alias "$NSH_KEY_ALIAS" -o "$GITHUB_WORKSPACE/dist/android"
+            cd "$GITHUB_WORKSPACE"
+            ls -l dist/android
+            APK=$(find dist/android -maxdepth 1 -name "Zoo-NSH-*-android-*.apk" -print -quit)
+            test -n "$APK"
+            APKSIGNER=$(find "$ANDROID_HOME" -path "*/build-tools/*/apksigner" -type f | sort | tail -1)
+            "$APKSIGNER" verify --print-certs "$APK" | tee "$RUNNER_TEMP/apksigner.txt"
+            grep -Fq "Signer #1 certificate SHA-256 digest: 13d5b6f2496e66d5d1b89df79ee64e54eee80185a1193197883cf880a14930c6" "$RUNNER_TEMP/apksigner.txt"
+          '
+          find dist/android -maxdepth 1 -name 'Zoo-NSH-*-android-*.apk' -print
+          test "$(find dist/android -maxdepth 1 -name 'Zoo-NSH-*-android-*.apk' | wc -l)" -eq 1
+      - name: Upload Android APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nsh-android-${{ matrix.abi }}
+          path: dist/android/Zoo-NSH-*-android-*.apk
+          if-no-files-found: error
+
+  ota:
+    needs: version
+    if: needs.version.outputs.run_build == 'true'
+    environment: nsh-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Publish signed OTA package
+        env:
+          RELEASE_KEY: ${{ secrets.NSH_RELEASE_KEY }}
+          RELEASE_CERT: ${{ secrets.NSH_RELEASE_CERT }}
+          VERSION: ${{ needs.version.outputs.version }}
+          BUILD: ${{ needs.version.outputs.build }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KEY="$RUNNER_TEMP/ota-release.secret"
+          CERT="$RUNNER_TEMP/ota-release.cert"
+          cleanup() { rm -f "$KEY" "$CERT"; }
+          trap cleanup EXIT
+          printf '%s\n' "$RELEASE_KEY" > "$KEY"
+          printf '%s\n' "$RELEASE_CERT" > "$CERT"
+          export NSH_RELEASE_KEY_PATH="$KEY" NSH_RELEASE_CERT_PATH="$CERT" NSH_VERSION_VALUE="$VERSION" NSH_BUILD_VALUE="$BUILD"
+          mkdir -p dist/ota
+          nix develop -c bash -euo pipefail -c '
+            cd nsh
+            nsh publish --key "$NSH_RELEASE_KEY_PATH" --cert "$NSH_RELEASE_CERT_PATH" --app-version "$NSH_VERSION_VALUE" --build "$NSH_BUILD_VALUE" -o "$GITHUB_WORKSPACE/dist/ota/works.zli.zoo.nsh-${NSH_BUILD_VALUE}.nshpkg"
+            nsh verify --root "$GITHUB_WORKSPACE/nsh/keys/root.pub" "$GITHUB_WORKSPACE/dist/ota/works.zli.zoo.nsh-${NSH_BUILD_VALUE}.nshpkg"
+          '
+          ls -l dist/ota
+      - name: Upload OTA package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nsh-ota
+          path: dist/ota/*.nshpkg
+          if-no-files-found: error
+
+  release:
+    needs: [version, linux, tui, android, ota]
+    if: >-
+      !cancelled() &&
+      needs.version.outputs.run_build == 'true' &&
+      needs.linux.result == 'success' &&
+      needs.tui.result == 'success' &&
+      needs.android.result == 'success' &&
+      needs.ota.result == 'success'
+    environment: nsh-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Download artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: dist/downloads
+          merge-multiple: true
+      - name: Write update manifest
+        env:
+          UPDATE_KEY: ${{ secrets.NSH_UPDATE_KEY }}
+          VERSION: ${{ needs.version.outputs.version }}
+          BUILD: ${{ needs.version.outputs.build }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KEY="$RUNNER_TEMP/update.secret"
+          cleanup() { rm -f "$KEY"; }
+          trap cleanup EXIT
+          printf '%s\n' "$UPDATE_KEY" > "$KEY"
+          mkdir -p dist/assets dist/manifest
+          find dist/downloads -maxdepth 2 -type f \( -name '*.tar.gz' -o -name 'Zoo-NSH-*-android-*.apk' -o -name '*.nshpkg' \) -exec cp {} dist/assets/ \;
+          ls -lh dist/assets
+          PACKAGE=$(find dist/assets -maxdepth 1 -name '*.nshpkg' -print -quit)
+          mapfile -t ARCHIVES < <(find dist/assets -maxdepth 1 \( \( -name 'Zoo-NSH-*-linux-*.tar.gz' ! -name '*-tui-*' \) -o -name 'Zoo-NSH-*-android-*.apk' \) -print | sort)
+          test -n "$PACKAGE"
+          test "${#ARCHIVES[@]}" -ge 2
+          export NSH_UPDATE_KEY_PATH="$KEY" NSH_VERSION_VALUE="$VERSION" NSH_BUILD_VALUE="$BUILD" NSH_PACKAGE_PATH="$PACKAGE"
+          export NSH_BASE_URL="https://github.com/${{ github.repository }}/releases/download/$TAG"
+          nix develop -c bash -euo pipefail -c '
+            cd nsh
+            nsh update-manifest "${@}" --package "$NSH_PACKAGE_PATH" --notes "$GITHUB_WORKSPACE/nsh/CHANGES.md" --notes "ja=$GITHUB_WORKSPACE/nsh/CHANGES.ja.md" --key "$NSH_UPDATE_KEY_PATH" --base-url "$NSH_BASE_URL" -o "$GITHUB_WORKSPACE/dist/manifest"
+          ' _ "${ARCHIVES[@]}"
+          ls -lh dist/manifest
+          test -s dist/manifest/latest.json
+          test -s dist/manifest/latest.json.sig
+          python3 - <<'PY'
+          import json, os
+          manifest = json.load(open("dist/manifest/latest.json"))
+          assert manifest["id"] == "works.zli.zoo.nsh", manifest.get("id")
+          assert manifest["version"] == os.environ["VERSION"], manifest.get("version")
+          assert manifest.get("package", {}).get("build") == int(os.environ["BUILD"]), manifest.get("package")
+          assert manifest.get("platforms"), manifest.get("platforms")
+          print("manifest ok")
+          PY
+      - name: Upload verify artifacts
+        if: inputs.verify_only == true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nsh-release-verify
+          path: |
+            dist/assets
+            dist/manifest
+          if-no-files-found: error
+      - name: Publish release
+        if: needs.version.outputs.publish == 'true' && inputs.verify_only != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          notes=(dist/manifest/notes*.md)
+          gh release create "$TAG" dist/assets/* "${notes[@]}" \
+            --target "$GITHUB_SHA" \
+            --title "Zoo NSH v$VERSION" \
+            --notes-file nsh/CHANGES.ja.md \
+            --latest=false
+          if ! gh release view nsh-updater > /dev/null 2>&1; then
+            gh release create nsh-updater \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "Zoo NSH 更新チャネル" \
+              --notes "Zoo NSH の自動更新が読む manifest を置くチャネルです。"
+          fi
+          gh release upload nsh-updater dist/manifest/* --clobber
