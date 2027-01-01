@@ -742,20 +742,21 @@ impl Core {
                 .and_then(Result::ok)
                 .flatten();
                 // 名前を引く間に通知の一時停止が反映された（または保存の結果が分からなくなった）
-                // なら、出さずに閉じる。出した後のトーストはそのまま。
-                {
-                    let mut inner = pending_core.inner.lock().await;
-                    if call_paused(inner.dnd_until, inner.dnd_settling, now_utc()) {
-                        if let Some(toast) = inner.call_toasts.remove(&pending_id) {
-                            toast.close();
-                        }
-                        return;
+                // なら、出さずに閉じる。出すのも同じロックの中で行う。一時停止の反映（ロックの中で
+                // トーストを閉じる）は、その前なら出さず、その後なら出したものを閉じる。
+                let mut inner = pending_core.inner.lock().await;
+                if call_paused(inner.dnd_until, inner.dnd_settling, now_utc()) {
+                    if let Some(toast) = inner.call_toasts.remove(&pending_id) {
+                        toast.close();
                     }
+                    return;
                 }
+                // OS への表示は別のスレッドで行うので、ロックを持ったまま呼んでも待たない。
                 match name {
                     Some(name) => toast::show_call_invite(&handle, &name, "着信", actions),
                     None => toast::show_call_invite(&handle, &title, &body, actions),
                 }
+                drop(inner);
             });
         }
         // Shape から消えなかったときの保険。受け取った時刻 + 招待の長さ + 数秒で閉じる。
