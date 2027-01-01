@@ -337,15 +337,18 @@ fun UserStatusEditorSheet(
                                     state.failed = false
                                 }
                             }
-                            .padding(horizontal = PopupDesign.gap),
+                            .padding(horizontal = PopupDesign.gap, vertical = PopupDesign.actionGap),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(PopupDesign.actionGap),
                     ) {
-                        Text(label, Modifier.weight(1f), color = if (hasStatus) colors.foreground else colors.inputHint,
-                            fontWeight = if (selected) AndroidWeights.emphasis else AndroidWeights.label)
-                        // 指定した日時が過ぎていたら、保存できない理由として強調する（下に文でも示す）。
-                        detail?.let { Text(it, color = if (option == StatusExpiry.Custom && (state.customAt ?: 0) <= at) colors.destructive
-                            else colors.secondary, fontSize = UserStatusDesign.noteSize) }
+                        // 選択肢名と期限の補足を 1 つの列にまとめ、残りの幅を与える（長い期限や大きな文字でも名前を押し込めない）。
+                        Column(Modifier.weight(1f)) {
+                            Text(label, color = if (hasStatus) colors.foreground else colors.inputHint,
+                                fontWeight = if (selected) AndroidWeights.emphasis else AndroidWeights.label)
+                            // 指定した日時が過ぎていたら、保存できない理由として強調する（下に文でも示す）。
+                            detail?.let { Text(it, color = if (option == StatusExpiry.Custom && (state.customAt ?: 0) <= at) colors.destructive
+                                else colors.secondary, fontSize = UserStatusDesign.noteSize) }
+                        }
                         Box(Modifier.size(AndroidControlSize.inlineIcon)) {
                             if (selected) UiGlyph(UiIcon.Check, colors.foreground, AndroidControlSize.inlineIcon)
                         }
