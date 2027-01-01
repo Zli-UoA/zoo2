@@ -1681,6 +1681,38 @@ class PresenceHubTest {
     }
 
     @Test
+    fun anAnsweredReadCancelsTheHeldReadRetrySoALaterHoldWaitsTheFullInterval() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // 停止の保存も読み直しも失敗し、30秒後の読み直しを予約した。
+        server.failProfile = true
+        assertTrue(runCatching { hub.pauseNotifications(testScheduler.currentTime + 60 * minute) }.isFailure)
+        runCurrent()
+        assertTrue(hub.own.value.pauseUnsettled)
+        // 10秒後、ほかの読み込み（前面への復帰など）が答えて保留が解けた。
+        advanceTimeBy(10 * second)
+        server.failProfile = false
+        hub.loadOwn(fresh = true)
+        runCurrent()
+        assertFalse(hub.own.value.pauseUnsettled)
+        // 20秒後、次の停止の保存と読み直しがまた失敗した。その読み直しは、この失敗から30秒後に行う（前の予約で早めない）。
+        advanceTimeBy(10 * second)
+        server.failProfile = true
+        assertTrue(runCatching { hub.pauseNotifications(testScheduler.currentTime + 60 * minute) }.isFailure)
+        runCurrent()
+        val reads = server.reads().size
+        advanceTimeBy(PRESENCE_HELD_READ_RETRY_MS - 1)
+        runCurrent()
+        assertEquals(reads, server.reads().size, "答えた読み込みで前の予約を取り消す")
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(reads + 1, server.reads().size)
+    }
+
+    @Test
     fun openingTheMenuDuringAReadReadsAgainAfterItOnlyWhileTheSettingsAreStillStale() = runTest {
         val server = Server(this)
         server.rev = 5
