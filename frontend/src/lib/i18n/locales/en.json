@@ -2944,5 +2944,29 @@
   "homeVisibility": {
     "label": "Show Home",
     "description": "When off, Home and ActivityPub (federation) features are hidden. This setting applies only to this device."
+  },
+  "omikuji": {
+    "title": "{{year}} New Year Omikuji",
+    "description": "Here is your fortune for the year. You can open it again anytime today.",
+    "wish": "Wishing you a wonderful year ahead",
+    "open": "Open your omikuji",
+    "ranks": {
+      "daikichi": "Great Blessing",
+      "chukichi": "Middle Blessing",
+      "shokichi": "Small Blessing",
+      "kichi": "Blessing",
+      "suekichi": "Future Blessing",
+      "kyo": "Bad Luck",
+      "daikyo": "Great Bad Luck"
+    },
+    "messages": {
+      "daikichi": "A great year to start anything. Share whatever comes to mind.",
+      "chukichi": "Steady effort is likely to pay off. Everyday conversations may bring good connections.",
+      "shokichi": "Small steps lead to happy results. Take a peek at a channel you have been curious about.",
+      "kichi": "A calm year to move at your own pace. Someone's words may become a new hint.",
+      "suekichi": "Your luck is on the rise from here. Take your time and go at your own pace.",
+      "kyo": "Resting is a strength too. Don't push yourself; take it easy.",
+      "daikyo": "Things can only go up from here. Keep smiling through the year."
+    }
   }
 }

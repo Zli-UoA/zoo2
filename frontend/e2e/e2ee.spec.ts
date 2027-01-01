@@ -9,6 +9,7 @@ import {
   type Page,
   type TestInfo,
 } from "@playwright/test";
+import { omikujiSeenInitScript } from "./omikuji-state";
 
 /**
  * E2EE の通し確認（#363）。2 人のユーザー（Alice、Bob）がそれぞれ 2 端末を使い、次を最後まで通す。
@@ -107,6 +108,7 @@ async function openDevice(browser: Browser, label: string, user: MockUser): Prom
     ignoreHTTPSErrors: true,
     locale: "ja-JP",
   });
+  await context.addInitScript(omikujiSeenInitScript);
   const page = await context.newPage();
   const device: Device = { label, user, context, page };
   page.on("pageerror", (error) => console.warn(`[${label}] pageerror:`, error.message));

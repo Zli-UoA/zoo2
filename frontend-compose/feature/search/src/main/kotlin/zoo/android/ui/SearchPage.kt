@@ -88,10 +88,17 @@ fun ColumnScope.SearchPage(
     Column(
         Modifier.align(Alignment.CenterHorizontally).widthIn(max = SearchDesign.maxWidth).fillMaxWidth(),
     ) {
-        Box(Modifier.padding(horizontal = SearchDesign.inset, vertical = SearchDesign.gap)) {
-            SearchField(state.text, colors, submit = { dispatch(AndroidUiAction.SubmitSearch) }) {
-                dispatch(AndroidUiAction.SearchMessages(it))
+        Row(
+            Modifier.padding(horizontal = SearchDesign.inset, vertical = SearchDesign.gap),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SearchDesign.gap),
+        ) {
+            Box(Modifier.weight(1f)) {
+                SearchField(state.text, colors, submit = { dispatch(AndroidUiAction.SubmitSearch) }) {
+                    dispatch(AndroidUiAction.SearchMessages(it))
+                }
             }
+            OmikujiHeaderAction(colors)
         }
         sessionActions?.invoke()
         LazyColumn(

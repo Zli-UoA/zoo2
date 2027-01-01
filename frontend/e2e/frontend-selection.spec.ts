@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
+import { omikujiSeenInitScript } from "./omikuji-state";
 
 for (const query of ["", "?frontend=compose"]) {
   test(`retired Compose selection opens React ${query || "from storage"}`, async ({ page }) => {
+    await page.addInitScript(omikujiSeenInitScript);
     const composeRequests: string[] = [];
     page.on("request", (request) => {
       if (new URL(request.url()).pathname.startsWith("/compose/"))

@@ -67,6 +67,14 @@ pub fn parse_channel_link(value: &str, app_base_url: &str) -> Option<LinkTarget>
     if channel_id.is_empty() {
         return None;
     }
+    // チャンネルノートのリンクはリンクカードやアプリ内のメッセージ移動の対象にしない
+    // （docs/mfm.md。Web ではノートを開き、Android では外部ブラウザーで開く）。
+    if link
+        .query_pairs()
+        .any(|(key, _)| key == "notes" || key == "note")
+    {
+        return None;
+    }
     let parameter = |name: &str| {
         link.query_pairs()
             .find(|(key, _)| key == name)
@@ -568,6 +576,22 @@ mod tests {
             let text = serde_json::to_string(&fetch).unwrap();
             assert_eq!(serde_json::from_str::<LinkedFetch>(&text).unwrap(), fetch);
         }
+    }
+
+    #[test]
+    fn channel_note_links_are_not_message_links() {
+        assert_eq!(
+            target("https://zli.chat/channels/general?notes=active"),
+            None
+        );
+        assert_eq!(
+            target("https://zli.chat/channels/general?message=m1&note=n1"),
+            None
+        );
+        assert_eq!(
+            target("https://zli.chat/channels/general?message=m1&label=メモ"),
+            Some(link())
+        );
     }
 
     #[test]

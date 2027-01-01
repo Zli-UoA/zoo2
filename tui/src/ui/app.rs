@@ -13,6 +13,7 @@ use tui_textarea::TextArea;
 use zoo2_client_core::{
     api::{AppCommand, MessageShortcut},
     links::{self, EncryptionCheck, LinkState, LinkTarget, LinkedFetch},
+    omikuji,
     poll::PollGate,
 };
 
@@ -373,6 +374,8 @@ struct FormatUndo {
 pub enum Mode {
     Forward(forwards::Form),
     Normal,
+    /// 元旦のおみくじ。
+    Omikuji,
     /// 入力欄に書いている。
     Insert,
     /// リアクションの絵文字 (ショートコードか絵文字そのもの) を入力している。
@@ -527,6 +530,14 @@ pub struct App {
     /// 最後に選んだ作成（チャンネル・DM・自分自身との DM）の番号。応答はこの番号と一致するときだけ開く。
     pub(crate) create_seq: u64,
     pub mode: Mode,
+    /// 元日だけ入る。おみくじを開ける日の年。
+    pub omikuji_year: Option<i16>,
+    /// おみくじを自動で開いた記録を置くディレクトリ。起動時に渡されなければ保存しない。
+    omikuji_dir: Option<std::path::PathBuf>,
+    /// 起動時の初期化が済んだか。テストで App::new だけを使うときは日付の再判定をしない。
+    omikuji_initialized: bool,
+    /// その年の自動表示を確認したか。操作中のモードでは保留し、通常モードに戻ってから判定する。
+    omikuji_checked_year: Option<i16>,
     pub sidebar_index: usize,
     pub active_threads: Vec<ThreadSummary>,
     pub archived_threads: Vec<ThreadSummary>,
@@ -722,6 +733,10 @@ impl App {
             self_dm_pending: false,
             create_seq: 0,
             mode: Mode::Normal,
+            omikuji_year: None,
+            omikuji_dir: None,
+            omikuji_initialized: false,
+            omikuji_checked_year: None,
             sidebar_index: 0,
             active_threads: Vec::new(),
             archived_threads: Vec::new(),
@@ -823,6 +838,63 @@ impl App {
         }
         app.refresh_pin_version();
         app
+    }
+
+    /// 元日ならおみくじを開けるようにする。そのアカウントでまだ見ていなければ、最初の一回だけ開く。
+    pub fn initialize_omikuji(
+        &mut self,
+        today: jiff::civil::Date,
+        config_dir: Option<&std::path::Path>,
+    ) {
+        self.omikuji_dir = config_dir.map(std::path::Path::to_path_buf);
+        self.omikuji_initialized = true;
+        self.omikuji_checked_year = None;
+        self.refresh_omikuji(today);
+    }
+
+    /// 今日が元日かを判定し直し、元日なら未表示のアカウントにだけ自動で開く。
+    /// 日付が変わって元日でなくなったら、開いていたおみくじを閉じて入口も消す。
+    /// 入力中や作成中の画面では割り込まず、通常モードに戻ってから改めて判定する。
+    fn refresh_omikuji(&mut self, today: jiff::civil::Date) {
+        let year = omikuji::new_year(today);
+        if year != self.omikuji_year {
+            self.omikuji_year = year;
+            self.omikuji_checked_year = None;
+        }
+        let Some(year) = year else {
+            if matches!(self.mode, Mode::Omikuji) {
+                self.mode = Mode::Normal;
+            }
+            return;
+        };
+        if self.omikuji_checked_year == Some(year) {
+            return;
+        }
+        if !matches!(self.mode, Mode::Normal) || self.devices.has_open_verification() {
+            return;
+        }
+        self.omikuji_checked_year = Some(year);
+        let path = self
+            .omikuji_dir
+            .as_ref()
+            .map(|dir| dir.join("omikuji.json"));
+        let seen = path
+            .as_deref()
+            .is_some_and(|path| read_omikuji_seen(path, &self.me.id) == Some(year));
+        if !seen {
+            self.mode = Mode::Omikuji;
+            self.record_omikuji_seen(year);
+        }
+    }
+
+    fn record_omikuji_seen(&self, year: i16) {
+        if let Some(path) = self
+            .omikuji_dir
+            .as_ref()
+            .map(|dir| dir.join("omikuji.json"))
+        {
+            write_omikuji_seen(&path, &self.me.id, year);
+        }
     }
 
     fn subscribe(&mut self, id: ShapeId) {
@@ -1877,6 +1949,9 @@ impl App {
     }
 
     pub fn on_tick(&mut self) {
+        if self.omikuji_initialized {
+            self.refresh_omikuji(jiff::Zoned::now().date());
+        }
         self.encryption.on_tick(self.mode == Mode::Encryption);
         if self
             .verification_tick
@@ -2577,6 +2652,14 @@ impl App {
             Mode::Search(query) => self.on_search_key(key, query),
             Mode::GlobalSearch => self.on_global_search_key(key),
             Mode::React { message_id, input } => self.on_react_key(key, message_id, input),
+            Mode::Omikuji => {
+                if matches!(
+                    key.code,
+                    KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('O')
+                ) {
+                    self.mode = Mode::Normal;
+                }
+            }
             Mode::Help { scroll } => {
                 self.mode = match key.code {
                     KeyCode::Char('j') | KeyCode::Down => Mode::Help {
@@ -2675,6 +2758,12 @@ impl App {
         match key.code {
             KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Char('?') => self.mode = Mode::Help { scroll: 0 },
+            KeyCode::Char('O') if self.omikuji_year.is_some() => {
+                self.mode = Mode::Omikuji;
+                if let Some(year) = self.omikuji_year {
+                    self.record_omikuji_seen(year);
+                }
+            }
             KeyCode::Char('n') => self.mode = Mode::Inbox { index: 0 },
             KeyCode::Char('K') => {
                 self.mode = Mode::Keywords;
@@ -5837,6 +5926,47 @@ fn resolve_emoji(input: &str) -> Option<String> {
     zoo2_client_core::mfm::resolve_emoji(input)
 }
 
+/// `omikuji.json` のアカウントごとの記録。古い単一アカウントの形式も読める。
+fn omikuji_seen_map(path: &std::path::Path) -> serde_json::Map<String, serde_json::Value> {
+    let Some(text) = std::fs::read_to_string(path).ok() else {
+        return serde_json::Map::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return serde_json::Map::new();
+    };
+    if let Some(seen) = value.get("seen").and_then(serde_json::Value::as_object) {
+        return seen.clone();
+    }
+    let mut map = serde_json::Map::new();
+    if let (Some(user_id), Some(year)) = (
+        value.get("user_id").and_then(serde_json::Value::as_str),
+        value.get("year").and_then(serde_json::Value::as_i64),
+    ) {
+        map.insert(user_id.to_owned(), serde_json::json!(year));
+    }
+    map
+}
+
+fn read_omikuji_seen(path: &std::path::Path, user_id: &str) -> Option<i16> {
+    let year = omikuji_seen_map(path).get(user_id)?.as_i64()?;
+    i16::try_from(year).ok()
+}
+
+fn write_omikuji_seen(path: &std::path::Path, user_id: &str, year: i16) {
+    if let Some(parent) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        eprintln!("おみくじの保存先を作れません: {error}");
+        return;
+    }
+    let mut seen = omikuji_seen_map(path);
+    seen.insert(user_id.to_owned(), serde_json::json!(year));
+    let value = serde_json::json!({ "seen": seen });
+    if let Err(error) = std::fs::write(path, value.to_string()) {
+        eprintln!("おみくじを開いた記録を保存できません: {error}");
+    }
+}
+
 fn new_composer() -> TextArea<'static> {
     let mut composer = TextArea::default();
     composer.set_cursor_line_style(ratatui::style::Style::new());
@@ -5994,6 +6124,94 @@ mod tests {
             App::notification_level_label(NotificationLevel::Mute),
             "メンション以外を通知しない"
         );
+    }
+
+    #[tokio::test]
+    async fn new_year_omikuji_opens_once_and_can_reopen() {
+        let dir = std::env::temp_dir().join(format!("zoo2-omikuji-{}", uuid::Uuid::new_v4()));
+        let dir2 = std::env::temp_dir().join(format!("zoo2-omikuji-{}", uuid::Uuid::new_v4()));
+        let new_year = jiff::civil::Date::new(2027, 1, 1).unwrap();
+        let next_day = jiff::civil::Date::new(2027, 1, 2).unwrap();
+        let (mut app, _rx) = api_test_app("http://127.0.0.1:9");
+        assert_eq!(app.mode, Mode::Normal);
+        app.initialize_omikuji(new_year, Some(&dir));
+        assert_eq!(app.omikuji_year, Some(2027));
+        assert_eq!(app.mode, Mode::Omikuji);
+        app.on_terminal_event(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+        assert_eq!(app.mode, Mode::Normal);
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('O'),
+            KeyModifiers::NONE,
+        )));
+        assert_eq!(app.mode, Mode::Omikuji);
+        app.refresh_omikuji(next_day);
+        assert_eq!(app.omikuji_year, None);
+        assert_eq!(app.mode, Mode::Normal);
+
+        let (mut again, _rx) = api_test_app("http://127.0.0.1:9");
+        again.initialize_omikuji(new_year, Some(&dir));
+        assert_eq!(again.omikuji_year, Some(2027));
+        assert_eq!(again.mode, Mode::Normal);
+
+        let (mut other_user, _rx) = api_test_app("http://127.0.0.1:9");
+        other_user.me.id = "u2".into();
+        other_user.initialize_omikuji(new_year, Some(&dir));
+        assert_eq!(other_user.mode, Mode::Omikuji);
+
+        let (mut u1_again, _rx) = api_test_app("http://127.0.0.1:9");
+        u1_again.initialize_omikuji(new_year, Some(&dir));
+        assert_eq!(u1_again.mode, Mode::Normal);
+        let path = dir.join("omikuji.json");
+        assert_eq!(read_omikuji_seen(&path, "u1"), Some(2027));
+        assert_eq!(read_omikuji_seen(&path, "u2"), Some(2027));
+
+        let (mut rollover, _rx) = api_test_app("http://127.0.0.1:9");
+        rollover.initialize_omikuji(jiff::civil::Date::new(2026, 12, 31).unwrap(), Some(&dir2));
+        assert_eq!(rollover.omikuji_year, None);
+        assert_eq!(rollover.mode, Mode::Normal);
+        rollover.refresh_omikuji(new_year);
+        assert_eq!(rollover.omikuji_year, Some(2027));
+        assert_eq!(rollover.mode, Mode::Omikuji);
+
+        // 入力中に元日を迎えても、入力を消しておみくじへ切り替えず、通常モードに戻ってから開く。
+        let (mut busy, _rx) = api_test_app("http://127.0.0.1:9");
+        busy.me.id = "u3".into();
+        busy.initialize_omikuji(jiff::civil::Date::new(2026, 12, 31).unwrap(), Some(&dir2));
+        busy.mode = Mode::Insert;
+        busy.composer = composer_with("書きかけ");
+        busy.refresh_omikuji(new_year);
+        assert_eq!(busy.mode, Mode::Insert);
+        assert_eq!(busy.composer.lines().join("\n"), "書きかけ");
+        assert_eq!(read_omikuji_seen(&dir2.join("omikuji.json"), "u3"), None);
+        busy.mode = Mode::Normal;
+        busy.refresh_omikuji(new_year);
+        assert_eq!(busy.mode, Mode::Omikuji);
+        assert_eq!(
+            read_omikuji_seen(&dir2.join("omikuji.json"), "u3"),
+            Some(2027)
+        );
+
+        // 自動表示より先に O で開いても表示済みとして記録し、閉じたあとに自動で開き直さない。
+        let (mut manual, _rx) = api_test_app("http://127.0.0.1:9");
+        manual.me.id = "u4".into();
+        manual.mode = Mode::Insert;
+        manual.initialize_omikuji(new_year, Some(&dir2));
+        assert_eq!(manual.mode, Mode::Insert);
+        manual.mode = Mode::Normal;
+        manual.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('O'),
+            KeyModifiers::NONE,
+        )));
+        assert_eq!(manual.mode, Mode::Omikuji);
+        assert_eq!(
+            read_omikuji_seen(&dir2.join("omikuji.json"), "u4"),
+            Some(2027)
+        );
+        manual.on_terminal_event(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)));
+        manual.refresh_omikuji(new_year);
+        assert_eq!(manual.mode, Mode::Normal);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
     }
 
     #[tokio::test]

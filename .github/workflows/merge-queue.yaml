@@ -44,6 +44,7 @@ jobs:
       ci-db-erd: ${{ steps.match.outputs.ci-db-erd }}
       terraform-r2: ${{ steps.match.outputs.terraform-r2 }}
       ci-android: ${{ steps.match.outputs.ci-android }}
+      ci-nsh: ${{ steps.match.outputs.ci-nsh }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -112,6 +113,11 @@ jobs:
     if: needs.changes.outputs.ci-tui == 'true'
     uses: ./.github/workflows/ci-tui.yaml
     secrets: inherit
+
+  ci-nsh:
+    needs: changes
+    if: needs.changes.outputs.ci-nsh == 'true'
+    uses: ./.github/workflows/ci-nsh.yaml
 
   ci-desktop-tauri:
     needs: changes
@@ -220,6 +226,7 @@ jobs:
       - ci-db-erd
       - terraform-r2
       - ci-android
+      - ci-nsh
     if: ${{ !cancelled() }}
     # merge_group でしか動かず、キューに入った PR のコードを扱うので、常に GitHub-hosted で実行する。
     runs-on: ubuntu-latest

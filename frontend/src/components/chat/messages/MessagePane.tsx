@@ -59,6 +59,7 @@ import type { ChannelUserWriteMetadata } from "../../../lib/electric/writes";
 import { useOfflineStatus } from "../../../lib/offline/offline-context";
 import { nowIso } from "../../../lib/time";
 import { useLocale } from "../../i18n/LocaleProvider";
+import { useOmikujiOpen } from "../../layout/omikuji-context";
 import { useShell } from "../../layout/shell-context";
 import {
   BREAKPOINT_SM_QUERY,
@@ -211,6 +212,7 @@ export function MessagePane({
   onRetryNotesEncryptionCheck?: () => void;
 }) {
   const { t } = useTranslation();
+  const omikujiOpen = useOmikujiOpen();
   const { messages, channelUsers, config, namespace, hasLoadedCiphertext } = useCollections();
   const appClient = useMemo(() => createConfiguredApiClient(config), [config]);
   const usersQuery = useUsers(usersProp === undefined);
@@ -1414,6 +1416,7 @@ export function MessagePane({
               }
               autoLoadToUnread={false}
               pauseMarkRead={
+                omikujiOpen ||
                 showingHistory ||
                 waitingForUnread ||
                 (readState.needsHistory && !latestCoversBoundary)

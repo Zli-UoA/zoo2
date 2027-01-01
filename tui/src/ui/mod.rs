@@ -70,6 +70,7 @@ pub async fn run(
     if let Some(dir) = config::config_dir() {
         app.restore_emoji_catalog(emoji_cache::path(&dir));
     }
+    app.initialize_omikuji(jiff::Zoned::now().date(), config::config_dir().as_deref());
 
     let mut terminal = ratatui::init();
     // 貼り付けを1つのイベントで受け取り、中の改行を送信の Enter と区別する。
