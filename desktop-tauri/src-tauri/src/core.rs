@@ -560,6 +560,7 @@ impl Core {
                 .and_then(notify::parse_dnd_until);
             inner.dnd_rev = profile.profile_rev.or(inner.dnd_rev);
         }
+        Self::close_call_toasts_for_pause(inner);
         let first_check = !inner.dnd_checked;
         inner.dnd_checked = true;
         // DND を取る前に届いた着信は、まだ判定していない。初めて取れたときに、判定し直す。
@@ -742,8 +743,9 @@ impl Core {
                 .and_then(Result::ok)
                 .flatten();
                 // 名前を引く間に通知の一時停止が反映された（または保存の結果が分からなくなった）
-                // なら、出さずに閉じる。出すのも同じロックの中で行う。一時停止の反映（ロックの中で
-                // トーストを閉じる）は、その前なら出さず、その後なら出したものを閉じる。
+                // なら、出さずに閉じる。出すのも同じロックの中で行う。一時停止の反映は同じロックの
+                // 中で `close_call_toasts_for_pause` を呼ぶので、その前なら出さず、その後なら
+                // 出したもの（OS に出す途中のものも）を閉じる。
                 let mut inner = pending_core.inner.lock().await;
                 if call_paused(inner.dnd_until, inner.dnd_settling, now_utc()) {
                     if let Some(toast) = inner.call_toasts.remove(&pending_id) {
@@ -774,6 +776,17 @@ impl Core {
         if let Some(toast) = self.inner.lock().await.call_toasts.remove(invite_id) {
             toast.close();
         }
+    }
+
+    /// 一時停止か保存の結果が分からない保留を反映した直後に、同じロックの中で呼ぶ。名前を引いた後の
+    /// 表示も同じロックの中で一時停止を確かめるので、どちらが先でも、一時停止の間に着信は残らない。
+    fn close_call_toasts_for_pause(inner: &mut Inner) {
+        close_call_toasts_if_paused(
+            &mut inner.call_toasts,
+            inner.dnd_until,
+            inner.dnd_settling,
+            now_utc(),
+        );
     }
 
     fn close_all_call_toasts(inner: &mut Inner) {
@@ -1266,11 +1279,13 @@ impl Core {
         inner.dnd_settling = dnd.settling;
         // 取得の応答や別のタブの値のほうが新しい版なら、遅れて届いたこの値は使わない。
         if newer_rev(inner.dnd_rev, dnd.profile_rev) == Some(false) {
+            Self::close_call_toasts_for_pause(&mut inner);
             return;
         }
         inner.dnd_until = until;
         inner.dnd_rev = dnd.profile_rev.or(inner.dnd_rev);
         inner.dnd_seq += 1;
+        Self::close_call_toasts_for_pause(&mut inner);
         let first_check = !inner.dnd_checked;
         inner.dnd_checked = true;
         if first_check {
@@ -1908,6 +1923,24 @@ fn call_paused(dnd_until: Option<DateTime>, settling: bool, now: DateTime) -> bo
         || settling
 }
 
+/// 通知の一時停止（保存の結果が分からない間を含む）が反映されたら、出ている着信のトーストと、
+/// 相手の名前を引いていて出す途中のトーストをすべて閉じる（出す途中のものは出さない）。閉じた
+/// 招待は `call_toast_seen` に残るので、あとから出すこともしない。閉じたら `true`。
+fn close_call_toasts_if_paused(
+    toasts: &mut HashMap<String, CallToast>,
+    dnd_until: Option<DateTime>,
+    settling: bool,
+    now: DateTime,
+) -> bool {
+    if !call_paused(dnd_until, settling, now) || toasts.is_empty() {
+        return false;
+    }
+    for (_, toast) in toasts.drain() {
+        toast.close();
+    }
+    true
+}
+
 /// 画面を読み込み直したときの DND の扱い。保存の保留を解くときは、手元の値を未確認に戻して
 /// すぐ取り直す（`(dnd_checked, 取り直すか)`）。保留していなければ、そのまま使う。
 fn reload_dnd(settling: bool, checked: bool) -> (bool, bool) {
@@ -1973,6 +2006,45 @@ mod tests {
         // 別の利用者の値と、ログインしていないときの値は捨てる。
         assert_eq!(super::saved_dnd(Some("me"), &dnd("other", None)), None);
         assert_eq!(super::saved_dnd(None, &dnd("me", None)), None);
+    }
+
+    #[test]
+    fn a_pause_closes_shown_and_pending_call_toasts() {
+        use crate::toast::CallToast;
+        use std::collections::HashMap;
+        let now = jiff::civil::date(2026, 1, 1).at(12, 0, 0, 0);
+        let later = jiff::civil::date(2026, 1, 1).at(13, 0, 0, 0);
+        // 名前を引いて出す途中のトースト（まだ OS に出していない）。
+        let pending = CallToast::default();
+        let toasts = || HashMap::from([("invite".to_owned(), pending.clone())]);
+        // 一時停止していなければ、そのまま。
+        let mut open = toasts();
+        assert!(!super::close_call_toasts_if_paused(
+            &mut open, None, false, now
+        ));
+        assert_eq!(open.len(), 1);
+        assert!(!pending.is_closed());
+        // 保存の結果が分からない保留でも閉じる。
+        let mut settling = toasts();
+        assert!(super::close_call_toasts_if_paused(
+            &mut settling,
+            None,
+            true,
+            now
+        ));
+        assert!(settling.is_empty());
+        assert!(pending.is_closed());
+        // 一時停止を反映したら閉じ、出す途中のものは OS に出さない（`is_closed` を確かめてから出す）。
+        let shown = CallToast::default();
+        let mut paused = HashMap::from([("invite".to_owned(), shown.clone())]);
+        assert!(super::close_call_toasts_if_paused(
+            &mut paused,
+            Some(later),
+            false,
+            now
+        ));
+        assert!(paused.is_empty());
+        assert!(shown.is_closed());
     }
 
     #[test]
