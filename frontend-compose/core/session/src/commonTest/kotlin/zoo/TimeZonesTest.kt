@@ -475,6 +475,64 @@ class TimeZonesTest {
     }
 
     @Test
+    fun aReadShowingTheValueARetrySendsIsKeptEvenIfALaterReadShowsAnotherZone() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        var device = "Europe/Paris"
+        val sync = sync(account, store, { device })
+        account.fail = IllegalStateException("timeout")
+        sync.start()
+        runCurrent()
+        // 送り直すまでに端末の値が変わった。送り直しは今の値（Europe/Berlin）を送る。
+        device = "Europe/Berlin"
+        account.gate = CompletableDeferred()
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        runCurrent()
+        assertEquals(listOf("Europe/Paris", "Europe/Berlin"), account.sent.map { it.first })
+        // 送っている値を読み直しが示し、その後の読み直しは別の端末のゾーンを示した。送り直しの応答も失った。
+        account.zone.value = OwnZone("Europe/Berlin", true)
+        runCurrent()
+        account.zone.value = OwnZone("Asia/Kolkata", true)
+        runCurrent()
+        account.gate!!.complete(Unit)
+        runCurrent()
+        // 反映済みとし、別の端末のゾーンを上書きしない。
+        account.gate = null
+        account.fail = null
+        advanceTimeBy(5 * minute)
+        sync.check()
+        runCurrent()
+        assertEquals(2, account.sent.size)
+        assertEquals("Europe/Berlin", store.value)
+        assertEquals(OwnZone("Asia/Kolkata", true), account.zone.value)
+    }
+
+    @Test
+    fun aReadShowingAnotherZoneDuringARetryDoesNotConfirmIt() = runTest {
+        val account = Account("Asia/Tokyo")
+        val store = Store().apply { value = "Asia/Tokyo" }
+        val sync = sync(account, store, { "Europe/Paris" })
+        account.fail = IllegalStateException("timeout")
+        sync.start()
+        runCurrent()
+        account.gate = CompletableDeferred()
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        runCurrent()
+        // 送り直しの間の読み直しは、送っている値と違うゾーンを示した。確かめたことにせず、応答を失ったら送り直す。
+        account.zone.value = OwnZone("Asia/Kolkata", true)
+        runCurrent()
+        account.gate!!.complete(Unit)
+        runCurrent()
+        account.gate = null
+        account.fail = null
+        advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
+        sync.check()
+        runCurrent()
+        assertEquals(3, account.sent.size)
+        assertEquals("Europe/Paris", store.value)
+    }
+
+    @Test
     fun aFirstZoneResentAfterALostAnswerIsAnnouncedExactlyOnce() = runTest {
         val account = Account()
         val first = mutableListOf<String>()

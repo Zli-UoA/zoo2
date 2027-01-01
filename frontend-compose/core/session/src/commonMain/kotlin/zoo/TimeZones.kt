@@ -136,6 +136,9 @@ class DeviceZoneSync(
     private var unsureMark = 0
     /** 送る間に、後の読み直しが [unsure] の反映を確かめた。その送り直しの応答も失ったら、反映済みとする。 */
     private var confirmedWhileSending: String? = null
+    /** 送っている値と、送り始めたときの [takes]。 */
+    private var inFlight: String? = null
+    private var sendMark = 0
     /** [zoneTakes] がないときに [zone] の収集で数える、タイムゾーンを採った回数。 */
     private var seenTakes = 0
     private fun takes() = zoneTakes?.invoke() ?: seenTakes
@@ -195,9 +198,18 @@ class DeviceZoneSync(
      * 検出値に残し、送り直さない（後で別の端末が保存したゾーンを上書きしない）。保存の前から示していた値では確かめない。
      */
     private fun confirmUnsure() {
-        val sent = unsure ?: return
         val current = zone.value ?: return
-        if (settling?.value == true || !current.automatic || current.name != sent || takes() <= unsureMark) return
+        if (settling?.value == true || !current.automatic) return
+        // 送っている値そのものを、送り始めた後に採ったゾーンが示した。この送信の応答を失っても反映済みとし、終わるまで
+        // 保つ（後の読み直しが別の端末のゾーンを示しても消さない。送り直しの間に端末の値が変わり、[unsure] と違う値を
+        // 送っているときも同じ）。
+        val shownSent = inFlight?.takeIf { sending && it == current.name && takes() > sendMark }
+        if (shownSent != null) {
+            confirmedWhileSending = shownSent
+            store.write(shownSent)
+        }
+        val sent = unsure ?: return
+        if (current.name != sent || takes() <= unsureMark) return
         unsure = null
         retry?.cancel()
         cooling = false
@@ -282,6 +294,8 @@ class DeviceZoneSync(
         }
         sending = true
         confirmedWhileSending = null
+        inFlight = detected
+        sendMark = takes()
         if (current.name == null) pendingFirst = detected
         val turns = knownTurns
         val again = retrying
@@ -333,6 +347,7 @@ class DeviceZoneSync(
             } finally {
                 sending = false
                 confirmedWhileSending = null
+                inFlight = null
             }
             // 送る間に端末の値が変わっていれば（ACTION_TIMEZONE_CHANGED など）、送り終えたところで確かめる。
             if (recheck) {
