@@ -639,6 +639,9 @@ pub struct App {
     /// 送信に失敗した本文。古い順。
     pub failed_drafts: Vec<FailedDraft>,
     pub notice: Option<(String, Instant)>,
+    /// 同じイベントの処理で出した、タイムゾーンの公開の案内。1回しか出さないので、同じ処理の後の
+    /// 通知（保存の成功など）で上書きせず、その通知に添える。イベントごとに消す。
+    zone_notice: Option<String>,
     /// 新しい版があれば、その版。ステータス行に出し続ける。
     pub update_available: Option<String>,
     pub should_quit: bool,
@@ -817,6 +820,7 @@ impl App {
             target: Target::Channel,
             failed_drafts: Vec::new(),
             notice: None,
+            zone_notice: None,
             update_available: None,
             should_quit: false,
             unread: HashSet::new(),
@@ -997,7 +1001,19 @@ impl App {
     }
 
     pub fn notify(&mut self, message: impl Into<String>) {
-        self.notice = Some((message.into(), Instant::now()));
+        let mut message = message.into();
+        if let Some(zone) = &self.zone_notice
+            && *zone != message
+        {
+            message = format!("{message}。{zone}");
+        }
+        self.notice = Some((message, Instant::now()));
+    }
+
+    /// タイムゾーンの公開の案内を出す。同じイベントの処理の後の通知は、これを添えて出す。
+    pub(in crate::ui) fn notify_zone(&mut self, message: String) {
+        self.zone_notice = Some(message.clone());
+        self.notify(message);
     }
 
     /// API を裏で呼び、失敗したら通知に出す。成功の結果はシェイプで届く。
@@ -1351,6 +1367,7 @@ impl App {
 
     pub fn on_app_event(&mut self, event: AppEvent) {
         self.apply_app_event(event);
+        self.zone_notice = None;
         // 暗号化の状態が変わったかもしれないので、開いている補完と選んだ App を確かめ直す。
         self.refresh_command_state();
     }

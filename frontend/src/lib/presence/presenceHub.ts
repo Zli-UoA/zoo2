@@ -42,6 +42,12 @@ export type OwnPresence = {
    * device's zone is not compared with it meanwhile (docs/user-status.md).
    */
   zoneSettling?: boolean;
+  /**
+   * Went offline, and this connection has not confirmed the own settings yet (no read started
+   * after going offline has answered). Another device may have paused notifications meanwhile,
+   * so the desktop app holds new notifications until then.
+   */
+  reconnectUnconfirmed?: boolean;
 };
 
 export type OwnZone = { name: string | null; automatic: boolean };
@@ -585,7 +591,13 @@ export class PresenceHub {
     });
     // An answer read before going offline or hidden is not shown afterwards; offline, the
     // others' lamps go unknown until the query after coming back online.
-    listen("offline", () => this.cancelQuery(true));
+    listen("offline", () => {
+      this.cancelQuery(true);
+      // The own settings read before going offline may miss a change made on another device
+      // meanwhile: a read started after this confirms them (coming back online reads once).
+      this.connectionMark = this.readStarts;
+      if (!this.own.reconnectUnconfirmed) this.setOwn({ reconnectUnconfirmed: true });
+    });
     listen("pagehide", () => this.suspend());
     listen("pageshow", () => this.resume());
     onDocument("freeze", () => this.suspend());
@@ -978,8 +990,16 @@ export class PresenceHub {
   /** Whether the own settings may be out of date (see `retryOwn`). */
   private ownStale() {
     // A zone waiting to be read again (see `zoneSettling`) is read too.
-    return !this.own.dndKnown || this.readFailed || !this.ownRow || this.own.zoneSettling === true;
+    return (
+      !this.own.dndKnown ||
+      this.readFailed ||
+      !this.ownRow ||
+      this.own.zoneSettling === true ||
+      this.own.reconnectUnconfirmed === true
+    );
   }
+  /** `readStarts` when going offline: a read started after it confirms the own settings. */
+  private connectionMark = 0;
   /** `retryOwn` was asked for while a read was in flight. */
   private retryAfterRead = false;
   /**
@@ -1046,6 +1066,9 @@ export class PresenceHub {
       // A read answered: the retry of a held read is not needed (a later hold arms its own).
       window.clearTimeout(this.heldReadTimer);
       this.heldReadTimer = undefined;
+      // Started after going offline: this connection has confirmed the own settings (an older
+      // revision is not adopted, but a newer one is already known here).
+      const confirmsConnection = index > this.connectionMark;
       const before = { rev: this.own.rev, override: this.own.override };
       // A clear of the own lamp meanwhile is newer too: the read does not light it again.
       if (!this.stopped && current) {
@@ -1084,6 +1107,9 @@ export class PresenceHub {
           this.setOwn({ zone });
         }
       }
+      // After the settings are applied, so the desktop app gets them together with the release.
+      if (!this.stopped && confirmsConnection && this.own.reconnectUnconfirmed)
+        this.setOwn({ reconnectUnconfirmed: false });
       return true;
     } catch {
       this.readFailed = true;

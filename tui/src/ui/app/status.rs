@@ -203,6 +203,9 @@ pub(in crate::ui) struct Outside {
     /// 詳細を開いている相手と、そのタイムゾーンの取得の状態。名簿にはタイムゾーンがないので、
     /// 名簿にいる相手も開いたときに 1 回読む（ステータスは名簿の値をすぐ示す）。
     pub(in crate::ui) zone: Option<(String, ZoneRead)>,
+    /// 詳細を開いている相手が、最後に確かめたとき名簿にいたなら、その相手。名簿から外れるたびに
+    /// （外れた後に戻って、また外れたときも）読んだ値と取得中の応答を捨てて読み直す。
+    rostered: Option<String>,
 }
 
 /// 相手のタイムゾーンの取得の状態。
@@ -497,6 +500,11 @@ impl App {
     fn load_outside(&mut self, user_id: &str) {
         self.outside.seq += 1;
         self.outside.zone = None;
+        self.outside.rostered = self
+            .store
+            .user(user_id)
+            .is_some()
+            .then(|| user_id.to_owned());
         if user_id == self.me.id {
             self.outside.current = None;
             // タイムゾーンだけの保存は版を進めないので、別の端末での変更はここで読む。
@@ -546,13 +554,15 @@ impl App {
         }
         if let Mode::UserDetail { user_id } = &self.mode
             && *user_id != self.me.id
-            && self.outside.current.is_none()
-            && matches!(&self.outside.zone, Some((id, _)) if id == user_id)
-            && self.store.user(user_id).is_none()
             && self.store.is_synced(&ShapeId::Users)
         {
             let id = user_id.clone();
-            self.load_outside(&id);
+            if self.store.user(&id).is_some() {
+                // 名簿に戻った。次に外れたときも読み直す。
+                self.outside.rostered = Some(id);
+            } else if self.outside.rostered.as_deref() == Some(id.as_str()) {
+                self.load_outside(&id);
+            }
         }
     }
 
@@ -1806,6 +1816,57 @@ mod tests {
             Some((id, OutsideState::Failed)) if id == "u6"
         ));
         assert_eq!(profile_reads(&server).await, 2);
+    }
+
+    #[tokio::test]
+    async fn leaving_the_roster_again_after_coming_back_drops_what_was_read_again() {
+        let server = MockServer::start().await;
+        let (mut app, mut events) = super::super::tests::api_test_app(&server.uri());
+        feed_me(&mut app, json!({"id":"u1","user_name":"alice"}));
+        let roster = |app: &mut App, change: Change| {
+            app.on_shape(ShapeEvent::Batch(
+                ShapeId::Users,
+                Batch {
+                    reset: false,
+                    changes: vec![change],
+                    up_to_date: true,
+                },
+            ));
+        };
+        let join = || Change::Upsert {
+            key: "u6".into(),
+            row: json!({"id":"u6","user_name":"ivan"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        roster(&mut app, join());
+        Mock::given(method("GET"))
+            .and(path("/api/users/u6/profile"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id":"u6","status_text":"在宅","time_zone":"Asia/Kathmandu"
+            })))
+            .mount(&server)
+            .await;
+        app.user_detail = Scroll::default();
+        app.load_outside("u6");
+        app.mode = Mode::UserDetail {
+            user_id: "u6".into(),
+        };
+        next_outside(&mut app, &mut events).await;
+        // They leave the roster (read again as someone outside it), come back, and the read answers.
+        roster(&mut app, Change::Delete { key: "u6".into() });
+        roster(&mut app, join());
+        next_outside(&mut app, &mut events).await;
+        assert_eq!(
+            app.outside.zone,
+            Some(("u6".into(), ZoneRead::Loaded(Some("Asia/Kathmandu".into()))))
+        );
+        // Leaving again drops what was read again, and reads once more.
+        roster(&mut app, Change::Delete { key: "u6".into() });
+        assert!(app.outside.zone.is_none());
+        next_outside(&mut app, &mut events).await;
+        assert_eq!(profile_reads(&server).await, 3);
     }
 
     #[tokio::test]

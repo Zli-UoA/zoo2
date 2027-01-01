@@ -177,6 +177,12 @@ struct Inner {
     /// 読み込み直しで DND を未確認に戻すたびに進める。それより前に始めた定期取得の応答は、
     /// 保存の前の値かもしれないので、値も確認済みの印も使わない。
     dnd_epoch: u64,
+    /// 画面がオフラインになった後、今の接続で本人の設定をまだ確かめていない（`DndState::unconfirmed`）。
+    /// 切断の間にほかの端末で一時停止したかもしれないので、この間の新着の OS 通知は `held_toasts` に
+    /// 保留し、確かめた設定で出すかを決める。
+    dnd_unconfirmed: bool,
+    /// `dnd_unconfirmed` の間に届いた新着の OS 通知（古いものから。`MAX_HELD_TOASTS` 件まで）。
+    held_toasts: Vec<Toast>,
     /// 出している着信のトースト（招待の ID → トースト）。
     call_toasts: HashMap<String, CallToast>,
     /// 着信のトーストを一度出した（または出さないと決めた）招待。前面と背面を行き来しても出し直さない。
@@ -237,6 +243,8 @@ impl Core {
                 dnd_settling: false,
                 dnd_awaiting_page: false,
                 dnd_epoch: 0,
+                dnd_unconfirmed: false,
+                held_toasts: Vec::new(),
                 call_toasts: HashMap::new(),
                 call_toast_seen: HashSet::new(),
                 pending_accept: None,
@@ -481,6 +489,8 @@ impl Core {
         inner.dnd_checked = false;
         inner.dnd_settling = false;
         inner.dnd_awaiting_page = false;
+        inner.dnd_unconfirmed = false;
+        inner.held_toasts.clear();
         self.set_state(&mut inner, SessionState::Ready { me });
     }
 
@@ -596,6 +606,7 @@ impl Core {
                 .flatten();
             let dnd_until = inner.dnd_until;
             let dnd_checked = notifications_decidable(inner.dnd_checked, inner.dnd_settling);
+            let unconfirmed = inner.dnd_unconfirmed;
             let Some(session) = inner.session.as_mut() else {
                 return;
             };
@@ -613,7 +624,8 @@ impl Core {
                 Vec::new()
             };
             session.store.apply(&id, batch);
-            toasts
+            // 切断の後、今の接続で本人の設定を確かめるまでは出さずに保留する（`release_held_toasts`）。
+            hold_until_confirmed(&mut inner.held_toasts, unconfirmed, toasts)
         };
         for toast in toasts {
             self.show_toast(toast);
@@ -1240,6 +1252,8 @@ impl Core {
         inner.dnd_checked = false;
         inner.dnd_settling = false;
         inner.dnd_awaiting_page = false;
+        inner.dnd_unconfirmed = false;
+        inner.held_toasts.clear();
         Self::close_all_call_toasts(inner);
         inner.call_toast_seen.clear();
         inner.pending_accept = None;
@@ -1277,28 +1291,66 @@ impl Core {
         inner.dnd_awaiting_page = false;
         // 保存の結果が分かったか（版の比較で値を使わないときも、保留は画面の知らせに従う）。
         inner.dnd_settling = dnd.settling;
+        // 今の接続で確かめたか（版の比較で値を使わないときも、画面の知らせに従う）。
+        inner.dnd_unconfirmed = dnd.unconfirmed;
         // 取得の応答や別のタブの値のほうが新しい版なら、遅れて届いたこの値は使わない。
-        if newer_rev(inner.dnd_rev, dnd.profile_rev) == Some(false) {
-            Self::close_call_toasts_for_pause(&mut inner);
-            return;
+        if newer_rev(inner.dnd_rev, dnd.profile_rev) != Some(false) {
+            inner.dnd_until = until;
+            inner.dnd_rev = dnd.profile_rev.or(inner.dnd_rev);
+            inner.dnd_seq += 1;
+            let first_check = !inner.dnd_checked;
+            inner.dnd_checked = true;
+            if first_check {
+                self.reconcile_call_toasts(&mut inner, false);
+            }
         }
-        inner.dnd_until = until;
-        inner.dnd_rev = dnd.profile_rev.or(inner.dnd_rev);
-        inner.dnd_seq += 1;
         Self::close_call_toasts_for_pause(&mut inner);
-        let first_check = !inner.dnd_checked;
-        inner.dnd_checked = true;
-        if first_check {
-            self.reconcile_call_toasts(&mut inner, false);
+        let toasts = Self::release_held_toasts(&mut inner);
+        drop(inner);
+        for toast in toasts {
+            self.show_toast(toast);
         }
+    }
+
+    /// 今の接続で本人の設定を確かめたら、保留していた新着を、その設定で出すかを決める。一時停止中
+    /// （保存の結果が分からない間を含む）なら出さない（あとから出すこともしない）。既読になった・消えた
+    /// 通知と、表示中のチャンネルの通知も出さない。
+    fn release_held_toasts(inner: &mut Inner) -> Vec<Toast> {
+        if inner.dnd_unconfirmed || inner.held_toasts.is_empty() {
+            return Vec::new();
+        }
+        let paused =
+            call_paused(inner.dnd_until, inner.dnd_settling, now_utc()) || !inner.dnd_checked;
+        let focused = inner
+            .window_focused
+            .then(|| inner.focus.channel_id.clone())
+            .flatten();
+        let Some(session) = inner.session.as_ref() else {
+            inner.held_toasts.clear();
+            return Vec::new();
+        };
+        release_held(&mut inner.held_toasts, paused, |toast| {
+            focused.as_deref() != Some(toast.channel_id.as_str())
+                && session
+                    .store
+                    .notification(&toast.notification_id)
+                    .is_some_and(|notification| !notification.is_read)
+        })
     }
 
     /// 画面を読み込み直した。前の画面が送った保存中の保留は、知らせる画面がもうないので解く。
     /// 保留していたなら、手元の値は保存の前のものかもしれないので、取り直すまで通知を出さない。
     pub async fn page_reloaded(&self) {
         let mut inner = self.inner.lock().await;
-        let (checked, refetch) = reload_dnd(inner.dnd_settling, inner.dnd_checked);
+        // 確かめていない間も、手元の値は切断の前のものかもしれないので、保存の保留と同じく取り直す。
+        // 保留していた新着は前の画面のもの（新しい画面は今の行を reset で送る）なので出さない。
+        let (checked, refetch) = reload_dnd(
+            inner.dnd_settling || inner.dnd_unconfirmed,
+            inner.dnd_checked,
+        );
         inner.dnd_settling = false;
+        inner.dnd_unconfirmed = false;
+        inner.held_toasts.clear();
         inner.dnd_checked = checked;
         inner.dnd_awaiting_page = true;
         if refetch {
@@ -1923,6 +1975,33 @@ fn call_paused(dnd_until: Option<DateTime>, settling: bool, now: DateTime) -> bo
         || settling
 }
 
+/// 切断の後、今の接続で本人の設定を確かめるまで保留する新着の上限。超えたら古いものから捨てる。
+const MAX_HELD_TOASTS: usize = 20;
+
+/// 今の接続で本人の設定を確かめていなければ、出す新着を `held` に保留して、何も出さない。
+fn hold_until_confirmed(
+    held: &mut Vec<Toast>,
+    unconfirmed: bool,
+    toasts: Vec<Toast>,
+) -> Vec<Toast> {
+    if !unconfirmed {
+        return toasts;
+    }
+    held.extend(toasts);
+    let over = held.len().saturating_sub(MAX_HELD_TOASTS);
+    held.drain(..over);
+    Vec::new()
+}
+
+/// 保留していた新着を、確かめた設定で出すものに絞って返す。一時停止中なら何も出さない。
+fn release_held(held: &mut Vec<Toast>, paused: bool, shows: impl Fn(&Toast) -> bool) -> Vec<Toast> {
+    let toasts = std::mem::take(held);
+    if paused {
+        return Vec::new();
+    }
+    toasts.into_iter().filter(|toast| shows(toast)).collect()
+}
+
 /// 通知の一時停止（保存の結果が分からない間を含む）が反映されたら、出ている着信のトーストと、
 /// 相手の名前を引いていて出す途中のトーストをすべて閉じる（出す途中のものは出さない）。閉じた
 /// 招待は `call_toast_seen` に残るので、あとから出すこともしない。閉じたら `true`。
@@ -2006,6 +2085,51 @@ mod tests {
         // 別の利用者の値と、ログインしていないときの値は捨てる。
         assert_eq!(super::saved_dnd(Some("me"), &dnd("other", None)), None);
         assert_eq!(super::saved_dnd(None, &dnd("me", None)), None);
+    }
+
+    #[test]
+    fn new_notifications_wait_for_the_settings_of_this_connection_after_a_disconnect() {
+        use zoo2_client_types::notify::Toast;
+        let toast = |id: &str| Toast {
+            notification_id: id.into(),
+            channel_id: "c".into(),
+            message_id: None,
+            notification_type: "mention".into(),
+            title: "t".into(),
+            body: "b".into(),
+        };
+        let ids = |toasts: &[Toast]| {
+            toasts
+                .iter()
+                .map(|toast| toast.notification_id.clone())
+                .collect::<Vec<_>>()
+        };
+        let mut held = Vec::new();
+        // 確かめた後は、そのまま出す。
+        assert_eq!(
+            ids(&super::hold_until_confirmed(
+                &mut held,
+                false,
+                vec![toast("a")]
+            )),
+            ["a"]
+        );
+        assert!(held.is_empty());
+        // 切断の後、確かめるまでは出さずに保留する（上限を超えたら古いものから捨てる）。
+        for n in 0..super::MAX_HELD_TOASTS + 2 {
+            let shown = super::hold_until_confirmed(&mut held, true, vec![toast(&n.to_string())]);
+            assert!(shown.is_empty());
+        }
+        assert_eq!(held.len(), super::MAX_HELD_TOASTS);
+        assert_eq!(held[0].notification_id, "2");
+        // 切断の間にほかの端末で一時停止していた: 確かめた設定では出さない（あとからも出さない）。
+        assert!(super::release_held(&mut held, true, |_| true).is_empty());
+        assert!(held.is_empty());
+        // 一時停止していなければ、まだ未読のものだけを出す。
+        super::hold_until_confirmed(&mut held, true, vec![toast("x"), toast("read")]);
+        let shown = super::release_held(&mut held, false, |toast| toast.notification_id != "read");
+        assert_eq!(ids(&shown), ["x"]);
+        assert!(held.is_empty());
     }
 
     #[test]
