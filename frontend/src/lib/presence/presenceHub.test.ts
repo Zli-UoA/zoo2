@@ -1319,6 +1319,23 @@ describe("PresenceHub", () => {
     expect(hub.getOwn()).toMatchObject({ presence: "away", override: "away" });
   });
 
+  it("reads the own settings once more when back online during a read that then fails", async () => {
+    env = setup();
+    // The first read started offline and fails only after the connection came back.
+    let fail!: () => void;
+    env.client.get.mockImplementationOnce(
+      () => new Promise((_, reject) => (fail = () => reject(new Error("offline")))) as never,
+    );
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(1);
+    env.fire(env.win, "online");
+    fail();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    expect(hub.getOwn().dndKnown).toBe(true);
+  });
+
   it("gives up a query on going offline or hidden and reads again when back", async () => {
     env = setup();
     env.server.others.peer = "active";
@@ -1642,6 +1659,33 @@ describe("PresenceHub", () => {
     finishRead();
     await vi.advanceTimersByTimeAsync(0);
     expect(hub.getOwn()).toMatchObject({ dndUntil: null, dndSettling: false });
+  });
+
+  it("keeps reading the own settings while a failed pause save holds, until a read answers", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    env.server.patchDelay = new Promise(() => {});
+    void hub.pauseNotifications(Date.now() + 30 * 60_000).catch(() => {});
+    await vi.advanceTimersByTimeAsync(15_000);
+    // The server is down: the late save and the read after it both fail, and the browser stays
+    // "online" (no event when the server comes back).
+    env.client.get.mockRejectedValue(new Error("down"));
+    await vi.advanceTimersByTimeAsync(105_000);
+    expect(hub.getOwn().dndSettling).toBe(true);
+    const reads = env.client.get.mock.calls.length;
+    // Still down 30 s later: read again, still held.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(env.client.get.mock.calls.length).toBe(reads + 1);
+    expect(hub.getOwn().dndSettling).toBe(true);
+    // Back: the next read answers and ends the hold; no more reads after that.
+    env.client.get.mockImplementation(async () => env.server.profile);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(hub.getOwn()).toMatchObject({ dndUntil: null, dndSettling: false });
+    const settled = env.client.get.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(env.client.get.mock.calls.length).toBe(settled);
   });
 
   it("keeps the own lamp unknown for a save answered after going offline", async () => {

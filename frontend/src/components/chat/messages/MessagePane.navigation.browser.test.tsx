@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
+import { OmikujiOpenContext } from "../../layout/omikuji-context";
 import { LOCALE_STORAGE_KEY } from "../../../lib/i18n/locale";
 import {
   ENCRYPTED_CHANNEL_STORAGE_PREFIX,
@@ -401,6 +402,25 @@ afterEach(() => {
   for (const key of Object.keys(localStorage)) {
     if (key.startsWith(ENCRYPTED_CHANNEL_STORAGE_PREFIX)) localStorage.removeItem(key);
   }
+});
+
+describe("元旦のおみくじの表示中", () => {
+  it("pauses marking the conversation read and resumes after closing", async () => {
+    const view = (open: boolean) => (
+      <LocaleProvider>
+        <OmikujiOpenContext.Provider value={open}>
+          <MessagePane channelId="general" isMember={false} />
+        </OmikujiOpenContext.Provider>
+      </LocaleProvider>
+    );
+    const { rerender } = render(view(true));
+    const list = await screen.findByTestId("message-list-mock");
+    expect(list.dataset.pauseMarkRead).toBe("true");
+    rerender(view(false));
+    await waitFor(() =>
+      expect(screen.getByTestId("message-list-mock").dataset.pauseMarkRead).toBe("false"),
+    );
+  });
 });
 
 describe("links and threads whose rows are older than the loaded range", () => {

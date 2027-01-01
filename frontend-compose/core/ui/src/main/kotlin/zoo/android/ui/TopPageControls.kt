@@ -10,6 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -30,22 +31,38 @@ private fun TopPageControls(
     tabs: @Composable () -> Unit,
     actions: @Composable () -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().background(colors.background).padding(end = PageHeaderDesign.actionInset),
-        horizontalArrangement = Arrangement.End,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (selected >= 0) {
-            PrimaryTabRow(
-                selectedTabIndex = selected,
-                modifier = Modifier.weight(1f),
-                containerColor = colors.background,
-                contentColor = colors.foreground,
-                divider = {},
-                tabs = tabs,
-            )
+    BoxWithConstraints(Modifier.fillMaxWidth().background(colors.background)) {
+        val narrow = maxWidth < OmikujiDesign.narrowTopControlsWidth *
+            LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val hasOmikuji = LocalOmikujiAction.current != null
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().padding(end = PageHeaderDesign.actionInset),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (selected >= 0) {
+                    PrimaryTabRow(
+                        selectedTabIndex = selected,
+                        modifier = Modifier.weight(1f),
+                        containerColor = colors.background,
+                        contentColor = colors.foreground,
+                        divider = {},
+                        tabs = tabs,
+                    )
+                }
+                actions()
+                if (!(narrow && hasOmikuji)) OmikujiHeaderAction(colors)
+            }
+            if (narrow && hasOmikuji) {
+                Row(
+                    Modifier.fillMaxWidth().padding(end = PageHeaderDesign.actionInset),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    OmikujiHeaderAction(colors)
+                }
+            }
         }
-        actions()
     }
 }
 

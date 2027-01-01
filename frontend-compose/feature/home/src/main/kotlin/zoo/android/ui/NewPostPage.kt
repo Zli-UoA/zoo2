@@ -101,6 +101,7 @@ fun NewPostPage(
             screen.federate?.let { enabled ->
                 FederationButton(enabled, colors) { dispatch(AndroidUiAction.OpenSetting("toggle-federation")) }
             }
+            OmikujiHeaderAction(colors)
         },
         windowInsets = WindowInsets(0, 0, 0, 0),
         expandedHeight = maxOf(PageHeaderDesign.minHeight, with(LocalDensity.current) { (PageHeaderDesign.title * 2.4f).toDp() }),

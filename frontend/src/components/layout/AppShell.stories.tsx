@@ -260,6 +260,21 @@ export const HomeHidden: Story = {
   }),
 };
 
+/** 元日の最初の起動で、レールのボタンとおみくじのダイアログを出す。 */
+export const NewYearOmikuji: Story = {
+  tags: ["capture"],
+  beforeEach: () => {
+    localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
+    localStorage.removeItem("zoo:omikuji:v1:user-alice");
+    clearChannelSnapshotCaches();
+    clearStoredPaneLayout();
+  },
+  args: {
+    now: () => new Date(2027, 0, 1, 12),
+  },
+  parameters: { a11y: { test: "error" } },
+};
+
 export const ResizedPanes: Story = {
   beforeEach: () => {
     localStorage.setItem("zoo:onboarding:v1:user-alice", "done");

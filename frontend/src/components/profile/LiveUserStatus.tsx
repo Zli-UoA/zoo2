@@ -275,6 +275,10 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
           retry: () => void hub?.loadOwn(),
         };
 
+  // Presence and pause operations in a row: only the latest one reports its outcome, so an
+  // older one that fails late does not warn after a later one succeeded.
+  const ownOps = useRef(0);
+
   const loadProfile = useCallback(
     (userId: string, signal: AbortSignal) =>
       client.get<StatusRow>(apiPath`/api/users/${userId}/profile`, { signal }),
@@ -291,11 +295,17 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     renderBadge: (userId: string, channelId?: string) => (
       <LivePresenceBadge userId={userId} channelId={channelId} />
     ),
-    onManualAway: (away: boolean, baseRev?: number) =>
-      void hub.setManualAway(away, baseRev).then((reported) => {
-        // Auto is saved; only the immediate report of activity failed.
-        if (!reported) toast.warning(t("userStatus.presenceFailed"));
-      }, failed),
+    onManualAway: (away: boolean, baseRev?: number) => {
+      const op = ++ownOps.current;
+      const latest = () => op === ownOps.current;
+      void hub.setManualAway(away, baseRev).then(
+        (reported) => {
+          // Auto is saved; only the immediate report of activity failed.
+          if (!reported && latest()) toast.warning(t("userStatus.presenceFailed"));
+        },
+        (error: unknown) => latest() && failed(error),
+      );
+    },
     manualAway: own.override === "away",
     pausedUntil: own.dndUntil,
     // Until the own settings are read, the pause is neither on nor off; opening the menu
@@ -303,8 +313,12 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
     pauseKnown: Boolean(own.dndKnown),
     settingsRev: own.rev,
     onMenuOpen: () => hub.retryOwn(),
-    onPause: (until: number | null, baseRev?: number) =>
-      void hub.pauseNotifications(until, baseRev).catch(failed),
+    onPause: (until: number | null, baseRev?: number) => {
+      const op = ++ownOps.current;
+      void hub
+        .pauseNotifications(until, baseRev)
+        .catch((error: unknown) => op === ownOps.current && failed(error));
+    },
   };
   return (
     <HubContext.Provider value={hub}>

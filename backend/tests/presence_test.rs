@@ -570,7 +570,8 @@ impl ExpiryTables {
             )
             .await
             .expect("the sweep does not wait for rows in use")?;
-            if self.presence(users).await?.iter().all(|p| p == "away") {
+            // Every row is still there and away (an empty answer would pass `all`).
+            if self.presence(users).await? == vec!["away"; users.len()] {
                 return Ok(());
             }
         }

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 
+import { useOmikujiOpen } from "../../layout/omikuji-context";
+
 /** Only acknowledge cards actually seen in the foreground notifications pane. */
 export function useReadVisibleNotification(
   ids: readonly string[],
@@ -7,6 +9,8 @@ export function useReadVisibleNotification(
   scrollRoot: RefObject<HTMLDivElement | null>,
   enabled = true,
 ) {
+  const omikujiOpen = useOmikujiOpen();
+  const readEnabled = enabled && !omikujiOpen;
   const ref = useRef<HTMLLIElement>(null);
   const [hasBeenVisible, setHasBeenVisible] = useState(false);
   const [isVisible, setIsVisible] = useState<boolean | null>(null);
@@ -21,7 +25,7 @@ export function useReadVisibleNotification(
     let visible = false;
     const read = () => {
       if (
-        enabled &&
+        readEnabled &&
         visible &&
         ids.length > 0 &&
         document.visibilityState === "visible" &&
@@ -46,6 +50,6 @@ export function useReadVisibleNotification(
       document.removeEventListener("visibilitychange", read);
       window.removeEventListener("focus", read);
     };
-  }, [ids, onRead, scrollRoot, enabled]);
+  }, [ids, onRead, scrollRoot, readEnabled]);
   return { ref, hasBeenVisible, isVisible };
 }
