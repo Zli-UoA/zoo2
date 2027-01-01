@@ -256,13 +256,16 @@ fun UserStatusEditorSheet(
         val at = now()
         val zoneId = ZoneId.of(zone.id)
         // 過ぎた日時（開いたまま日付が変わったなど）から選び直すときは、次の正時から始める。
-        StatusDateTimePicker(state.customAt?.takeIf { it > at } ?: nextWholeHour(at, zoneId), at, now, zoneId, colors,
-            { pickingCustom = false }) {
-            pickingCustom = false
-            state.customAt = it
-            state.expiry = StatusExpiry.Custom
-            state.failed = false
-            checks++
+        // 月名・曜日・見出しなど Material の文言も、端末ではなくアプリの表示言語にする。
+        ProvideAppLocale {
+            StatusDateTimePicker(state.customAt?.takeIf { it > at } ?: nextWholeHour(at, zoneId), at, now, zoneId, colors,
+                { pickingCustom = false }) {
+                pickingCustom = false
+                state.customAt = it
+                state.expiry = StatusExpiry.Custom
+                state.failed = false
+                checks++
+            }
         }
     }
     ActionSheet(colors, dismiss, Modifier.testTag("user-status-editor"), skipPartial = true) {
@@ -558,8 +561,11 @@ private fun StatusDateTimePicker(initial: Long, now: Long, clock: () -> Long, zo
             },
         ) {
             DialogScrim(colors)
-            androidx.compose.material3.DatePicker(picker, colors = palette,
-                title = { Text(title, Modifier.padding(start = PopupDesign.inset, top = PopupDesign.inset)) })
+            // ダイアログは自分の LocalConfiguration・LocalContext を持つので、見出しと読み上げの説明のために中でも渡す。
+            ProvideAppLocale {
+                androidx.compose.material3.DatePicker(picker, colors = palette,
+                    title = { Text(title, Modifier.padding(start = PopupDesign.inset, top = PopupDesign.inset)) })
+            }
         }
     } else {
         val context = androidx.compose.ui.platform.LocalContext.current
@@ -575,7 +581,9 @@ private fun StatusDateTimePicker(initial: Long, now: Long, clock: () -> Long, zo
         )
         ZooDialog(colors, dismiss, title = { Text(title) }, text = {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                androidx.compose.material3.TimePicker(time, Modifier.testTag("user-status-custom-time"), colors = palette)
+                ProvideAppLocale {
+                    androidx.compose.material3.TimePicker(time, Modifier.testTag("user-status-custom-time"), colors = palette)
+                }
             }
         }, dismissButton = {
             DialogAction(androidLabel("common.cancel", "キャンセル"), UiIcon.Close, click = dismiss)
