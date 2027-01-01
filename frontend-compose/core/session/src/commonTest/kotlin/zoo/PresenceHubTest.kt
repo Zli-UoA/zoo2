@@ -1617,6 +1617,71 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aPauseSaveWithAnUnknownResultKeepsReadingAtAnIntervalUntilAReadSucceeds() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // 停止の保存も、その後の読み直しも失敗した。オンラインのまま（オンラインの通知なしに接続が戻る）でも読み直す。
+        server.failProfile = true
+        assertTrue(runCatching { hub.pauseNotifications(testScheduler.currentTime + 60 * minute) }.isFailure)
+        runCurrent()
+        assertTrue(hub.own.value.pauseUnsettled)
+        val reads = server.reads().size
+        advanceTimeBy(PRESENCE_HELD_READ_RETRY_MS - 1)
+        runCurrent()
+        assertEquals(reads, server.reads().size)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(reads + 1, server.reads().size, "失敗したら間隔を置いて読み直す")
+        assertTrue(hub.own.value.pauseUnsettled)
+        // 読めたら保存されていない（通知はオン）と確かめて保留を解き、以後は読み直さない。
+        server.failProfile = false
+        advanceTimeBy(PRESENCE_HELD_READ_RETRY_MS)
+        runCurrent()
+        assertEquals(reads + 2, server.reads().size)
+        assertFalse(hub.own.value.pauseUnsettled)
+        assertNull(hub.own.value.dndUntil)
+        advanceTimeBy(5 * minute)
+        runCurrent()
+        assertEquals(reads + 2, server.reads().size, "読めたらやめる")
+    }
+
+    @Test
+    fun openingTheMenuDuringAReadReadsAgainAfterItOnlyWhileTheSettingsAreStillStale() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        // 最初の読み込みに応答がない（切断中に始めた読み込みなど）。
+        server.profileGate = CompletableDeferred()
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(1, server.reads().size)
+        // その間にメニューを開いた。並べて読まず、読み込みが終わった時点で判断する。
+        hub.retryOwn()
+        runCurrent()
+        assertEquals(1, server.reads().size)
+        server.profileGate = null
+        advanceTimeBy(PRESENCE_PROFILE_READ_TIMEOUT_MS + 1)
+        runCurrent()
+        assertEquals(2, server.reads().size, "失敗してまだ読めていないので、もう 1 回読む")
+        assertTrue(hub.own.value.loaded)
+        assertEquals(5L, hub.settingsRev)
+        // 読めて古くなければ、読み込み中に開いたメニューでは読み直さない。
+        server.profileGate = CompletableDeferred()
+        val read = async { hub.loadOwn(fresh = true) }
+        runCurrent()
+        assertEquals(3, server.reads().size)
+        hub.retryOwn()
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        read.await()
+        assertEquals(3, server.reads().size, "読めて古くなければ読み直さない")
+    }
+
+    @Test
     fun theAnswerDeadlineCountsFromWhenTheRequestWasCheckedNotFromBeforeTheAuthWait() = runTest {
         val server = Server(this)
         var authDelay = 0L
