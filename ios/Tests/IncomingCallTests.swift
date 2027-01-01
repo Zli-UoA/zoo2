@@ -468,6 +468,27 @@ struct IncomingCallTests {
         #expect(context.reporting.ended.contains(late.id) && !context.controller.isManagingCall)
     }
 
+    @Test("通知を一時停止したら Watch への着信の通知を出さず、CallKit の着信は続ける")
+    func pauseHidesWatchNotification() async throws {
+        let context = try AnswerContext(payload: payload)
+        defer { context.close() }
+        await context.receive()
+        try #require(context.controller.incomingNotification?.id == context.call.id)
+        // 一時停止の反映を観察で知り、通知を消せる。
+        let changed = AsyncStream<Void>.makeStream()
+        defer { changed.continuation.finish() }
+        withObservationTracking { _ = context.controller.incomingNotification } onChange: { changed.continuation.yield(()) }
+        context.workspace.presence.adopt(OwnProfile(status: .empty, rev: 1, dndUntil: .now.addingTimeInterval(1800)))
+        var change = changed.stream.makeAsyncIterator()
+        try #require(await change.next() != nil)
+        #expect(context.controller.incomingNotification == nil)
+        #expect(context.controller.incomingInvitationID == context.call.id)
+        #expect(context.reporting.ended.isEmpty)
+        // 一時停止を解くと、鳴っている着信の通知を出せる。
+        context.workspace.presence.adopt(OwnProfile(status: .empty, rev: 2))
+        #expect(context.controller.incomingNotification?.id == context.call.id)
+    }
+
     @Test("再招待直後の着信は再認可し、確認中の応答と同じ取得を共有する", arguments: [false, true])
     func reauthorizesIncomingCall(answerDuringValidation: Bool) async throws {
         let started = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()

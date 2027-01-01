@@ -77,10 +77,13 @@ final class SystemCallController: NSObject {
     }
     var onWatchStateChanged: (() -> Void)?
 
+    /// Watch へ転送する着信の通知。通知を一時停止している間は出さない（デスクトップの着信の通知と同じ）。
+    /// CallKit の着信（アプリ内の呼び出し）は一時停止でも止めない。
     var incomingNotification: IncomingCall? {
         guard incomingReported, phase == .ringing, let current,
               let workspace, workspace.active, !workspace.calls.isChannelRevoked(current.channelID),
               current.canAnswer(userID: workspace.user.id) else { return nil }
+        if case .paused = workspace.presence.own.notifications { return nil }
         return current
     }
 
