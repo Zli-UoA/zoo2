@@ -20,6 +20,7 @@ on:
       - "flake.lock"
       - "rust-toolchain.toml"
       - ".cargo/**"
+      - ".github/scripts/nsh-release-version.py"
       - ".github/workflows/cd-nsh-release.yaml"
 permissions:
   contents: read
@@ -124,81 +125,10 @@ jobs:
           fi
 
           if [ "$publish" = true ]; then
-            published_dir="$RUNNER_TEMP/published-manifest"
-            mkdir -p "$published_dir"
-            published_manifest=""
-            if gh release view nsh-updater > /dev/null 2>&1; then
-              if gh release view nsh-updater --json assets --jq '.assets[].name' | grep -Fxq latest.json; then
-                if ! gh release download nsh-updater --pattern latest.json --dir "$published_dir" --clobber > /dev/null 2>&1; then
-                  echo "::error::公開済みの nsh-updater/latest.json を取得できませんでした。巻き戻しを防ぐため中止します。"
-                  exit 1
-                fi
-                published_manifest="$published_dir/latest.json"
-              fi
-            fi
-            if [ -n "$published_manifest" ]; then
-              python3 - "$published_manifest" "$version" "$build" "$reuse_assets" <<'PY'
-          import json
-          import sys
-
-          published_path, target_version, target_build_text, reuse_text = sys.argv[1:5]
-
-          def parse_version(value):
-              core, _, prerelease = value.partition("-")
-              numbers = tuple(int(part) for part in core.split("."))
-              pre = tuple(prerelease.split(".")) if prerelease else ()
-              return numbers, pre
-
-          def compare_versions(left, right):
-              left_numbers, left_pre = parse_version(left)
-              right_numbers, right_pre = parse_version(right)
-              if left_numbers != right_numbers:
-                  return -1 if left_numbers < right_numbers else 1
-              if not left_pre and not right_pre:
-                  return 0
-              if not left_pre:
-                  return 1
-              if not right_pre:
-                  return -1
-              for a, b in zip(left_pre, right_pre):
-                  if a == b:
-                      continue
-                  if a.isdigit() and b.isdigit():
-                      return -1 if int(a) < int(b) else 1
-                  if a.isdigit() != b.isdigit():
-                      return -1 if a.isdigit() else 1
-                  return -1 if a < b else 1
-              if len(left_pre) == len(right_pre):
-                  return 0
-              return -1 if len(left_pre) < len(right_pre) else 1
-
-          try:
-              manifest = json.load(open(published_path))
-              published_version = manifest["version"]
-              published_build = manifest["package"]["build"]
-          except (OSError, ValueError, KeyError, TypeError) as error:
-              print(f"::error::公開済みの latest.json を読み取れません: {error}")
-              sys.exit(1)
-          if not isinstance(published_version, str) or not isinstance(published_build, int):
-              print("::error::公開済みの latest.json の version/build が想定と違います。")
-              sys.exit(1)
-
-          target_build = int(target_build_text)
-          reuse_assets = reuse_text == "true"
-          comparison = compare_versions(target_version, published_version)
-          if comparison < 0:
-              print(f"::error::version {target_version} は公開済みの {published_version} より古いため公開しません。")
-              sys.exit(1)
-          if target_build < published_build:
-              print(f"::error::build {target_build} は公開済みの {published_build} より小さいため公開しません。")
-              sys.exit(1)
-          if not reuse_assets and (comparison == 0 or target_build == published_build):
-              print(f"::error::公開済みの manifest（version {published_version} / build {published_build}）と同じか古い version/build では公開しません。version と build を上げてください。")
-              sys.exit(1)
-          print(f"公開済み manifest: version {published_version} / build {published_build} -> 公開予定: version {target_version} / build {target_build}")
-          PY
+            if [ "$reuse_assets" = true ]; then
+              python3 .github/scripts/nsh-release-version.py --version "$version" --build "$build" --reuse-assets
             else
-              echo "公開済みの latest.json はありません。初回の公開として続行します。" >> "$GITHUB_STEP_SUMMARY"
+              python3 .github/scripts/nsh-release-version.py --version "$version" --build "$build"
             fi
           fi
 
@@ -461,6 +391,21 @@ jobs:
             dist/assets
             dist/manifest
           if-no-files-found: error
+      - name: Check published manifest before publishing
+        if: needs.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+          BUILD: ${{ needs.version.outputs.build }}
+          REUSE_ASSETS: ${{ needs.version.outputs.reuse_assets }}
+        run: |
+          set -euo pipefail
+          if [ "$REUSE_ASSETS" = true ]; then
+            python3 .github/scripts/nsh-release-version.py --version "$VERSION" --build "$BUILD" --reuse-assets
+          else
+            python3 .github/scripts/nsh-release-version.py --version "$VERSION" --build "$BUILD"
+          fi
       - name: Publish version release
         if: needs.version.outputs.publish == 'true' && needs.version.outputs.reuse_assets != 'true'
         env:

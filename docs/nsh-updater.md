@@ -18,7 +18,7 @@ macOS / Windows / iOS は環境を用意できるまで公開しません。
 ## バージョンとリリース
 
 - [nsh/nsh.json](../nsh/nsh.json) の `version`（semver）と `build`（正の整数）を上げて main に入れると、`cd-nsh-release.yaml` が `nsh-v<version>` の GitHub Release を作ります。同じタグがすでにある場合は何もしません。
-- 公開の前に、`nsh-updater` にある公開済みの `latest.json` の version/build と比べ、version が古い場合や build が下がる・再利用する場合は失敗させます（`reuse_assets` は同じ版の再公開だけ許可。初回は比較対象なし）。
+- 公開の前に、`nsh-updater` にある公開済みの `latest.json` の version/build と比べ、version が古い場合や build が下がる・再利用する場合は失敗させます（`reuse_assets` は同じ version/build の再公開だけ許可。初回は比較対象なし）。比較は `version` ジョブだけでなく `release` ジョブでも公開直前に最新の manifest を取得して行うため、古い実行の失敗したジョブだけを再実行しても巻き戻せません。リリースや manifest が存在しないと確認できたときだけ比較を省略し、通信障害などで取得できないときは公開を中止します。
 - `build` は shell と OTA パッケージで共通の単調増加カウンターです。下げない・再利用しないでください。
 - GitHub の「Latest」は TUI のままにし、NSH のリリースは `--latest=false` で作ります。
 - 毎回、同じ version/build で shell 成果物と OTA パッケージ（`.nshpkg`）を作り、1 つの manifest に `platforms` と `package` を両方載せます。
@@ -69,4 +69,4 @@ macOS / Windows / iOS は環境を用意できるまで公開しません。
 - 不具合のあるバージョンは、修正版の `version` と `build` を上げてすぐにリリースします。版の再利用や build の巻き戻しはしません。
 - OTA パッケージは NSH の trial（起動後の 10 秒間）に失敗すると自動で前のコードへ戻ります。ロールバック保護のため、一度受け入れた版より古い build は配れません。
 - `nsh-v<version>` のタグと成果物は書き換えず、manifest の差し替えで対応します。manifest の署名が合わない更新はアプリが拒否します。
-- manifest の公開だけが失敗した場合は、`workflow_dispatch` の `reuse_assets` で既存の `nsh-v<version>` の成果物から manifest だけを再生成・公開します。再公開は公開済み manifest より古い version/build を拒否し、同じ版の `reuse_assets` だけ許可します。
+- manifest の公開だけが失敗した場合は、`workflow_dispatch` の `reuse_assets` で既存の `nsh-v<version>` の成果物から manifest だけを再生成・公開します。再公開は公開済み manifest より古い version/build を拒否し、同じ version/build の `reuse_assets` だけ許可します。公開直前にも最新の manifest を取得して確認し、取得エラー時は公開しません。

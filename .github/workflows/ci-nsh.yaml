@@ -14,6 +14,8 @@ on:
       - ".cargo/**"
       - ".github/workflows/ci-nsh.yaml"
       - ".github/scripts/ci-changes.mjs"
+      - ".github/scripts/nsh-release-version.py"
+      - ".github/scripts/nsh-release-version.test.py"
       - ".github/workflows/select-tests.yaml"
   push:
     branches: [main]
@@ -27,6 +29,8 @@ on:
       - ".cargo/**"
       - ".github/workflows/ci-nsh.yaml"
       - ".github/scripts/ci-changes.mjs"
+      - ".github/scripts/nsh-release-version.py"
+      - ".github/scripts/nsh-release-version.test.py"
       - ".github/workflows/select-tests.yaml"
 permissions:
   contents: read
@@ -49,6 +53,8 @@ jobs:
             experimental-features = nix-command flakes
       - name: Check and test NSH
         run: nix develop -c bash -euo pipefail -c 'cd nsh && nsh check && nsh test'
+      - name: Test release version guard
+        run: python3 .github/scripts/nsh-release-version.test.py
       - name: Package NSH Web
         run: nix develop -c bash -euo pipefail -c 'cd nsh && nsh package --target web'
       - name: Test NSH TUI
