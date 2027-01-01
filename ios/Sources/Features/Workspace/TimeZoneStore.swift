@@ -122,6 +122,15 @@ final class TimeZoneStore {
     /// 送った初回の自動反映のゾーン。応答か読み直しで反映を確かめたら、初回の案内を 1 回だけ示す（手動・400 なら捨てる）。
     /// 応答を採るかとは分ける（ほかの保存と重なった応答や、応答を失った後の読み直しでも確かめる）。
     @ObservationIgnored private var noticePending: String?
+    /// 読み始めた取得（`beginRead` の戻り値）ごとの、読み始めたときの世代と送信の数。
+    @ObservationIgnored private var readTokens: [Int: (generation: Int, sends: Int)] = [:]
+    @ObservationIgnored private var lastReadToken = 0
+    /// 始めた検出の送信の数。取得がどの送信より後に読み始めたかを比べる。
+    @ObservationIgnored private var sendsStarted = 0
+    /// 送っている検出値と、その送信を始めた後に読み始めた取得が、それを自動で示したか（送信が終わるまで保つ。後の取得が
+    /// 別の端末のゾーンを示しても消さない）。
+    @ObservationIgnored private var sendingZone: String?
+    @ObservationIgnored private var shownWhileSending = false
 
     init(client: any TimeZoneClient, server: String, userID: String, defaults: UserDefaults?,
          device: @escaping () -> TimeZone = { TimeZone.autoupdatingCurrent }, now: @escaping () -> Date = { Date() }) {
@@ -142,14 +151,25 @@ final class TimeZoneStore {
             readsInFlight += 1
             if readFailedBeforeKnown { readFailedBeforeKnown = false }
         }
-        return generation
+        lastReadToken += 1
+        readTokens[lastReadToken] = (generation, sendsStarted)
+        // 応答のなかった取得（失敗・取り消し）の分は、古いものから捨てる。
+        if readTokens.count > 32, let oldest = readTokens.keys.min() { readTokens[oldest] = nil }
+        return lastReadToken
     }
 
     /// 読んだ本人のプロフィールの設定。読み始めた後に保存の応答（ほかの保存を含む）のタイムゾーンを使っていたら、どちらが後に
     /// 確定したかは分からない（タイムゾーンの保存は版を進めない）ので、取得のゾーンは使わずに 1 回読み直してもらう。
-    func receiveRead(_ profile: OwnProfile, from read: Int) {
+    func receiveRead(_ profile: OwnProfile, from token: Int) {
         guard !stopped else { return }
         if readsInFlight > 0 { readsInFlight -= 1 }
+        let started = readTokens.removeValue(forKey: token)
+        let read = started?.generation ?? -1
+        // 送っている検出値の反映を、送信を始めた後に読み始めた取得が自動で示した（その送信の応答を失っても反映済みとする）。
+        if let sendingZone, let zone = profile.timeZone, zone.automatic, zone.name == sendingZone,
+           started?.sends == sendsStarted {
+            shownWhileSending = true
+        }
         // タイムゾーンを返さない旧サーバーでは、待つものがない。
         guard profile.timeZone != nil else {
             if setting == nil, !unsupported { unsupported = true }
@@ -421,6 +441,9 @@ final class TimeZoneStore {
         let client = self.client
         let sent = taken
         let turns = manualTurns
+        sendsStarted += 1
+        sendingZone = zone
+        shownWhileSending = false
         // 初回の反映の案内は、反映を確かめたときに 1 回だけ示す（応答を失っても、ほかの保存と重なっても待つ）。
         if first { noticePending = zone }
         saveStarted()
@@ -432,6 +455,9 @@ final class TimeZoneStore {
             // 応答を渡した後に終える（重なっていれば、全部の応答の後に読み直す）。
             defer { saveEnded() }
             sendTask = nil
+            let shown = shownWhileSending
+            sendingZone = nil
+            shownWhileSending = false
             switch result {
             case .success(let profile):
                 clearFailure()
@@ -452,6 +478,15 @@ final class TimeZoneStore {
                     rejectedZone = zone
                     unsure = nil
                     noticePending = nil
+                } else if setting?.automatic == true, manualTurns == turns, shown {
+                    // 送っている間に読み始めた取得が、この値の反映を自動で示していた。応答は失っても反映済みとし、送り直さない
+                    // （後の取得が別の端末のゾーンを示していても、この端末の古い検出で上書きしない）。
+                    clearFailure()
+                    memory.value = zone
+                    if noticePending == zone {
+                        noticePending = nil
+                        notice = UserTimeZoneText.applied(zone)
+                    }
                 } else if setting?.automatic == true, manualTurns == turns {
                     failedAt = now()
                     failedZone = zone
@@ -602,6 +637,9 @@ final class TimeZoneStore {
         awaitingRead = false
         rereadDue = false
         noticePending = nil
+        readTokens = [:]
+        sendingZone = nil
+        shownWhileSending = false
         readFailedBeforeKnown = false
         unsupported = false
         setting = nil

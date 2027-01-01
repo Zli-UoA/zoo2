@@ -882,6 +882,33 @@ struct UserTimeZoneTests {
         #expect(harness.client.sent.count == 1)
     }
 
+    @Test("送り直しの間に取得が送っている値の反映を示したら、後の取得が別の端末のゾーンを示しても、その送信が終わるまで確認済みとして保つ")
+    func confirmationDuringRetrySurvivesLaterRead() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
+        harness.client.failures = [URLError(.timedOut), URLError(.timedOut)]
+        let store = harness.store()
+        store.retryDelay = .milliseconds(100)
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await waitUntil { harness.client.sent.count == 1 && !harness.client.waiting }
+        harness.client.hold = true
+        try await waitUntil { harness.client.sent.count == 2 && harness.client.waiting }
+        // 送り直しの間に、東京の反映を示す取得が届き、その後に別の端末が保存したロンドンを示す取得も届いた。
+        store.receiveRead(OwnProfile(status: .empty, rev: 1, timeZone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)), from: store.beginRead())
+        store.receiveRead(harness.profile, from: store.beginRead())
+        // 送り直しの応答も失った。
+        harness.client.hold = false
+        try await waitUntil { !harness.client.waiting }
+        try await settle()
+        // 全部の応答の後の読み直しもロンドン。この端末の古い検出で上書きしない。
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await Task.sleep(for: .milliseconds(300))
+        store.sceneChanged(active: false)
+        store.sceneChanged(active: true)
+        try await settle()
+        #expect(harness.client.sent.count == 2)
+    }
+
     @Test("送る前に読み始めた取得の値では、応答を失った検出値の反映を確かめず、読み直す")
     func earlierReadDoesNotConfirmUnsureDetection() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
