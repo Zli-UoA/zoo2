@@ -195,6 +195,32 @@ class UserStatusSamplesTest {
     }
 
     @Test
+    fun aRepeatedTimeIsResolvedWhenTheChoiceIsConfirmed() {
+        // ニューヨークの夏時間が終わる 2026-11-01。1 回目の 1:30（EDT、05:30Z）の前の 1:20 に開き、1:30 を過ぎてから
+        // 1:30 で決定すると、まだ来ていない 2 回目の 1:30（EST、06:30Z）を期限にする。
+        val first = 1_793_511_000_000L // 2026-11-01T05:30:00Z
+        val second = first + hour
+        val editor = UserStatusEditorState(UserStatus("🍱", "昼休み"))
+        var clock = first - 10 * 60_000L
+        ui.runOnIdle {
+            editor.customAt = second
+            editor.expiry = StatusExpiry.Custom
+        }
+        ui.setContent {
+            UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                now = { clock }, zone = kotlinx.datetime.TimeZone.of("America/New_York")) {}
+        }
+        ui.onNodeWithText("日時を指定").performScrollTo().performClick()
+        ui.onNode(hasText("OK") and hasClickAction()).performClick()
+        ui.onNodeWithTag("user-status-custom-time").assertExists()
+        // 時刻の選択を開いたまま 1 回目の 1:30 を過ぎた。
+        clock = first + 10 * 60_000L
+        ui.onNode(hasText("OK") and hasClickAction()).performClick()
+        ui.runOnIdle { assertEquals(second, editor.customAt) }
+        ui.onNodeWithTag("user-status-past-expiry").assertDoesNotExist()
+    }
+
+    @Test
     fun aChosenDateAndTimeThatPassesWhileOpenCannotBeSavedAndIsResetByUseSaved() {
         val editor = UserStatusEditorState(UserStatus("🍱", "昼休み"), baseRev = 4)
         var clock = now
@@ -225,6 +251,23 @@ class UserStatusSamplesTest {
             editor.adoptAfterClear(UserStatus.Empty, 6, clock)
             assertNull(editor.customAt)
         }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h760dp-xhdpi", fontScale = 2f)
+    fun aLongKeptExpiryDoesNotSqueezeTheChoiceNameAtLargeText() {
+        // 翌年（2027/1/1 0:00）までの期限を、文字倍率 200%・幅 320dp で示す。
+        val editor = UserStatusEditorState(UserStatus("🍱", "年末休み", now + 108 * hour))
+        ui.setContent {
+            UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                now = { now }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) {}
+        }
+        val row = ui.onNode(hasText("現在の期限を維持") and isSelectable()).performScrollTo().fetchSemanticsNode().boundsInRoot
+        val name = ui.onNode(hasText("現在の期限を維持") and !isSelectable(), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        // 選択肢名は、補足の期限に押されず行の幅の大半を使える。
+        assertTrue("name ${name.width} / row ${row.width}", name.width > row.width / 2)
+        ui.onNodeWithText("2027年1月1日 0:00 まで", substring = true, useUnmergedTree = true).assertExists()
+        capture("user-status-editor-long-expiry-large-text")
     }
 
     @Test

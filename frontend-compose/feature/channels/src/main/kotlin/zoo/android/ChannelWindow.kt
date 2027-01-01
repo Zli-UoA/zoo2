@@ -8,7 +8,7 @@ import zoo.android.ui.*
 
 internal typealias ChannelListHost = ListHost<ChannelWindow, *>
 
-/** [item] は名簿にない相手（未同期・共有範囲外）でも名前と @名を出すための一覧の行。 */
+/** [item] は名簿にない相手（未同期・共有範囲外）でも名前・@名・アバターを出すための一覧の行。 */
 data class UserDetailRequest(val userId: String, val item: SelectionItem? = null, val removal: SelectionItem? = null)
 
 /** 一覧と編集ページが共有する操作。送信中に表示先が替わったら元の訪問の編集を閉じない。 */
