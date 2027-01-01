@@ -679,8 +679,9 @@ class PresenceHub(
      */
     fun retryOwn() {
         if (stopped) return
-        if (ownLoad?.isActive == true) {
-            retryAfterRead = true
+        ownLoad?.takeIf { it.isActive }?.let { running ->
+            // 設定のアカウントを開いて始めた読み込みは、同じ訪問で求めた読み直しも兼ねる（1 回だけ）。
+            if (running === settingsLoad) settingsLoad = null else retryAfterRead = true
             return
         }
         if (ownStale()) refreshOwn(fresh = true)
@@ -720,8 +721,10 @@ class PresenceHub(
      */
     fun openOwnSettings() {
         if (stopped || ownLoad?.isActive == true) return
-        refreshOwn()
+        settingsLoad = refreshOwn()
     }
+    /** [openOwnSettings] が始めた読み込み。同時に求めた [retryOwn] は、この読み込みの後に読み直さない。 */
+    private var settingsLoad: Job? = null
 
     private fun refreshOwn(fresh: Boolean = false): Job? {
         if (stopped) return null

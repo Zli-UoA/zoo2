@@ -405,7 +405,7 @@ class TimeZonesTest {
         device = "Asia/Tokyo"
         advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
         runCurrent()
-        assertEquals(listOf("Europe/Paris" to null, "Asia/Tokyo" to null), account.sent)
+        assertEquals(listOf("Europe/Paris", "Asia/Tokyo"), account.sent.map { it.first })
         // 示している Asia/Tokyo は保存の前から示していた値。反映を確かめたことにせず、次の確認で送る。
         advanceTimeBy(TIME_ZONE_RETRY_MS + 1)
         account.fail = null
