@@ -871,9 +871,16 @@ final class WorkspaceStore {
     /// 本人メニューを開いたとき。設定がまだ分からないか、最後の取得に失敗したか、名簿に本人の行がない
     /// （名簿の版で別の端末の変更を知れない）ときに読み直す。読んでいる間は、その取得を待つ。
     func reloadOwnProfileIfStale() async {
-        guard active, ownProfileStale else { return }
-        // 読んでいる間なら、その取得を待つ。取得の後もまだ読み直すべき（失敗した・名簿に本人の行がない）なら、もう 1 回だけ読む。
-        if ownProfileReading { ownProfileRecheck = true } else { startOwnStatus() }
+        guard active else { return }
+        // 読んでいる間なら、その取得を待つ。読んでいる間は失敗の印を消しているので、取得の後にまだ読み直すべき
+        // （失敗した・名簿に本人の行がない）かを判定し、そうならもう 1 回だけ読む（ほかの端末の変更による読み直しを含む）。
+        if ownProfileReading {
+            ownProfileRecheck = true
+            await ownStatusTask?.value
+            return
+        }
+        guard ownProfileStale else { return }
+        startOwnStatus()
         await ownStatusTask?.value
     }
 
@@ -2167,6 +2174,8 @@ final class WorkspaceStore {
 
     func open(_ target: PushDestination) async -> Bool {
         guard active, target.userID.lowercased() == user.id.lowercased() else { return false }
+        // 通知を押して開いたのは本人の操作（ロックを解いた直後に前面へ来た場合も）。
+        presence.explicitlyOpened()
         return await openMessage(channelID: target.channelID, messageID: target.messageID)
     }
 

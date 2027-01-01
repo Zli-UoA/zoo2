@@ -197,6 +197,14 @@ final class PresenceStore {
         unlockedAt = now()
     }
 
+    /// 本人が明示的に zoo を開いた（通知を押したなど）。ロックを解いた直後に前面へ来た場合も、開いた操作に数える。
+    func explicitlyOpened() {
+        guard !stopped else { return }
+        // まだ前面へ来ていなければ、その前面化を開いた操作として数える。
+        unlockedAt = nil
+        recordActivity()
+    }
+
     /// ウィンドウ（シーン）の画面が閉じた。そのウィンドウを前面の数から外す（切断の前に背面へ移らなかった場合）。
     func sceneEnded(_ scene: AnyHashable) {
         guard activeScenes.contains(scene) else { return }
