@@ -1,0 +1,61 @@
+name: CI NSH
+on:
+  # merge-queue.yaml がマージキューで呼び出す。
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "nsh/**"
+      - "crates/zoo-crypto/**"
+      - "client-types/**"
+      - "flake.nix"
+      - "flake.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - ".github/workflows/ci-nsh.yaml"
+      - ".github/scripts/ci-changes.mjs"
+      - ".github/scripts/nsh-release-version.py"
+      - ".github/scripts/nsh-release-version.test.py"
+      - ".github/workflows/select-tests.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "nsh/**"
+      - "crates/zoo-crypto/**"
+      - "client-types/**"
+      - "flake.nix"
+      - "flake.lock"
+      - "rust-toolchain.toml"
+      - ".cargo/**"
+      - ".github/workflows/ci-nsh.yaml"
+      - ".github/scripts/ci-changes.mjs"
+      - ".github/scripts/nsh-release-version.py"
+      - ".github/scripts/nsh-release-version.test.py"
+      - ".github/workflows/select-tests.yaml"
+permissions:
+  contents: read
+concurrency:
+  group: nsh-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install Nix
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Check and test NSH
+        run: nix develop -c bash -euo pipefail -c 'cd nsh && nsh check && nsh test'
+      - name: Test release version guard
+        run: python3 .github/scripts/nsh-release-version.test.py
+      - name: Package NSH Web
+        run: nix develop -c bash -euo pipefail -c 'cd nsh && nsh package --target web'
+      - name: Test NSH TUI
+        run: nix develop -c make nsh-tui-test

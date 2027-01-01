@@ -7,11 +7,11 @@
 | コマンド | 結果 |
 | --- | --- |
 | `cd nsh && nsh check` | 型エラーなし |
-| `cd nsh && nsh test` | 272 テストすべて成功（ヘッドレステスト。Electric 9・ロケール一致 1 を含む） |
+| `cd nsh && nsh test` | 284 テストすべて成功（ヘッドレステスト。Electric 9・ロケール一致 1 を含む） |
 | `nix develop -c make nsh-tui-test` | 24 テストすべて成功（NSH 0.12.0 の `--target tui`、インメモリーターミナル） |
 | `make tui-check` | client-core と TUI の fmt・clippy・テストが成功 |
-| `nix develop -c bash -c 'cd nsh && nsh package --target web'` | 成功。16.3 MB、アプリ JS 1,282,187 bytes（1,252.1 KB、`host.7d5bad54de.js`、NSH 0.12.0） |
-| `nix develop .#android -c make nsh-android-build` | 成功。APK 55,633,140 bytes（SHA-256 `43ec436353f91108412f2e6ecf08d631543f1e8d9503e8f1ec0efb9b4845c0c6`、arm64-v8a / armeabi-v7a / x86_64、NSH 0.12.0、アプリ JS 1,282,187 bytes） |
+| `nix develop -c bash -c 'cd nsh && nsh package --target web'` | 成功。16.3 MB、アプリ JS 1,300,320 bytes（1,269.8 KB、`host.7d5bad54de.js`、NSH 0.12.0） |
+| `nix develop .#android -c make nsh-android-build` | 成功。APK 56,304,964 bytes（SHA-256 `7b5a2cfcfb0b489c849a3306d9ef10a412e547562b6aa5b0b5f5eb61176b6beb`、arm64-v8a / armeabi-v7a / x86_64、NSH 0.12.0、アプリ JS 1,300,320 bytes） |
 
 APK の権限（`aapt2 dump permissions`）:
 
@@ -22,10 +22,22 @@ POST_NOTIFICATIONS
 RECORD_AUDIO
 CAMERA
 MODIFY_AUDIO_SETTINGS
+REQUEST_INSTALL_PACKAGES
 USE_BIOMETRIC
 ```
 
 `nsh test --target web` は `modules` のテスト用スタンドインを Web ターゲットでは使えないため、ブラウザーの実動作は下のブラウザー検証で確認しました。
+
+## リリース・自動更新・Web 配信（2027-01-01）
+
+- `nsh/nsh.json` に `updater.url`（固定のプリリリース `nsh-updater` の `latest.json`）・`publicKey`・`packages.roots` を追加し、初回リリースから OTA パッケージと shell 更新を受け取れるようにしました。
+- `nsh/src/updater.ts` と `nsh/settings/UpdaterSettings.tsx` を追加しました。設定画面の「更新」で現在の shell / OTA パッケージ / NSH runtime、自動確認、手動確認、進捗、再起動・終了時インストールを表示します。確認は OTA パッケージを優先して自動ダウンロードし、次回起動で適用します。パッケージがないときは shell 更新を確認して終了時または確認付きの再起動で適用します。起動 30 秒後・6 時間ごと・前面復帰時（前回から 15 分経過時）に確認し、Web・TUI・開発ビルドでは無効です。テスト: `src/updater.test.ts` 8 件、`test/updater.test.tsx` 4 件（OTA の確認・ダウンロード・再起動確認、shell の終了時インストール、日本語の署名エラー表示、通常の App では開発実行時に非表示、起動タイマーの開始・破棄、SIP 通話中の再起動無効化）。
+- `ci-nsh.yaml`（PR / merge queue / main で `nsh check`・`nsh test`・Web パッケージ・TUI テスト）と `cd-nsh-release.yaml`（main の version/build 更新で `nsh-v<version>` と固定のプリリリース `nsh-updater` を公開。`verify_only` でビルド・署名・manifest のみ検証）を追加しました。merge queue と automerge gate の対象に `ci-nsh` を追加しました。
+- 署名鍵は zoo2-infra の sops（`github/zoo2-nsh/*.sops.yaml`、PR #285）を正本とし、GitHub の `nsh-release` Environment に Secrets を登録しました。公開鍵は `nsh/keys/` と `nsh/nsh.json` に置いています。
+- Web は既存 frontend のイメージ（`infra/Dockerfile-frontend-deploy` の `nsh-web` stage）で `nsh package --target web` を実行し、同じ nginx の `/nsh/` で配信します。`/nsh` のリダイレクト、Service Worker の scope、CSP、セキュリティヘッダーを `infra/frontend-nginx.conf` に追加し、`ci-frontend.yaml` の container ジョブで確認します。`image-plan.mjs` は `nsh/`・`client-types/`・`crates/zoo-components/` の変更も frontend イメージの再ビルド対象にしました。
+- 第1回レビュー対応: `cd-nsh-release.yaml` の manifest 生成で成果物を絶対パスで渡すようにし、公開済み `latest.json` の version/build と比べて巻き戻しと build の再利用を拒否するようにしました。`workflow_dispatch` に `reuse_assets` を追加し、`nsh-v<version>` の作成後に manifest の公開だけが失敗した場合も既存成果物から manifest だけを再生成・公開できます。`/nsh` は相対 URL の `/nsh/` へ 301 で転送し、`/nsh/` と `/nsh/index.html`・`manifest.webmanifest` は `no-cache`、content hash 付きファイルは `immutable`、存在しないファイルは 404 にしました。SIP の呼び出し中・着信中・通話中も再起動を無効にし、自動更新のタイマーと前面復帰時の確認をログイン状態から切り離して起動直後から動くようにしました。テスト: `src/updater.test.ts` 8 件、`test/updater.test.tsx` 4 件（起動タイマーの開始・破棄、SIP 通話中の再起動無効化を含む）、ローカルの frontend コンテナで相対リダイレクト・404・キャッシュヘッダーを確認。
+- 第2回レビュー対応: 巻き戻し防止の比較を `.github/scripts/nsh-release-version.py` にまとめ、`release` ジョブでも公開直前に最新の manifest を取得して比較するようにしました。失敗したジョブだけの再実行でも古い版を公開できません。チャネルや manifest の確認は、リリースが存在しないことを示す HTTP 404 や、存在するリリースの assets に `latest.json` がないと確認できたときだけ比較を省略し、通信障害・API エラー・取得失敗時は公開を中止します。テスト: `python3 .github/scripts/nsh-release-version.test.py` 11 件（semver 比較、巻き戻し・build 再利用の拒否、404 と取得エラーの区別、manifest 取得失敗、`null` などオブジェクト以外の manifest の拒否を `main` 経由で確認）。
+- 検証: `nsh check` 型エラーなし、`nsh test` 284 テスト成功、`make nsh-tui-test` 24 テスト成功、Web パッケージ 16.3 MB（アプリ JS 1,300,320 bytes）。ローカルの Docker で frontend イメージをビルドし、`/nsh/` の配信と CSP・キャッシュヘッダー、`/nsh` の相対リダイレクト、欠落ファイルの 404、content hash 付きファイルの `immutable` を確認しました。実 GitHub Releases を使った自動更新の実機・エミュレーター確認と macOS / Windows / iOS は未実施です。
 
 チャンネル一覧の改善は、セクション・テーマトピックのフォルダ・探索候補・並び替え・メンバー数・スレッド一覧の応答の単体テスト（[src/channelList.test.ts](../nsh/src/channelList.test.ts)、7件）と、NSH のヘッドレス UI（Pinned / テーマトピックの最長プレフィックスのフォルダ / DMs の並びと開閉状態の端末保存・再起動後の復元、All / Unread / Threads の切り替え、スレッド一覧の続きの読み込みとチャンネル・スレッドを開く操作、チャンネルブラウザーの検索・並び替え・メンバー数・アーカイブ表示・参加・失敗表示・開いて閲覧）で確認しました。コンポーネントは `nsh/chat/`（チャンネル一覧・行・ブラウザー・作成）・`nsh/calls/`（通話バー・着信）・`nsh/sip/`（SIP 管理）に分割し、`AppView.tsx` の行数を約 2.3 万行から約 2.1 万行に減らしました。
 
@@ -36,7 +48,7 @@ USE_BIOMETRIC
 - ヘッダーは `paneHeaderClass`（高さ 56 px・下罫線）に統一し、TopBar はアプリ名だけ、会話・スレッド・通知・Home のヘッダーは各画面の内容だけを表示する。チャンネル名の重複と、会話ヘッダーの同期中・再接続の表示を削除した。サイドバーの「Channels」見出しは「Joined」に変更した
 - 入力欄の外側のルートに `pb-[env(keyboard-inset-height)]` を置き、ソフトウェアキーボードの高さの分だけ会話と composer を縮める。Android の戻る操作は `BackHandler`（`nsh/mobile`）で会話からサイドバー、設定のネスト画面から設定一覧、Home の投稿詳細からタイムラインへ戻る
 - 絵文字ピッカー・リアクションの装飾絵文字（💬・🙈・✎・📌・▶・😊 など）を削除し、リアクション・本文・Kitchen の実データとしての絵文字だけを残した。設定のメッセージ翻訳は `SwitchRow` に置き換えた
-- 検証: `nsh check` 型エラーなし、`nsh test` 272 テストすべて成功。追加したヘッドレス UI テストは、絵文字ピッカーの検索と本文への挿入・リアクションの検索と送信、サイドバーと会話ヘッダーの高さ一致・会話ヘッダーだけにチャンネル名があること・同期中表示がないこと・キーボード表示時に composer がキーボード領域より上に収まること、ダークモードで入力欄の背景が切り替わりプレースホルダーが表示されること・単一行入力欄の高さが 44 px であること、Android の戻る操作。変換したタブ・チェックボックス・スイッチ・ボタンを含む既存の各画面のテストもすべて成功した。`nsh package --target web` は 16.3 MB（アプリ JS 1,282,187 bytes）、`nix develop .#android -c make nsh-android-build` は APK 55,633,140 bytes（SHA-256 `43ec436353f91108412f2e6ecf08d631543f1e8d9503e8f1ec0efb9b4845c0c6`）で成功した。実機・エミュレーターでの新しい UI の目視確認は未実施
+- 検証: `nsh check` 型エラーなし、`nsh test` 284 テストすべて成功。追加したヘッドレス UI テストは、絵文字ピッカーの検索と本文への挿入・リアクションの検索と送信、サイドバーと会話ヘッダーの高さ一致・会話ヘッダーだけにチャンネル名があること・同期中表示がないこと・キーボード表示時に composer がキーボード領域より上に収まること、ダークモードで入力欄の背景が切り替わりプレースホルダーが表示されること・単一行入力欄の高さが 44 px であること、Android の戻る操作。変換したタブ・チェックボックス・スイッチ・ボタンを含む既存の各画面のテストもすべて成功した。`nsh package --target web` は 16.3 MB（アプリ JS 1,300,320 bytes）、`nix develop .#android -c make nsh-android-build` は APK 56,304,964 bytes（SHA-256 `7b5a2cfcfb0b489c849a3306d9ef10a412e547562b6aa5b0b5f5eb61176b6beb`）で成功した。実機・エミュレーターでの新しい UI の目視確認は未実施
 
 ## ターミナル実行のプロトタイプ（2027-01-01）
 
@@ -47,7 +59,7 @@ NSH 0.12.0 のターミナルバックエンド（`nsh run --target tui`、テ�
 - ログイン画面は端末でブラウザーリダイレクト認証を隠し、OIDC の確認コード（デバイスコード）を主操作にした。開発用サーバーログインも使える
 - 絵文字ピッカーは一覧とカスタム絵文字の高さを `windowSize().height` から計算し、ターミナルの行数でも収まるようにした。`InputRef.insertText` が使えない端末では入力を末尾に挿入する
 - 添付はファイルカードへ、アカウント絵文字は頭文字へ、カスタム絵文字と Emoji Kitchen はテキストへフォールバックする。通話・SIP メディア、WebView を使う QR カメラと PDF プレビュー、Web Push / APNs は端末では表示しないか無効になる
-- 検証: `nsh check` 型エラーなし、`make nsh-tui-test` は 24 テストすべて成功（ログイン・チャンネル・送受信・スレッド・編集/削除/リアクション・検索・DM・暗号化チャンネル/DM・ピン・通知レベル・翻訳・絵文字ピッカー・Home タイムライン・未読/通知・オフライン復元・送信待ち・MFM・暗号化設定/境界/失効確認・スレッド一覧）。既存の `nsh test` 272 テストも成功した。端末でのネイティブ E2EE 送信テストの一部は `nsh test --target` ではテストファイルから `zoo-native` の `E2eeStore` を直接作れない制約で実行できないが、暗号化設定・境界・失効の UI テストは通過している。実端末での目視確認は未実施
+- 検証: `nsh check` 型エラーなし、`make nsh-tui-test` は 24 テストすべて成功（ログイン・チャンネル・送受信・スレッド・編集/削除/リアクション・検索・DM・暗号化チャンネル/DM・ピン・通知レベル・翻訳・絵文字ピッカー・Home タイムライン・未読/通知・オフライン復元・送信待ち・MFM・暗号化設定/境界/失効確認・スレッド一覧）。既存の `nsh test` 284 テストも成功した。端末でのネイティブ E2EE 送信テストの一部は `nsh test --target` ではテストファイルから `zoo-native` の `E2eeStore` を直接作れない制約で実行できないが、暗号化設定・境界・失効の UI テストは通過している。実端末での目視確認は未実施
 
 ## NSH クライアントの整理（2027-01-01）
 
@@ -57,13 +69,13 @@ NSH 0.12.0 のターミナルバックエンド（`nsh run --target tui`、テ�
 
 - **画面**: `nsh/AppView.tsx` は読み込み・ルーティング・レイアウトを扱う 58 行のシェルにし、約 20,000 行あった画面ロジックを `app/`（Shell / LoginScreen / Notices / MediaHosts / prelude）、`chat/`、`home/`、`messages/`、`mfm/`、`links/`、`notifications/`、`search/`、`settings/`、`admin/`、`apps/`、`attachments/`、`e2ee/`、`notes/` に分割しました。画面ロジックとビューの TS/TSX はおおむね 1,500 行以下です（最大は `settings/EncryptionSettingsPanel.tsx` の 1,369 行）。
 - **セッション**: `nsh/src/session.ts` は `session/contract.ts` と `session/createSession.ts` を再エクスポートするだけの入口（2 行）にしました。`session/createSession.ts` はシグナルと機能別モジュールの組み立て（1,424 行）にし、`contract.ts`（型・`Session` インターフェース・定数）、`state.ts`（タイマー・AbortController・キャッシュ用の可変状態をまとめた `SessionMutableState`）、`linkRuntime.ts`・`networkRuntime.ts`・`cacheRuntime.ts`・`notificationsRuntime.ts`・`shapeRuntime.ts`・`channelsRuntime.ts`・`e2eeRuntime.ts`・`authFlowRuntime.ts`・`nativePushRuntime.ts`・`callSoundRuntime.ts`・`messagesAndAttachments.ts`・`emojiRuntime.ts`・`previewRuntime.ts`・`loginAndPrefs.ts`・`identityRuntime.ts`・`apiHelpers.ts`、および認証・添付・メッセージ・ActivityPub・App・Home・ノート・翻訳・E2EE・通話・SIP の API メソッド群を機能別ファイルに分けました。各モジュールは依存を `Deps` インターフェースで受け取り、`pick<Session, ...>` または機能別の公開インターフェースで返します。初期化は依存順に並べ、循環する箇所（例: network/runtime の cleanup、link と channel、shape と channel）は参照関数を遅延させて壊しています。
-- **テスト**: `App.test.tsx`（15,538 行）をドメイン別の `nsh/test/*.test.tsx` 23 ファイル（activitypub / admin / apps / apps-extra / calls-sip-push / channels-ui / chat / content / custom-emoji / e2ee-* / home / home-media-profile / login / mfm-links / notifications / offline-pending / web-push / zeee-notes）に分割し、共通のヘッドレスハーネス・ルート・ダイアログ helper と fixture を `nsh/test/harness.ts` / `encryptedAttachments.ts` に集約しました。`test/` のテストは `nsh test` の件数に含まれます（合計 272 件）。
+- **テスト**: `App.test.tsx`（15,538 行）をドメイン別の `nsh/test/*.test.tsx` 23 ファイル（activitypub / admin / apps / apps-extra / calls-sip-push / channels-ui / chat / content / custom-emoji / e2ee-* / home / home-media-profile / login / mfm-links / notifications / offline-pending / web-push / zeee-notes）に分割し、共通のヘッドレスハーネス・ルート・ダイアログ helper と fixture を `nsh/test/harness.ts` / `encryptedAttachments.ts` に集約しました。`test/` のテストは `nsh test` の件数に含まれます（合計 284 件）。
 - **Electric**: `nsh/src/electric.ts` を通信ループ（visibility / live / offset / cursor / 認証更新 / 409 時の再取得・バックオフ）と `nsh/src/electricProtocol.ts`（バッチの境界・部分マージ・changes_only・seed / must-refetch・move-in / move-out のプロトコル処理）に分けました。TS のまま維持し、`nsh/src/electric.test.ts` に 409 / 再取得、ライブ更新と 204、可視性、部分マージ、changes_only、認証更新、致命的・復旧可能な失敗と中断の 8 テストを追加しました。
 - **プラットフォーム判定**: `platform.name` / `platform.idiom` / `platform.desktop` などの判定は `nsh/src/capabilities.ts` だけに残し、端末向けの確認ダイアログ（`ui/confirm.tsx`）、ログイン、絵文字ピッカー、添付・カスタム絵文字・Kitchen のフォールバックは共通部品と capabilities に集約しました（`make nsh-tui-test` 24 件）。
 - **ロケール**: `nsh/src/locales.test.ts` を追加し、`en.yml` と `ja.yml` のキーとプレースホルダーが一致することを確認するようにしました。新しいハードコード UI 文言は増やしていません。
 - **Rust (`zoo-native`)**: `nsh/ext/zoo-native/src/e2ee.rs` を `e2ee.rs`（nshm のラッパーとコア）と `e2ee/{sas,megolm,revocation,tests}.rs` に分割し、公開 API に doc comment を追加して自前の doc comment 警告を解消しました。暗号テスト（SAS / QR の検証と署名保存）を含む `cargo test` 5 件が成功します。
 - **メディア**: 埋め込み WebView ページを `nsh/src/mediaPages/rtcPage.ts` と `meshCallPage.ts` に分離しました。`meshMedia.ts`（848 行）は WebView の mesh / SFU エンジンと検証、`meshBrowserEngine.ts`（2,191 行）はブラウザーエンジンに分け、テストも `meshMedia.test.ts`（WebView とページスクリプト）、`meshMedia.browser.test.ts`（ブラウザーエンジン）、`rtcMedia.test.ts` に分けました。
-- **自動アップデート**: 実装はせず、NSH updater を使う方針・プラットフォーム別の扱い・確認事項を [nsh-updater.md](nsh-updater.md) にまとめました。
+- **自動アップデート**: NSH 標準の `nsh/updater` と `nsh update-manifest` を使い、`nsh/nsh.json` の `updater.url` / `publicKey` / `packages.roots`、`src/updater.ts`、設定画面の「更新」（`settings/UpdaterSettings.tsx`）、`cd-nsh-release.yaml`、`ci-nsh.yaml` を追加しました。OTA パッケージを優先し、ない場合は shell 更新を確認します。詳しくは [nsh-updater.md](nsh-updater.md) を参照してください。テスト: `src/updater.test.ts` 8 件、`test/updater.test.tsx` 4 件。
 
 ### レビュー指摘への対応（2027-01-01）
 
@@ -103,19 +115,19 @@ NSH 0.12.0 のターミナルバックエンド（`nsh run --target tui`、テ�
 ### 検証結果
 
 - `nsh check`: 型エラーなし（`zoo-native` の自前 doc comment 警告なし。残る警告は upstream の `nsh-secure-storage` のみ）
-- `nsh test`: 272 テストすべて成功（Electric 9・ロケール一致 1・再認証の認可情報保存ガードと範囲取得の回帰テストを含む）
+- `nsh test`: 284 テストすべて成功（Electric 9・ロケール一致 1・再認証の認可情報保存ガードと範囲取得の回帰テストを含む）
 - `make nsh-tui-test`: 24 テストすべて成功（`--target tui`）
 - `make tui-check`: client-core と TUI の fmt・clippy・テストが成功
 - `ext/zoo-native` の `cargo test`: 5 テストすべて成功
-- `nsh package --target web`: 成功。16.3 MB（非圧縮合計 17,081,777 bytes）、アプリ JS 1,282,187 bytes（1,252.1 KB）、`host.7d5bad54de.js`
-- `nix develop .#android -c make nsh-android-build`: 成功。APK 55,633,140 bytes（SHA-256 `43ec436353f91108412f2e6ecf08d631543f1e8d9503e8f1ec0efb9b4845c0c6`、arm64-v8a / armeabi-v7a / x86_64）、アプリ JS 1,282,187 bytes
+- `nsh package --target web`: 成功。16.3 MB（非圧縮合計 17,116,539 bytes）、アプリ JS 1,300,320 bytes（1,269.8 KB）、`host.7d5bad54de.js`
+- `nix develop .#android -c make nsh-android-build`: 成功。APK 56,304,964 bytes（SHA-256 `7b5a2cfcfb0b489c849a3306d9ef10a412e547562b6aa5b0b5f5eb61176b6beb`、arm64-v8a / armeabi-v7a / x86_64）、アプリ JS 1,300,320 bytes
 
 ### 未検証・残課題
 
 - 実機・エミュレーターでの新しい画面分割後の目視確認は未実施（ヘッドレス UI テストと TUI テストで確認）。
 - Android FCM は未統合のまま（未公開の `SuperNSH/firebase` vendor、`nsh-firebase-bridge.aar`、`google-services.json`、backend の `FCM_PROJECT_ID` / `FCM_SERVICE_ACCOUNT_JSON` が必要）。
 - 実 Cloudflare Realtime 接続、iOS APNs/実機 Keychain、実カメラ QR、実機の音声通話は資格情報・実機環境待ちで未検証（既存の「残る検証手順」を参照）。
-- 自動アップデートは設計メモのみ（実装なし）。
+- 実 GitHub Releases を使った自動更新の実機・エミュレーターでの一連の確認（署名検証失敗・ダウングレード・Android のインストーラー受け渡しを含む）は未実施。
 
 ## ブラウザー検証（パッケージ済み Web 版 + モック backend）
 

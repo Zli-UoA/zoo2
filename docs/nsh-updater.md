@@ -1,43 +1,72 @@
-# NSH クライアントの自動アップデート設計メモ（未実装）
+# Zoo NSH のリリースと自動アップデート
 
-最終更新: 2027-01-01
+最終更新: 2027-01-01。
 
-この文書は Zoo の NSH クライアント（`nsh/`、アプリ ID `works.zli.zoo.nsh`）の自動アップデート方針をまとめた設計メモです。**この PR では実装せず、方針と確認事項だけを残します。**
+Zoo の NSH クライアント（`nsh/`、アプリ ID `works.zli.zoo.nsh`）の配布と自動更新の仕組みです。独自の updater は作らず、NSH 標準の `nsh/updater` と `nsh update-manifest` を使います。
 
-## 方針
+## 対象
 
-- 独自の updater を作らず、NSH 標準の updater（`nsh/updater` とその配布マニフェスト／検証処理）を第一候補とする。プラットフォームごとの差分（デスクトップの差し替え、Android のパッケージインストール、Web の再読み込み）は NSH updater の API に合わせて薄い画面・案内だけを追加する。
-- 更新の有無の確認、署名付きマニフェストの検証、ダウンロード、適用は NSH updater に任せ、アプリ側はチャネル設定・確認頻度・ユーザーへの通知・再起動の案内だけを持つ。
-- 配布物は GitHub Releases（`Zli-UoA/zoo2`）を既定の置き場所とし、同じリリースにプラットフォーム別の成果物と署名付きマニフェストを添える。stable / beta の 2 チャネルを用意し、既定は stable とする。
-- 署名鍵は CI の Secrets に置き、`zoo2-infra` やアプリのリポジトリに秘密鍵を置かない。マニフェストにはバージョン（`nsh/nsh.json` の `version` / `build`）、対象プラットフォーム・ABI、配布物の URL と SHA-256、対応する NSH の範囲、リリースノート、チャネルを含め、NSH updater が要求する形式で署名する。
-
-## プラットフォームごとの扱い
-
-| 対象 | 取得・適用 | ユーザー体験・制約 |
+| 対象 | 配布物 | 更新方法 |
 | --- | --- | --- |
-| デスクトップ（macOS / Windows / Linux） | NSH updater でバックグラウンド取得し、検証後に終了時適用（install on quit）または明示的な再起動で適用する | 設定の「更新」に現在の版・チャネル・確認結果を表示する。適用は終了時を既定にし、強制再起動はしない。OS の署名・公証は別途必要 |
-| Android | 署名付き APK をダウンロード・検証し、NSH updater からパッケージインストーラーへ渡す | ストア配布ではなくサイドロード用 APK の更新として扱う。インストール許可やストア版との混在は案内し、Play 配布を始める場合は Play In-App Updates に切り替える。`build` を下げない |
-| iOS | App Store の配布に任せ、アプリ内で自己更新しない | NSH updater の対象外。更新が必要な場合はストアへ案内する |
-| Web | Service Worker の network-first 更新と再読み込みで反映する（既存の PWA オフラインシェル） | 新しい版を検出したら「再読み込み」を案内する。自動リロードは入力中の操作を切らないよう行わない |
+| Linux デスクトップ | `Zoo-NSH-<version>-linux-x86_64.tar.gz` | shell 更新と OTA パッケージ |
+| Android（サイドロード） | ABI 別の `Zoo-NSH-<version>-android-*.apk` | OTA パッケージ優先、必要時は APK のインストール |
+| Web | 静的サイト（既存 Web と同じ nginx の `/nsh/`） | デプロイと Service Worker |
+| TUI（`nsh package --target tui`） | `Zoo-NSH-<version>-tui-linux-x86_64.tar.gz` | 手動更新（NSH updater の対象外） |
 
-## 設定・状態・安全条件
+macOS / Windows / iOS は環境を用意できるまで公開しません。
 
-- チャネル（stable / beta）と自動確認の有効／無効を端末に保存し、既定は stable・起動時と前面復帰時に確認（短時間の重複確認は抑止）とする。
-- ダウンロード後の適用前に、マニフェストの署名と配布物の SHA-256 を検証する。検証に失敗した更新は適用せず、理由を設定画面に表示する。
-- 現在の `build` より小さい版へのダウングレードは拒否する。開発ビルド・デバッグ署名の APK では更新を提示しない。
-- E2EE の鍵・認証情報・下書き・キャッシュはアプリのアップデートで消さない。更新中にセッションや送信待ちを破棄しない。
-- 更新確認はアプリの起動をブロックしない。失敗時はオフライン・サーバー障害・署名不一致を区別し、次回の確認まで黙って再試行する。
+## バージョンとリリース
 
-## 実装するときの作業
+- [nsh/nsh.json](../nsh/nsh.json) の `version`（semver）と `build`（正の整数）を上げて main に入れると、`cd-nsh-release.yaml` が `nsh-v<version>` の GitHub Release を作ります。同じタグがすでにある場合は何もしません。
+- 公開の前に、`nsh-updater` にある公開済みの `latest.json` の version/build と比べ、version が古い場合や build が下がる・再利用する場合は失敗させます（`reuse_assets` は同じ version/build の再公開だけ許可。初回は比較対象なし）。比較は `version` ジョブだけでなく `release` ジョブでも公開直前に最新の manifest を取得して行うため、古い実行の失敗したジョブだけを再実行しても巻き戻せません。リリースや manifest が存在しないと確認できたときだけ比較を省略し、通信障害などで取得できないときや、取得した manifest がオブジェクトでないときは公開を中止します。
+- `build` は shell と OTA パッケージで共通の単調増加カウンターです。下げない・再利用しないでください。
+- GitHub の「Latest」は TUI のままにし、NSH のリリースは `--latest=false` で作ります。
+- 毎回、同じ version/build で shell 成果物と OTA パッケージ（`.nshpkg`）を作り、1 つの manifest に `platforms` と `package` を両方載せます。
+- リリースノートは [nsh/CHANGES.md](../nsh/CHANGES.md)（既定）と [nsh/CHANGES.ja.md](../nsh/CHANGES.ja.md)（日本語）を更新します。
+- 手動で検証するときは `workflow_dispatch` の `verify_only` を有効にします。ビルド・署名・manifest 生成だけを行い、Release は公開しません。
+- `nsh-v<version>` は作れたが `nsh-updater` への manifest 公開だけが失敗したときは、`workflow_dispatch` の `reuse_assets` を有効にします。既存リリースの成果物をダウンロードし直して manifest だけを再生成・公開し、ビルドは行いません。`verify_only` とは同時に指定できません。
 
-1. `nsh.json` と利用中の NSH の updater API・マニフェスト形式を確認し、必要な依存と capability を追加する。
-2. `src/updater.ts`（または NSH updater の薄いラッパー）に確認・検証・適用の状態をまとめ、設定画面に「更新」節を追加してロケール（`en.yml` / `ja.yml`）へ文言を追加する。
-3. リリース CI で Web / Android / デスクトップの成果物を作り、stable / beta のマニフェストと署名を GitHub Releases へ添付する。
-4. 端末・ブラウザー・デスクトップで、署名検証失敗、ダウングレード拒否、オフライン、再起動／終了時適用、Android のインストーラー受け渡しを確認する。
+### 成果物の置き場所
 
-## 残る確認事項
+- `nsh-v<version>`（版固定リリース）: Linux/TUI の tar.gz、Android の ABI 別 APK、`.nshpkg`、`notes.ja.md`
+- `nsh-updater`（固定のプリリリース）: 自動更新が読む `latest.json` と `latest.json.sig`（と notes）
+- manifest の archive URL は `nsh-v<version>` を指し、版固定リリースの成果物は後から書き換えません。公開は版固定リリースを先に作り、最後に `nsh-updater` の manifest を差し替えます。
 
-- NSH 0.12.0 の `nsh/updater` がデスクトップ・Android・Web のどこまで公開 API として提供しているか、署名形式とマニフェストの仕様。
-- Android の署名鍵（現在の APK はデバッグ鍵）と、将来 Play 配布へ移す場合の扱い。
-- デスクトップの各 OS のコード署名・公証と、install on quit の実装方式。
-- チャネル切替時のロールバック許容範囲と、緊急時の更新停止手順。
+## 鍵
+
+秘密鍵の正本は `zoo2-infra` の sops ファイルです。GitHub Secrets へは `sops decrypt --extract` の出力を `gh secret set --env nsh-release` で登録します。値を画面やファイルに出さないでください。
+
+| 鍵 | zoo2-infra の正本 | GitHub Secrets（Environment `nsh-release`） | アプリ側の公開情報 |
+| --- | --- | --- | --- |
+| update key | `github/zoo2-nsh/updater-signing-key.sops.yaml` | `NSH_UPDATE_KEY` | `nsh.json` `updater.publicKey`、`nsh/keys/update.pub` |
+| OTA release key + cert | `github/zoo2-nsh/ota-release-key.sops.yaml` | `NSH_RELEASE_KEY`、`NSH_RELEASE_CERT` | `nsh/keys/ota-release.pub`（cert の更新用） |
+| OTA root key | `github/zoo2-nsh/ota-root-key.sops.yaml` | なし（CI に渡さない） | `nsh.json` `updater.packages.roots`、`nsh/keys/root.pub` |
+| Android keystore | `github/zoo2-nsh/android-release-key.sops.yaml` | `NSH_ANDROID_KEYSTORE_BASE64`、`NSH_ANDROID_KEYSTORE_PASSWORD`、`NSH_ANDROID_KEY_ALIAS` | 不要 |
+
+- root の秘密鍵はオフラインのバックアップも保管してください。
+- update key と Android keystore を失うと、配った版への更新を出せなくなります。sops の Git 履歴に加えてバックアップを取ってください。
+- Android APK は同じ keystore で署名し続けないと、インストール済みアプリを上書き更新できません。現在の APK の証明書 SHA-256 は `13d5b6f2496e66d5d1b89df79ee64e54eee80185a1193197883cf880a14930c6` です。
+- release key の証明書は 365 日で切れるので、切れる前に `nsh certify --root root.secret --key release.pub --apps works.zli.zoo.nsh -o release.cert` で更新し、`ota-release-key.sops.yaml` と GitHub Secrets の `NSH_RELEASE_CERT` を更新します。
+- update key を替えるときは、新しい公開鍵を入れた shell を旧鍵で署名した manifest で一度配ってから切り替えます。アプリは `nsh.json` に埋め込んだ公開鍵しか信頼しません。
+
+## アプリ側の動き
+
+- [nsh/src/updater.ts](../nsh/src/updater.ts) が `nsh/updater` の確認・ダウンロード・適用をまとめ、設定を NSH Storage の `zoo.nsh.updater`（`{"auto_check": true|false}`）に保存します。
+- [nsh/settings/UpdaterSettings.tsx](../nsh/settings/UpdaterSettings.tsx) が設定画面の「更新」に現在の shell version/build、実行中の OTA パッケージ、NSH runtime、自動確認、手動確認、進捗、再起動・終了時インストールを表示します。ロケールは `ja.yml` / `en.yml` です。
+- 起動 30 秒後、6 時間ごと、前面復帰時（前回の確認から 15 分以上経過したときだけ）に自動確認します。確認は起動をブロックせず、重複しません。自動確認はログインや接続の状態と切り離して起動直後から始まるため、ログインできない環境でも修正版の OTA パッケージを受け取れます。開発ビルド・Web・TUI では無効です。
+- 確認は `checkForPackage` → なければ `checkForUpdate` の順です。OTA パッケージが見つかれば自動でダウンロードして検証し、次回起動で適用します。設定画面から確認付きで「再起動して適用」もできます（通話・SIP 通話中はボタンを無効化）。
+- OTA パッケージがないときは shell 更新を確認し、デスクトップは「終了時にインストール」または確認付きの「再起動してインストール」、Android は同じ署名の APK をダウンロードしてシステムのインストーラーを開きます。`canInstall` が false の更新はダウンロードページを開きます。
+- 署名・SHA-256・バージョン・アプリ ID の検証は NSH updater が Rust 側で行い、失敗した更新は適用しません。エラーは通信・署名/チェックサム・未対応・Android のインストール権限・キャンセル・その他に分けて表示します。
+- OTA パッケージが適用されない場合（Rust の nshm や NSH runtime が足りない等）は NSH updater がそのパッケージを提示しないので、shell 更新へフォールバックします。
+
+## Web と TUI
+
+- Web は `nsh package --target web` の静的サイトを既存 frontend の nginx イメージに同梱し、`/nsh/` で配信します。同じオリジンの `/auth/reauth-callback.html` をそのまま使え、更新は Service Worker が行います（`nsh/updater` は Web では何もしない）。
+- TUI は `nsh package --target tui` の tar.gz を版固定リリースに置くだけで、自動更新はありません。
+
+## 障害時
+
+- 不具合のあるバージョンは、修正版の `version` と `build` を上げてすぐにリリースします。版の再利用や build の巻き戻しはしません。
+- OTA パッケージは NSH の trial（起動後の 10 秒間）に失敗すると自動で前のコードへ戻ります。ロールバック保護のため、一度受け入れた版より古い build は配れません。
+- `nsh-v<version>` のタグと成果物は書き換えず、manifest の差し替えで対応します。manifest の署名が合わない更新はアプリが拒否します。
+- manifest の公開だけが失敗した場合は、`workflow_dispatch` の `reuse_assets` で既存の `nsh-v<version>` の成果物から manifest だけを再生成・公開します。再公開は公開済み manifest より古い version/build を拒否し、同じ version/build の `reuse_assets` だけ許可します。公開直前にも最新の manifest を取得して確認し、取得エラー時は公開しません。

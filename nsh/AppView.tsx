@@ -1,4 +1,4 @@
-import { effect, signal, Text, View, Storage } from "nsh";
+import { effect, lifecycle, signal, Text, View, Storage } from "nsh";
 import { IncomingCallPrompt } from "./calls/IncomingCallPrompt";
 import { ConfirmDialogHost } from "./ui/confirm";
 import { setLocale, t } from "nsh/i18n";
@@ -10,9 +10,11 @@ import { LOCALE_KEY } from "./app/prelude";
 import { EncryptedAttachmentViewer, PlainAttachmentViewer } from "./attachments/AttachmentViews";
 import { SasVerificationSheet } from "./e2ee/SasVerificationSheet";
 import { SettingsSheet } from "./settings/SettingsSheet";
+import { createUpdater } from "./src/updater";
 
 export function App() {
   const session = createSession();
+  const updater = createUpdater();
   const settingsOpen = signal(false);
 
   effect(() => {
@@ -21,6 +23,17 @@ export function App() {
     });
     session.boot();
     return () => session.dispose();
+  });
+
+  effect(() => {
+    void updater.loadPreferences();
+  });
+  effect(() => {
+    return updater.startAutoCheck();
+  });
+  effect(() => {
+    if (lifecycle() === "background") return;
+    void Promise.resolve().then(() => updater.onForeground());
   });
 
   return (
@@ -42,7 +55,7 @@ export function App() {
       <If when={session.phase() === "ready"}>
         <SignedInApp session={session} settingsOpen={settingsOpen} />
         <IncomingCallPrompt session={session} />
-        <SettingsSheet session={session} open={settingsOpen} />
+        <SettingsSheet session={session} updater={updater} open={settingsOpen} />
         <PlainAttachmentViewer session={session} />
         <EncryptedAttachmentViewer session={session} />
         <SasVerificationSheet session={session} />
