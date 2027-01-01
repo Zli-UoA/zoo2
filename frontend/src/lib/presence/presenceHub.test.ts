@@ -1914,6 +1914,33 @@ describe("PresenceHub", () => {
     expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
   });
 
+  it("takes the zone of a status save answer that overlapped no other save as newly shown", async () => {
+    env = setup();
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Asia/Tokyo",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const before = a.getOwn().zone;
+    // A time zone save to Paris lost its answer; a later status save answers with Paris applied.
+    // The device zone sync takes a newly shown zone as confirming the lost save (see
+    // `syncDeviceZone`), so it is not sent again over a zone another device saves later.
+    env.client.request.mockImplementationOnce(async () => ({
+      presence_override: "auto",
+      profile_rev: 6,
+      status_text: "会議中",
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    }));
+    await a.patchOwn({ status_text: "会議中" });
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: true });
+    expect(a.getOwn().zone).not.toBe(before);
+    expect(a.getOwn().zoneSettling).not.toBe(true);
+  });
+
   it("does not take the zone from a save answer older than the revision already read", async () => {
     env = setup();
     env.server.profile = {
