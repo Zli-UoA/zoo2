@@ -106,6 +106,7 @@ fun ConversationChannelHeader(
             actions = {
                 if (screen.canCall) MaterialIconAction(UiIcon.Phone, callLabel, colors.foreground,
                     { dispatch(AndroidUiAction.StartCall) })
+                OmikujiHeaderAction(colors)
             },
             windowInsets = WindowInsets(0, 0, 0, 0),
             expandedHeight = maxOf(PageHeaderDesign.minHeight, with(LocalDensity.current) { (PageHeaderDesign.title * 2.4f).toDp() }),

@@ -14,6 +14,7 @@ Zoo2 のクライアント間で共有するデータ型、Electric Shape の行
 | `api.rs`・`ipc.rs` | REST API 応答および Tauri IPC で共有する型定義 |
 | `links.rs`・`link_store.rs`・`mentions.rs`・`mfm.rs`・`text.rs`・`timestamps.rs` | 本文中のチャンネル・メッセージリンク解析、メンション、MFM 解析、テキスト・時刻処理 |
 | `notify.rs` | 通知判定と表示整形の純粋ロジック |
+| `omikuji.rs` | 元旦のおみくじの結果（ユーザー ID と年からの決定的なランク） |
 | `components`（再エクスポート） | `zoo-components`（Discord Components V2 形式のメッセージ部品モデル） |
 
 ## 関連パッケージ・ドキュメント

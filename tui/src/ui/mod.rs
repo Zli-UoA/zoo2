@@ -72,6 +72,7 @@ pub async fn run(
         // The time zone this device last detected, per server and account (docs/user-status.md).
         app.restore_zone_store(dir.join("time-zone"));
     }
+    app.initialize_omikuji(jiff::Zoned::now().date(), config::config_dir().as_deref());
 
     let mut terminal = ratatui::init();
     // 貼り付けを1つのイベントで受け取り、中の改行を送信の Enter と区別する。

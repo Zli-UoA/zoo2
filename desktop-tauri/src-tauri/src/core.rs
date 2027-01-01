@@ -669,16 +669,8 @@ impl Core {
             }
             return;
         }
-        let in_dnd = NotifyContext {
-            me: me.clone(),
-            enabled: true,
-            now: Some(now),
-            dnd_until: inner.dnd_until,
-            focused_channel: None,
-        }
-        .in_dnd()
-            // 保存の結果が分からない間は、DND と同じく出さない（あとから出すこともしない）。
-            || inner.dnd_settling;
+        // 保存の結果が分からない間は、DND と同じく出さない（あとから出すこともしない）。
+        let in_dnd = call_paused(inner.dnd_until, inner.dnd_settling, now);
         // 着信のダイアログがあるのは React の画面だけ。同梱の画面では、前面でもトーストを出す。
         let in_front = self.ui == UiMode::Remote && self.window_in_front(inner);
         let api = session.api.clone();
@@ -735,6 +727,8 @@ impl Core {
             // 引けなければ、決まった文言のまま出す。閉じる指示が先に来ていたら、出さずに閉じる。
             let (inviter_id, channel_id) = (invite.inviter_id.clone(), invite.channel_id.clone());
             let (title, body) = (invite.title.clone(), invite.body.clone());
+            let pending_core = core.clone();
+            let pending_id = id.clone();
             tauri::async_runtime::spawn(async move {
                 if handle.is_closed() {
                     return;
@@ -747,6 +741,17 @@ impl Core {
                 .ok()
                 .and_then(Result::ok)
                 .flatten();
+                // 名前を引く間に通知の一時停止が反映された（または保存の結果が分からなくなった）
+                // なら、出さずに閉じる。出した後のトーストはそのまま。
+                {
+                    let mut inner = pending_core.inner.lock().await;
+                    if call_paused(inner.dnd_until, inner.dnd_settling, now_utc()) {
+                        if let Some(toast) = inner.call_toasts.remove(&pending_id) {
+                            toast.close();
+                        }
+                        return;
+                    }
+                }
                 match name {
                     Some(name) => toast::show_call_invite(&handle, &name, "着信", actions),
                     None => toast::show_call_invite(&handle, &title, &body, actions),
@@ -1890,6 +1895,18 @@ fn notifications_decidable(checked: bool, settling: bool) -> bool {
     checked && !settling
 }
 
+/// 着信のトーストを、通知の一時停止のために出さないか。停止中か、停止・再開の保存の結果が
+/// 分からない間（`settling`）。表示を決めるときと、相手の名前を引いた後に出す直前に確かめる。
+fn call_paused(dnd_until: Option<DateTime>, settling: bool, now: DateTime) -> bool {
+    NotifyContext {
+        now: Some(now),
+        dnd_until,
+        ..NotifyContext::default()
+    }
+    .in_dnd()
+        || settling
+}
+
 /// 画面を読み込み直したときの DND の扱い。保存の保留を解くときは、手元の値を未確認に戻して
 /// すぐ取り直す（`(dnd_checked, 取り直すか)`）。保留していなければ、そのまま使う。
 fn reload_dnd(settling: bool, checked: bool) -> (bool, bool) {
@@ -1963,6 +1980,13 @@ mod tests {
         // 待つのをやめた保存の結果が分からない間は、保存の前の値で通知を出さない。
         assert!(!super::notifications_decidable(true, true));
         assert!(!super::notifications_decidable(false, false));
+        // 着信のトーストは、停止中と保存の結果が分からない間は出さない（名前を引いた後も確かめる）。
+        let now = jiff::civil::date(2026, 1, 1).at(12, 0, 0, 0);
+        let later = jiff::civil::date(2026, 1, 1).at(13, 0, 0, 0);
+        assert!(super::call_paused(Some(later), false, now));
+        assert!(!super::call_paused(Some(now), false, later));
+        assert!(super::call_paused(None, true, now));
+        assert!(!super::call_paused(None, false, now));
         // 画面を読み込み直して保留を解くときは、取り直すまで決めない。
         assert_eq!(super::reload_dnd(true, true), (false, true));
         assert_eq!(super::reload_dnd(false, true), (true, false));

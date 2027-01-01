@@ -154,7 +154,7 @@ struct MessageList: View {
 
     private var readID: String? {
         guard isVisible, !store.isPublicPreview, !store.viewingHistory, !awaitingBoundary, !userScrolling, parentID == nil, !store.showingCachedMessages, store.feedSettled, readStateLoaded, initialReadState != nil, positionedInitialMessages, positionedUnread, store.focusedMessageID == nil, followingLatest, scenePhase == .active,
-              selectedMessage == nil else { return nil }
+              selectedMessage == nil, !workspace.omikujiPresented else { return nil }
         return messages.last(where: { $0.parent_id == nil })?.id
     }
 

@@ -16,6 +16,9 @@
 		826EF8E79D50C9109D0779D0 /* HomeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93D9582C45138D6C69D42F34 /* HomeView.swift */; };
 		41BE03C3F6F36332D06DCCCB /* HomeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9A593193869D241EEFF23B2 /* HomeStore.swift */; };
 		B9855B203EB11C893B6068AE /* HomeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C4DA6F054380C7F49B24CF9 /* HomeTests.swift */; };
+		A11C0F0A10000000000000D2 /* Omikuji.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11C0F0A10000000000000D1 /* Omikuji.swift */; };
+		A11C0F0A10000000000000B2 /* OmikujiView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11C0F0A10000000000000B1 /* OmikujiView.swift */; };
+		A11C0F0A10000000000000C2 /* OmikujiTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A11C0F0A10000000000000C1 /* OmikujiTests.swift */; };
 		5560E19B792403ADED131B01 /* PreviewHome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130BEEBE8F57A3D19BEFBEFA /* PreviewHome.swift */; };
 		8D9D625E1F822561387B9C18 /* HomeClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A2146FD38792783615FA250 /* HomeClient.swift */; };
 		6AEEB57D6DFC0FD2B08F893F /* HomePost.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C70F8814D3962DCBD8C05D5 /* HomePost.swift */; };
@@ -416,6 +419,9 @@
 		93D9582C45138D6C69D42F34 /* HomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeView.swift; sourceTree = "<group>"; };
 		C9A593193869D241EEFF23B2 /* HomeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeStore.swift; sourceTree = "<group>"; };
 		6C4DA6F054380C7F49B24CF9 /* HomeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeTests.swift; sourceTree = "<group>"; };
+		A11C0F0A10000000000000D1 /* Omikuji.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Omikuji.swift; sourceTree = "<group>"; };
+		A11C0F0A10000000000000B1 /* OmikujiView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OmikujiView.swift; sourceTree = "<group>"; };
+		A11C0F0A10000000000000C1 /* OmikujiTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OmikujiTests.swift; sourceTree = "<group>"; };
 		130BEEBE8F57A3D19BEFBEFA /* PreviewHome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewHome.swift; sourceTree = "<group>"; };
 		4A2146FD38792783615FA250 /* HomeClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeClient.swift; sourceTree = "<group>"; };
 		8C70F8814D3962DCBD8C05D5 /* HomePost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomePost.swift; sourceTree = "<group>"; };
@@ -862,6 +868,7 @@
 				D25EF17EDFF59E2344458187 /* ImagePreviewTests.swift */,
 				BDFA0EA73CA3D24EFC391EBC /* InboxTests.swift */,
 				6C4DA6F054380C7F49B24CF9 /* HomeTests.swift */,
+				A11C0F0A10000000000000C1 /* OmikujiTests.swift */,
 				CD793353F54041D2944CEE92 /* IncomingCallNotificationTests.swift */,
 				57993368233A06C99B903220 /* IncomingCallTests.swift */,
 				EE622584547CC4CFB398CC1A /* KeyBackupTests.swift */,
@@ -969,6 +976,7 @@
 			children = (
 				51E4A1863E3B919ED3E9206D /* AppSurfaces.swift */,
 				26A675980111EF4DD4A4BF20 /* ConversationSync.swift */,
+				A11C0F0A10000000000000B1 /* OmikujiView.swift */,
 				6FBB56D13E295DD712A286DB /* TabletWorkspaceView.swift */,
 				6FBEBA54FE1A0ADE7A4D2970 /* WorkspaceStore.swift */,
 				9E75000700D6DC586215B0DA /* PresenceStore.swift */,
@@ -1179,6 +1187,7 @@
 				A1C0F0A100000000000000A2 /* ComposerFormat.swift */,
 				A1C0F0A100000000000000C2 /* ComposerHighlight.swift */,
 				9A212B3E17DE29490B560319 /* NotificationKeyword.swift */,
+				A11C0F0A10000000000000D1 /* Omikuji.swift */,
 				019F8963EB44F005705FC8AF /* Person.swift */,
 				12854D256475220A637BE892 /* PushNotice.swift */,
 				4E0ABD4A57191371D0DC3ECE /* Reaction.swift */,
@@ -1716,6 +1725,7 @@
 				50C6DB856F12CDBA0AA46EBD /* ImagePreviewTests.swift in Sources */,
 				9C4AC6D0333226761FBC7CA9 /* InboxTests.swift in Sources */,
 				B9855B203EB11C893B6068AE /* HomeTests.swift in Sources */,
+				A11C0F0A10000000000000C2 /* OmikujiTests.swift in Sources */,
 				9FFDD5FBD18FD8BDBC47B94C /* IncomingCallNotificationTests.swift in Sources */,
 				46D213091D0C9ECF3B419F83 /* IncomingCallTests.swift in Sources */,
 				EEB943E1E9AC01BE730EE66C /* KeyBackupTests.swift in Sources */,
@@ -1898,6 +1908,8 @@
 				C54744C27A5582317E02AF74 /* InboxStore.swift in Sources */,
 				826EF8E79D50C9109D0779D0 /* HomeView.swift in Sources */,
 				41BE03C3F6F36332D06DCCCB /* HomeStore.swift in Sources */,
+				A11C0F0A10000000000000B2 /* OmikujiView.swift in Sources */,
+				A11C0F0A10000000000000D2 /* Omikuji.swift in Sources */,
 				47A69642EDF547839597D353 /* InboxView.swift in Sources */,
 				9B1C8F73EE8ED592041BDEF5 /* IncomingCall.swift in Sources */,
 				917EC4AF6990416155091E8A /* IncomingCallNotifications.swift in Sources */,

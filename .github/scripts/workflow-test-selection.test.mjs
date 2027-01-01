@@ -191,7 +191,9 @@ test('PR gate and merge queue respect platform ownership and the iOS PR refresh'
     ['sdk/src/index.ts', ['ci-frontend-auth-e2e', 'ci-github-bot', 'ci-mcp']],
     ['sfu-bridge/go.mod', ['ci-sfu-bridge']],
     ['docs/app-events.schema.json', ['ci-backend', 'ci-zoo-app-sdk']],
-    ['client-types/src/mfm.rs', ['ci-backend', 'ci-desktop-tauri', 'ci-tui']],
+    ['client-types/src/mfm.rs', ['ci-backend', 'ci-desktop-tauri', 'ci-nsh', 'ci-tui']],
+    ['nsh/src/updater.ts', ['ci-nsh']],
+    ['nsh/nsh.json', ['ci-nsh']],
     ['apps/mcp/src/http.ts', ['ci-frontend-auth-e2e', 'ci-mcp']],
   ];
   for (const [path, expected] of scenarios) {

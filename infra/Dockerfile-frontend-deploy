@@ -51,6 +51,31 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     fi; \
     crates/zoo-deepfilter-wasm/build.sh /out/denoise/dfn
 
+# NSH クライアント（nsh/）の Web 版。nsh CLI で静的サイトにパッケージし、同じ nginx の /nsh/ で配信する。
+FROM rust:1.99-trixie AS nsh-web
+ARG NSH_VERSION=0.12.0
+ARG NSH_SHA256=51bfac1ad4a0cda659142aa786fb90de2f141ef26c8c93571348c13a9a693cb0
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl git clang llvm lld pkg-config \
+      libgtk-4-dev libgraphene-1.0-dev libharfbuzz-dev libepoxy-dev libcairo2-dev \
+      libpango1.0-dev libgdk-pixbuf-2.0-dev libglib2.0-dev libvulkan-dev \
+    && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL --retry 3 "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/nsh-linux-x86_64.tar.gz" -o /tmp/nsh.tar.gz \
+    && echo "${NSH_SHA256}  /tmp/nsh.tar.gz" | sha256sum -c - \
+    && mkdir -p /opt/nsh \
+    && tar -xzf /tmp/nsh.tar.gz -C /opt/nsh --strip-components=1 \
+    && rm /tmp/nsh.tar.gz
+WORKDIR /src
+COPY rust-toolchain.toml ./
+RUN rustup target add wasm32-unknown-unknown
+COPY nsh/ ./nsh/
+COPY crates/zoo-crypto/ ./crates/zoo-crypto/
+COPY crates/zoo-components/ ./crates/zoo-components/
+COPY client-types/ ./client-types/
+ENV CC_wasm32_unknown_unknown=clang \
+    AR_wasm32_unknown_unknown=llvm-ar
+RUN cd nsh && /opt/nsh/bin/nsh package --target web -o /out && mv "/out/Zoo NSH" /out/nsh
+
 FROM node:24-bookworm-slim AS build
 
 WORKDIR /app
@@ -108,9 +133,12 @@ FROM nginxinc/nginx-unprivileged:1.30.6-alpine AS runtime
 # server に types ブロックを足すと親の mime.types を継承しないので、ここで直す。
 # ベースイメージの書式が変わったらビルドを失敗させる。
 RUN sed -i '/^[[:space:]]*application\/javascript[[:space:]]/ s/[[:space:]]js;$/ js mjs;/' /etc/nginx/mime.types \
-    && grep -Eq 'application/javascript[[:space:]]+js mjs;' /etc/nginx/mime.types
+    && sed -i '$i\    application/manifest+json webmanifest;' /etc/nginx/mime.types \
+    && grep -Eq 'application/javascript[[:space:]]+js mjs;' /etc/nginx/mime.types \
+    && grep -Eq 'application/manifest\+json[[:space:]]+webmanifest;' /etc/nginx/mime.types
 COPY --from=build /app/dist/client/ /usr/share/nginx/html/
 COPY --from=deepfilter-wasm /out/denoise/ /usr/share/nginx/html/denoise/
+COPY --from=nsh-web /out/nsh/ /usr/share/nginx/html/nsh/
 COPY --from=build /app/csp-script-src.txt /etc/nginx/csp-script-src.txt
 # 起動時に /etc/nginx/templates/*.template を envsubst する公式 entrypoint を使う。
 # filter で CSP_ 接頭辞だけを置換対象にし、nginx の $uri などは触らない。

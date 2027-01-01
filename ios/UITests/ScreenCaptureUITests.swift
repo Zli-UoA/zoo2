@@ -53,6 +53,7 @@ final class ScreenCaptureUITests: XCTestCase {
             ("29-time-zone-manual", { $0.buttons["time-zone-picker"] }),
             // メンバー詳細の現地時刻（あおいは UTC+05:45 のカトマンズ）。
             ("30-member-local-time", { $0.descendants(matching: .any)["member-local-time"].firstMatch }),
+            ("24-omikuji", { $0.staticTexts["2027年 元旦おみくじ"] }),
         ]
         XCTAssertEqual(Set(screens.map(\.name)).count, screens.count)
         for (name, ready) in screens {
