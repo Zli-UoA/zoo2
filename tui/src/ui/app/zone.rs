@@ -58,19 +58,18 @@ pub(in crate::ui) fn action(detected: &str, last: Option<&str>, zone: &OwnZone) 
     if !zone.automatic {
         return Action::Skip;
     }
-    if zone.name.as_deref() == Some(detected) {
-        return if last == Some(detected) {
-            Action::Skip
-        } else {
-            Action::Keep
-        };
-    }
     // 前回の検出値と同じなら送らない。アカウントに値がなくても、400 で断られた値を繰り返さない
     // （値のないアカウントで前回の検出値が残るのは、断られたときだけ）。
-    if last != Some(detected) {
-        Action::Send
+    if last == Some(detected) {
+        return Action::Skip;
+    }
+    // この端末で初めての検出がアカウントの値と同じなら、送らずに覚える。前回の検出値から変わった
+    // なら、表示中の値と同じでも送る（タイムゾーンだけの保存は版を進めないので、表示中の値の後に
+    // 別の端末が保存したかもしれない。同じ値ならサーバーは書かない）。
+    if last.is_none() && zone.name.as_deref() == Some(detected) {
+        Action::Keep
     } else {
-        Action::Skip
+        Action::Send
     }
 }
 
@@ -552,6 +551,15 @@ mod tests {
         assert_eq!(
             action("Asia/Tokyo", None, &auto(Some("Asia/Tokyo"))),
             Action::Keep
+        );
+        // The device moved to the zone shown: sent, since another device may have saved since.
+        assert_eq!(
+            action(
+                "Europe/Paris",
+                Some("Asia/Tokyo"),
+                &auto(Some("Europe/Paris"))
+            ),
+            Action::Send
         );
         // A zone the server refused (400) is not sent again, even while the account has none.
         assert_eq!(
@@ -1651,6 +1659,23 @@ mod tests {
         // A later notice is not joined to it.
         app.notify("別の通知");
         assert_eq!(app.notice.as_ref().unwrap().0, "別の通知");
+    }
+
+    #[tokio::test]
+    async fn a_key_pressed_after_the_first_zone_notice_does_not_carry_it() {
+        let server = MockServer::start().await;
+        let (mut app, _events) = crate::ui::app::tests::api_test_app(&server.uri());
+        // The notice was shown by processing outside an answer (a read the tick handled, say).
+        app.notify_zone(applied_notice("Asia/Tokyo"));
+        // The next key's own notice is not joined to it.
+        app.on_terminal_event(crossterm::event::Event::Key(
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('Y'),
+                crossterm::event::KeyModifiers::SHIFT,
+            ),
+        ));
+        app.notify("絵文字を同期しています");
+        assert_eq!(app.notice.as_ref().unwrap().0, "絵文字を同期しています");
     }
 
     #[tokio::test]
