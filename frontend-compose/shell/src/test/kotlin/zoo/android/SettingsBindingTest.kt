@@ -124,7 +124,9 @@ class SettingsBindingTest {
         }
         ui.waitForIdle()
         assertEquals("Haru", (binding.screen as AndroidScreen.EditChannel).name)
-        assertEquals(listOf("GET /api/activitypub/profile", "GET /api/activitypub/profile"), requests.toList())
+        // アカウントの一覧は本人の在席の設定（GET /api/users/me/profile）を読み直すことがあるので、公開プロフィールの取得だけを見る。
+        assertEquals(listOf("GET /api/activitypub/profile", "GET /api/activitypub/profile"),
+            requests.filter { "/api/activitypub/" in it })
     }
 
     @Test fun keywordFailureKeepsTheVisibleListButDenialRemovesItImmediately() {
@@ -317,6 +319,23 @@ class SettingsBindingTest {
         }
         assertTrue(savedTranslationEnabled(session.config))
         assertFalse(savedTranslationEnabled(session.config.copy(userId = "bob")))
+    }
+
+    @Test fun theLastDetectedTimeZoneOutlivesALogoutAndIsKeptPerAccount() {
+        open("display")
+        platform.writeDetectedTimeZone("Asia/Tokyo")
+        // ログアウトはアカウントの保存先（下書きなど）を消す。前回の検出値は残し、ログインし直した端末が初めての
+        // 検出として古い値を送らないようにする。
+        val config = session.config
+        accountInputPreferences(activity.get(), accountCacheDirectory(activity.get(), config.apiBaseUrl, config.userId))
+            .edit().clear().commit()
+        fun detected(account: zoo.Config): String? {
+            val reopened = testAndroidPlatform(activity.get(), http, account)
+            return try { reopened.readDetectedTimeZone() } finally { reopened.close() }
+        }
+        assertEquals("Asia/Tokyo", detected(config))
+        assertNull(detected(config.copy(userId = "bob")))
+        assertNull(detected(config.copy(apiBaseUrl = "https://other.test")))
     }
 
     @Test fun onlyVisibleSettingsAreAppliedAndAccountPreferencesUseOneRead() {

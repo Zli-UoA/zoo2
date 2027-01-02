@@ -49,6 +49,9 @@ private const val DefaultAttachmentCacheMiB = 512
 fun accountCacheDirectory(context: android.content.Context, base: String, user: String) =
     context.cacheDir.resolve("accounts/${AttachmentImageDiskCache.digest("$base:$user")}")
 
+/** この端末でこのアカウントが前回検出したタイムゾーンの、端末の設定（接続先と利用者ごと）での名前。 */
+private const val DetectedTimeZoneKey = "time-zone:detected"
+
 /** アカウント単位の、端末だけに置く入力の状態（会話の下書き、最近使った絵文字）の保存先。 */
 fun accountInputPreferences(context: android.content.Context, cacheDirectory: java.io.File) =
     context.getSharedPreferences("account-input-${cacheDirectory.name}", 0)
@@ -180,6 +183,7 @@ class AndroidPlatform(
     }
 
     private val translationKey = accountPreferenceKey("zoo:labs:v1:messageTranslation")
+    private val detectedTimeZoneKey = accountPreferenceKey(DetectedTimeZoneKey)
     override var messageTranslationEnabled by mutableStateOf(prefs.all[translationKey] == true)
         private set
 
@@ -501,6 +505,17 @@ class AndroidPlatform(
 
     override val recentEmojis = RecentEmojis(::readRecentEmojis, ::writeRecentEmojis)
 
+    /**
+     * この端末でこのアカウントが前回検出したタイムゾーン（docs/user-status.md）。ログアウトで消えるアカウントの保存先
+     * ではなく、端末の設定に接続先と利用者ごとに置く（ログインし直した端末が、初めての検出として古い値を送り、
+     * その間に別の端末が設定した値を上書きしない）。
+     */
+    override fun readDetectedTimeZone(): String? = prefs.getString(detectedTimeZoneKey, null)
+
+    override fun writeDetectedTimeZone(zone: String) {
+        prefs.edit().putString(detectedTimeZoneKey, zone).apply()
+    }
+
     private fun readRecentEmojis(): List<String> =
         accountInput.getString("recent-emojis", null)?.let { saved ->
             runCatching { json.parseToJsonElement(saved).jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull } }.getOrNull()
@@ -769,6 +784,11 @@ class AndroidPlatform(
 
     fun visible(value: Boolean) {
         env = env.copy(visible = value, reducedMotion = reducedMotion())
+    }
+
+    /** 端末の画面のオン・オフ（PowerManager.isInteractive）。オフの間は在席を送らない。 */
+    fun interactive(value: Boolean) {
+        if (env.interactive != value) env = env.copy(interactive = value)
     }
 
     fun systemDark(value: Boolean) {

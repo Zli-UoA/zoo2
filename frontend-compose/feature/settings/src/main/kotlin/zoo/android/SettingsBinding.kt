@@ -129,6 +129,31 @@ fun rememberSettingsBinding(
             }
         } else null
         val profile = editor?.state?.collectAsState()?.value
+        // アカウントの一覧では、本人のステータスが変わったり、名簿に届いたりしたら現在値を描き直す。
+        if (visit.page == "account") {
+            session.userStatuses.collectAsState().value
+            session.ownUserStatus.collectAsState().value
+            val own = session.presence.own.collectAsState().value
+            session.presence.zone.collectAsState().value
+            session.repo.users.displayRows.collectAsState().value
+            // 起動時に本人の設定を読めなかったら（それまで在席の行は出さず、通知は「確認中…」）、または名簿で見た新しい版の
+            // 読み込みに失敗していたら、また名簿に本人の行がなければ、アカウントを開いたときに読み直す。
+            LaunchedEffect(own.loaded, env.online, env.visible) {
+                if (env.online && env.visible) session.presence.retryOwn()
+            }
+            // ほかの端末でのタイムゾーンだけの変更は版を進めず、名簿からは分からないので、この訪問で初めてオンラインかつ
+            // 表示中になったときに 1 回読む（オフラインで開いたら、つながったときに読む）。上の読み直しと同時なら、
+            // どちらかが始めた 1 本の読み込みを使う。
+            var zoneRead by remember { mutableStateOf(false) }
+            LaunchedEffect(env.online, env.visible) {
+                if (!zoneRead && env.online && env.visible) {
+                    zoneRead = true
+                    session.presence.openOwnSettings()
+                }
+            }
+            // 保存の応答を待って編集を開く待機は、この訪問の間だけ続ける。
+            DisposableEffect(Unit) { onDispose(state::cancelStatusEditorOpening) }
+        }
         val keywords = if (visit.page == "notification-keywords") remember(session) { KeywordEditor(session) } else null
         if (keywords != null) DisposableEffect(keywords) { onDispose(keywords.enter()) }
         val screen = when {
@@ -181,17 +206,31 @@ private fun applySettingsAction(
         AndroidUiAction.SubmitChannel -> if (online) editor?.dispatch(ProfileEdit.Save)
         is AndroidUiAction.SaveTabs -> if (view.visit.page == "navigation-tabs") platform.saveTabs(action.tabs)
         is AndroidUiAction.Toggle -> if (view.entry(action.id) is SettingsEntry.Toggle) {
-            if (action.id == "messageTranslation") platform.enableMessageTranslation(action.value)
+            if (action.id == TIME_ZONE_AUTOMATIC) { if (online) state.setZoneAutomatic(action.value) }
+            else if (action.id == "messageTranslation") platform.enableMessageTranslation(action.value)
             else state.interaction.dispatch(action)
         }
         is AndroidUiAction.OpenSetting -> {
             val id = action.id
+            // 在席の行は押した行が示していた操作をする。押した後にほかの端末の変更で行が描き変わっても（同じ場所に
+            // 反対の操作の行がある）、その操作に置き換えず、行の消えた操作も捨てない。
+            val presenceRow = parsePresenceRowId(id)
+            if (presenceRow != null) {
+                val shown = view.screen.let { it as? AndroidScreen.SettingsDetail }?.groups.orEmpty()
+                    .any { group -> group.entries.any { parsePresenceRowId(it.id) != null } }
+                if (online && shown) state.setManualAway(presenceRow.first, presenceRow.second)
+                return
+            }
             val entry = view.entry(id) ?: return
             when {
                 entry is SettingsEntry.Information || entry is SettingsEntry.Toggle -> return
                 id.startsWith("admin") && !app.canAdminister -> return
                 id.startsWith("open-tab:") -> platform.tabs.shortcut(id)?.let(state::navigateTab)
                 id == "account-profile" -> platform.issuer?.let(::accountProfileUrl)?.let { platform.action("open:$it") }
+                id == "user-status" -> state.openStatusEditor()
+                id == "notification-pause" -> state.openNotificationPause()
+                id == TIME_ZONE_CHOICE -> state.openZonePicker()
+                id == TIME_ZONE_RETRY -> if (online) app.presence.retryOwn()
                 id == "public-page" -> platform.action("open:" +
                     endpoint(app.config.apiBaseUrl, "/public/users/${app.config.userId.encodeURLParameter()}"))
                 id == "os-notifications" -> enableNotifications()

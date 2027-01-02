@@ -21,6 +21,9 @@ data class SelectionItem(
     val isUserName: Boolean = false,
     val selected: Boolean? = null,
     val unavailable: String? = null,
+    /** メンバー一覧・参加者の行だけ、先頭にアバター（URL がなければ頭文字）と在席のランプを出す。 */
+    val showAvatar: Boolean = false,
+    val avatar: String? = null,
 )
 @Composable
 fun DraftAttachment(name: String, failed: Boolean, colors: AndroidColors,

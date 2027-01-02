@@ -110,6 +110,8 @@ data class ChannelItem(
     val isPrivate: Boolean = false,
     val encrypted: Boolean = false,
     val unreadMentions: Int = 0,
+    /** 1 対 1 の DM と自分宛てのメモの相手（名前の横にステータスの絵文字を出す）。 */
+    val peerId: String? = null,
 )
 data class ChannelThreadItem(val id: String, val title: String, val replies: Int)
 enum class ChannelSectionKind { Pinned, Joined, DirectMessages }
@@ -243,7 +245,9 @@ sealed interface AndroidScreen {
         val settingsId: String? = null,
         val microphoneTest: (@Composable (AndroidColors) -> Unit)? = null,
         val scopeNote: String? = null,
-        val keywords: KeywordSettings? = null) : AndroidScreen
+        val keywords: KeywordSettings? = null,
+        /** 項目の前に置く見出し（アカウントの本人のアイコン・名前・在席）。 */
+        val header: OwnAccountSummary? = null) : AndroidScreen
     data class EditChannel(
         val title: String,
         val name: String,

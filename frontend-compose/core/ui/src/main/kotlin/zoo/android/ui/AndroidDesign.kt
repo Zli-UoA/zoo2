@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -338,4 +339,36 @@ object CallDesign {
     val incomingLabelSize = 13.sp
     val answerFill = Color(0xff1b743d)
     val hangUpFill = Color(0xffbc3037)
+}
+
+/** ステータスの絵文字・編集シート・メンバー詳細（docs/user-status.md）。 */
+object UserStatusDesign {
+    /** 一覧と投稿者名の横の絵文字。名前の行の高さを変えない大きさにする。 */
+    val nameEmoji = 16.dp
+    val nameGap = 4.dp
+    val editorEmoji = 24.dp
+    val detailEmoji = 22.dp
+    val detailAvatar = 56.dp
+    val detailNameSize = 18.sp
+    val cardCorner = 12.dp
+    val cardInset = 16.dp
+    val fieldCorner = 10.dp
+    val noteSize = 13.sp
+    /** 画像にできない絵文字（未知のコードなど、最長 100 文字）を文字で示すときの最大幅。絵文字の大きさの倍数。 */
+    const val textFallbackWidth = 6
+}
+
+/** 在席のランプと本人のメニュー（docs/user-status.md の段階 2）。 */
+object PresenceDesign {
+    /** アバターの右下に重ねるランプ。アバターの大きさに合わせて選ぶ。 */
+    fun lamp(avatar: Dp): Dp = when {
+        avatar >= 48.dp -> 14.dp
+        avatar >= 32.dp -> 12.dp
+        else -> 10.dp
+    }
+    /** ランプとアバターの境目（背景色の縁）と、離席の輪の太さ。 */
+    val lampEdge = 2.dp
+    val awayRing = 2.dp
+    val ownAvatar = 56.dp
+    val ownNameSize = 18.sp
 }
