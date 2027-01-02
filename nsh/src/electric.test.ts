@@ -639,3 +639,158 @@ test("ShapeStream applies a batch that resolved just before reconnect", async ()
     content: "from first batch",
   });
 });
+
+test("ShapeState ignores live changes already included in a subset snapshot", () => {
+  const state = new ShapeState(true);
+  state.seedRow("m1", { id: "m1", content: "snapshot" });
+  state.recordSnapshot(
+    { xmin: "100", xmax: "200", xip_list: ["150"], database_lsn: "1000" },
+    ["m1"],
+  );
+  const update = (txids: string[], content: string) =>
+    state.receive(
+      200,
+      responseHeaders({ "electric-offset": "0_1" }),
+      parseElectricMessages([
+        {
+          headers: { operation: "update", txids },
+          key: "m1",
+          value: { content },
+        },
+      ]),
+    );
+
+  const stale = update(["120"], "stale edit");
+  expect(stale.batch.changes).toEqual([]);
+  expect(state.currentRows().get("m1")?.content).toBe("snapshot");
+
+  const inProgress = update(["150"], "in-progress edit");
+  expect(inProgress.batch.changes[0]?.row?.content).toBe("in-progress edit");
+
+  const newer = update(["250"], "newer edit");
+  expect(newer.batch.changes[0]?.row?.content).toBe("newer edit");
+
+  state.recordSnapshot(
+    { xmin: "300", xmax: "400", xip_list: [], database_lsn: "2000" },
+    ["m1"],
+  );
+  const upToDate = state.receive(
+    200,
+    responseHeaders({ "electric-offset": "0_2" }),
+    parseElectricMessages([
+      { headers: { control: "up-to-date", global_last_seen_lsn: "2000" } },
+    ]),
+  );
+  expect(upToDate.batch.upToDate).toBe(true);
+  const afterPass = update(["320"], "after pass");
+  expect(afterPass.batch.changes[0]?.row?.content).toBe("after pass");
+});
+
+test("ShapeStream records subset snapshot metadata and drops stale live updates", async () => {
+  const controller = new AbortController();
+  const batches: ShapeBatch[] = [];
+  let calls = 0;
+  const fetchImpl: ElectricFetch = () => {
+    calls += 1;
+    if (calls === 1) {
+      return Promise.resolve(
+        fakeResponse(200, {
+          headers: {
+            "electric-handle": "h1",
+            "electric-offset": "0_0",
+            "electric-up-to-date": "",
+          },
+          body: {
+            metadata: { xmin: "10", xmax: "20", xip_list: [], database_lsn: "50" },
+            data: [insertMessage("m1", { id: "m1", content: "snapshot" })],
+          },
+        }),
+      );
+    }
+    return Promise.resolve(
+      fakeResponse(200, {
+        headers: { "electric-handle": "h1", "electric-offset": "0_1" },
+        body: [
+          {
+            headers: { operation: "update", txids: ["15"] },
+            key: "m1",
+            value: { content: "stale live edit" },
+          },
+        ],
+      }),
+    );
+  };
+  const stream = new ShapeStream({
+    url: "https://zoo.test/api/shapes/messages",
+    params: { channel_id: "c1" },
+    headers: async () => ({}),
+    fetch: fetchImpl,
+    changesOnly: true,
+    snapshot: {
+      where: "deleted_at IS NULL AND parent_id IS NULL",
+      orderBy: "created_at DESC, id DESC",
+      limit: 50,
+    },
+    onBatch: (batch) => {
+      batches.push(batch);
+      if (batches.length === 2) controller.abort();
+    },
+    onUnauthorized: async () => false,
+    signal: controller.signal,
+  });
+  await stream.run();
+  expect(batches[0]?.snapshot).toBe(true);
+  expect(batches[1]?.changes).toEqual([]);
+  expect(stream.currentRows().get("m1")?.content).toBe("snapshot");
+});
+
+test("ShapeStream reconnect interrupts a pending unauthorized refresh", async () => {
+  const controller = new AbortController();
+  const batches: ShapeBatch[] = [];
+  let calls = 0;
+  let unauthorizedCalls = 0;
+  let startedResolve: (() => void) | null = null;
+  const started = new Promise<void>((resolve) => {
+    startedResolve = resolve;
+  });
+  const fetchImpl: ElectricFetch = () => {
+    calls += 1;
+    if (calls <= 2) return Promise.resolve(fakeResponse(401));
+    return Promise.resolve(
+      fakeResponse(200, {
+        headers: {
+          "electric-handle": "h1",
+          "electric-offset": "0_0",
+          "electric-up-to-date": "",
+        },
+        body: [insertMessage("c1", { id: "c1" })],
+      }),
+    );
+  };
+  const stream = new ShapeStream({
+    url: "https://zoo.test/api/shapes/channels",
+    headers: async () => ({}),
+    fetch: fetchImpl,
+    onBatch: (batch) => {
+      batches.push(batch);
+      controller.abort();
+    },
+    onUnauthorized: () => {
+      unauthorizedCalls += 1;
+      if (unauthorizedCalls === 1) {
+        startedResolve?.();
+        return new Promise(() => {});
+      }
+      return Promise.resolve(true);
+    },
+    signal: controller.signal,
+  });
+  const running = stream.run();
+  await started;
+  stream.reconnect();
+  await stream.waitReady();
+  await running;
+  expect(unauthorizedCalls).toBe(2);
+  expect(calls).toBe(3);
+  expect(batches[0]?.changes[0]?.row).toEqual({ id: "c1" });
+});

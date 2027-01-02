@@ -10,6 +10,8 @@ export interface ShapeBatch {
   reset: boolean;
   changes: ShapeChange[];
   upToDate: boolean;
+  /** True for a successful bounded subset snapshot response. */
+  snapshot?: boolean;
   /** Update messages dropped because a changes_only snapshot does not hold the row yet. */
   ignoredUpdates?: { key: string; row: Row }[];
 }
@@ -24,6 +26,9 @@ export interface ElectricHeaders {
   activeConditions?: boolean[];
   operation?: string;
   control?: string;
+  txids?: unknown[];
+  lsn?: unknown;
+  globalLastSeenLsn?: unknown;
 }
 
 export interface ElectricMessage {
@@ -115,6 +120,7 @@ function parseElectricMessage(raw: unknown): ElectricMessage | null {
   const activeConditions = Array.isArray(rawHeaders.active_conditions)
     ? rawHeaders.active_conditions.map((value) => value === true)
     : undefined;
+  const txids = Array.isArray(rawHeaders.txids) ? rawHeaders.txids : undefined;
   const key = asString(object.key);
   const value =
     object.value && typeof object.value === "object" && !Array.isArray(object.value)
@@ -129,6 +135,9 @@ function parseElectricMessage(raw: unknown): ElectricMessage | null {
       activeConditions,
       operation: asString(rawHeaders.operation) ?? undefined,
       control: asString(rawHeaders.control) ?? undefined,
+      txids,
+      lsn: rawHeaders.lsn,
+      globalLastSeenLsn: rawHeaders.global_last_seen_lsn,
     },
     key: key ?? undefined,
     value,
@@ -154,6 +163,71 @@ export function parseElectricMessages(raw: unknown): ElectricMessage[] {
   return single ? [single] : [];
 }
 
+function electricNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && /^\d+$/.test(value)) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+/**
+ * 取得時点の Postgres snapshot。subset snapshot に含まれる変更が live で
+ * 遅れて届いたとき、行を巻き戻さないために txid で判定する（client-core と同じ規則）。
+ */
+class ShapeSnapshotTracker {
+  readonly keys: Set<string>;
+  private readonly inProgress: Set<number>;
+
+  constructor(
+    private readonly xmin: number,
+    readonly xmax: number,
+    inProgress: readonly number[],
+    readonly databaseLsn: number | null,
+    keys: Iterable<string>,
+  ) {
+    this.inProgress = new Set(inProgress);
+    this.keys = new Set(keys);
+  }
+
+  static fromMetadata(metadata: unknown, keys: Iterable<string>): ShapeSnapshotTracker | null {
+    const object = parseJsonObject(metadata);
+    if (!object) return null;
+    const xmin = electricNumber(object.xmin);
+    const xmax = electricNumber(object.xmax);
+    if (xmin === null || xmax === null) return null;
+    const inProgress = Array.isArray(object.xip_list)
+      ? object.xip_list
+          .map(electricNumber)
+          .filter((value): value is number => value !== null)
+      : [];
+    return new ShapeSnapshotTracker(
+      xmin,
+      xmax,
+      inProgress,
+      electricNumber(object.database_lsn),
+      keys,
+    );
+  }
+
+  latest(txids: readonly unknown[]): number | null {
+    let latest: number | null = null;
+    for (const raw of txids) {
+      const txid = electricNumber(raw);
+      if (txid === null) continue;
+      const offset = (Math.trunc(txid) - Math.trunc(this.xmax)) | 0;
+      const mapped = Math.max(0, this.xmax + offset);
+      if (latest === null || mapped > latest) latest = mapped;
+    }
+    return latest;
+  }
+
+  contains(xid: number): boolean {
+    return xid < this.xmin || (xid < this.xmax && !this.inProgress.has(xid));
+  }
+}
+
 /**
  * Electric v1 Shape のプロトコル状態: offset/handle/cursor、可視タグ、行のマージ。
  * HTTP の取得・認証・再試行は呼び出し側 (`ShapeStream`) が担当する。
@@ -168,6 +242,7 @@ export class ShapeState {
   readonly initialOffset: string;
   readonly rows = new Map<string, Row>();
   readonly visibility = new Map<string, Visibility>();
+  private snapshots: ShapeSnapshotTracker[] = [];
 
   constructor(changesOnly: boolean) {
     this.changesOnly = changesOnly;
@@ -190,6 +265,12 @@ export class ShapeState {
   /** Gives the state a complete row for a key learned from a subset snapshot. */
   seedRow(key: string, row: Row): void {
     this.rows.set(key, { ...row });
+  }
+
+  /** Records a subset snapshot so its already-included live changes are ignored later. */
+  recordSnapshot(metadata: unknown, keys: Iterable<string>): void {
+    const tracker = ShapeSnapshotTracker.fromMetadata(metadata, keys);
+    if (tracker) this.snapshots.push(tracker);
   }
 
   /** Drops held rows whose key `keep` rejects (for a changes-only subscription). */
@@ -225,6 +306,7 @@ export class ShapeState {
     this.live = false;
     this.rows.clear();
     this.visibility.clear();
+    this.snapshots = [];
     this.cacheBuster = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   }
 
@@ -258,11 +340,14 @@ export class ShapeState {
         };
       }
       if (messageHeaders.control === "up-to-date") {
+        this.passSnapshots(messageHeaders.globalLastSeenLsn);
         batch.upToDate = true;
         continue;
       }
       if (messageHeaders.control) continue;
       if (messageHeaders.operation) {
+        this.passSnapshots(messageHeaders.lsn);
+        if (this.inSnapshot(message.key, messageHeaders.txids)) continue;
         const unheldUpdate =
           messageHeaders.operation === "update" &&
           !!message.key &&
@@ -287,6 +372,28 @@ export class ShapeState {
 
     if (batch.upToDate) this.live = true;
     return { batch, restart: false };
+  }
+
+  private passSnapshots(lsn: unknown): void {
+    const value = electricNumber(lsn);
+    if (value === null) return;
+    this.snapshots = this.snapshots.filter(
+      (snapshot) => snapshot.databaseLsn === null || snapshot.databaseLsn > value,
+    );
+  }
+
+  private inSnapshot(key: string | null | undefined, txids: readonly unknown[] | undefined): boolean {
+    if (!key || !txids || txids.length === 0) return false;
+    this.snapshots = this.snapshots.filter((snapshot) => {
+      const latest = snapshot.latest(txids);
+      return latest === null || latest < snapshot.xmax;
+    });
+    for (const snapshot of this.snapshots) {
+      if (!snapshot.keys.has(key)) continue;
+      const latest = snapshot.latest(txids);
+      if (latest !== null && snapshot.contains(latest)) return true;
+    }
+    return false;
   }
 
   private applyMove(headers: ElectricHeaders, changes: ShapeChange[]) {

@@ -186,11 +186,15 @@ async function parseError(response: Response): Promise<string> {
   return `HTTP ${response.status}: ${body.trim()}`;
 }
 
-export async function fetchDiscovery(issuerRaw: string): Promise<Discovery> {
+export async function fetchDiscovery(
+  issuerRaw: string,
+  signal?: AbortSignal,
+): Promise<Discovery> {
   const issuer = trimBaseUrl(issuerRaw);
   const url = `${issuer}/.well-known/openid-configuration`;
   const response = await fetch(url, {
     headers: { Accept: "application/json" },
+    signal,
   });
   if (!response.ok) throw new Error(`OIDC discovery failed: ${await parseError(response)}`);
   const discovery = parseDiscovery(await response.json());
@@ -486,6 +490,7 @@ export async function tokenRequest(
   discovery: Discovery,
   settings: { clientId: string; resource: string },
   form: URLSearchParams,
+  signal?: AbortSignal,
 ): Promise<TokenResult> {
   form.set("client_id", settings.clientId.trim());
   const resource = settings.resource.trim();
@@ -497,6 +502,7 @@ export async function tokenRequest(
       "Content-Type": "application/x-www-form-urlencoded",
     },
     body: form.toString(),
+    signal,
   });
   const text = await response.text();
   if (response.ok) {
@@ -551,13 +557,14 @@ function transientDiscoveryFailure(error: unknown): boolean {
 export async function refreshAccessToken(
   auth: OidcStoredAuth,
   discovery?: Discovery,
+  signal?: AbortSignal,
 ): Promise<{ auth: OidcStoredAuth; discovery: Discovery }> {
   if (!auth.tokens.refresh_token) {
     throw new AccessTokenRefreshError("No refresh token is available", false);
   }
   let ep: Discovery;
   try {
-    ep = discovery ?? (await fetchDiscovery(auth.issuer));
+    ep = discovery ?? (await fetchDiscovery(auth.issuer, signal));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new AccessTokenRefreshError(message, transientDiscoveryFailure(error));
@@ -567,7 +574,7 @@ export async function refreshAccessToken(
   form.set("refresh_token", auth.tokens.refresh_token);
   let result: TokenResult;
   try {
-    result = await tokenRequest(ep, auth, form);
+    result = await tokenRequest(ep, auth, form, signal);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new AccessTokenRefreshError(message, true);

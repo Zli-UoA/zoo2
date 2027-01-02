@@ -506,7 +506,10 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
 
   let activeMessageContext: ActiveMessageContext | null = null;
 
-  function parseSubsetEntries(payload: unknown): SubsetEntry[] {
+  function parseSubsetSnapshot(payload: unknown): {
+    entries: SubsetEntry[];
+    metadata: unknown;
+  } {
     const envelope = parseJsonObject(payload);
     const entries: unknown[] = Array.isArray(payload)
       ? payload
@@ -524,7 +527,13 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
         message: normalizeMessage(value),
       });
     }
-    return result;
+    return {
+      entries: result,
+      metadata:
+        envelope && !Array.isArray(payload) && envelope.metadata !== undefined
+          ? envelope.metadata
+          : null,
+    };
   }
 
   async function fetchSubset(
@@ -584,7 +593,16 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     ) {
       throw new Error("Aborted");
     }
-    return parseSubsetEntries(payload);
+    const snapshot = parseSubsetSnapshot(payload);
+    if (snapshot.metadata !== null) {
+      context.stream.recordSnapshot(
+        snapshot.metadata,
+        snapshot.entries
+          .map((entry) => entry.key)
+          .filter((key): key is string => key !== null),
+      );
+    }
+    return snapshot.entries;
   }
 
   function applySubsetEntry(
@@ -997,11 +1015,12 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
             }
             pruned = true;
           }
-          if (messageContext && !messageContext.historyInitialized && batch.upToDate) {
+          if (messageContext && batch.snapshot && !messageContext.historyInitialized) {
             let count = 0;
             let oldest: Message | null = null;
-            for (const id of seen) {
-              const message = messageRows.get(id);
+            for (const change of batch.changes) {
+              if (change.op !== "upsert" || !change.row) continue;
+              const message = normalizeMessage(change.row);
               if (
                 !message ||
                 message.deleted_at ||

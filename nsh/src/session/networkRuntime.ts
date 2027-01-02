@@ -26,6 +26,26 @@ class SessionChangedError extends Error {
 
 type RefreshOutcome = "ok" | "expired" | "transient" | "stale";
 
+const AUTH_REFRESH_TIMEOUT_MS = 15_000;
+
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error("Aborted"));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error("Aborted"));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export interface NetworkRuntimeDeps {
   auth: Signal<StoredAuth | null>;
   getCallController: () => CallController;
@@ -47,6 +67,7 @@ export interface NetworkRuntime {
   authHeaders: () => Promise<Record<string, string>>;
   ensureAccessToken: () => Promise<string>;
   refreshCurrentAuth: () => Promise<boolean>;
+  interruptAuthRefresh: () => void;
   handleUnauthorized: () => Promise<boolean>;
   expireSession: (message: string) => Promise<void>;
   parseApiError: (status: number, body: string) => ApiError;
@@ -116,20 +137,50 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     throw new ApiError("Session expired", 401);
   }
 
+  function interruptAuthRefresh(): void {
+    const controller = sessionState.refreshAbort;
+    if (!controller) return;
+    sessionState.refreshAbort = null;
+    sessionState.authRefreshGeneration += 1;
+    sessionState.refreshPromise = null;
+    controller.abort();
+  }
+
   async function refreshCurrentAuthOutcome(): Promise<RefreshOutcome> {
     const current = auth();
     if (!current || current.mode !== "oidc") return "expired";
     if (sessionState.refreshPromise) return sessionState.refreshPromise;
+    const controller = new AbortController();
+    const attempt = ++sessionState.authRefreshGeneration;
+    sessionState.refreshAbort = controller;
+    const timer = setTimeout(() => controller.abort(), AUTH_REFRESH_TIMEOUT_MS);
     const task = (async (): Promise<RefreshOutcome> => {
       try {
         let ep = sessionState.discovery;
         if (!ep || sessionState.discoveryIssuer !== current.issuer) {
-          ep = await fetchDiscovery(current.issuer);
+          ep = await abortable(fetchDiscovery(current.issuer, controller.signal), controller.signal);
+          if (
+            controller.signal.aborted ||
+            sessionState.authRefreshGeneration !== attempt ||
+            sessionState.refreshAbort !== controller
+          ) {
+            return "transient";
+          }
           sessionState.discovery = ep;
           sessionState.discoveryIssuer = current.issuer;
         }
-        const result = await refreshAccessToken(current, ep);
+        const result = await abortable(
+          refreshAccessToken(current, ep, controller.signal),
+          controller.signal,
+        );
         if (!isCurrent()) return "expired";
+        if (
+          controller.signal.aborted ||
+          sessionState.authRefreshGeneration !== attempt ||
+          sessionState.refreshAbort !== controller
+        ) {
+          return "transient";
+        }
         const latest = auth();
         if (!latest || latest.mode !== "oidc" || !sameAuthSession(latest, current)) {
           return "stale";
@@ -141,6 +192,13 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
         return "ok";
       } catch (error) {
         if (!isCurrent()) return "expired";
+        if (
+          controller.signal.aborted ||
+          sessionState.authRefreshGeneration !== attempt ||
+          sessionState.refreshAbort !== controller
+        ) {
+          return "transient";
+        }
         const latest = auth();
         if (!latest || latest.mode !== "oidc" || !sameAuthSession(latest, current)) {
           return "stale";
@@ -149,12 +207,16 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
           return "expired";
         }
         return "transient";
+      } finally {
+        clearTimeout(timer);
       }
     })();
     sessionState.refreshPromise = task;
     try {
       return await task;
     } finally {
+      clearTimeout(timer);
+      if (sessionState.refreshAbort === controller) sessionState.refreshAbort = null;
       if (sessionState.refreshPromise === task) sessionState.refreshPromise = null;
     }
   }
@@ -327,6 +389,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     authHeaders,
     ensureAccessToken,
     refreshCurrentAuth,
+    interruptAuthRefresh,
     handleUnauthorized,
     expireSession,
     parseApiError,

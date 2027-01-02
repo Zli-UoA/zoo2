@@ -555,6 +555,14 @@ export function createLinkRuntime(deps: SessionLinkDeps) {
         : envelope && Array.isArray(envelope.data)
           ? envelope.data
           : [];
+      if (envelope && !Array.isArray(payload) && envelope.metadata !== undefined) {
+        const keys: string[] = [];
+        for (const entry of entries) {
+          const key = asString(parseJsonObject(entry)?.key);
+          if (key) keys.push(key);
+        }
+        stream.recordSnapshot(envelope.metadata, keys);
+      }
       let found: Message | null = null;
       let foundKey: string | null = null;
       let foundRow: Row | null = null;

@@ -259,53 +259,71 @@ export function ChannelSidebar(props: { session: Session }) {
   const collapsedSections = signal<Record<string, boolean>>({});
   const collapsedFolders = signal<Record<string, boolean>>({});
 
+  const writeUiState = (
+    filterValue: ChannelListFilter,
+    sections: Record<string, boolean>,
+    folders: Record<string, boolean>,
+  ) => {
+    void Storage.setItem(
+      SIDEBAR_UI_KEY,
+      JSON.stringify({
+        filter: filterValue,
+        sections,
+        folders,
+      }),
+    ).catch(() => {});
+  };
   const persistUiState = () => {
     if (!uiStateLoaded) {
       persistAfterLoad = true;
       return;
     }
-    void Storage.setItem(
-      SIDEBAR_UI_KEY,
-      JSON.stringify({
-        filter: filter(),
-        sections: collapsedSections(),
-        folders: collapsedFolders(),
-      }),
-    ).catch(() => {});
+    writeUiState(filter(), collapsedSections(), collapsedFolders());
   };
 
   effect(() => {
     let alive = true;
+    const applyLoadedUiState = (raw: string | null) => {
+      let sections: Record<string, boolean> = {};
+      let folders: Record<string, boolean> = {};
+      let savedFilter: ChannelListFilter | null = null;
+      if (raw) {
+        try {
+          const object = JSON.parse(raw) as Record<string, unknown>;
+          sections = parseBoolRecord(object.sections);
+          folders = parseBoolRecord(object.folders);
+          savedFilter = parseFilter(object.filter);
+        } catch {
+          // Unreadable layout preferences fall back to everything expanded.
+        }
+      }
+      const mergedSections = { ...sections, ...collapsedSections() };
+      const mergedFolders = { ...folders, ...collapsedFolders() };
+      if (!alive) {
+        // 狭い画面でチャンネルを開くとアンマウントされる。保留中の操作は
+        // 読み込んだ折りたたみ状態と合わせて保存する。
+        if (persistAfterLoad) {
+          persistAfterLoad = false;
+          writeUiState(
+            filterSelected ? filter() : (savedFilter ?? filter()),
+            mergedSections,
+            mergedFolders,
+          );
+        }
+        return;
+      }
+      if (!filterSelected && savedFilter) filter.set(savedFilter);
+      collapsedSections.set(mergedSections);
+      collapsedFolders.set(mergedFolders);
+      uiStateLoaded = true;
+      if (persistAfterLoad) {
+        persistAfterLoad = false;
+        writeUiState(filter(), mergedSections, mergedFolders);
+      }
+    };
     void Storage.getItem(SIDEBAR_UI_KEY)
-      .then((raw) => {
-        if (!alive) return;
-        if (raw) {
-          try {
-            const object = JSON.parse(raw) as Record<string, unknown>;
-            const sections = parseBoolRecord(object.sections);
-            const folders = parseBoolRecord(object.folders);
-            const savedFilter = parseFilter(object.filter);
-            if (!filterSelected && savedFilter) filter.set(savedFilter);
-            if (Object.keys(sections).length > 0) collapsedSections.set(sections);
-            if (Object.keys(folders).length > 0) collapsedFolders.set(folders);
-          } catch {
-            // Unreadable layout preferences fall back to everything expanded.
-          }
-        }
-        uiStateLoaded = true;
-        if (persistAfterLoad) {
-          persistAfterLoad = false;
-          persistUiState();
-        }
-      })
-      .catch(() => {
-        if (!alive) return;
-        uiStateLoaded = true;
-        if (persistAfterLoad) {
-          persistAfterLoad = false;
-          persistUiState();
-        }
-      });
+      .then((raw) => applyLoadedUiState(raw))
+      .catch(() => applyLoadedUiState(null));
     return () => {
       alive = false;
     };

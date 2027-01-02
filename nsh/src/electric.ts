@@ -191,6 +191,11 @@ export class ShapeStream {
     this.state.seedRow(key, row);
   }
 
+  /** Records a subset snapshot's metadata and keys so delayed live changes already in it are ignored. */
+  recordSnapshot(metadata: unknown, keys: Iterable<string>): void {
+    this.state.recordSnapshot(metadata, keys);
+  }
+
   /** Drops held rows whose key `keep` rejects (for a changes-only subscription that only tracks selected rows). */
   retainRows(keep: (key: string) => boolean): void {
     this.state.retainRows(keep);
@@ -256,7 +261,7 @@ export class ShapeStream {
           if (this.reconnecting) continue;
           if (error instanceof UnauthorizedShapeError) {
             try {
-              const refreshed = await this.options.onUnauthorized();
+              const refreshed = await this.runWithWake(() => this.options.onUnauthorized());
               if (refreshed) continue;
               this.settleReady(error);
               this.options.onFatalError?.("unauthorized", "Authentication expired");
@@ -335,12 +340,18 @@ export class ShapeStream {
     }
     const text = await response.text();
     if (signal.aborted) throw new Error("Aborted");
-    const messages =
-      text.trim() === ""
-        ? []
-        : parseElectricMessages(JSON.parse(text) as unknown);
+    const parsedBody: unknown = text.trim() === "" ? null : (JSON.parse(text) as unknown);
+    const messages = parsedBody === null ? [] : parseElectricMessages(parsedBody);
     const { batch } = this.state.receive(response.status, response.headers, messages);
-    return batch;
+    if (batch.reset) return batch;
+    const envelope = parseJsonObject(parsedBody);
+    if (envelope?.metadata !== undefined) {
+      const keys = batch.changes
+        .filter((change) => change.op === "upsert")
+        .map((change) => change.key);
+      this.state.recordSnapshot(envelope.metadata, keys);
+    }
+    return { ...batch, snapshot: true };
   }
 
   private async nextBatch(signal: AbortSignal): Promise<ShapeBatch> {

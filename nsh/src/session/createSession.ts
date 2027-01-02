@@ -201,6 +201,7 @@ export function createSession(): Session {
     authHeaders,
     ensureAccessToken,
     refreshCurrentAuth,
+    interruptAuthRefresh,
     handleUnauthorized,
     expireSession,
     parseApiError,
@@ -1430,7 +1431,10 @@ export function createSession(): Session {
     loadOlderMessages,
 
     openThread: openThreadInternal,
-    reconnectShapes: () => reconnectShapeStreams(),
+    reconnectShapes: () => {
+      reconnectShapeStreams();
+      interruptAuthRefresh();
+    },
 
     authorName: authorNameOf,
     authorAvatar: authorAvatarOf,
