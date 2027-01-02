@@ -28,7 +28,7 @@ export interface AuthFlowRuntimeDeps {
   recovering: Signal<boolean>;
   refreshReadStates: () => Promise<void>;
   refreshThemeTopics: () => Promise<void>;
-  saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<void>;
+  saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean>;
   savePrefs: () => Promise<void>;
   schedulePersist: () => void;
   sessionState: SessionMutableState;

@@ -19,7 +19,7 @@ export interface SessionMutableState {
   markedReadMessageId: string | null;
   refreshPromise: Promise<"ok" | "expired" | "transient" | "stale"> | null;
   refreshAbort: AbortController | null;
-  authRefreshGeneration: number;
+  unknownRefreshTokens: Set<string>;
   discovery: Discovery | null;
   discoveryIssuer: string | null;
   cacheUserId: string | null;
@@ -103,7 +103,7 @@ export function createSessionMutableState(initialCallState: CallState): SessionM
     markedReadMessageId: null,
     refreshPromise: null,
     refreshAbort: null,
-    authRefreshGeneration: 0,
+    unknownRefreshTokens: new Set<string>(),
     discovery: null,
     discoveryIssuer: null,
     cacheUserId: null,

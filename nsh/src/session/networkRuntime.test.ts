@@ -35,29 +35,208 @@ function oidc(accessToken: string, refreshToken: string): OidcStoredAuth {
   };
 }
 
-function jsonResponse(body: unknown): Response {
+function jsonResponse(body: unknown, status = 200): Response {
   return {
-    ok: true,
-    status: 200,
+    ok: status >= 200 && status < 300,
+    status,
     async text() {
       return JSON.stringify(body);
+    },
+    async json() {
+      return body;
     },
   } as Response;
 }
 
-test("interrupts a stalled shared auth refresh and ignores its late result", async () => {
+const discovery: Discovery = {
+  issuer: "https://account.zli.works/api/auth",
+  authorizationEndpoint: null,
+  tokenEndpoint: "https://account.zli.works/api/auth/token",
+  deviceAuthorizationEndpoint: null,
+  revocationEndpoint: null,
+};
+
+const discoveryUrl = `${discovery.issuer}/.well-known/openid-configuration`;
+
+function runtimeFor(
+  auth: Signal<StoredAuth | null>,
+  sessionState: ReturnType<typeof createSessionMutableState>,
+  saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean> = async () =>
+    true,
+) {
+  return createNetworkRuntime({
+    auth,
+    getCallController: () => ({ leave: () => {} }) as never,
+    cancelPendingLogin: () => {},
+    getClearCachedState: () => () => {},
+    getNativePushController: () => ({ setAccount: async () => {} }) as never,
+    getStopSubscriptions: () => () => {},
+    isCurrent: () => true,
+    me: fakeSignal(null),
+    notice: fakeSignal(null),
+    notificationKeywords: fakeSignal([]),
+    phase: fakeSignal("ready"),
+    saveAuth,
+    sessionState,
+  });
+}
+
+function currentTokens(auth: Signal<StoredAuth | null>) {
+  const current = auth();
+  return current?.mode === "oidc" ? current.tokens : null;
+}
+
+async function waitFor(predicate: () => boolean): Promise<void> {
+  for (let index = 0; index < 20 && !predicate(); index += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  if (!predicate()) throw new Error("Condition was not met");
+}
+
+test("hands interrupted pre-send discovery waiters to a new refresh attempt", async () => {
   const auth = fakeSignal<StoredAuth | null>(oidc("old-access", "old-refresh"));
   const sessionState = createSessionMutableState(initialCallState);
-  const discovery: Discovery = {
-    issuer: "https://account.zli.works/api/auth",
-    authorizationEndpoint: null,
-    tokenEndpoint: "https://account.zli.works/api/auth/token",
-    deviceAuthorizationEndpoint: null,
-    revocationEndpoint: null,
-  };
+  const saved: StoredAuth[] = [];
+  let discoveryCalls = 0;
+  let tokenCalls = 0;
+  let firstSignal: AbortSignal | undefined;
+  let resolveDiscovery: ((response: Response) => void) | null = null;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    if (url === discoveryUrl) {
+      discoveryCalls += 1;
+      if (discoveryCalls === 1) {
+        firstSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("Aborted")), {
+            once: true,
+          });
+        });
+      }
+      return new Promise<Response>((resolve) => {
+        resolveDiscovery = resolve;
+      });
+    }
+    if (url === discovery.tokenEndpoint) {
+      tokenCalls += 1;
+      return jsonResponse({
+        access_token: "new-access",
+        refresh_token: "new-refresh",
+        expires_in: 300,
+        token_type: "Bearer",
+      });
+    }
+    throw new Error(`unexpected fetch: ${url}`);
+  }) as typeof fetch;
+  try {
+    const runtime = runtimeFor(auth, sessionState, async (next) => {
+      if (next) saved.push(next);
+      return true;
+    });
+
+    const first = runtime.refreshCurrentAuth();
+    const second = runtime.refreshCurrentAuth();
+    expect(discoveryCalls).toBe(1);
+    runtime.interruptAuthRefresh();
+    expect(firstSignal?.aborted).toBe(true);
+    await waitFor(() => discoveryCalls === 2);
+    expect(tokenCalls).toBe(0);
+
+    resolveDiscovery!(
+      jsonResponse({
+        issuer: discovery.issuer,
+        token_endpoint: discovery.tokenEndpoint,
+      }),
+    );
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(tokenCalls).toBe(1);
+    expect(currentTokens(auth)?.access_token).toBe("new-access");
+    expect(currentTokens(auth)?.refresh_token).toBe("new-refresh");
+    expect(saved).toHaveLength(1);
+    const savedTokens = saved[0]?.mode === "oidc" ? saved[0].tokens : null;
+    expect(savedTokens?.refresh_token).toBe("new-refresh");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("finishes and saves a sent refresh token exchange despite interrupt", async () => {
+  const auth = fakeSignal<StoredAuth | null>(oidc("old-access", "old-refresh"));
+  const sessionState = createSessionMutableState(initialCallState);
   sessionState.discovery = discovery;
   sessionState.discoveryIssuer = discovery.issuer;
+  const saved: StoredAuth[] = [];
+  const bodies: string[] = [];
+  let tokenCalls = 0;
+  let tokenSignal: AbortSignal | undefined;
   let resolveFirst: ((response: Response) => void) | null = null;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    if (String(input) !== discovery.tokenEndpoint) {
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    }
+    tokenCalls += 1;
+    bodies.push(String(init?.body ?? ""));
+    if (tokenCalls === 1) {
+      tokenSignal = init?.signal ?? undefined;
+      return new Promise<Response>((resolve) => {
+        resolveFirst = resolve;
+      });
+    }
+    return jsonResponse({
+      access_token: "newer-access",
+      refresh_token: "newer-refresh",
+      expires_in: 300,
+      token_type: "Bearer",
+    });
+  }) as typeof fetch;
+  try {
+    const runtime = runtimeFor(auth, sessionState, async (next) => {
+      if (next) saved.push(next);
+      return true;
+    });
+
+    const first = runtime.refreshCurrentAuth();
+    expect(tokenCalls).toBe(1);
+    expect(tokenSignal).toBeUndefined();
+    runtime.interruptAuthRefresh();
+    let settled = false;
+    void first.then(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+
+    resolveFirst!(
+      jsonResponse({
+        access_token: "new-access",
+        refresh_token: "new-refresh",
+        expires_in: 300,
+        token_type: "Bearer",
+      }),
+    );
+    expect(await first).toBe(true);
+    expect(currentTokens(auth)?.access_token).toBe("new-access");
+    expect(currentTokens(auth)?.refresh_token).toBe("new-refresh");
+    expect(saved).toHaveLength(1);
+    const savedTokens = saved[0]?.mode === "oidc" ? saved[0].tokens : null;
+    expect(savedTokens?.refresh_token).toBe("new-refresh");
+
+    expect(await runtime.refreshCurrentAuth()).toBe(true);
+    expect(tokenCalls).toBe(2);
+    expect(new URLSearchParams(bodies[1]).get("refresh_token")).toBe("new-refresh");
+    expect(currentTokens(auth)?.refresh_token).toBe("newer-refresh");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("does not resend a refresh token after the exchange result becomes unknown", async () => {
+  const auth = fakeSignal<StoredAuth | null>(oidc("expired-access", "old-refresh"));
+  const sessionState = createSessionMutableState(initialCallState);
+  sessionState.discovery = discovery;
+  sessionState.discoveryIssuer = discovery.issuer;
   let tokenCalls = 0;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: unknown) => {
@@ -65,60 +244,94 @@ test("interrupts a stalled shared auth refresh and ignores its late result", asy
       throw new Error(`unexpected fetch: ${String(input)}`);
     }
     tokenCalls += 1;
-    if (tokenCalls === 1) {
-      return new Promise<Response>((resolve) => {
-        resolveFirst = resolve;
-      });
+    throw new TypeError("Failed to fetch");
+  }) as typeof fetch;
+  try {
+    const runtime = runtimeFor(auth, sessionState);
+    expect(await runtime.refreshCurrentAuth()).toBe(false);
+    expect(tokenCalls).toBe(1);
+    expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
+    expect(auth()).not.toBeNull();
+
+    expect(await runtime.refreshCurrentAuth()).toBe(false);
+    let errorName = "";
+    try {
+      await runtime.ensureAccessToken();
+    } catch (error) {
+      errorName = error instanceof Error ? error.name : "";
     }
+    expect(errorName).toBe("TransientAuthError");
+    expect(tokenCalls).toBe(1);
+    expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
+    expect(auth()).not.toBeNull();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("does not resend a refresh token rejected with a transient HTTP error", async () => {
+  const auth = fakeSignal<StoredAuth | null>(oidc("expired-access", "old-refresh"));
+  const sessionState = createSessionMutableState(initialCallState);
+  sessionState.discovery = discovery;
+  sessionState.discoveryIssuer = discovery.issuer;
+  let tokenCalls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    if (String(input) !== discovery.tokenEndpoint) {
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    }
+    tokenCalls += 1;
+    return jsonResponse({ error: "temporarily_unavailable" }, 503);
+  }) as typeof fetch;
+  try {
+    const runtime = runtimeFor(auth, sessionState);
+    expect(await runtime.refreshCurrentAuth()).toBe(false);
+    expect(tokenCalls).toBe(1);
+    expect(await runtime.refreshCurrentAuth()).toBe(false);
+    expect(tokenCalls).toBe(1);
+    expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
+    expect(auth()).not.toBeNull();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("does not adopt or resend a rotated token when saving it fails", async () => {
+  const auth = fakeSignal<StoredAuth | null>(oidc("old-access", "old-refresh"));
+  const sessionState = createSessionMutableState(initialCallState);
+  sessionState.discovery = discovery;
+  sessionState.discoveryIssuer = discovery.issuer;
+  let tokenCalls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    if (String(input) !== discovery.tokenEndpoint) {
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    }
+    tokenCalls += 1;
     return jsonResponse({
-      access_token: "new-access",
-      refresh_token: "new-refresh",
+      access_token: `new-access-${tokenCalls}`,
+      refresh_token: `new-refresh-${tokenCalls}`,
       expires_in: 300,
       token_type: "Bearer",
     });
   }) as typeof fetch;
-  const accessToken = () => {
-    const current = auth();
-    return current?.mode === "oidc" ? current.tokens.access_token : null;
-  };
   try {
-    const runtime = createNetworkRuntime({
-      auth,
-      getCallController: () => ({ leave: () => {} }) as never,
-      cancelPendingLogin: () => {},
-      getClearCachedState: () => () => {},
-      getNativePushController: () => ({ setAccount: async () => {} }) as never,
-      getStopSubscriptions: () => () => {},
-      isCurrent: () => true,
-      me: fakeSignal(null),
-      notice: fakeSignal(null),
-      notificationKeywords: fakeSignal([]),
-      phase: fakeSignal("ready"),
-      saveAuth: async () => {},
-      sessionState,
+    let saveAttempts = 0;
+    const runtime = runtimeFor(auth, sessionState, async () => {
+      saveAttempts += 1;
+      return false;
     });
-
-    const first = runtime.refreshCurrentAuth();
+    expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(1);
-    runtime.interruptAuthRefresh();
-    expect(await first).toBe(false);
-    expect(accessToken()).toBe("old-access");
+    expect(saveAttempts).toBe(1);
+    expect(currentTokens(auth)?.access_token).toBe("old-access");
+    expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
 
-    expect(await runtime.refreshCurrentAuth()).toBe(true);
-    expect(tokenCalls).toBe(2);
-    expect(accessToken()).toBe("new-access");
-
-    resolveFirst!(
-      jsonResponse({
-        access_token: "late-old-access",
-        refresh_token: "late-old-refresh",
-        expires_in: 300,
-        token_type: "Bearer",
-      }),
-    );
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(accessToken()).toBe("new-access");
+    expect(await runtime.refreshCurrentAuth()).toBe(false);
+    expect(tokenCalls).toBe(1);
+    expect(saveAttempts).toBe(1);
+    expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
+    expect(auth()).not.toBeNull();
   } finally {
     globalThis.fetch = originalFetch;
   }

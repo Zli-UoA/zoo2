@@ -7,10 +7,10 @@
 | コマンド | 結果 |
 | --- | --- |
 | `cd nsh && nsh check` | 型エラーなし |
-| `cd nsh && nsh test` | 300 テストすべて成功（ヘッドレステスト。Electric 16・ロケール一致 1 を含む） |
+| `cd nsh && nsh test` | 305 テストすべて成功（ヘッドレステスト。Electric 16・ロケール一致 1 を含む） |
 | `nix develop -c make nsh-tui-test` | 24 テストすべて成功（NSH 0.12.0 の `--target tui`、インメモリーターミナル） |
 | `make tui-check` | client-core と TUI の fmt・clippy・テストが成功 |
-| `nix develop -c bash -c 'cd nsh && nsh package --target web'` | 成功。16.3 MB、アプリ JS 1,300,320 bytes（1,269.8 KB、`host.7d5bad54de.js`、NSH 0.12.0） |
+| `nix develop -c bash -c 'cd nsh && nsh package --target web'` | 成功。16.3 MB、アプリ JS 1,310,837 bytes（1,280.1 KB、`app.e53cf1a8d2.js`・`host.7d5bad54de.js`、NSH 0.12.0） |
 | `nix develop .#android -c make nsh-android-build` | 成功。APK 56,304,964 bytes（SHA-256 `7b5a2cfcfb0b489c849a3306d9ef10a412e547562b6aa5b0b5f5eb61176b6beb`、arm64-v8a / armeabi-v7a / x86_64、NSH 0.12.0、アプリ JS 1,300,320 bytes） |
 
 APK の権限（`aapt2 dump permissions`）:
@@ -56,9 +56,10 @@ USE_BIOMETRIC
   - 測定は最小スキーマのローカル DB で、本番の列・トリガー・Electric プロキシ・ネットワーク遅延は含みません。条件なしの `created_at <= $1` を外したクエリは 30 万行で Index Only Scan が 299,001 行を除外（3,219 hit・18.021 ms）、100 万行で BitmapOr + top-N Sort が 999 行を 32 kB ソート（21 hit + 10 read・2.925 ms）だったため、範囲条件を付けています。
 - 初回の履歴カーソルは、最初の `upToDate` までに `seen` へ入った全投稿ではなく、初回の subset snapshot batch 自体（`ShapeBatch.snapshot`）の行数と最古の行から確定するようにしました。初回 snapshot に `up-to-date` がなく、その間に Threads から古い親投稿を個別取得しても、最新 50 件の続きからページングします。テスト: `builds the initial history cursor from the initial snapshot, not a thread fetched before up-to-date`。
 - subset snapshot の `metadata`（`xmin` / `xmax` / `xip_list` / `database_lsn`）と live の `txids` / `lsn` / `global_last_seen_lsn` を `ShapeState` で追跡するようにしました（`client-core/src/electric/shape.rs` と同じ判定）。snapshot に含まれる古い txid の live 更新は、履歴取得中（応答前に届いた操作を `metadata` と照合）でも取得後でも適用せず、古い本文への巻き戻りを防ぎます。履歴・スレッド・範囲外リンクの subset snapshot も `recordSnapshot` で記録します。テスト: `ShapeState ignores live changes already included in a subset snapshot`、`ShapeStream records subset snapshot metadata and drops stale live updates`、`overlays live edits and drops live deletes while an older page was loading`（履歴 snapshot に含まれる古い txid の遅延更新を無視し、新しい txid は反映することを追加）。
-- 401 後の認証更新待ちを `ShapeStream.reconnect()` の wake 対象にし、`networkRuntime` の共有 `refreshPromise` に中断（`interruptAuthRefresh`）と 15 秒のタイムアウトを追加しました。`refreshAccessToken` / `fetchDiscovery` / `tokenRequest` は `AbortSignal` を受け取り、中断・タイムアウトや新しい更新の開始後に古い更新結果が届いても、世代と controller を照合して認証状態へ反映しません。前面復帰時は Shape の再接続と同時に認証更新を中断して再試行します。テスト: `ShapeStream reconnect interrupts a pending unauthorized refresh`、`interrupts a stalled shared auth refresh and ignores its late result`。
+- スレッドの subset snapshot に含まれる論理削除済みの返信は、snapshot のキーを `recordSnapshot` で記録したうえで、保持中の `messageRows` / `supplementalMessageIds` / `seen` / `keys` と送信待ちから削除するようにしました。live の削除が届く前にスレッドを開いても古い返信が残りません。テスト: `removes a held reply when the thread subset reports it deleted`。
+- 401 後の認証更新待ちを `ShapeStream.reconnect()` の wake 対象にし、`networkRuntime` の共有 `refreshPromise` で認証更新を合流させました。前面復帰時は Shape の再接続と同時に送信前の discovery 待ちだけを中断（`interruptAuthRefresh`）し、待っていた要求は同じ `refreshPromise` の新しい試行へ引き継ぎます。discovery 待ちは 15 秒でタイムアウトしますが、refresh token の交換を送信した後は中断・タイムアウトせず応答を受け取って保存し、ローテーション後の token を失わないようにしました。送信後に通信失敗・タイムアウト・5xx・429・不正な応答・保存失敗などで結果が不明になった refresh token は、セッション識別子付きで記録して同じセッションでは自動再送せず、認証情報とオフラインキャッシュを保持します（更新成功・ログアウトで解除し、新しいログインは別セッションとして扱う）。`refreshAccessToken` は送信前にだけ `AbortSignal` を使い、`tokenRequest` へは signal を渡しません。保存に失敗した場合はローテーション後の認証情報をメモリーへ反映せず、旧 token を結果不明として扱います。テスト: `ShapeStream reconnect interrupts a pending unauthorized refresh`、`hands interrupted pre-send discovery waiters to a new refresh attempt`、`finishes and saves a sent refresh token exchange despite interrupt`、`does not resend a refresh token after the exchange result becomes unknown`、`does not resend a refresh token rejected with a transient HTTP error`、`does not adopt or resend a rotated token when saving it fails`。
 - サイドバーの保存値の読み込み前にタブや折りたたみを操作しても、保存済みの `sections` / `folders` を読み込んで現在の操作を重ねてから保存するようにしました。読み込み前にチャンネルを開いてサイドバーがアンマウントされた場合も、保留中の操作を保存します。
-- 検証: `nsh check` 型エラーなし、`nsh test` 300 テストすべて成功、`make nsh-tui-test` 24 テストすべて成功。実機・エミュレーターでの前面復帰の目視確認は未実施です。
+- 検証: `nsh check` 型エラーなし、`nsh test` 305 テストすべて成功、`make nsh-tui-test` 24 テストすべて成功。実機・エミュレーターでの前面復帰の目視確認は未実施です。
 
 ## UI の共通化と操作性（2026-12-31）
 

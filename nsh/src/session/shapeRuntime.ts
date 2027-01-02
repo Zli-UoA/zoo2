@@ -626,7 +626,26 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       return null;
     }
     const message = entry.message;
-    if (!message || message.channel_id !== context.channelId || message.deleted_at) {
+    if (!message || message.channel_id !== context.channelId) {
+      return null;
+    }
+    if (message.deleted_at) {
+      const id = message.id;
+      const removedRow = messageRows.delete(id);
+      const removedOptimistic = optimisticIds.delete(id);
+      const wasPresent = removedRow || removedOptimistic;
+      const wasSupplemental = sessionState.supplementalMessageIds.delete(id);
+      context.seen.delete(id);
+      for (const [key, value] of context.keys) {
+        if (value === id) context.keys.delete(key);
+      }
+      const hadPending = !!pendingSends()[id];
+      if (hadPending) removePendingRecord(id, false);
+      notifyActiveMessageChanged(context.channelId, id, null);
+      if ((wasPresent || wasSupplemental || hadPending) && rebuild) {
+        rebuildMessages();
+        schedulePersist();
+      }
       return null;
     }
     const wasPresent = messageRows.has(message.id);

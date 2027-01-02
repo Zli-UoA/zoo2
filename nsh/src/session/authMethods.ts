@@ -44,7 +44,7 @@ export interface AuthMethodsDeps {
   recovering: Signal<boolean>;
   refreshNotificationPermissionInternal: () => Promise<void>;
   restoreCache: (cache: CacheData) => void;
-  saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<void>;
+  saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean>;
   savePrefs: () => Promise<void>;
   selectChannelInternal: (channelId: string | null) => void;
   sessionState: SessionMutableState;

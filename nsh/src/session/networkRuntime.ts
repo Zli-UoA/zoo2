@@ -1,5 +1,5 @@
 import { AccessTokenRefreshError, fetchDiscovery, refreshAccessToken, sameAuthIdentity, sameAuthSession, trimBaseUrl } from "../auth";
-import type { StoredAuth } from "../auth";
+import type { OidcStoredAuth, StoredAuth } from "../auth";
 import { CallController } from "../call";
 import { NativePushController } from "../nativePush";
 import { decodeNotificationKeywordsResponse } from "../rpc";
@@ -27,6 +27,10 @@ class SessionChangedError extends Error {
 type RefreshOutcome = "ok" | "expired" | "transient" | "stale";
 
 const AUTH_REFRESH_TIMEOUT_MS = 15_000;
+
+function refreshTokenKey(current: OidcStoredAuth, token: string): string {
+  return `${current.sessionId ?? ""}\u0000${token}`;
+}
 
 function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) return Promise.reject(new Error("Aborted"));
@@ -58,7 +62,7 @@ export interface NetworkRuntimeDeps {
   notice: Signal<string | null>;
   notificationKeywords: Signal<NotificationKeyword[]>;
   phase: Signal<Phase>;
-  saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<void>;
+  saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean>;
   sessionState: SessionMutableState;
 }
 
@@ -138,85 +142,165 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
   }
 
   function interruptAuthRefresh(): void {
-    const controller = sessionState.refreshAbort;
-    if (!controller) return;
-    sessionState.refreshAbort = null;
-    sessionState.authRefreshGeneration += 1;
-    sessionState.refreshPromise = null;
-    controller.abort();
+    // 送信前の discovery 待ちだけを中断する。token 交換を送った後は結果を
+    // 受け取って保存するまで待ち、refresh token を失わない。
+    sessionState.refreshAbort?.abort();
   }
 
   async function refreshCurrentAuthOutcome(): Promise<RefreshOutcome> {
-    const current = auth();
-    if (!current || current.mode !== "oidc") return "expired";
+    const initial = auth();
+    if (!initial || initial.mode !== "oidc") return "expired";
+    if (
+      initial.tokens.refresh_token &&
+      sessionState.unknownRefreshTokens.has(
+        refreshTokenKey(initial, initial.tokens.refresh_token),
+      )
+    ) {
+      return "transient";
+    }
     if (sessionState.refreshPromise) return sessionState.refreshPromise;
-    const controller = new AbortController();
-    const attempt = ++sessionState.authRefreshGeneration;
-    sessionState.refreshAbort = controller;
-    const timer = setTimeout(() => controller.abort(), AUTH_REFRESH_TIMEOUT_MS);
     const task = (async (): Promise<RefreshOutcome> => {
-      try {
-        let ep = sessionState.discovery;
-        if (!ep || sessionState.discoveryIssuer !== current.issuer) {
-          ep = await abortable(fetchDiscovery(current.issuer, controller.signal), controller.signal);
+      let current = initial;
+      while (true) {
+        if (!isCurrent()) return "expired";
+        const latestAuth = auth();
+        if (
+          !latestAuth ||
+          latestAuth.mode !== "oidc" ||
+          !sameAuthSession(latestAuth, current)
+        ) {
+          return "stale";
+        }
+        if (
+          latestAuth.tokens.refresh_token &&
+          sessionState.unknownRefreshTokens.has(
+            refreshTokenKey(latestAuth, latestAuth.tokens.refresh_token),
+          )
+        ) {
+          return "transient";
+        }
+        current = latestAuth;
+        const controller = new AbortController();
+        sessionState.refreshAbort = controller;
+        let timedOut = false;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, AUTH_REFRESH_TIMEOUT_MS);
+        try {
+          let ep = sessionState.discovery;
+          if (!ep || sessionState.discoveryIssuer !== current.issuer) {
+            ep = await abortable(
+              fetchDiscovery(current.issuer, controller.signal),
+              controller.signal,
+            );
+            if (controller.signal.aborted) {
+              if (timedOut) return "transient";
+              if (!isCurrent()) return "expired";
+              continue;
+            }
+            sessionState.discovery = ep;
+            sessionState.discoveryIssuer = current.issuer;
+          }
+          if (controller.signal.aborted) {
+            if (timedOut) return "transient";
+            if (!isCurrent()) return "expired";
+            continue;
+          }
+          const sending = auth();
           if (
-            controller.signal.aborted ||
-            sessionState.authRefreshGeneration !== attempt ||
-            sessionState.refreshAbort !== controller
+            !sending ||
+            sending.mode !== "oidc" ||
+            !sameAuthSession(sending, current)
+          ) {
+            return "stale";
+          }
+          if (
+            sending.tokens.refresh_token &&
+            sessionState.unknownRefreshTokens.has(
+              refreshTokenKey(sending, sending.tokens.refresh_token),
+            )
           ) {
             return "transient";
           }
-          sessionState.discovery = ep;
-          sessionState.discoveryIssuer = current.issuer;
-        }
-        const result = await abortable(
-          refreshAccessToken(current, ep, controller.signal),
-          controller.signal,
-        );
-        if (!isCurrent()) return "expired";
-        if (
-          controller.signal.aborted ||
-          sessionState.authRefreshGeneration !== attempt ||
-          sessionState.refreshAbort !== controller
-        ) {
+          // ここから refresh token を送る。送信後は中断もタイムアウトもせず、
+          // 応答を受け取って保存する（ローテーション済み token を失わない）。
+          clearTimeout(timer);
+          sessionState.refreshAbort = null;
+          try {
+            const result = await refreshAccessToken(sending, ep);
+            if (!isCurrent()) return "expired";
+            const latest = auth();
+            if (!latest || latest.mode !== "oidc" || !sameAuthSession(latest, sending)) {
+              return "stale";
+            }
+            const saved = await saveAuth(result.auth, sending);
+            if (!saved) {
+              // ローテーション後の refresh token を保存できなかった。保存済みの旧 token を
+              // 自動で再送しないよう、このセッションでは結果不明として扱う。
+              if (sending.tokens.refresh_token) {
+                sessionState.unknownRefreshTokens.add(
+                  refreshTokenKey(sending, sending.tokens.refresh_token),
+                );
+              }
+              return "transient";
+            }
+            auth.set(result.auth);
+            sessionState.discovery = result.discovery;
+            sessionState.discoveryIssuer = sending.issuer;
+            sessionState.unknownRefreshTokens.clear();
+            return "ok";
+          } catch (error) {
+            if (!isCurrent()) return "expired";
+            const latest = auth();
+            if (!latest || latest.mode !== "oidc" || !sameAuthSession(latest, sending)) {
+              return "stale";
+            }
+            if (error instanceof AccessTokenRefreshError) {
+              if (error.uncertain && sending.tokens.refresh_token) {
+                sessionState.unknownRefreshTokens.add(
+                  refreshTokenKey(sending, sending.tokens.refresh_token),
+                );
+              }
+              if (!error.transient) return "expired";
+              return "transient";
+            }
+            // 送信後に何が起きたか確認できない token は自動で再送しない。
+            if (sending.tokens.refresh_token) {
+              sessionState.unknownRefreshTokens.add(
+                refreshTokenKey(sending, sending.tokens.refresh_token),
+              );
+            }
+            return "transient";
+          }
+        } catch (error) {
+          if (controller.signal.aborted) {
+            if (timedOut) return "transient";
+            if (!isCurrent()) return "expired";
+            // 送信前の中断は同じ認証更新の待ち手を新しい試行へ引き継ぐ。
+            continue;
+          }
+          if (!isCurrent()) return "expired";
+          const latest = auth();
+          if (!latest || latest.mode !== "oidc" || !sameAuthSession(latest, current)) {
+            return "stale";
+          }
+          if (error instanceof AccessTokenRefreshError && !error.transient) {
+            return "expired";
+          }
           return "transient";
+        } finally {
+          clearTimeout(timer);
+          if (sessionState.refreshAbort === controller) {
+            sessionState.refreshAbort = null;
+          }
         }
-        const latest = auth();
-        if (!latest || latest.mode !== "oidc" || !sameAuthSession(latest, current)) {
-          return "stale";
-        }
-        auth.set(result.auth);
-        sessionState.discovery = result.discovery;
-        sessionState.discoveryIssuer = current.issuer;
-        await saveAuth(result.auth, current);
-        return "ok";
-      } catch (error) {
-        if (!isCurrent()) return "expired";
-        if (
-          controller.signal.aborted ||
-          sessionState.authRefreshGeneration !== attempt ||
-          sessionState.refreshAbort !== controller
-        ) {
-          return "transient";
-        }
-        const latest = auth();
-        if (!latest || latest.mode !== "oidc" || !sameAuthSession(latest, current)) {
-          return "stale";
-        }
-        if (error instanceof AccessTokenRefreshError && !error.transient) {
-          return "expired";
-        }
-        return "transient";
-      } finally {
-        clearTimeout(timer);
       }
     })();
     sessionState.refreshPromise = task;
     try {
       return await task;
     } finally {
-      clearTimeout(timer);
-      if (sessionState.refreshAbort === controller) sessionState.refreshAbort = null;
       if (sessionState.refreshPromise === task) sessionState.refreshPromise = null;
     }
   }
@@ -248,6 +332,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     void getCallController().leave();
     getStopSubscriptions()();
     getClearCachedState()(true);
+    sessionState.unknownRefreshTokens.clear();
     const logoutAuth = auth() ?? current;
     me.set(null);
     auth.set(null);

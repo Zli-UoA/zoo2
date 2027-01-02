@@ -93,6 +93,8 @@ export class AccessTokenRefreshError extends Error {
   constructor(
     message: string,
     readonly transient: boolean,
+    /** 送信後の失敗などで AuthZ 側での消費を確認できない（同じ refresh token を再送しない）。 */
+    readonly uncertain = false,
   ) {
     super(message);
     this.name = "AccessTokenRefreshError";
@@ -574,10 +576,12 @@ export async function refreshAccessToken(
   form.set("refresh_token", auth.tokens.refresh_token);
   let result: TokenResult;
   try {
-    result = await tokenRequest(ep, auth, form, signal);
+    // 送信後の refresh token 交換は中断・タイムアウトさせない。
+    // サーバー側でローテーション済みの token を失わないよう、結果を受け取るまで待つ。
+    result = await tokenRequest(ep, auth, form);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new AccessTokenRefreshError(message, true);
+    throw new AccessTokenRefreshError(message, true, true);
   }
   if (!result.ok) {
     if (result.error === "invalid_grant") {
@@ -589,7 +593,11 @@ export async function refreshAccessToken(
       result.error === "temporarily_unavailable" ||
       result.error === "server_error" ||
       /^http_(408|429|5\d\d)$/.test(result.error);
-    throw new AccessTokenRefreshError(`Token refresh failed: ${result.error}`, transient);
+    throw new AccessTokenRefreshError(
+      `Token refresh failed: ${result.error}`,
+      transient,
+      transient,
+    );
   }
   const tokens = tokensFromResponse(result.tokens);
   if (!tokens.refresh_token) tokens.refresh_token = auth.tokens.refresh_token;
