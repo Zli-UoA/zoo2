@@ -13,6 +13,17 @@ interface SettingsContent : SettingsWindow {
     val platform: ScreenPlatform
     val interaction: InteractionSettingsBinding
     fun callSettings(fullScreenAllowed: Boolean?): AndroidScreen.SettingsDetail
+    /** 本人のステータスの編集シートを開く（設定の画面は移らない）。 */
+    fun openStatusEditor()
+    /** 先の保存の応答を待っている、編集シートを開く待機を取り消す（アカウント設定から離れたとき）。 */
+    fun cancelStatusEditorOpening()
+
+    /** 「ステータスを更新する」の現在値。カスタム・アカウント絵文字は本文があれば本文だけを示す。 */
+    private fun statusSummary(): String {
+        val status = app.userStatuses.value[app.config.userId] ?: return app.t("userStatus.unset")
+        val emoji = status.emoji.takeUnless { status.text.isNotEmpty() && isStatusEmojiCode(it) }.orEmpty()
+        return listOf(emoji, status.text).filter { it.isNotEmpty() }.joinToString(" ")
+    }
 
     fun settingsIndex() = settingsIndex(app.canAdminister, platform.encryptionAvailable,
         platform.tabs.hiddenGroup { app.t(it) }) { app.t(it) }
@@ -26,6 +37,19 @@ interface SettingsContent : SettingsWindow {
             "notifications" -> notificationSettings(deviceNotificationOptions) { app.t(it) }
             "account" -> page("settings.account",
                 SettingsGroup(account, buildList {
+                    // 本人の現在値が分かるまでは、空の値で編集を開かないよう押せなくする。保存の応答を待つ間は、
+                    // 押すと応答を待ってから開く。編集には版（profile_rev）付きの本人の値が要るので、端末のキャッシュの
+                    // 値しかない間や、名簿にいない本人の値を API で読む間は同期中と示し、押すと届いてから開く。
+                    // 読み込みに失敗したら示し、押すと読み直す。
+                    val own = app.ownUserStatus.value
+                    add(if (own.current != null) {
+                        SettingsEntry.Destination("user-status", app.t("userStatus.update"), when {
+                            own.saving -> app.t("userStatus.saving")
+                            own.loadFailed -> app.t("userStatus.loadFailed")
+                            !own.editable -> app.t("offline.syncing")
+                            else -> statusSummary()
+                        }, wrapValue = true)
+                    } else SettingsEntry.Information("user-status", app.t("userStatus.update"), app.t("common.loading")))
                     if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
                     add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile"), app.t("settings.audience")))
                     add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))

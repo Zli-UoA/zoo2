@@ -13,10 +13,12 @@ internal class ListBinding(
     private val searchPage: ListPage<AndroidScreen.Search>,
     private val directory: ListPage<AndroidScreen.Directory>?,
     private val settings: ListPage<AndroidScreen?>?,
-    val retain: () -> (() -> Unit),
+    /** 会話の横の一覧を AndroidScreens が実際に描いているか（レールの展開や横幅の不足で隠れると visible が false）。 */
+    val pane: ChannelListPane,
     val filter: MutableState<ChannelListFilter>,
     val settingsPreview: (Row) -> AndroidScreen.ChannelSettings,
 ) {
+    val retain get() = pane.retain
     val channels = channelPage.screen
     val search = searchPage.screen
     val overlay = directory?.screen ?: settings?.screen
@@ -83,7 +85,7 @@ internal fun rememberListBinding(
     val context = ChannelContext(channel, title, channelMembers, users, member, memberCount, encrypted, notificationLevel,
         threadCanReopen)
     val settings = rememberChannelSettings(channelHost, context)
-    return ListBinding(channels.page, search, directory, settings, pane.retain, channels.filter) { row ->
+    return ListBinding(channels.page, search, directory, settings, pane, channels.filter) { row ->
         context.settings(state.channelWindow, row, notificationsOnly = false)
     }
 }

@@ -129,6 +129,13 @@ fun rememberSettingsBinding(
             }
         } else null
         val profile = editor?.state?.collectAsState()?.value
+        // アカウントの一覧では、本人のステータスが変わったり、名簿に届いたりしたら現在値を描き直す。
+        if (visit.page == "account") {
+            session.userStatuses.collectAsState().value
+            session.ownUserStatus.collectAsState().value
+            // 保存の応答を待って編集を開く待機は、この訪問の間だけ続ける。
+            DisposableEffect(Unit) { onDispose(state::cancelStatusEditorOpening) }
+        }
         val keywords = if (visit.page == "notification-keywords") remember(session) { KeywordEditor(session) } else null
         if (keywords != null) DisposableEffect(keywords) { onDispose(keywords.enter()) }
         val screen = when {
@@ -192,6 +199,7 @@ private fun applySettingsAction(
                 id.startsWith("admin") && !app.canAdminister -> return
                 id.startsWith("open-tab:") -> platform.tabs.shortcut(id)?.let(state::navigateTab)
                 id == "account-profile" -> platform.issuer?.let(::accountProfileUrl)?.let { platform.action("open:$it") }
+                id == "user-status" -> state.openStatusEditor()
                 id == "public-page" -> platform.action("open:" +
                     endpoint(app.config.apiBaseUrl, "/public/users/${app.config.userId.encodeURLParameter()}"))
                 id == "os-notifications" -> enableNotifications()

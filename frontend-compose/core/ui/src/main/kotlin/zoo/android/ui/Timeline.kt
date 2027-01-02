@@ -1138,8 +1138,16 @@ fun Timeline(
                                 if (posts && entry.postHeader != null) {
                                     PostHeader(entry.author, entry.postHeader, colors, openProfile)
                                 } else if (!continuesGroup || edited) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (!continuesGroup) {
-                                        Text(entry.author, color = colors.foreground, fontWeight = AndroidWeights.entryAuthor, fontSize = entryTextSize)
+                                    if (!continuesGroup) Row(
+                                        Modifier.weight(1f, fill = false),
+                                        horizontalArrangement = Arrangement.spacedBy(UserStatusDesign.nameGap),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        // 長い名前は省略し、ステータスの絵文字と時刻を残す。
+                                        Text(entry.author, Modifier.weight(1f, fill = false), color = colors.foreground,
+                                            fontWeight = AndroidWeights.entryAuthor, fontSize = entryTextSize,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        UserStatusEmoji(entry.authorId, colors)
                                     }
                                     Row(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp),

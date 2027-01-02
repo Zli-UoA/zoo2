@@ -182,6 +182,65 @@ class Session(
         return profile
     }
 
+    /** 名簿（users Shape）から読むステータス。アカウントで 1 つのタイマーが期限と復帰時に読み直す。 */
+    private val userStatusClock by lazy {
+        val users = repo.users
+        UserStatusClock(users.displayRows, config.userId, snapshotFlow { env.visible }, scope, users.connectionRows) {
+            // 所属 0 件などで名簿に本人がいないときだけ読む。編集に要る版（profile_rev）も返る。
+            (api.request("/api/users/me/profile") as JsonObject).ownUserStatus()
+        }
+    }
+
+    /**
+     * 名簿（users Shape）にいない相手のステータス。ゲストの名簿は共通のチャンネルの相手だけなので、共通のチャンネルを
+     * 離れた相手などが当たる。メンバーの詳細を開いたときに 1 回だけ読み、名簿にいる相手には使わない。
+     */
+    suspend fun readUserStatus(userId: String): UserStatus =
+        (api.request("/api/users/${userId.encodeURLParameter()}/profile") as JsonObject).userStatus()
+
+    /** 本人の値の読み込み（名簿に本人がいないとき）に失敗していれば、読み直す。 */
+    fun retryOwnUserStatus() = userStatusClock.retry()
+    val userStatuses: StateFlow<UserStatuses> get() = userStatusClock.statuses
+
+    /**
+     * 本人のステータスの編集の可否と初期値。今の接続で受け取った行か保存の応答から、版（profile_rev）が分かるまでは
+     * 開かない。受け取った名簿に本人がいなければ GET /api/users/me/profile で読む。
+     * 保存の応答を待つ間も開かず、応答の値（名簿に届くまで）から始める。
+     */
+    val ownUserStatus: StateFlow<OwnUserStatusState> get() = userStatusClock.own
+
+    /** 保存を 1 件ずつ送り、先に送った PATCH が後から完了して、後の保存を上書きしないようにする。 */
+    private val userStatusWrite = Mutex()
+
+    /**
+     * 本人のステータスを保存する。応答（保存済みのプロフィールと版）を、名簿に同じ版以上の行が届くまで表示と編集に使う。
+     * [baseRev] は編集を開いたときの版。保存されているプロフィールがこの版より新しければ（別の端末か、応答を待てなかった
+     * 自分の保存かは区別できない）、サーバーは書き込まずに 409 を返すので、現在値を本人の値として受け取り、[UserStatusConflict] を投げる。[USER_STATUS_SAVE_TIMEOUT_MS] で応答がなければ失敗とする
+     * （届いたかは分からないので、次の保存も最後に分かった版を送り、届いていれば 409 になる）。
+     */
+    suspend fun saveUserStatus(status: UserStatus, baseRev: Long?): OwnUserStatus = userStatusClock.saving {
+        userStatusWrite.withLock {
+            val users = repo.users
+            val before = (users.connectionRows.value ?: users.displayRows.value)
+                .firstOrNull { it.text("id") == config.userId }?.userStatus()
+            val body = JsonObject(status.payload() + listOfNotNull(baseRev?.let { "base_rev" to JsonPrimitive(it) }))
+            val response = try {
+                // トークンの更新が遅くても、認証の準備から応答を読み終えるまでを15秒だけ待つ（保存は最後まで送る）。
+                awaitWithin(scope, USER_STATUS_SAVE_TIMEOUT_MS, cancelLate = false) {
+                    api.request("/api/users/me/profile", "PATCH", body)
+                } as? JsonObject ?: error("Profile save timed out")
+            } catch (failure: ApiException) {
+                val current = failure.profileConflict() ?: throw failure
+                userStatusClock.saved(current, before)
+                // 応答より先に、より新しい版の行（別の端末の保存）や保存の応答を受け取っていれば、そちらを今の値として示す。
+                val row = (users.connectionRows.value ?: users.displayRows.value)
+                    .firstOrNull { it.text("id") == config.userId }?.ownUserStatus()
+                throw UserStatusConflict(userStatusClock.newestKnown(current, row))
+            }
+            response.ownUserStatus().also { userStatusClock.saved(it, before) }
+        }
+    }
+
     val channelPins by lazy { ChannelPins(this) }
     private val pinRevision = MutableStateFlow(0L)
 

@@ -172,7 +172,7 @@ class SettingsChildRailCaptureTest {
             val groups = state.category("account", platform.env, null)!!.groups
             val profile = groups.first().entries.map { it.title }
             assertEquals("Account", groups.first().title)
-            assertEquals(listOf("Edit name and icon", "Edit profile", "View public page"), profile)
+            assertEquals(listOf("Update your status", "Edit name and icon", "Edit profile", "View public page"), profile)
             val nodes = render("settings-profile-rows-en-light") {
                 SessionTranslation(session) {
                     zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.Settings(groups), false, true,

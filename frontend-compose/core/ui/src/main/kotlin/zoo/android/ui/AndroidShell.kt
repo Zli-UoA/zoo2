@@ -173,6 +173,50 @@ fun ProvideAppTextStyle(language: String?, content: @Composable () -> Unit) {
     ), content)
 }
 
+/**
+ * 端末の設定から言語を読む Material の部品（日付・時刻の選択の月名・曜日・見出し・読み上げの説明など）を、
+ * [ProvideAppTextStyle] の表示言語に合わせる。Material は `LocalConfiguration` のロケールと `LocalContext` の
+ * リソースを読むので、その 2 つを表示言語に置き換える。表示言語が端末と同じ（または未指定）なら何もしない。
+ */
+@Composable
+fun ProvideAppLocale(content: @Composable () -> Unit) {
+    val locales = androidx.compose.material3.LocalTextStyle.current.localeList
+    val base = androidx.compose.ui.platform.LocalConfiguration.current
+    val locale = locales?.takeUnless { it.isEmpty() }?.let { java.util.Locale.forLanguageTag(it[0].toLanguageTag()) }
+    if (locale == null || locale == base.locales[0]) return content()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val configuration = remember(base, locale) { android.content.res.Configuration(base).apply { setLocale(locale) } }
+    // Activity への親の連なりを保つため、設定だけを差し替えた ContextThemeWrapper にする。
+    val localized = remember(context, configuration) {
+        android.view.ContextThemeWrapper(context, 0).apply { applyOverrideConfiguration(configuration) }
+    }
+    CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalConfiguration provides configuration,
+        androidx.compose.ui.platform.LocalContext provides localized,
+        content = content,
+    )
+}
+
+/**
+ * アプリの配色を Material の配色にしたもの。[AndroidShell] と、その外で描く Material の部品（ステータスの編集シートの
+ * 日付・時刻の選択など）で共通に使う。未指定の文字色（日付・曜日・見出しなど）も、この配色の明暗に合わせる。
+ * `MaterialTheme` は文字スタイルを置き換えるので、[ProvideAppTextStyle] の外側で渡す。
+ */
+fun appColorScheme(colors: AndroidColors): androidx.compose.material3.ColorScheme =
+    (if (colors.dark) darkColorScheme() else lightColorScheme()).copy(
+        primary = colors.accent,
+        onPrimary = Color.Black,
+        primaryContainer = colors.headerLight,
+        onPrimaryContainer = colors.foreground,
+        background = colors.background,
+        surface = colors.background,
+        onSurface = colors.foreground,
+        surfaceVariant = colors.quietSurface,
+        onSurfaceVariant = colors.secondary,
+        outline = colors.inputHint,
+        outlineVariant = colors.inputBoundary,
+    )
+
 @Composable
 fun AndroidShell(
     selected: TopPage?,
@@ -199,21 +243,7 @@ fun AndroidShell(
         val fadeHeight = with(LocalDensity.current) { (statusBar + 144.dp).toPx() }
         Brush.verticalGradient(listOf(colors.headerLight, colors.background), endY = fadeHeight)
     } else null
-    val scheme = remember(colors) {
-        (if (dark) darkColorScheme() else lightColorScheme()).copy(
-            primary = colors.accent,
-            onPrimary = Color.Black,
-            primaryContainer = colors.headerLight,
-            onPrimaryContainer = colors.foreground,
-            background = colors.background,
-            surface = colors.background,
-            onSurface = colors.foreground,
-            surfaceVariant = colors.quietSurface,
-            onSurfaceVariant = colors.secondary,
-            outline = colors.inputHint,
-            outlineVariant = colors.inputBoundary,
-        )
-    }
+    val scheme = remember(colors) { appColorScheme(colors) }
     MaterialTheme(colorScheme = scheme) {
         val surface = if (settingsSurface) colors.settingsBackground else colors.background
         ProvideAppTextStyle(language) {

@@ -38,7 +38,8 @@ fun DirectoryPage(
                 LabeledRow(item.title, item.detail, colors,
                     selectionPlacement(reduced).selectionBackground(item.selected == true, colors.headerLight)
                         .clickable(enabled = item.unavailable == null, role = Role.Button) { select(item.id) },
-                    titleWeight = if (item.isUserName) AndroidWeights.userName else AndroidWeights.body) {
+                    titleWeight = if (item.isUserName) AndroidWeights.userName else AndroidWeights.body,
+                    titleSuffix = if (item.isUserName) ({ UserStatusEmoji(item.id, colors) }) else null) {
                     val selected = item.selected
                     val unavailable = item.unavailable
                     if (unavailable != null) Text(unavailable, color = colors.secondary, fontSize = 13.sp)

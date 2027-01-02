@@ -65,11 +65,15 @@ private suspend fun loadEmoji(session: Session, online: Boolean, force: Boolean 
 internal fun rememberScreenResources(
     session: Session, state: ConnectedScreenState, screen: AndroidScreen, active: Boolean, online: Boolean,
     pickerOpen: Boolean, allowAccountEmoji: Boolean, feed: FeedResources?,
+    /** 表示中のステータスか編集中の下書きに、一覧で引けていないカスタム絵文字がある。 */
+    statusEmoji: Boolean = false,
+    /** 表示中のステータスか編集中の下書きに、アカウント絵文字（`:@username:`）がある。 */
+    statusAccountEmoji: Boolean = false,
 ): () -> Unit {
     val usesAccountProfiles = when (screen) {
         is AndroidScreen.Conversation, is AndroidScreen.Thread, is AndroidScreen.Notifications,
         is AndroidScreen.Home, is AndroidScreen.Post, is AndroidScreen.Profile, is AndroidScreen.Bubble -> true
-        else -> pickerOpen && allowAccountEmoji
+        else -> pickerOpen && allowAccountEmoji || statusAccountEmoji
     }
     val entries = when (screen) {
         is AndroidScreen.Home -> screen.posts
@@ -100,7 +104,8 @@ internal fun rememberScreenResources(
         val connection = session.networkRevision
         if (usesAccountProfiles) add(ResourceRead.Profiles(connection, online))
         val link = state.linkEmojiDemandVersion.takeIf { state.linkEmojiDemandCount > 0 }
-        if (pickerOpen || demand.emoji || link != null) add(ResourceRead.Emoji(pickerOpen, demand.emoji, link, connection, online))
+        val entries = demand.emoji || statusEmoji
+        if (pickerOpen || entries || link != null) add(ResourceRead.Emoji(pickerOpen, entries, link, connection, online))
         if (demand.hosts.isNotEmpty()) add(ResourceRead.Colors(demand.hosts, connection, online))
     }
     val owner = rememberCoroutineScope()

@@ -83,6 +83,31 @@ class ConnectedScreenState(
             currentOverlay = value
         }
     override var inputMenu by mutableStateOf<InputTool?>(null)
+    /** 本人のステータスの編集シート（設定の「ステータスを更新する」から開く）。 */
+    var statusEditor by mutableStateOf<UserStatusEditorState?>(null)
+    /** ステータスの編集中に、共通の絵文字シートを開いているか。 */
+    var pickingStatusEmoji by mutableStateOf(false)
+    private var statusEditorOpening: Job? = null
+    override fun openStatusEditor() {
+        // 本人の値が分かる前や、先の保存（PATCH）の応答を待つ間に開くと、古い値で保存して絵文字や期限を戻してしまう。
+        // 応答（最長で保存の上限の 15 秒）を待ち、その時点の本人の値と版で開く。待機はこのアカウント設定の訪問に結び付け、
+        // 離れたら取り消す（[cancelStatusEditorOpening]）。移動先の画面にシートを出さない。
+        if (app.ownUserStatus.value.current == null) return
+        // 名簿にいない本人の値の読み込みに失敗していたら、押したときに読み直す。
+        app.retryOwnUserStatus()
+        if (statusEditorOpening?.isActive == true) return
+        val visit = SettingsVisit(this)
+        statusEditorOpening = app.scope.launch {
+            val own = app.ownUserStatus.first { it.editable }.current ?: return@launch
+            if (!visit.current(this@ConnectedScreenState)) return@launch
+            // サーバーの清掃前に期限を過ぎた行は、開いた時刻で未設定として始める（版は保つ）。
+            statusEditor = own.activeAt(System.currentTimeMillis()).let { UserStatusEditorState(it.status, it.rev) }
+        }
+    }
+    override fun cancelStatusEditorOpening() {
+        statusEditorOpening?.cancel()
+        statusEditorOpening = null
+    }
     override var forwardingId by mutableStateOf<String?>(null)
     override var editing by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
         private set
@@ -106,6 +131,9 @@ class ConnectedScreenState(
 
     fun openedFromNotification() {
         if (overlay == "navigation-tabs") overlay = null
+        // 元の会話で開いたメンバーの詳細を、移動先の会話に残さない（削除の確認が別の会話に向かないように）。
+        // 本人のステータスの編集（statusEditor）は設定に戻ったときに続けられるよう残し、設定の外では描かない。
+        channelWindow.userDetail = null
         closePreviews()
     }
 
