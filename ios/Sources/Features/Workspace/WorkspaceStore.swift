@@ -791,6 +791,16 @@ final class WorkspaceStore {
     /// 共有ユーザーに本人の行がないときに読む本人のプロフィール。読めたらセッションで読み直さず、進行中は共有する。
     @ObservationIgnored private var ownStatusTask: Task<Void, Never>?
 
+    /// 409 の後に編集画面で示すサーバーの今の値と、次の保存の版。409 が遅れて届き、その間に名簿・取得・保存で
+    /// より新しい版を知っていたら、その値と版にする（409 の古い値を示したり、古い版で保存し直して 409 を繰り返したりしない）。
+    func newestOwnProfile(after conflict: OwnProfile) -> OwnProfile {
+        guard let shown = ownStatus.shown, let rev = ownStatus.rev, rev > (conflict.rev ?? .min) else { return conflict }
+        var profile = conflict
+        profile.status = UserStatus(emoji: shown.emoji, text: shown.text, expiresAt: shown.expiresAt.flatMap(UserStatus.parseExpiry))
+        profile.rev = rev
+        return profile
+    }
+
     /// 本人のステータスの編集を、`current`（表示中の本人の値）と分かっている最新の版で開く。値が分かるまでは開かない。
     func openStatusEditor(current: UserStatus?) {
         guard ownStatusLoad == .known else { return }
@@ -2189,10 +2199,15 @@ final class WorkspaceStore {
         }
     }
 
+    /// 本人が通知を押した。ロックを解いた直後に前面へ来た場合も、開いた操作に数える。押したときに 1 回だけ呼ぶ
+    /// （行き先を開くまでの再試行（`open`）は操作に数えない）。
+    func notificationTapped(_ target: PushDestination) {
+        guard active, target.userID.lowercased() == user.id.lowercased() else { return }
+        presence.explicitlyOpened()
+    }
+
     func open(_ target: PushDestination) async -> Bool {
         guard active, target.userID.lowercased() == user.id.lowercased() else { return false }
-        // 通知を押して開いたのは本人の操作（ロックを解いた直後に前面へ来た場合も）。
-        presence.explicitlyOpened()
         return await openMessage(channelID: target.channelID, messageID: target.messageID)
     }
 
