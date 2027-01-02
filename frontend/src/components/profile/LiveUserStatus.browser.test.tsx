@@ -1264,6 +1264,8 @@ describe("LiveUserStatus", () => {
   it("keeps a manual time zone and switches back to the device's from the settings", async () => {
     const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const manual = device === "Asia/Kathmandu" ? "Australia/Eucla" : "Asia/Kathmandu";
+    // The device has moved since its last detection (made before the zone turned manual).
+    localStorage.setItem("zoo:time-zone:detected:me", manual);
     state.profile = { ...state.profile, time_zone: manual, time_zone_automatic: false };
     state.settings = true;
     renderSlots();
@@ -1280,6 +1282,11 @@ describe("LiveUserStatus", () => {
       expect(patchBodies()).toEqual([{ time_zone: device, time_zone_automatic: true }]),
     );
     await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+    // Watching the device again once automatic does not send the same zone a second time.
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(patchBodies()).toEqual([{ time_zone: device, time_zone_automatic: true }]);
+    expect(localStorage.getItem("zoo:time-zone:detected:me")).toBe(device);
     // Turning it off keeps the current value by hand.
     await userEvent.click(toggle);
     await waitFor(() =>
