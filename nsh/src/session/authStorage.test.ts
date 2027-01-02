@@ -169,10 +169,13 @@ test("claims a refresh token once across tabs and removes rotated auth after log
     const marked = parseStoredAuth(await store.read(authStorageKey()));
     expect(marked?.mode === "oidc" && marked.refreshTokenUnknown).toBe(true);
     expect(marked?.mode === "oidc" && marked.tokens.refresh_token).toBe("alice-refresh-1");
+    expect((await tab2.recoverRefreshAuth(alice)).status).toBe("unknown");
     await tab1.releaseRefreshTokenClaim(alice);
     const released = parseStoredAuth(await store.read(authStorageKey()));
     expect(released?.mode === "oidc" && released.refreshTokenUnknown).toBeUndefined();
-    expect(await tab1.claimRefreshToken(alice)).toEqual({ status: "claimed" });
+    const reclaimed = await tab1.claimRefreshToken(alice);
+    expect(reclaimed.status).toBe("claimed");
+    if (reclaimed.status === "claimed") reclaimed.release();
 
     // 交換結果の保存中にログアウトしても、ローテーション後の同じセッションを削除する。
     await tab1.saveAuth(alice);
@@ -188,6 +191,11 @@ test("claims a refresh token once across tabs and removes rotated auth after log
     const adopted = await tab2.claimRefreshToken(alice);
     expect(adopted.status).toBe("reloaded");
     expect(adopted.status === "reloaded" && adopted.auth.tokens.refresh_token).toBe(
+      "alice-refresh-2",
+    );
+    const recovered = await tab1.recoverRefreshAuth(alice);
+    expect(recovered.status).toBe("reloaded");
+    expect(recovered.status === "reloaded" && recovered.auth.tokens.refresh_token).toBe(
       "alice-refresh-2",
     );
     const afterAdopt = parseStoredAuth(await store.read(authStorageKey()));
@@ -206,6 +214,102 @@ test("claims a refresh token once across tabs and removes rotated auth after log
     const storedBob = parseStoredAuth(await store.read(authStorageKey()));
     expect(storedBob?.mode === "oidc" && storedBob.tokens.refresh_token).toBe("bob-refresh");
   } finally {
+    setDefaultSecretStore(null);
+  }
+});
+
+test("waits for another tab's token exchange and adopts its saved result", async () => {
+  const storage = SecureStorage.memory({});
+  const store = new SecretStore(storage);
+  setDefaultSecretStore(store);
+  const chains = new Map<string, Promise<void>>();
+  const locks = {
+    request<T>(name: string, callback: () => Promise<T>): Promise<T> {
+      const previous = chains.get(name) ?? Promise.resolve();
+      const run = previous.then(() => callback());
+      chains.set(
+        name,
+        run.then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
+      return run;
+    },
+  };
+  const globalWithNavigator = globalThis as { navigator?: unknown };
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: { locks },
+  });
+  try {
+    const makeTab = () =>
+      createLoginAndPrefs({
+        browserLoginUrl: fakeSignal<string | null>(null),
+        deviceFlow: fakeSignal<null>(null),
+        loginBusy: fakeSignal(false),
+        loginPrefs: fakeSignal({
+          mode: "oidc",
+          oidc: {
+            apiBaseUrl: "https://zoo.test",
+            issuer: "https://account.zli.works/api/auth",
+            clientId: "client-1",
+            resource: "https://zoo.test/api",
+            scope: "openid profile offline_access",
+          },
+          dev: { apiBaseUrl: "http://localhost:8000", devUserId: "u1" },
+        }),
+        notice: fakeSignal<string | null>(null),
+        sessionState: createSessionMutableState(initialCallState),
+      });
+    const tab1 = makeTab();
+    const tab2 = makeTab();
+    const alice: OidcStoredAuth = {
+      ...oidc("u-alice", "alice-access-1", "alice-refresh-1"),
+      sessionId: "session-a",
+    };
+    const refreshed: OidcStoredAuth = {
+      ...alice,
+      tokens: {
+        ...alice.tokens,
+        access_token: "alice-access-2",
+        refresh_token: "alice-refresh-2",
+      },
+    };
+    await tab1.saveAuth(alice);
+    const claim = await tab1.claimRefreshToken(alice);
+    expect(claim.status).toBe("claimed");
+    if (claim.status !== "claimed") throw new Error("claim failed");
+
+    let resolved = false;
+    const waitingClaim = tab2.claimRefreshToken(alice).then((result) => {
+      resolved = true;
+      return result;
+    });
+    const waitingRecovery = tab2.recoverRefreshAuth(alice).then((result) => {
+      resolved = true;
+      return result;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(resolved).toBe(false);
+    expect(await tab1.saveAuth(refreshed, alice)).toBe(true);
+    claim.release();
+    const [nextClaim, nextRecovery] = await Promise.all([waitingClaim, waitingRecovery]);
+    expect(nextClaim.status).toBe("reloaded");
+    expect(nextClaim.status === "reloaded" && nextClaim.auth.tokens.refresh_token).toBe(
+      "alice-refresh-2",
+    );
+    expect(nextRecovery.status).toBe("reloaded");
+    expect(nextRecovery.status === "reloaded" && nextRecovery.auth.tokens.refresh_token).toBe(
+      "alice-refresh-2",
+    );
+  } finally {
+    if (previousNavigator) {
+      Object.defineProperty(globalThis, "navigator", previousNavigator);
+    } else {
+      delete globalWithNavigator.navigator;
+    }
     setDefaultSecretStore(null);
   }
 });

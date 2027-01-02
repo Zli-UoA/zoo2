@@ -177,6 +177,7 @@ export function createSession(): Session {
     saveAuth,
     claimRefreshToken,
     releaseRefreshTokenClaim,
+    recoverRefreshAuth,
     cleanOidcSettings,
   } = createLoginAndPrefs({
       browserLoginUrl,
@@ -1050,7 +1051,7 @@ export function createSession(): Session {
     return () => persistCache();
   }
 
-  function preserveReauthInputsRef(): (cacheKey: string | null) => void {
+  function preserveReauthInputsRef(): (cacheKey: string | null) => boolean {
     return preserveReauthInputs;
   }
 
@@ -1133,6 +1134,7 @@ export function createSession(): Session {
       phase,
       recovering,
       refreshNotificationPermissionInternal,
+      recoverRefreshAuth,
       restoreCache,
       restoreReauthInputs: restoreReauthInputsRef,
       saveAuth,

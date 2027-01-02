@@ -1,6 +1,6 @@
 import { openUrl, Storage } from "nsh";
 import { authStorageKey, parseStoredAuth, trimBaseUrl, validateDevSettings, validateOidcSettings } from "../auth";
-import type { DevSettings, OidcSettings, StoredAuth } from "../auth";
+import type { DevSettings, OidcSettings, OidcStoredAuth, StoredAuth } from "../auth";
 import { CallController } from "../call";
 import { CALL_SOUNDS_KEY, parseCallSoundsEnabled } from "../callSounds";
 import { CALL_AUDIO_DEVICES_STORAGE_KEY, CALL_AUDIO_PROCESSING_STORAGE_KEY, normalizeMeshAudioProcessing } from "../meshMedia";
@@ -13,6 +13,7 @@ import { DEVICE_NOTIFICATIONS_KEY, LEGACY_CACHE_KEY, PREFS_KEY, REAUTH_CACHE_KEY
 import type { CacheData, DeviceFlowState, LoginPrefs, Phase, Session } from "./contract";
 import { t } from "nsh/i18n";
 import type { Signal } from "nsh";
+import type { RefreshClaimResult } from "./loginAndPrefs";
 import type { SessionMutableState } from "./state";
 
 export interface AuthMethodsDeps {
@@ -42,6 +43,7 @@ export interface AuthMethodsDeps {
   pendingSends: Signal<Record<string, PendingSend>>;
   phase: Signal<Phase>;
   recovering: Signal<boolean>;
+  recoverRefreshAuth: (expected: OidcStoredAuth) => Promise<RefreshClaimResult>;
   restoreReauthInputs: (cacheKey: string | null) => boolean;
   refreshNotificationPermissionInternal: () => Promise<void>;
   restoreCache: (cache: CacheData) => void;
@@ -88,6 +90,7 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
     pendingSends,
     phase,
     recovering,
+    recoverRefreshAuth,
     restoreReauthInputs,
     refreshNotificationPermissionInternal,
     restoreCache,
@@ -155,7 +158,7 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
         if (!isCurrent()) return;
         loginPrefs.set(parsePrefs(prefsRaw));
         sessionState.reauthCacheKey = reauthRaw;
-        const stored = parseStoredAuth(authRaw);
+        let stored = parseStoredAuth(authRaw);
         if (!stored) {
           if (reauthRaw) notice.set("Your session expired. Please sign in again.");
           phase.set("login");
@@ -166,21 +169,27 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
           stored.tokens.refresh_token &&
           stored.refreshTokenUnknown === true
         ) {
-          const knownUserId = knownAuthUserId(stored);
-          const cacheKey = knownUserId ? cacheStorageKey(stored, knownUserId) : null;
-          if (cacheKey) {
-            sessionState.reauthCacheKey = cacheKey;
-            try {
-              await Storage.setItem(REAUTH_CACHE_KEY, cacheKey);
-            } catch {
-              // 印を保存できなくても、この起動中は sessionState で照合する。
-            }
-          }
-          await saveAuth(null, stored);
+          const recovered = await recoverRefreshAuth(stored);
           if (!isCurrent()) return;
-          notice.set("Your session expired. Please sign in again.");
-          phase.set("login");
-          return;
+          if (recovered.status === "reloaded") {
+            stored = recovered.auth;
+          } else {
+            const knownUserId = knownAuthUserId(stored);
+            const cacheKey = knownUserId ? cacheStorageKey(stored, knownUserId) : null;
+            if (cacheKey) {
+              sessionState.reauthCacheKey = cacheKey;
+              try {
+                await Storage.setItem(REAUTH_CACHE_KEY, cacheKey);
+              } catch {
+                // 印を保存できなくても、この起動中は sessionState で照合する。
+              }
+            }
+            await saveAuth(null, stored);
+            if (!isCurrent()) return;
+            notice.set("Your session expired. Please sign in again.");
+            phase.set("login");
+            return;
+          }
         }
         if (callSoundsEnabled()) void ensureCallSoundsLoaded();
         const expectedUserId = knownAuthUserId(stored);

@@ -960,7 +960,9 @@ async function keepsCachedStateAfterTransientRefresh(
     }),
   });
   await app.waitFor("text:Sign in to Zoo");
-  await app.waitFor("text:Your session expired. Please sign in again.");
+  await app.waitFor(
+    "text:Your session expired. Please sign in again. Drafts or pending sends in direct messages or encrypted channels are kept only until the app restarts.",
+  );
   const stored = app.storage();
   expect(stored["zoo.nsh.auth"]).toBeUndefined();
   const saved = savedCache(stored);

@@ -67,7 +67,7 @@ export interface CacheRuntime {
   confirmPendingSends: () => Promise<void>;
   persistCache: (trimmed?: boolean) => Promise<void>;
   schedulePersist: () => void;
-  preserveReauthInputs: (cacheKey: string | null) => void;
+  preserveReauthInputs: (cacheKey: string | null) => boolean;
   restoreReauthInputs: (cacheKey: string | null) => boolean;
 }
 
@@ -756,10 +756,10 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
     }, 300);
   }
 
-  function preserveReauthInputs(cacheKey: string | null) {
+  function preserveReauthInputs(cacheKey: string | null): boolean {
     if (!cacheKey) {
       sessionState.reauthInputs = null;
-      return;
+      return false;
     }
     const savedDrafts: Record<string, string> = {};
     for (const [key, value] of Object.entries(drafts())) {
@@ -791,6 +791,7 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
           attachmentCounts,
         }
       : null;
+    return hasAny;
   }
 
   function restoreReauthInputs(cacheKey: string | null): boolean {

@@ -60,7 +60,7 @@ export interface NetworkRuntimeDeps {
   cancelPendingLogin: () => void;
   getClearCachedState: () => (removeStorage: boolean) => void;
   getPersistCache: () => () => Promise<void>;
-  getPreserveReauthInputs: () => (cacheKey: string | null) => void;
+  getPreserveReauthInputs: () => (cacheKey: string | null) => boolean;
   getRestoreReauthInputs: () => (cacheKey: string | null) => boolean;
   getNativePushController: () => NativePushController;
   getStopSubscriptions: () => () => void;
@@ -195,7 +195,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
       }
       if (!isCurrent() || sessionState.loggingOut) return;
       await setReauthCacheKey(cacheKey);
-      getPreserveReauthInputs()(cacheKey);
+      const hasPreservedInputs = getPreserveReauthInputs()(cacheKey);
       void getCallController().leave();
       disconnectSip();
       getStopSubscriptions()();
@@ -208,7 +208,11 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
       if (logoutAuth && removeStoredAuth) await saveAuth(null, logoutAuth);
       cancelPendingLogin();
       phase.set("login");
-      notice.set("Your session expired. Please sign in again.");
+      notice.set(
+        hasPreservedInputs
+          ? "Your session expired. Please sign in again. Drafts or pending sends in direct messages or encrypted channels are kept only until the app restarts."
+          : "Your session expired. Please sign in again.",
+      );
     })().finally(() => {
       reauthTask = null;
     });
@@ -289,14 +293,23 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
           } catch {
             claim = { status: "failed" };
           }
+          const releaseClaim = () => {
+            if (claim.status === "claimed") claim.release();
+          };
           if (controller.signal.aborted) {
-            if (claim.status === "claimed") await releaseRefreshTokenClaim(sending);
+            if (claim.status === "claimed") {
+              await releaseRefreshTokenClaim(sending);
+              releaseClaim();
+            }
             if (timedOut) return "transient";
             if (!isCurrent()) return "expired";
             continue;
           }
           if (!isCurrent()) {
-            if (claim.status === "claimed") await releaseRefreshTokenClaim(sending);
+            if (claim.status === "claimed") {
+              await releaseRefreshTokenClaim(sending);
+              releaseClaim();
+            }
             return "expired";
           }
           const latestAfterMark = auth();
@@ -305,7 +318,10 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
             latestAfterMark.mode !== "oidc" ||
             !sameAuthSession(latestAfterMark, sending)
           ) {
-            if (claim.status === "claimed") await releaseRefreshTokenClaim(sending);
+            if (claim.status === "claimed") {
+              await releaseRefreshTokenClaim(sending);
+              releaseClaim();
+            }
             return "stale";
           }
           if (claim.status === "unknown") {
@@ -385,6 +401,8 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
             rememberUnknownRefreshToken(sending);
             await requireReauthForUnknownRefresh();
             return "transient";
+          } finally {
+            releaseClaim();
           }
         } catch (error) {
           if (controller.signal.aborted) {

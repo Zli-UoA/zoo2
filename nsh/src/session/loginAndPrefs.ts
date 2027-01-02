@@ -19,7 +19,7 @@ export interface LoginAndPrefsDeps {
 }
 
 export type RefreshClaimResult =
-  | { status: "claimed" }
+  | { status: "claimed"; release: () => void }
   | { status: "reloaded"; auth: OidcStoredAuth }
   | { status: "unknown" }
   | { status: "stale" }
@@ -32,6 +32,7 @@ export interface LoginAndPrefs {
   saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean>;
   claimRefreshToken: (expected: OidcStoredAuth) => Promise<RefreshClaimResult>;
   releaseRefreshTokenClaim: (expected: OidcStoredAuth) => Promise<void>;
+  recoverRefreshAuth: (expected: OidcStoredAuth) => Promise<RefreshClaimResult>;
   cleanOidcSettings: (settings: OidcSettings) => OidcSettings;
 }
 
@@ -121,28 +122,56 @@ export function createLoginAndPrefs(deps: LoginAndPrefsDeps): LoginAndPrefs {
     });
   }
 
-  function claimRefreshToken(expected: OidcStoredAuth): Promise<RefreshClaimResult> {
-    return withAuthStorageLock(async () => {
+  async function claimRefreshToken(expected: OidcStoredAuth): Promise<RefreshClaimResult> {
+    const release = await acquireRefreshExchangeLock();
+    let handedOff = false;
+    try {
+      return await withAuthStorageLock(async () => {
+        try {
+          const raw = await secretStore().read(authStorageKey());
+          const saved = parseStoredAuth(raw);
+          if (!saved || saved.mode !== "oidc") return { status: "stale" };
+          if (sameAuthSession(saved, expected)) {
+            if (saved.refreshTokenUnknown === true) return { status: "unknown" };
+            await secretStore().write(
+              authStorageKey(),
+              JSON.stringify({ ...saved, refreshTokenUnknown: true } satisfies OidcStoredAuth),
+            );
+            handedOff = true;
+            return { status: "claimed", release };
+          }
+          if (sameAuthForRemoval(saved, expected)) {
+            if (saved.refreshTokenUnknown === true) return { status: "unknown" };
+            return { status: "reloaded", auth: saved };
+          }
+          return { status: "stale" };
+        } catch {
+          notice.set("Could not save the session");
+          return { status: "failed" };
+        }
+      });
+    } finally {
+      if (!handedOff) release();
+    }
+  }
+
+  function recoverRefreshAuth(expected: OidcStoredAuth): Promise<RefreshClaimResult> {
+    return acquireRefreshExchangeLock().then(async (release) => {
       try {
-        const raw = await secretStore().read(authStorageKey());
-        const saved = parseStoredAuth(raw);
-        if (!saved || saved.mode !== "oidc") return { status: "stale" };
-        if (sameAuthSession(saved, expected)) {
-          if (saved.refreshTokenUnknown === true) return { status: "unknown" };
-          await secretStore().write(
-            authStorageKey(),
-            JSON.stringify({ ...saved, refreshTokenUnknown: true } satisfies OidcStoredAuth),
-          );
-          return { status: "claimed" };
-        }
-        if (sameAuthForRemoval(saved, expected)) {
-          if (saved.refreshTokenUnknown === true) return { status: "unknown" };
-          return { status: "reloaded", auth: saved };
-        }
-        return { status: "stale" };
-      } catch {
-        notice.set("Could not save the session");
-        return { status: "failed" };
+        return await withAuthStorageLock(async () => {
+          try {
+            const raw = await secretStore().read(authStorageKey());
+            const saved = parseStoredAuth(raw);
+            if (!saved || saved.mode !== "oidc") return { status: "stale" };
+            if (!sameAuthForRemoval(saved, expected)) return { status: "stale" };
+            if (saved.refreshTokenUnknown === true) return { status: "unknown" };
+            return { status: "reloaded", auth: saved };
+          } catch {
+            return { status: "failed" };
+          }
+        });
+      } finally {
+        release();
       }
     });
   }
@@ -182,24 +211,32 @@ export function createLoginAndPrefs(deps: LoginAndPrefsDeps): LoginAndPrefs {
     saveAuth,
     claimRefreshToken,
     releaseRefreshTokenClaim,
+    recoverRefreshAuth,
     cleanOidcSettings,
   };
 }
 
 let authStorageQueue: Promise<void> = Promise.resolve();
 
+type WebLocks = {
+  request<T>(name: string, callback: () => Promise<T>): Promise<T>;
+};
+
+function webLocks(): WebLocks | null {
+  const locks = (
+    globalThis as {
+      navigator?: {
+        locks?: WebLocks;
+      };
+    }
+  ).navigator?.locks;
+  return locks && typeof locks.request === "function" ? locks : null;
+}
+
 function withAuthStorageLock<T>(work: () => Promise<T>): Promise<T> {
   const run = async (): Promise<T> => {
-    const locks = (
-      globalThis as {
-        navigator?: {
-          locks?: {
-            request?: (name: string, callback: () => Promise<T>) => Promise<T>;
-          };
-        };
-      }
-    ).navigator?.locks;
-    if (locks && typeof locks.request === "function") {
+    const locks = webLocks();
+    if (locks) {
       return await locks.request("works.zli.zoo.nsh.auth", work);
     }
     return await work();
@@ -211,4 +248,25 @@ function withAuthStorageLock<T>(work: () => Promise<T>): Promise<T> {
     () => undefined,
   );
   return task;
+}
+
+function acquireRefreshExchangeLock(): Promise<() => void> {
+  const locks = webLocks();
+  if (!locks) return Promise.resolve(() => {});
+  return new Promise<() => void>((resolve) => {
+    let releaseGate: () => void = () => {};
+    const gate = new Promise<void>((done) => {
+      releaseGate = done;
+    });
+    let granted = false;
+    void locks
+      .request("works.zli.zoo.nsh.auth.refresh", async () => {
+        granted = true;
+        resolve(() => releaseGate());
+        await gate;
+      })
+      .catch(() => {
+        if (!granted) resolve(() => {});
+      });
+  });
 }

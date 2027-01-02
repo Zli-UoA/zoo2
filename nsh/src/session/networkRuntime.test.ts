@@ -72,20 +72,20 @@ function runtimeFor(
     disconnectSip?: () => void;
     phase?: Signal<Phase>;
     getPersistCache?: () => () => Promise<void>;
-    preserveReauthInputs?: (cacheKey: string | null) => void;
+    preserveReauthInputs?: (cacheKey: string | null) => boolean;
     setReauthCacheKey?: (key: string | null) => Promise<void>;
   } = {},
 ) {
   return createNetworkRuntime({
     auth,
-    claimRefreshToken: options.claimRefreshToken ?? (async () => ({ status: "claimed" })),
+    claimRefreshToken: options.claimRefreshToken ?? (async () => ({ status: "claimed", release: () => {} })),
     releaseRefreshTokenClaim: options.releaseRefreshTokenClaim ?? (async () => {}),
     disconnectSip: options.disconnectSip ?? (() => {}),
     getCallController: () => ({ leave: () => {} }) as never,
     cancelPendingLogin: () => {},
     getClearCachedState: () => () => {},
     getPersistCache: options.getPersistCache ?? (() => async () => {}),
-    getPreserveReauthInputs: () => options.preserveReauthInputs ?? (() => {}),
+    getPreserveReauthInputs: () => options.preserveReauthInputs ?? (() => false),
     getRestoreReauthInputs: () => () => false,
     getNativePushController: () => ({ setAccount: async () => {} }) as never,
     getStopSubscriptions: () => () => {},
@@ -162,7 +162,7 @@ test("hands interrupted pre-send discovery waiters to a new refresh attempt", as
       {
         claimRefreshToken: async () => {
           claimCalls += 1;
-          return { status: "claimed" };
+          return { status: "claimed", release: () => {} };
         },
       },
     );
@@ -306,6 +306,7 @@ test("does not resend a refresh token after the exchange result becomes unknown"
         },
         preserveReauthInputs: (key) => {
           preservedKeys.push(key);
+          return true;
         },
         setReauthCacheKey: async (key) => {
           reauthKeys.push(key);
@@ -658,7 +659,7 @@ test("releases the refresh token marker when a pre-send claim is interrupted", a
               resolveFirstClaim = resolve;
             });
           }
-          return { status: "claimed" };
+          return { status: "claimed", release: () => {} };
         },
         releaseRefreshTokenClaim: async () => {
           releaseCalls += 1;
@@ -668,7 +669,7 @@ test("releases the refresh token marker when a pre-send claim is interrupted", a
     const first = runtime.refreshCurrentAuth();
     await waitFor(() => claimCalls === 1);
     runtime.interruptAuthRefresh();
-    resolveFirstClaim!({ status: "claimed" });
+    resolveFirstClaim!({ status: "claimed", release: () => {} });
     expect(await first).toBe(true);
     expect(releaseCalls).toBe(1);
     expect(claimCalls).toBe(2);
