@@ -84,25 +84,36 @@ export function createLoginAndPrefs(deps: LoginAndPrefsDeps): LoginAndPrefs {
     }
   }
 
-  async function saveAuth(next: StoredAuth | null, expected?: StoredAuth): Promise<boolean> {
-    try {
-      if (expected) {
-        const raw = await secretStore().read(authStorageKey());
-        const saved = parseStoredAuth(raw);
-        // 別のタブでアカウントや接続が切り替わっていたら、旧セッションの
-        // トークン更新結果やログアウトを共通の認証情報へ書き戻さない。
-        if (!saved || !sameAuthSession(saved, expected)) return true;
+  let authSaveQueue: Promise<void> = Promise.resolve();
+
+  function saveAuth(next: StoredAuth | null, expected?: StoredAuth): Promise<boolean> {
+    const persist = async (): Promise<boolean> => {
+      try {
+        if (expected) {
+          const raw = await secretStore().read(authStorageKey());
+          const saved = parseStoredAuth(raw);
+          // 別のタブでアカウントや接続が切り替わっていたら、旧セッションの
+          // トークン更新結果やログアウトを共通の認証情報へ書き戻さない。
+          if (!saved || !sameAuthSession(saved, expected)) return false;
+        }
+        if (next) {
+          await secretStore().write(authStorageKey(), JSON.stringify(next));
+        } else {
+          await secretStore().remove(authStorageKey());
+        }
+        return true;
+      } catch {
+        notice.set("Could not save the session");
+        return false;
       }
-      if (next) {
-        await secretStore().write(authStorageKey(), JSON.stringify(next));
-      } else {
-        await secretStore().remove(authStorageKey());
-      }
-      return true;
-    } catch {
-      notice.set("Could not save the session");
-      return false;
-    }
+    };
+    // 更新結果の保存とログアウトの削除が並行しても、呼び出し順に保存先へ反映する。
+    const task = authSaveQueue.then(persist, persist);
+    authSaveQueue = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
   }
 
   function cleanOidcSettings(settings: OidcSettings): OidcSettings {

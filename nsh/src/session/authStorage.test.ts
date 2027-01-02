@@ -102,7 +102,9 @@ test("does not write an old tab's token refresh or logout over another account",
 
     // 別タブで bob に切り替わった後に、旧タブの alice がトークン更新とログアウトを行う。
     await saveAuth(bob);
-    await saveAuth(oidc("u-alice", "alice-access-3", "alice-refresh-3"), refreshedAlice);
+    expect(
+      await saveAuth(oidc("u-alice", "alice-access-3", "alice-refresh-3"), refreshedAlice),
+    ).toBe(false);
     expect(storedToken(await store.read(authStorageKey()))).toBe("bob-access-1");
     await saveAuth(null, refreshedAlice);
     expect(storedToken(await store.read(authStorageKey()))).toBe("bob-access-1");
@@ -112,6 +114,8 @@ test("does not write an old tab's token refresh or logout over another account",
     await saveAuth(refreshedAlice, alice);
     expect(storedToken(await store.read(authStorageKey()))).toBe("alice-access-2");
     await saveAuth(null, refreshedAlice);
+    expect(await store.read(authStorageKey())).toBeNull();
+    expect(await saveAuth(alice, refreshedAlice)).toBe(false);
     expect(await store.read(authStorageKey())).toBeNull();
   } finally {
     setDefaultSecretStore(null);

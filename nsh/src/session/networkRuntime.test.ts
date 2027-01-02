@@ -101,6 +101,7 @@ test("hands interrupted pre-send discovery waiters to a new refresh attempt", as
   let tokenCalls = 0;
   let firstSignal: AbortSignal | undefined;
   let resolveDiscovery: ((response: Response) => void) | null = null;
+  let markerBeforeToken = false;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);
@@ -120,6 +121,9 @@ test("hands interrupted pre-send discovery waiters to a new refresh attempt", as
     }
     if (url === discovery.tokenEndpoint) {
       tokenCalls += 1;
+      markerBeforeToken = saved.some(
+        (entry) => entry.mode === "oidc" && entry.refreshTokenUnknown === true,
+      );
       return jsonResponse({
         access_token: "new-access",
         refresh_token: "new-refresh",
@@ -151,10 +155,12 @@ test("hands interrupted pre-send discovery waiters to a new refresh attempt", as
     );
     expect(await Promise.all([first, second])).toEqual([true, true]);
     expect(tokenCalls).toBe(1);
+    expect(markerBeforeToken).toBe(true);
     expect(currentTokens(auth)?.access_token).toBe("new-access");
     expect(currentTokens(auth)?.refresh_token).toBe("new-refresh");
-    expect(saved).toHaveLength(1);
-    const savedTokens = saved[0]?.mode === "oidc" ? saved[0].tokens : null;
+    expect(saved).toHaveLength(2);
+    expect(saved[0]?.mode === "oidc" && saved[0].refreshTokenUnknown).toBe(true);
+    const savedTokens = saved[1]?.mode === "oidc" ? saved[1].tokens : null;
     expect(savedTokens?.refresh_token).toBe("new-refresh");
   } finally {
     globalThis.fetch = originalFetch;
@@ -198,7 +204,7 @@ test("finishes and saves a sent refresh token exchange despite interrupt", async
     });
 
     const first = runtime.refreshCurrentAuth();
-    expect(tokenCalls).toBe(1);
+    await waitFor(() => tokenCalls === 1);
     expect(tokenSignal).toBeUndefined();
     runtime.interruptAuthRefresh();
     let settled = false;
@@ -219,8 +225,9 @@ test("finishes and saves a sent refresh token exchange despite interrupt", async
     expect(await first).toBe(true);
     expect(currentTokens(auth)?.access_token).toBe("new-access");
     expect(currentTokens(auth)?.refresh_token).toBe("new-refresh");
-    expect(saved).toHaveLength(1);
-    const savedTokens = saved[0]?.mode === "oidc" ? saved[0].tokens : null;
+    expect(saved).toHaveLength(2);
+    expect(saved[0]?.mode === "oidc" && saved[0].refreshTokenUnknown).toBe(true);
+    const savedTokens = saved[1]?.mode === "oidc" ? saved[1].tokens : null;
     expect(savedTokens?.refresh_token).toBe("new-refresh");
 
     expect(await runtime.refreshCurrentAuth()).toBe(true);
@@ -325,7 +332,7 @@ test("does not adopt or resend a rotated token when saving it fails", async () =
     let saveAttempts = 0;
     const runtime = runtimeFor(auth, sessionState, async () => {
       saveAttempts += 1;
-      return false;
+      return saveAttempts === 1;
     });
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(1);
@@ -372,6 +379,82 @@ test("does not resend a persisted unknown refresh token after restart", async ()
     const runtime = runtimeFor(auth, sessionState);
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(0);
+    expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
+    expect(auth()).not.toBeNull();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("does not restore a refresh result after logout or account switch while saving", async () => {
+  const replacements: (StoredAuth | null)[] = [
+    null,
+    { ...oidc("other-access", "other-refresh"), sessionId: "session-2", userId: "u2" },
+  ];
+  const originalFetch = globalThis.fetch;
+  for (const replacement of replacements) {
+    const auth = fakeSignal<StoredAuth | null>(oidc("old-access", "old-refresh"));
+    const sessionState = createSessionMutableState(initialCallState);
+    sessionState.discovery = discovery;
+    sessionState.discoveryIssuer = discovery.issuer;
+    let tokenCalls = 0;
+    globalThis.fetch = (async (input: unknown) => {
+      if (String(input) !== discovery.tokenEndpoint) {
+        throw new Error(`unexpected fetch: ${String(input)}`);
+      }
+      tokenCalls += 1;
+      return jsonResponse({
+        access_token: "new-access",
+        refresh_token: "new-refresh",
+        expires_in: 300,
+        token_type: "Bearer",
+      });
+    }) as typeof fetch;
+    try {
+      let saveCalls = 0;
+      const runtime = runtimeFor(auth, sessionState, async () => {
+        saveCalls += 1;
+        if (saveCalls === 2) auth.set(replacement);
+        return true;
+      });
+      expect(await runtime.refreshCurrentAuth()).toBe(false);
+      expect(tokenCalls).toBe(1);
+      expect(saveCalls).toBe(2);
+      expect(auth()).toBe(replacement);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+});
+
+test("does not send a refresh request when the in-flight marker cannot be saved", async () => {
+  const auth = fakeSignal<StoredAuth | null>(oidc("old-access", "old-refresh"));
+  const sessionState = createSessionMutableState(initialCallState);
+  sessionState.discovery = discovery;
+  sessionState.discoveryIssuer = discovery.issuer;
+  let tokenCalls = 0;
+  let saveAttempts = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    if (String(input) !== discovery.tokenEndpoint) {
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    }
+    tokenCalls += 1;
+    return jsonResponse({
+      access_token: "new-access",
+      refresh_token: "new-refresh",
+      expires_in: 300,
+      token_type: "Bearer",
+    });
+  }) as typeof fetch;
+  try {
+    const runtime = runtimeFor(auth, sessionState, async () => {
+      saveAttempts += 1;
+      return false;
+    });
+    expect(await runtime.refreshCurrentAuth()).toBe(false);
+    expect(tokenCalls).toBe(0);
+    expect(saveAttempts).toBe(1);
     expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
     expect(auth()).not.toBeNull();
   } finally {

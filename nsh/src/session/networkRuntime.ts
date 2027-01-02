@@ -156,16 +156,10 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     );
   }
 
-  async function markRefreshTokenUnknown(current: OidcStoredAuth): Promise<void> {
+  function rememberUnknownRefreshToken(current: OidcStoredAuth): void {
     const token = current.tokens.refresh_token;
     if (!token) return;
     sessionState.unknownRefreshTokens.add(refreshTokenKey(current, token));
-    const marked: OidcStoredAuth = { ...current, refreshTokenUnknown: true };
-    try {
-      await saveAuth(marked, current);
-    } catch {
-      // 保存できない場合も、このセッションの間は unknownRefreshTokens で再送を抑止する。
-    }
   }
 
   async function refreshCurrentAuthOutcome(): Promise<RefreshOutcome> {
@@ -223,6 +217,30 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
             return "stale";
           }
           if (hasUnknownRefreshToken(sending)) return "transient";
+          // 送信前に旧 token へ結果不明の印を保存し、送信中のクラッシュや再起動でも
+          // 同じ refresh token を自動再送しない。この保存は送信前なので中断・タイムアウト対象。
+          const marked: OidcStoredAuth = { ...sending, refreshTokenUnknown: true };
+          let markedSaved = false;
+          try {
+            markedSaved = await saveAuth(marked, sending);
+          } catch {
+            markedSaved = false;
+          }
+          if (controller.signal.aborted) {
+            if (timedOut) return "transient";
+            if (!isCurrent()) return "expired";
+            continue;
+          }
+          if (!isCurrent()) return "expired";
+          const latestAfterMark = auth();
+          if (
+            !latestAfterMark ||
+            latestAfterMark.mode !== "oidc" ||
+            !sameAuthSession(latestAfterMark, sending)
+          ) {
+            return "stale";
+          }
+          if (!markedSaved) return "transient";
           // ここから refresh token を送る。送信後は中断もタイムアウトもせず、
           // 応答を受け取って保存する（ローテーション済み token を失わない）。
           clearTimeout(timer);
@@ -235,10 +253,20 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
               return "stale";
             }
             const saved = await saveAuth(result.auth, sending);
+            // 保存中にログアウトやアカウント切替が済んでいれば、結果をメモリーへ戻さない。
+            if (!isCurrent()) return "expired";
+            const latestAfterSave = auth();
+            if (
+              !latestAfterSave ||
+              latestAfterSave.mode !== "oidc" ||
+              !sameAuthSession(latestAfterSave, sending)
+            ) {
+              return "stale";
+            }
             if (!saved) {
-              // ローテーション後の refresh token を保存できなかった。保存済みの旧 token を
-              // 自動で再送しないよう、このセッションでは結果不明として扱う。
-              await markRefreshTokenUnknown(sending);
+              // ローテーション後の refresh token を保存できなかった。送信前に保存した印と
+              // このセッションの記録により、旧 token を自動で再送しない。
+              rememberUnknownRefreshToken(sending);
               return "transient";
             }
             auth.set(result.auth);
@@ -253,12 +281,12 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
               return "stale";
             }
             if (error instanceof AccessTokenRefreshError) {
-              if (error.uncertain) await markRefreshTokenUnknown(sending);
+              if (error.uncertain) rememberUnknownRefreshToken(sending);
               if (!error.transient) return "expired";
               return "transient";
             }
             // 送信後に何が起きたか確認できない token は自動で再送しない。
-            await markRefreshTokenUnknown(sending);
+            rememberUnknownRefreshToken(sending);
             return "transient";
           }
         } catch (error) {
