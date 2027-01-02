@@ -1729,6 +1729,39 @@ class PresenceHubTest {
     }
 
     @Test
+    fun aFailedReadAfterAReconnectIsRetriedEveryThirtySecondsUntilOneAnswers() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        hub.update(online = false, visible = true, interactive = true)
+        runCurrent()
+        // 戻った後の読み込みが失敗した。停止の保存はしていない。名簿も確かめていない。
+        server.failProfile = true
+        val reads = server.reads().size
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(reads + 1, server.reads().size)
+        assertTrue(hub.own.value.reconnectUnconfirmed)
+        advanceTimeBy(PRESENCE_HELD_READ_RETRY_MS - 1)
+        runCurrent()
+        assertEquals(reads + 1, server.reads().size)
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals(reads + 2, server.reads().size, "確かめるまで30秒ごとに読み直す")
+        // 読めたら確かめ済みにし、予約を取り消す。
+        server.failProfile = false
+        advanceTimeBy(PRESENCE_HELD_READ_RETRY_MS)
+        runCurrent()
+        assertEquals(reads + 3, server.reads().size)
+        assertFalse(hub.own.value.reconnectUnconfirmed)
+        advanceTimeBy(5 * minute)
+        runCurrent()
+        assertEquals(reads + 3, server.reads().size, "答えたらやめる")
+    }
+
+    @Test
     fun anAnsweredReadCancelsTheHeldReadRetrySoALaterHoldWaitsTheFullInterval() = runTest {
         val server = Server(this)
         server.rev = 5

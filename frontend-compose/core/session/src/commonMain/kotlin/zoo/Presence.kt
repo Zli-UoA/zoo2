@@ -92,7 +92,10 @@ const val PRESENCE_MAX_TARGETS = 100
 const val PRESENCE_MAX_BACKOFF_MS = 5 * 60_000L
 /** 本人のプロフィールの読み込み（GET）の応答をこれ以上待たず、失敗として扱う。 */
 const val PRESENCE_PROFILE_READ_TIMEOUT_MS = 15_000L
-/** 結果の分からない通知の一時停止の保存が新着を保留している間、本人の設定の読み込みに失敗したら、この間隔で読み直す。 */
+/**
+ * 結果の分からない通知の一時停止の保存、または再接続の後の未確認が新着を保留している間、本人の設定の読み込みに失敗したら、
+ * この間隔で読み直す。
+ */
 const val PRESENCE_HELD_READ_RETRY_MS = 30_000L
 /** 照会の応答をこれ以上待たず、失敗として扱う（共通の HTTP の上限 120 秒より短い）。 */
 const val PRESENCE_QUERY_TIMEOUT_MS = 15_000L
@@ -701,18 +704,25 @@ class PresenceHub(
     }
 
     /**
-     * 結果の分からない通知の一時停止の保存が新着を保留している間に、本人の設定の読み込みが失敗した（応答がない場合を含む）。
+     * 結果の分からない通知の一時停止の保存、または再接続の後の未確認（[holdsRead]）が新着を保留している間に、本人の設定の
+     * 読み込みが失敗した（応答がない場合を含む）。
      * オンラインの通知なしに接続が戻ることもあるので、前面・オンラインへの復帰やメニューを待たずに
      * [PRESENCE_HELD_READ_RETRY_MS] ごとに読み直す。どの読み込みでも答えが届いたら予約を取り消す。
      */
     private fun retryHeldRead() {
-        if (stopped || pauseUnknownSince == null || heldReadTimer?.isActive == true) return
+        if (stopped || !holdsRead() || heldReadTimer?.isActive == true) return
         heldReadTimer = scope.launch {
             delay(PRESENCE_HELD_READ_RETRY_MS)
             heldReadTimer = null
-            if (!stopped && pauseUnknownSince != null) refreshOwn(fresh = true)
+            if (!stopped && holdsRead()) refreshOwn(fresh = true)
         }
     }
+
+    /**
+     * 読み込みの答えを待って新着を保留している。結果の分からない停止の保存か、再接続の後に今の接続で設定を確かめていない
+     * （オンラインの間だけ。切断中は戻ったときに読む）。
+     */
+    private fun holdsRead(): Boolean = pauseUnknownSince != null || online && ownState.value.reconnectUnconfirmed
     private var heldReadTimer: Job? = null
 
     /** 本人のプロフィールの最新の版（この処理が受け取った版と、名簿・ステータスの保存から分かった版の新しいほう）。 */

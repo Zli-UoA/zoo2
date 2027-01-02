@@ -317,6 +317,55 @@ class AndroidNotificationsTest {
     }
 
     @Test @Config(sdk = [35])
+    fun afterAReconnectRowsAreNotDroppedByThePauseFromBeforeTheDisconnectWhenAnotherDeviceResumedMeanwhile() = runTest {
+        val now = System.currentTimeMillis()
+        val until = kotlinx.datetime.Instant.fromEpochMilliseconds(now + 3_600_000).toString()
+        val resumedAt = kotlinx.datetime.Instant.fromEpochMilliseconds(now).toString()
+        // 切断の前は停止中（版 5）。切断の間に、ほかの端末が now に再開した（版 6）。戻った後の読み込みは遅い。
+        var resumedElsewhere = false
+        val gate = CompletableDeferred<Unit>()
+        val f = Fixture(backgroundScope, engine = MockEngine { request ->
+            if (request.method.value != "GET" || request.url.encodedPath != "/api/users/me/profile") {
+                return@MockEngine respondError(io.ktor.http.HttpStatusCode.ServiceUnavailable)
+            }
+            if (!resumedElsewhere) {
+                return@MockEngine respond(obj("presence_override" to "auto", "profile_rev" to 5, "dnd_until" to until).toString())
+            }
+            gate.await()
+            respond(obj("presence_override" to "auto", "profile_rev" to 6, "dnd_resumed_at" to resumedAt).toString())
+        })
+        fun waitFor(done: () -> Boolean) {
+            val end = System.currentTimeMillis() + 5_000
+            while (!done() && System.currentTimeMillis() < end) {
+                Thread.sleep(10)
+                runCurrent()
+            }
+            assertTrue(done())
+        }
+        try {
+            f.app.presence.start(online = true, visible = false, interactive = false)
+            waitFor { f.app.presence.settingsRev == 5L }
+            f.app.update(f.app.env.copy(online = false))
+            runCurrent()
+            resumedElsewhere = true
+            f.app.update(f.app.env.copy(online = true), reconnect = true)
+            runCurrent()
+            // 通知の同期が先に終わった。切断前の停止では捨てず、確かめるまで保留する。
+            val rows = listOf(rowAt("after", now + 1_000))
+            f.notifications.update(rows)
+            runCurrent()
+            assertTrue(shownTags(f).isEmpty())
+            gate.complete(Unit)
+            waitFor { f.app.presence.own.value.dndResumedAt != null && !f.app.presence.own.value.reconnectUnconfirmed }
+            f.notifications.update(rows)
+            runCurrent()
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f), "確かめた値（再開の後）で出す")
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
     fun aHeldRowIsDecidedOnceTheRosterShowsANewerRevisionWhileThisDeviceStaysInFront() = runTest {
         val now = System.currentTimeMillis()
         var reads = 0
