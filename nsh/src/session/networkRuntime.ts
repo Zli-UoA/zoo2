@@ -147,17 +147,31 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     sessionState.refreshAbort?.abort();
   }
 
+  function hasUnknownRefreshToken(current: OidcStoredAuth): boolean {
+    const token = current.tokens.refresh_token;
+    if (!token) return false;
+    return (
+      current.refreshTokenUnknown === true ||
+      sessionState.unknownRefreshTokens.has(refreshTokenKey(current, token))
+    );
+  }
+
+  async function markRefreshTokenUnknown(current: OidcStoredAuth): Promise<void> {
+    const token = current.tokens.refresh_token;
+    if (!token) return;
+    sessionState.unknownRefreshTokens.add(refreshTokenKey(current, token));
+    const marked: OidcStoredAuth = { ...current, refreshTokenUnknown: true };
+    try {
+      await saveAuth(marked, current);
+    } catch {
+      // 保存できない場合も、このセッションの間は unknownRefreshTokens で再送を抑止する。
+    }
+  }
+
   async function refreshCurrentAuthOutcome(): Promise<RefreshOutcome> {
     const initial = auth();
     if (!initial || initial.mode !== "oidc") return "expired";
-    if (
-      initial.tokens.refresh_token &&
-      sessionState.unknownRefreshTokens.has(
-        refreshTokenKey(initial, initial.tokens.refresh_token),
-      )
-    ) {
-      return "transient";
-    }
+    if (hasUnknownRefreshToken(initial)) return "transient";
     if (sessionState.refreshPromise) return sessionState.refreshPromise;
     const task = (async (): Promise<RefreshOutcome> => {
       let current = initial;
@@ -171,14 +185,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
         ) {
           return "stale";
         }
-        if (
-          latestAuth.tokens.refresh_token &&
-          sessionState.unknownRefreshTokens.has(
-            refreshTokenKey(latestAuth, latestAuth.tokens.refresh_token),
-          )
-        ) {
-          return "transient";
-        }
+        if (hasUnknownRefreshToken(latestAuth)) return "transient";
         current = latestAuth;
         const controller = new AbortController();
         sessionState.refreshAbort = controller;
@@ -215,14 +222,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
           ) {
             return "stale";
           }
-          if (
-            sending.tokens.refresh_token &&
-            sessionState.unknownRefreshTokens.has(
-              refreshTokenKey(sending, sending.tokens.refresh_token),
-            )
-          ) {
-            return "transient";
-          }
+          if (hasUnknownRefreshToken(sending)) return "transient";
           // ここから refresh token を送る。送信後は中断もタイムアウトもせず、
           // 応答を受け取って保存する（ローテーション済み token を失わない）。
           clearTimeout(timer);
@@ -238,11 +238,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
             if (!saved) {
               // ローテーション後の refresh token を保存できなかった。保存済みの旧 token を
               // 自動で再送しないよう、このセッションでは結果不明として扱う。
-              if (sending.tokens.refresh_token) {
-                sessionState.unknownRefreshTokens.add(
-                  refreshTokenKey(sending, sending.tokens.refresh_token),
-                );
-              }
+              await markRefreshTokenUnknown(sending);
               return "transient";
             }
             auth.set(result.auth);
@@ -257,20 +253,12 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
               return "stale";
             }
             if (error instanceof AccessTokenRefreshError) {
-              if (error.uncertain && sending.tokens.refresh_token) {
-                sessionState.unknownRefreshTokens.add(
-                  refreshTokenKey(sending, sending.tokens.refresh_token),
-                );
-              }
+              if (error.uncertain) await markRefreshTokenUnknown(sending);
               if (!error.transient) return "expired";
               return "transient";
             }
             // 送信後に何が起きたか確認できない token は自動で再送しない。
-            if (sending.tokens.refresh_token) {
-              sessionState.unknownRefreshTokens.add(
-                refreshTokenKey(sending, sending.tokens.refresh_token),
-              );
-            }
+            await markRefreshTokenUnknown(sending);
             return "transient";
           }
         } catch (error) {

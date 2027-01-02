@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import type { Signal } from "nsh";
-import type { Discovery, OidcStoredAuth, StoredAuth } from "../auth";
+import { parseStoredAuth, type Discovery, type OidcStoredAuth, type StoredAuth } from "../auth";
 import { initialCallState } from "../call";
 import { createNetworkRuntime } from "./networkRuntime";
 import { createSessionMutableState } from "./state";
@@ -238,6 +238,7 @@ test("does not resend a refresh token after the exchange result becomes unknown"
   sessionState.discovery = discovery;
   sessionState.discoveryIssuer = discovery.issuer;
   let tokenCalls = 0;
+  const saved: StoredAuth[] = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: unknown) => {
     if (String(input) !== discovery.tokenEndpoint) {
@@ -247,11 +248,16 @@ test("does not resend a refresh token after the exchange result becomes unknown"
     throw new TypeError("Failed to fetch");
   }) as typeof fetch;
   try {
-    const runtime = runtimeFor(auth, sessionState);
+    const runtime = runtimeFor(auth, sessionState, async (next) => {
+      if (next) saved.push(next);
+      return true;
+    });
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(1);
     expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
     expect(auth()).not.toBeNull();
+    expect(saved).toHaveLength(1);
+    expect(saved[0]?.mode === "oidc" && saved[0].refreshTokenUnknown).toBe(true);
 
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     let errorName = "";
@@ -323,13 +329,49 @@ test("does not adopt or resend a rotated token when saving it fails", async () =
     });
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(1);
-    expect(saveAttempts).toBe(1);
+    expect(saveAttempts).toBe(2);
     expect(currentTokens(auth)?.access_token).toBe("old-access");
     expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
 
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(1);
-    expect(saveAttempts).toBe(1);
+    expect(saveAttempts).toBe(2);
+    expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
+    expect(auth()).not.toBeNull();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("does not resend a persisted unknown refresh token after restart", async () => {
+  const raw = JSON.stringify({
+    ...oidc("old-access", "old-refresh"),
+    refreshTokenUnknown: true,
+  });
+  const stored = parseStoredAuth(raw);
+  expect(stored?.mode === "oidc" && stored.refreshTokenUnknown).toBe(true);
+  const auth = fakeSignal<StoredAuth | null>(stored);
+  const sessionState = createSessionMutableState(initialCallState);
+  sessionState.discovery = discovery;
+  sessionState.discoveryIssuer = discovery.issuer;
+  let tokenCalls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    if (String(input) !== discovery.tokenEndpoint) {
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    }
+    tokenCalls += 1;
+    return jsonResponse({
+      access_token: "new-access",
+      refresh_token: "new-refresh",
+      expires_in: 300,
+      token_type: "Bearer",
+    });
+  }) as typeof fetch;
+  try {
+    const runtime = runtimeFor(auth, sessionState);
+    expect(await runtime.refreshCurrentAuth()).toBe(false);
+    expect(tokenCalls).toBe(0);
     expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
     expect(auth()).not.toBeNull();
   } finally {

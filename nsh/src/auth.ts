@@ -39,6 +39,8 @@ export interface OidcStoredAuth extends OidcSettings {
   sessionId?: string;
   /** 最後に /api/users/me で確認したユーザー ID（オフラインキャッシュの分離に使う）。 */
   userId?: string;
+  /** 送信後の結果が不明になった refresh token を自動再送しない印。 */
+  refreshTokenUnknown?: boolean;
 }
 
 export interface DevStoredAuth extends DevSettings {
@@ -601,8 +603,10 @@ export async function refreshAccessToken(
   }
   const tokens = tokensFromResponse(result.tokens);
   if (!tokens.refresh_token) tokens.refresh_token = auth.tokens.refresh_token;
+  const nextAuth: OidcStoredAuth = { ...auth, tokens };
+  delete nextAuth.refreshTokenUnknown;
   return {
-    auth: { ...auth, tokens },
+    auth: nextAuth,
     discovery: ep,
   };
 }
@@ -670,6 +674,7 @@ export function parseStoredAuth(raw: string | null): StoredAuth | null {
           ? { sessionId: object.sessionId }
           : {}),
         ...(typeof object.userId === "string" && object.userId ? { userId: object.userId } : {}),
+        ...(object.refreshTokenUnknown === true ? { refreshTokenUnknown: true } : {}),
         ...(typeof object.reauthRedirectUri === "string" && object.reauthRedirectUri.trim()
           ? { reauthRedirectUri: object.reauthRedirectUri.trim() }
           : {}),
