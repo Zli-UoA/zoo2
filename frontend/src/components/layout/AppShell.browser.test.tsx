@@ -46,7 +46,6 @@ vi.mock("../../hooks/useCurrentUser", async () => {
 });
 
 vi.mock("../../hooks/usePresence", () => ({
-  usePresence: () => {},
   useConversationView: () => {},
 }));
 vi.mock("../../hooks/useRealtime", () => ({

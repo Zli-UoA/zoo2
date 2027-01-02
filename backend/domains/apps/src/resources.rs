@@ -32,6 +32,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
         )
         .route("/api/users/{id}/guest", patch(guest_status))
         .route("/api/presence/heartbeat", post(heartbeat))
+        .route("/api/presence/query", post(presence_query))
         .route(
             "/api/channels/{channel}/settings",
             get(channel_settings)
@@ -258,10 +259,13 @@ pub fn router(state: &AppState) -> Router<AppState> {
             )),
         )
 }
+/// Presence as readers should see it: an expired activity deadline is away even before maintenance.
+/// `presence` is already away while the manual override is away.
+pub(crate) const LIVE_PRESENCE: &str = "CASE WHEN NOT u.is_deactivated AND e.presence='active' AND e.active_until>now() THEN 'active' ELSE 'away' END";
 /// Status columns as readers should see them: an expired status is empty even before maintenance clears it.
 const LIVE_STATUS: &str = "'status_text',CASE WHEN u.status_expires_at<=now() THEN '' ELSE u.status_text END,'status_emoji',CASE WHEN u.status_expires_at<=now() THEN '' ELSE u.status_emoji END,'status_expires_at',CASE WHEN u.status_expires_at<=now() THEN NULL ELSE u.status_expires_at END";
 async fn own_profile(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<Value, AppError> {
-    one(tx,&format!("SELECT json_build_object('id',u.id,'profile_rev',u.profile_rev,'display_name',u.display_name,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{{}}')::jsonb,'presence',COALESCE(e.presence,'away'),'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',e.dnd_until)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[user]).await
+    one(tx,&format!("SELECT json_build_object('id',u.id,'profile_rev',u.profile_rev,'display_name',u.display_name,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{{}}')::jsonb,'presence',{LIVE_PRESENCE},'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',CASE WHEN e.dnd_until>now() THEN e.dnd_until END,'dnd_resumed_at',e.dnd_resumed_at)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[user]).await
 }
 async fn my_profile(
     State(s): State<AppState>,
@@ -289,7 +293,12 @@ fn readable_own_profile(a: &Actor, app: bool, mut v: Value) -> Value {
             .as_ref()
             .is_none_or(|p| !p.scopes.iter().any(|s| s == "preferences:read"))
     {
-        for key in ["preferences", "presence_override", "dnd_until"] {
+        for key in [
+            "preferences",
+            "presence_override",
+            "dnd_until",
+            "dnd_resumed_at",
+        ] {
             v.as_object_mut().unwrap().remove(key);
         }
     }
@@ -304,7 +313,7 @@ async fn user_profile(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     a.visible_user(&mut tx, &id).await?;
-    let v=one(&mut tx,&format!("SELECT json_build_object('id',u.id,'user_name',u.user_name,'display_name',u.display_name,'avatar_url',u.avatar_url,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'presence',COALESCE(e.presence,'away'))::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[&id]).await?;
+    let v=one(&mut tx,&format!("SELECT json_build_object('id',u.id,'user_name',u.user_name,'display_name',u.display_name,'avatar_url',u.avatar_url,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'presence',{LIVE_PRESENCE})::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[&id]).await?;
     Ok(Json(v))
 }
 #[derive(Deserialize)]
@@ -463,7 +472,8 @@ async fn profile(
     };
     if b.preferences.is_some() || b.presence.is_some() || b.dnd_until.is_some() {
         let dnd = b.dnd_until.as_ref().map(timestamp).transpose()?;
-        let settings = json!({"preferences":b.preferences,"presence":b.presence,"dnd_until":dnd});
+        // A save that also wrote the user's columns already took its new `profile_rev`.
+        let settings = json!({"preferences":b.preferences,"presence":b.presence,"dnd_until":dnd,"rev_taken":writes_user});
         s.host
             .update_event_preferences(&mut tx, &a.user.id, &settings.to_string())
             .await?;
@@ -477,17 +487,89 @@ async fn profile(
     tx.commit().await?;
     Ok(Json(v))
 }
-async fn heartbeat(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Heartbeat {
+    /// Seconds left until the device's 60-minute idle limit. Older clients omit it.
+    remaining_seconds: Option<u32>,
+}
+/// How long one heartbeat keeps a device active without another one.
+const HEARTBEAT_SECONDS: u32 = 90;
+async fn heartbeat(
+    State(s): State<AppState>,
+    a: Actor,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, AppError> {
     a.require("users:write")?;
+    let b: Heartbeat = if body.iter().all(u8::is_ascii_whitespace) {
+        Heartbeat::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|_| AppError::BadRequest("Invalid heartbeat".into()))?
+    };
+    let seconds = match b.remaining_seconds {
+        None => HEARTBEAT_SECONDS,
+        Some(left @ 1..=3600) => left.min(HEARTBEAT_SECONDS),
+        Some(_) => {
+            return Err(AppError::BadRequest(
+                "remaining_seconds must be between 1 and 3600".into(),
+            ));
+        }
+    };
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     let v = s
         .host
-        .record_activity(&mut tx, &a.user.id)
+        .record_activity(&mut tx, &a.user.id, seconds)
         .await?
         .ok_or_else(resource_not_found)?;
     tx.commit().await?;
     Ok(Json(v))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresenceQuery {
+    users: Vec<PresenceTarget>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PresenceTarget {
+    user_id: String,
+    /// A channel both users belong to. Guests must name one for each other user.
+    #[serde(default)]
+    channel_id: Option<String>,
+}
+/// Most users one presence query may name.
+const PRESENCE_QUERY_LIMIT: usize = 100;
+/// Effective presence of the users on screen. Interactive sessions only; Apps use the App Socket.
+async fn presence_query(
+    State(s): State<AppState>,
+    a: Actor,
+    Json(b): Json<PresenceQuery>,
+) -> Result<Json<Value>, AppError> {
+    if a.principal.is_some() {
+        return Err(AppError::Forbidden(
+            "Apps query presence through the App Socket".into(),
+        ));
+    }
+    // The limit counts distinct users (a repeated user is asked once). The body size limit
+    // bounds the list before deduplication.
+    let mut seen = std::collections::HashSet::new();
+    let targets: Vec<_> = b
+        .users
+        .into_iter()
+        .filter(|t| seen.insert(t.user_id.clone()))
+        .collect();
+    if targets.len() > PRESENCE_QUERY_LIMIT {
+        return Err(AppError::BadRequest(format!(
+            "users must contain at most {PRESENCE_QUERY_LIMIT} distinct users"
+        )));
+    }
+    let mut db = s.db.clone();
+    let mut tx = db.transaction().await?;
+    // Unknown and invisible users are both omitted so the answer does not reveal which is which.
+    let rows=query(&mut tx,&format!("SELECT json_build_object('user_id',u.id,'presence',{LIVE_PRESENCE})::text FROM jsonb_to_recordset($1::jsonb) AS q(user_id text,channel_id text) JOIN users u ON u.id=q.user_id LEFT JOIN user_event_settings e ON e.user_id=u.id CROSS JOIN (SELECT is_guest FROM users WHERE id=$2) viewer WHERE NOT viewer.is_guest OR u.id=$2 OR EXISTS(SELECT 1 FROM channels c JOIN channel_user me ON me.user_id=$2 AND me.channel_id=c.id JOIN channel_user other ON other.user_id=u.id AND other.channel_id=c.id WHERE c.id=q.channel_id AND c.deleted_at IS NULL) ORDER BY u.id"),&[&json!(targets).to_string(),&a.user.id]).await?;
+    Ok(Json(json!({ "users": rows })))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -229,6 +229,12 @@ pub struct MyProfile {
     /// timestamptz の JSON 文字列。期限なしなら None。
     #[serde(default)]
     pub status_expires_at: Option<String>,
+    /// 実効の在席（`active` / `away`）。手動の離席中は `away`（docs/user-status.md）。
+    #[serde(default)]
+    pub presence: Option<String>,
+    /// 手動の設定（`auto` / `away`）。
+    #[serde(default)]
+    pub presence_override: Option<String>,
     /// 本人のプロフィールの版（docs/user-status.md）。保存のたびに増える。旧サーバーでは None。
     #[serde(default)]
     pub profile_rev: Option<i64>,
@@ -241,6 +247,42 @@ pub struct MyProfile {
 pub struct ProfileConflict {
     pub profile: MyProfile,
 }
+
+/// `POST /api/presence/heartbeat` の応答。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct HeartbeatReply {
+    /// 手動の離席中（他の端末で設定した場合も）だけ `away`、ほかは `active`。
+    #[serde(default)]
+    pub presence: Option<String>,
+    /// 書き込んだ時点の実効の在席。行ロックを待つ間に期限が切れていれば、手動でなくても
+    /// `away`（自動の離席）。旧サーバーは返さない。
+    #[serde(default)]
+    pub effective_presence: Option<String>,
+}
+
+/// `POST /api/presence/query` の対象。ゲストは相手と共有するチャンネルを添える。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct PresenceTarget {
+    pub user_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_id: Option<String>,
+}
+
+/// `POST /api/presence/query` の結果の 1 件。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PresenceRow {
+    pub user_id: String,
+    pub presence: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PresenceRows {
+    #[serde(default)]
+    users: Vec<PresenceRow>,
+}
+
+/// 在席の照会・更新の要求の期限。遅い応答で次の要求を止め続けない。
+const PRESENCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// 書き込み API の `{data, txid}`。`txid` が null のときは何も変わっていない。
 #[derive(Debug, Deserialize)]
@@ -724,6 +766,11 @@ impl ApiClient {
             "status_expires_at": expires_at,
             "base_rev": base_rev,
         });
+        self.patch_profile(body).await
+    }
+
+    /// `PATCH /api/users/me/profile`。409 `profile_conflict` は [`ProfileConflict`] にする。
+    async fn patch_profile(&self, body: Value) -> Result<MyProfile> {
         match self
             .send_coded(Method::PATCH, "/api/users/me/profile", Some(body))
             .await
@@ -743,6 +790,106 @@ impl ApiClient {
                 }
             }
         }
+    }
+
+    /// 在席の POST。認証の準備（トークンの更新を待つ間を含む）から応答の本文を読み終えるまでを、
+    /// [`PRESENCE_TIMEOUT`] の 1 つの期限で待つ（遅い更新で古い在席を出し続けない）。トークンの
+    /// 更新は、待つのをやめても続く（`TokenManager`）。
+    async fn presence_post<T: DeserializeOwned>(&self, path: &str, body: Value) -> Result<T> {
+        self.presence_post_within(path, body, PRESENCE_TIMEOUT)
+            .await
+    }
+
+    async fn presence_post_within<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Value,
+        timeout: std::time::Duration,
+    ) -> Result<T> {
+        tokio::time::timeout(timeout, async {
+            Ok(self
+                .send_with_timeout(Method::POST, path, Some(body), None)
+                .await?
+                .json()
+                .await?)
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("{path} did not answer within {timeout:?}"))?
+    }
+
+    /// `POST /api/presence/heartbeat`。サーバーの期限は要求を受けた時から数えるので、送る時刻は
+    /// 認証の準備（トークンの更新）を待った後に決める。`remaining` はその時刻を受け取り、無操作
+    /// 60 分までの残り（1..=3600）を返す。待つ間にリースや無操作の期限が切れていたら None を返し、
+    /// 送らない（`Ok(None)`）。送った時刻と残り秒数（送らなかったか、送る前に失敗したら None）と、
+    /// 応答を返す。期限は [`presence_post`](Self::presence_post) と同じく全体で 1 つ。
+    pub async fn presence_heartbeat(
+        &self,
+        remaining: impl FnOnce(std::time::SystemTime) -> Option<u32> + Send,
+    ) -> (
+        Option<(std::time::SystemTime, u32)>,
+        Result<Option<HeartbeatReply>>,
+    ) {
+        const PATH: &str = "/api/presence/heartbeat";
+        let mut sent = None;
+        let result = tokio::time::timeout(PRESENCE_TIMEOUT, async {
+            let request = self
+                .http
+                .request(Method::POST, format!("{}{PATH}", self.base_url))
+                .header(reqwest::header::ACCEPT, "application/json");
+            let request = self.credentials.apply(request).await?;
+            let at = std::time::SystemTime::now();
+            let Some(seconds) = remaining(at) else {
+                return Ok(None);
+            };
+            sent = Some((at, seconds));
+            let request = request.json(&json!({ "remaining_seconds": seconds }));
+            Ok(Some(
+                error_for_status(request.send().await?)
+                    .await?
+                    .json()
+                    .await?,
+            ))
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("{PATH} did not answer within {PRESENCE_TIMEOUT:?}"))
+        .and_then(|result| result);
+        (sent, result)
+    }
+
+    /// `POST /api/presence/query`。最大 100 件。存在しない相手と閲覧できない相手は結果に含まれない。
+    pub async fn query_presence(&self, targets: &[PresenceTarget]) -> Result<Vec<PresenceRow>> {
+        let body = json!({ "users": targets });
+        let rows: PresenceRows = self.presence_post("/api/presence/query", body).await?;
+        Ok(rows.users)
+    }
+
+    /// 手動の離席（`away`）と自動判定への復帰（`auto`）。保存後の本人の設定を返す。
+    /// `base_rev` は表示していた設定の `profile_rev`（分からなければ None で送らない）。その後に
+    /// 別の保存が確定していれば [`ProfileConflict`] になる。
+    pub async fn set_presence_override(
+        &self,
+        presence: &str,
+        base_rev: Option<i64>,
+    ) -> Result<MyProfile> {
+        let mut body = json!({ "presence": presence });
+        if let Some(rev) = base_rev {
+            body["base_rev"] = json!(rev);
+        }
+        self.patch_profile(body).await
+    }
+
+    /// 通知の一時停止。`until` は RFC 3339、None で再開する。保存後の本人の設定を返す。
+    /// `base_rev` は [`Self::set_presence_override`] と同じ。
+    pub async fn set_dnd_until(
+        &self,
+        until: Option<String>,
+        base_rev: Option<i64>,
+    ) -> Result<MyProfile> {
+        let mut body = json!({ "dnd_until": until });
+        if let Some(rev) = base_rev {
+            body["base_rev"] = json!(rev);
+        }
+        self.patch_profile(body).await
     }
 
     /// `id` はクライアントで採番する (frontend と同じく、送信直後の行と突き合わせるため)。
@@ -1219,6 +1366,140 @@ mod tests {
     use crate::http::ApiError;
     use crate::http::HttpError;
 
+    /// 認証の準備（トークンの更新）が終わらないトークン。
+    struct SlowBearer;
+
+    impl crate::http::BearerSource for SlowBearer {
+        fn bearer(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + '_>>
+        {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[tokio::test]
+    async fn presence_requests_count_waiting_for_credentials_against_their_deadline() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"users": []})))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let api = ApiClient::new(
+            reqwest::Client::new(),
+            &server.uri(),
+            Credentials::Bearer(std::sync::Arc::new(SlowBearer)),
+        );
+        let started = std::time::Instant::now();
+        let err = api
+            .presence_post_within::<PresenceRows>(
+                "/api/presence/query",
+                json!({"users": []}),
+                std::time::Duration::from_millis(200),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("did not answer"), "{err:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// 認証の準備（トークンの更新）に時間がかかるトークン。
+    struct DelayedBearer(std::time::Duration);
+
+    impl crate::http::BearerSource for DelayedBearer {
+        fn bearer(
+            &self,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send + '_>>
+        {
+            let delay = self.0;
+            Box::pin(async move {
+                tokio::time::sleep(delay).await;
+                Ok("token".to_owned())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_reports_the_time_it_was_sent_after_waiting_for_credentials() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/presence/heartbeat"))
+            .and(header("authorization", "Bearer token"))
+            .and(body_json(json!({"remaining_seconds": 42})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"presence": "active"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let api = ApiClient::new(
+            reqwest::Client::new(),
+            &server.uri(),
+            Credentials::Bearer(std::sync::Arc::new(DelayedBearer(
+                std::time::Duration::from_millis(300),
+            ))),
+        );
+        let started = std::time::SystemTime::now();
+        let (sent, reply) = api
+            .presence_heartbeat(|at| {
+                // 残り秒数は、認証を待った後の送る時刻で数える。
+                assert!(
+                    at.duration_since(started).unwrap() >= std::time::Duration::from_millis(300)
+                );
+                Some(42)
+            })
+            .await;
+        assert_eq!(reply.unwrap().unwrap().presence.as_deref(), Some("active"));
+        let (at, seconds) = sent.unwrap();
+        assert_eq!(seconds, 42);
+        assert!(at.duration_since(started).unwrap() >= std::time::Duration::from_millis(300));
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_whose_lease_ran_out_while_waiting_for_credentials_is_not_sent() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"presence": "active"})))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let api = ApiClient::new(
+            reqwest::Client::new(),
+            &server.uri(),
+            Credentials::Bearer(std::sync::Arc::new(DelayedBearer(
+                std::time::Duration::from_millis(50),
+            ))),
+        );
+        let (sent, reply) = api.presence_heartbeat(|_| None).await;
+        assert!(sent.is_none());
+        assert!(reply.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_slow_presence_answer_counts_against_the_same_deadline() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"presence": "active"}))
+                    .set_delay(std::time::Duration::from_secs(3)),
+            )
+            .mount(&server)
+            .await;
+        let started = std::time::Instant::now();
+        let err = client(&server)
+            .presence_post_within::<HeartbeatReply>(
+                "/api/presence/heartbeat",
+                json!({}),
+                std::time::Duration::from_millis(200),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{err:?}"
+        );
+    }
+
     fn client(server: &MockServer) -> ApiClient {
         ApiClient::new(
             reqwest::Client::new(),
@@ -1300,6 +1581,92 @@ mod tests {
         let conflict = err.downcast_ref::<ProfileConflict>().unwrap();
         assert_eq!(conflict.profile.status_text.as_deref(), Some("他の端末"));
         assert_eq!(conflict.profile.profile_rev, Some(6));
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn presence_requests_send_the_documented_bodies() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/presence/heartbeat"))
+            .and(body_json(json!({"remaining_seconds": 3570})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"presence": "away"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/presence/query"))
+            .and(body_json(json!({"users": [
+                {"user_id": "u2", "channel_id": "d1"},
+                {"user_id": "u3"},
+            ]})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"users": [{"user_id": "u2", "presence": "active"}]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(body_json(json!({"presence": "away", "base_rev": 3})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "u1", "presence": "away", "presence_override": "away", "dnd_until": null,
+                "profile_rev": 4,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(body_json(json!({"dnd_until": null})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "u1"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        // 版が古ければ、サーバーは何も書かずに今の設定を返す。
+        Mock::given(method("PATCH"))
+            .and(path("/api/users/me/profile"))
+            .and(body_json(json!({"dnd_until": null, "base_rev": 2})))
+            .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+                "error": "profile_conflict",
+                "profile": {"id": "u1", "presence_override": "auto", "profile_rev": 5},
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let api = client(&server);
+        let (_, reply) = api.presence_heartbeat(|_| Some(3570)).await;
+        let reply = reply.unwrap().unwrap();
+        assert_eq!(reply.presence.as_deref(), Some("away"));
+        let rows = api
+            .query_presence(&[
+                PresenceTarget {
+                    user_id: "u2".into(),
+                    channel_id: Some("d1".into()),
+                },
+                PresenceTarget {
+                    user_id: "u3".into(),
+                    channel_id: None,
+                },
+            ])
+            .await
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![PresenceRow {
+                user_id: "u2".into(),
+                presence: "active".into()
+            }]
+        );
+        let profile = api.set_presence_override("away", Some(3)).await.unwrap();
+        assert_eq!(profile.presence_override.as_deref(), Some("away"));
+        assert_eq!(profile.profile_rev, Some(4));
+        // 版が分からなければ `base_rev` を送らない。
+        api.set_dnd_until(None, None).await.unwrap();
+        let err = api.set_dnd_until(None, Some(2)).await.unwrap_err();
+        let conflict = err.downcast_ref::<ProfileConflict>().expect("409 は競合");
+        assert_eq!(conflict.profile.profile_rev, Some(5));
         server.verify().await;
     }
 

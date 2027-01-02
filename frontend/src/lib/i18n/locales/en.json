@@ -23,6 +23,7 @@
     "removeEmoji": "Remove emoji",
     "menu": "Menu for {{name}}",
     "update": "Update your status",
+    "unknown": "Checking…",
     "on": "On",
     "off": "Off",
     "pause": "Pause notifications for…",
@@ -33,12 +34,14 @@
     "auto": "Set automatically",
     "visibility": "Your status is visible to zoo members and to Apps you allowed to read it.",
     "saveFailed": "Couldn't save. Please try again.",
+    "presenceFailed": "Switched back to automatic, but couldn't update your presence.",
     "loadFailed": "Couldn't load the status.",
     "retry": "Retry",
     "saving": "Waiting for the previous save…",
     "conflict": "The saved profile is newer than the one this edit started from. Check the current value and save again.",
     "savedNow": "Status saved now",
     "useSaved": "Edit from this status",
+    "settingConflict": "The saved settings are newer than the ones shown. Showing the current settings; please choose again.",
     "alreadyCleared": "Your status is already cleared."
   },
   "integrationStatus": {

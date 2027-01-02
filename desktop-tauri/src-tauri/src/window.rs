@@ -163,6 +163,8 @@ const REMOTE_COMMANDS: &[&str] = &[
     command::LOGOUT,
     command::SET_FOCUS,
     command::SET_BADGE,
+    command::SET_DND,
+    command::MAIN_WINDOW_VISIBLE,
     command::NOTIFICATION_SETTINGS,
     command::SET_NOTIFICATIONS,
     command::CHANNEL_NOTIFICATION_SETTINGS,
@@ -295,6 +297,8 @@ pub fn create_main(app: &App, core: &Arc<Core>) -> tauri::Result<()> {
             .on_page_load(move |_window, payload| {
                 if payload.event() == PageLoadEvent::Started {
                     page_core.downloads().cancel_all();
+                    let core = page_core.clone();
+                    tauri::async_runtime::spawn(async move { core.page_reloaded().await });
                 }
             });
         #[cfg(target_os = "windows")]
@@ -511,6 +515,7 @@ pub fn show_main(app: &AppHandle) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        let _ = app.emit_to(MAIN, event::MAIN_WINDOW, true);
     }
 }
 
@@ -529,6 +534,7 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             let _ = window.hide();
+            let _ = window.emit_to(MAIN, event::MAIN_WINDOW, false);
         }
         WindowEvent::Focused(focused) => {
             let core = window.state::<Arc<Core>>().inner().clone();

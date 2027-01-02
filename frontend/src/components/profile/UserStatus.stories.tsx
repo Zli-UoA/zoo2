@@ -36,7 +36,7 @@ const loadProfile = async () => ({
 function Preview({
   manual = false,
   page = "channel",
-  statusOnly = false,
+  shipped = false,
   conflict = false,
   actor = "user-bob",
 }: {
@@ -44,8 +44,8 @@ function Preview({
   actor?: string;
   manual?: boolean;
   page?: "channel" | "profile" | "settings";
-  /** Only the parts the product ships today: status display and editing. */
-  statusOnly?: boolean;
+  /** Only the parts the product ships today: everything except time zones. */
+  shipped?: boolean;
   /** The first save meets a status saved first on another device (409 `profile_conflict`). */
   conflict?: boolean;
 }) {
@@ -67,24 +67,22 @@ function Preview({
       expiresAt: index === 0 ? now + 45 * 60000 : null,
     })),
   );
-  const shown = statusOnly
-    ? members.map(({ presence: _presence, timeZone: _zone, ...m }) => m)
+  const shown = shipped
+    ? members.map(({ timeZone: _zone, ...m }) => m)
     : members.map((m, i) => (i === 0 ? { ...m, timeZone: zone } : m));
   return (
     <UserStatusProvider
       members={shown}
       selfId={members[0]!.id}
       zone={
-        statusOnly
-          ? undefined
-          : { value: zone, manual: manualZone !== null, onChange: setManualZone }
+        shipped ? undefined : { value: zone, manual: manualZone !== null, onChange: setManualZone }
       }
       now={now}
       clock={() => now}
       profileUrl="https://account.example/settings/profile"
       loadProfile={loadProfile}
       pausedUntil={pausedUntil}
-      onPause={statusOnly ? undefined : onPause}
+      onPause={onPause}
       onSave={async (next) => {
         if (conflict && !conflicted) {
           setConflicted(true);
@@ -96,15 +94,10 @@ function Preview({
         }
         setMembers((current) => current.map((m) => (m.id === next.id ? { ...m, ...next } : m)));
       }}
-      onManualAway={
-        statusOnly
-          ? undefined
-          : (value) =>
-              setMembers((current) =>
-                current.map((m, i) =>
-                  i === 0 ? { ...m, presence: value ? "away" : "active" } : m,
-                ),
-              )
+      onManualAway={(value) =>
+        setMembers((current) =>
+          current.map((m, i) => (i === 0 ? { ...m, presence: value ? "away" : "active" } : m)),
+        )
       }
     >
       <AppShell>
@@ -268,23 +261,22 @@ export const Update: Story = {
   },
 };
 
-/** What the product shows before presence and time zones ship. */
-export const StatusOnlyChannel: Story = {
+/** What the product shows before time zones ship. */
+export const ShippedChannel: Story = {
   tags: ["capture"],
-  args: { statusOnly: true },
+  args: { shipped: true },
 };
-export const StatusOnlyMenu: Story = {
+export const ShippedMenu: Story = {
   tags: ["capture"],
-  args: { statusOnly: true },
+  args: { shipped: true },
   play: async ({ canvasElement }) => {
-    await openMenu(canvasElement);
-    await expect(screen.queryByRole("menuitem", { name: /ログイン状態を/ })).toBeNull();
-    await expect(screen.queryByRole("menuitem", { name: /通知/ })).toBeNull();
+    await openNotifications(canvasElement);
+    await expect(screen.getByRole("menuitem", { name: /ログイン状態を/ })).toBeVisible();
   },
 };
-export const StatusOnlyEdit: Story = {
+export const ShippedEdit: Story = {
   tags: ["capture"],
-  args: { statusOnly: true },
+  args: { shipped: true },
   play: async ({ canvasElement }) => {
     const dialog = await editStatus(canvasElement);
     const field = dialog.getByRole("textbox", { name: "ステータス" });
@@ -297,9 +289,9 @@ export const StatusOnlyEdit: Story = {
   },
 };
 /** Another device saved first: the kept input, the status saved now, and copying it in. */
-export const StatusOnlyConflict: Story = {
+export const ShippedConflict: Story = {
   tags: ["capture"],
-  args: { statusOnly: true, conflict: true },
+  args: { shipped: true, conflict: true },
   play: async ({ canvasElement }) => {
     const dialog = await editStatus(canvasElement);
     const field = dialog.getByRole("textbox", { name: "ステータス" });
@@ -311,19 +303,19 @@ export const StatusOnlyConflict: Story = {
     await expect(field).toHaveValue("会議中");
   },
 };
-export const StatusOnlyConflictCopied: Story = {
-  args: { statusOnly: true, conflict: true },
+export const ShippedConflictCopied: Story = {
+  args: { shipped: true, conflict: true },
   play: async (context) => {
-    await StatusOnlyConflict.play!(context);
+    await ShippedConflict.play!(context);
     const dialog = within(screen.getByRole("dialog", { name: "ステータスを編集" }));
     await userEvent.click(dialog.getByRole("button", { name: "この内容を編集する" }));
     await expect(dialog.getByRole("textbox", { name: "ステータス" })).toHaveValue("移動中");
     await expect(dialog.getByRole("combobox", { name: "ステータスの解除" })).toHaveValue("keep");
   },
 };
-export const StatusOnlySettings: Story = {
+export const ShippedSettings: Story = {
   tags: ["capture"],
-  args: { statusOnly: true, page: "settings" },
+  args: { shipped: true, page: "settings" },
   parameters: { router: { initialEntries: ["/settings?tab=account"] } },
   play: async () => {
     await screen.findByRole("heading", { name: /アカウント/ });

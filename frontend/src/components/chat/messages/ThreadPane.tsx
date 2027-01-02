@@ -651,6 +651,7 @@ export function ThreadPane({
           count={participantCount}
           participants={participants ?? []}
           creatorId={root.user_id}
+          channelId={root.channel_id}
           // アーカイブ済み・読み取り専用でも、自分の行に「あなた」の印を付ける。
           currentUserId={viewerId === undefined ? currentUserId : viewerId}
           status={participantsStatus}

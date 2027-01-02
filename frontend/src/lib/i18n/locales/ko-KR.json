@@ -23,6 +23,7 @@
     "removeEmoji": "이모지 제거",
     "menu": "{{name}} 메뉴",
     "update": "상태 업데이트",
+    "unknown": "확인 중…",
     "on": "켜짐",
     "off": "꺼짐",
     "pause": "다음 시간 동안 알림 일시 중지…",
@@ -33,12 +34,14 @@
     "auto": "자동으로 설정",
     "visibility": "상태는 zoo 멤버와 읽기를 허용한 앱에 표시됩니다.",
     "saveFailed": "저장하지 못했습니다. 다시 시도해 주세요.",
+    "presenceFailed": "자동 설정으로 되돌렸지만 상태를 업데이트하지 못했습니다.",
     "loadFailed": "상태를 불러오지 못했습니다.",
     "retry": "다시 시도",
     "saving": "이전 저장을 기다리는 중…",
     "conflict": "저장된 프로필이 이번 편집에서 불러온 것보다 새로워졌습니다. 현재 값을 확인하고 다시 저장해 주세요.",
     "savedNow": "현재 저장된 상태",
     "useSaved": "이 내용으로 편집",
+    "settingConflict": "저장된 설정이 표시하던 것보다 새로워졌습니다. 현재 설정을 표시합니다. 다시 선택해 주세요.",
     "alreadyCleared": "상태가 이미 해제되어 있습니다."
   },
   "integrationStatus": {

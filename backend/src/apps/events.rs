@@ -1,7 +1,7 @@
 use super::*;
 pub use citadel_apps::events::{
-    POSTING_RESTRICTED_CODE, actor_context, coverage, emit, known, native_names, object,
-    required_scopes, text,
+    EXPIRY_BATCH, EXPIRY_TICK_BUDGET, POSTING_RESTRICTED_CODE, actor_context, coverage, emit,
+    known, native_names, object, required_scopes, text,
 };
 
 pub fn deactivated() -> AppError {

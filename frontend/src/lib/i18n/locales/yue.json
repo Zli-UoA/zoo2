@@ -23,6 +23,7 @@
     "removeEmoji": "移除表情",
     "menu": "{{name}} 嘅選單",
     "update": "更新狀態",
+    "unknown": "確認緊…",
     "on": "開",
     "off": "關",
     "pause": "暫停通知…",
@@ -33,12 +34,14 @@
     "auto": "自動設定",
     "visibility": "狀態會顯示畀 zoo 嘅成員同你准許讀取嘅應用程式。",
     "saveFailed": "儲存唔到，請再試一次。",
+    "presenceFailed": "已經改返自動判斷，但係更新唔到你嘅上線狀態。",
     "loadFailed": "載入唔到狀態。",
     "retry": "再試",
     "saving": "等緊上一次儲存…",
     "conflict": "已儲存嘅個人檔案比呢次編輯讀取嗰個版本更新。請睇清楚而家嘅內容，再儲存一次。",
     "savedNow": "而家儲存咗嘅狀態",
     "useSaved": "用呢個內容編輯",
+    "settingConflict": "已儲存嘅設定比顯示緊嗰啲更新。而家顯示緊目前嘅設定，請再揀一次。",
     "alreadyCleared": "狀態已經清除咗。"
   },
   "integrationStatus": {

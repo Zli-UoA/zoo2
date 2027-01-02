@@ -16,6 +16,7 @@ use super::{
     app::{
         App, Focus, Mode, SELF_DM_LABEL, SidebarItem, Target,
         commands::{CommandMenu, CommandPostConfirm, Listing, MENU_ROWS, ShortcutPicker},
+        presence::{Presence, clock_label},
         status::{
             Field, OutsideState, STATUS_MAX_CHARS, Scroll, expiry_label, now_utc, short_emoji,
         },
@@ -155,6 +156,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             let user_id = user_id.clone();
             draw_user_detail(frame, app, &user_id);
         }
+        Mode::OwnMenu => draw_own_menu(frame, app),
         Mode::ConfirmDelete { .. } => draw_popup(
             frame,
             "削除の確認",
@@ -704,142 +706,149 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     let sidebar_items = app.sidebar_items();
     let now_utc = now_utc();
-    let items: Vec<ListItem> = sidebar_items
+    let (rows, items): (Vec<usize>, Vec<ListItem>) = sidebar_items
         .iter()
         .enumerate()
         .filter_map(|(index, item)| {
-            if let SidebarItem::Thread { id, channel_id, .. } = item {
-                let thread = app.threads().find(|thread| thread.id == *id);
-                let archived = app.thread_is_archived(channel_id, id);
-                let content = app.thread_content(channel_id, id)?;
-                let name = content.split_whitespace().collect::<Vec<_>>().join(" ");
-                let name = if name.is_empty() {
-                    "無題のスレッド"
-                } else {
-                    &name
-                };
-                let selected = app
-                    .thread
-                    .as_ref()
-                    .is_some_and(|thread| thread.root_id == *id);
-                let style = if selected {
-                    Style::new().fg(ACCENT)
-                } else if archived {
-                    DIM
-                } else {
-                    Style::new()
-                };
-                let style = if matches
-                    .as_ref()
-                    .is_some_and(|matches| !matches.contains(&index))
-                {
-                    style.add_modifier(Modifier::DIM)
-                } else {
-                    style
-                };
-                let marker = if archived { "▣" } else { "↳" };
-                return Some(ListItem::new(Line::styled(
-                    format!(
-                        "    {marker} {name} ({})",
-                        thread.map(|thread| thread.reply_count).unwrap_or_else(|| {
-                            app.store
-                                .reply_counts(channel_id)
-                                .get(id)
-                                .copied()
-                                .unwrap_or(0) as u64
-                        })
-                    ),
-                    style,
-                )));
-            }
-            if let SidebarItem::MoreThreads { archived } = item {
-                return Some(ListItem::new(
-                    if app.thread_failed_append[usize::from(*archived)].is_some() {
-                        if *archived {
-                            "  履歴の取得を再試行"
-                        } else {
-                            "  スレッドの取得を再試行"
-                        }
-                    } else if *archived {
-                        "  履歴をさらに表示"
+            (|| -> Option<ListItem> {
+                if let SidebarItem::Thread { id, channel_id, .. } = item {
+                    let thread = app.threads().find(|thread| thread.id == *id);
+                    let archived = app.thread_is_archived(channel_id, id);
+                    let content = app.thread_content(channel_id, id)?;
+                    let name = content.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let name = if name.is_empty() {
+                        "無題のスレッド"
                     } else {
-                        "  スレッドをさらに表示"
-                    },
-                ));
-            }
-            if matches!(item, SidebarItem::SelfDm) {
-                let style = if matches
+                        &name
+                    };
+                    let selected = app
+                        .thread
+                        .as_ref()
+                        .is_some_and(|thread| thread.root_id == *id);
+                    let style = if selected {
+                        Style::new().fg(ACCENT)
+                    } else if archived {
+                        DIM
+                    } else {
+                        Style::new()
+                    };
+                    let style = if matches
+                        .as_ref()
+                        .is_some_and(|matches| !matches.contains(&index))
+                    {
+                        style.add_modifier(Modifier::DIM)
+                    } else {
+                        style
+                    };
+                    let marker = if archived { "▣" } else { "↳" };
+                    return Some(ListItem::new(Line::styled(
+                        format!(
+                            "    {marker} {name} ({})",
+                            thread.map(|thread| thread.reply_count).unwrap_or_else(|| {
+                                app.store
+                                    .reply_counts(channel_id)
+                                    .get(id)
+                                    .copied()
+                                    .unwrap_or(0) as u64
+                            })
+                        ),
+                        style,
+                    )));
+                }
+                if let SidebarItem::MoreThreads { archived } = item {
+                    return Some(ListItem::new(
+                        if app.thread_failed_append[usize::from(*archived)].is_some() {
+                            if *archived {
+                                "  履歴の取得を再試行"
+                            } else {
+                                "  スレッドの取得を再試行"
+                            }
+                        } else if *archived {
+                            "  履歴をさらに表示"
+                        } else {
+                            "  スレッドをさらに表示"
+                        },
+                    ));
+                }
+                if matches!(item, SidebarItem::SelfDm) {
+                    let style = if matches
+                        .as_ref()
+                        .is_some_and(|matches| !matches.contains(&index))
+                    {
+                        DIM.add_modifier(Modifier::DIM)
+                    } else {
+                        DIM
+                    };
+                    return Some(ListItem::new(Line::from(vec![
+                        Span::raw("  "),
+                        Span::styled(SELF_DM_LABEL, style),
+                    ])));
+                }
+                let (id, pinned) = match item {
+                    SidebarItem::Channel(id) => (id, false),
+                    SidebarItem::Pinned(id) => (id, true),
+                    _ => return None,
+                };
+                let channel = app.store.channel(id)?;
+                let member = app.store.is_member(&channel.id, &app.me.id);
+                let open = app.current.as_deref() == Some(channel.id.as_str());
+                let mut style = if member { Style::new() } else { DIM };
+                if open {
+                    style = style.add_modifier(Modifier::BOLD);
+                }
+                if matches
                     .as_ref()
                     .is_some_and(|matches| !matches.contains(&index))
                 {
-                    DIM.add_modifier(Modifier::DIM)
-                } else {
-                    DIM
-                };
-                return Some(ListItem::new(Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(SELF_DM_LABEL, style),
-                ])));
-            }
-            let (id, pinned) = match item {
-                SidebarItem::Channel(id) => (id, false),
-                SidebarItem::Pinned(id) => (id, true),
-                _ => return None,
-            };
-            let channel = app.store.channel(id)?;
-            let member = app.store.is_member(&channel.id, &app.me.id);
-            let open = app.current.as_deref() == Some(channel.id.as_str());
-            let mut style = if member { Style::new() } else { DIM };
-            if open {
-                style = style.add_modifier(Modifier::BOLD);
-            }
-            if matches
-                .as_ref()
-                .is_some_and(|matches| !matches.contains(&index))
-            {
-                style = style.add_modifier(Modifier::DIM);
-            }
-            let unread = app.unread.contains(&channel.id);
-            if unread {
-                style = style.add_modifier(Modifier::BOLD);
-            }
-            let mut spans = vec![Span::styled(
-                if unread { "● " } else { "  " },
-                Style::new().fg(ACCENT),
-            )];
-            if pinned {
-                spans.push(Span::styled("★ ", Style::new().fg(Color::Yellow)));
-            }
-            // 同じ相手との平文の DM と暗号化 DM は別の行になる（自分自身との DM も）ので、印で分ける。
-            // 幅の狭いサイドバーで名前が切れても見えるよう、名前の前に置く。
-            if channel.is_dm && (channel.encrypted || channel.channel_name.starts_with("edm:")) {
-                spans.push(Span::styled("🔒 ", DIM));
-            }
-            spans.push(Span::styled(
-                app.store.channel_label(channel, &app.me.id),
-                style,
-            ));
-            // 1 対 1 DM には相手のステータスの絵文字を添える（期限切れは出さない）。
-            if let Some(status) = app
-                .store
-                .dm_peer(channel, &app.me.id)
-                .and_then(|peer| app.store.user_status(peer, now_utc))
-                .filter(|status| !status.emoji.is_empty())
-            {
-                spans.push(Span::raw(format!(" {}", short_emoji(&status.emoji))));
-            }
-            if channel.is_private && !channel.is_dm {
-                spans.push(Span::styled(" 🔒", DIM));
-            }
-            if channel.is_nsfw {
-                spans.push(Span::styled(" NSFW", DIM));
-            }
-            if channel.archive_at.is_some() {
-                spans.push(Span::styled(" (アーカイブ)", DIM));
-            }
-            Some(ListItem::new(Line::from(spans)))
+                    style = style.add_modifier(Modifier::DIM);
+                }
+                let unread = app.unread.contains(&channel.id);
+                if unread {
+                    style = style.add_modifier(Modifier::BOLD);
+                }
+                let mut spans = vec![Span::styled(
+                    if unread { "● " } else { "  " },
+                    Style::new().fg(ACCENT),
+                )];
+                if pinned {
+                    spans.push(Span::styled("★ ", Style::new().fg(Color::Yellow)));
+                }
+                // 同じ相手との平文の DM と暗号化 DM は別の行になる（自分自身との DM も）ので、印で分ける。
+                // 幅の狭いサイドバーで名前が切れても見えるよう、名前の前に置く。
+                if channel.is_dm && (channel.encrypted || channel.channel_name.starts_with("edm:"))
+                {
+                    spans.push(Span::styled("🔒 ", DIM));
+                }
+                spans.push(Span::styled(
+                    app.store.channel_label(channel, &app.me.id),
+                    style,
+                ));
+                // 1 対 1 DM には相手の在席の記号（不明なら出さない）とステータスの絵文字を添える。
+                let peer = app.store.dm_peer(channel, &app.me.id);
+                if let Some(presence) = peer.and_then(|peer| app.presence_of(peer)) {
+                    spans.push(presence_span(presence));
+                }
+                if let Some(status) = peer
+                    .and_then(|peer| app.store.user_status(peer, now_utc))
+                    .filter(|status| !status.emoji.is_empty())
+                {
+                    spans.push(Span::raw(format!(" {}", short_emoji(&status.emoji))));
+                }
+                if channel.is_private && !channel.is_dm {
+                    spans.push(Span::styled(" 🔒", DIM));
+                }
+                if channel.is_nsfw {
+                    spans.push(Span::styled(" NSFW", DIM));
+                }
+                if channel.archive_at.is_some() {
+                    spans.push(Span::styled(" (アーカイブ)", DIM));
+                }
+                Some(ListItem::new(Line::from(spans)))
+            })()
+            .map(|row| (index, row))
         })
-        .collect();
+        .unzip();
+    let heights: Vec<usize> = items.iter().map(ListItem::height).collect();
 
     let title = if app.store.is_synced(&ShapeId::Channels) {
         Line::from(" チャンネル ")
@@ -852,6 +861,19 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
     let mut state = ListState::default()
         .with_selected((!sidebar_items.is_empty()).then_some(app.sidebar_index));
     frame.render_stateful_widget(list, area, &mut state);
+    // 枠の内側に収まった行のチャンネル。在席の照会で、画面外の DM より先に聞く。
+    let inner = usize::from(area.height.saturating_sub(2));
+    let mut used = 0;
+    app.sidebar_visible.clear();
+    for (row, height) in rows.iter().zip(&heights).skip(state.offset()) {
+        if used >= inner {
+            break;
+        }
+        used += height;
+        if let Some(SidebarItem::Channel(id) | SidebarItem::Pinned(id)) = sidebar_items.get(*row) {
+            app.sidebar_visible.insert(id.clone());
+        }
+    }
 }
 
 fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -980,7 +1002,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         && !app.devices.has_open_verification()
         && last_shown.is_some_and(|index| is_far_from_latest(index, built.ranges.len()));
     // 全文検索の画面、端末と検証の画面、検証のダイアログ、リンクを選ぶ画面、ステータスの編集、
-    // ユーザーの詳細が覆っている間は、背後のタイムラインを読んだことにしない（既読を進めない）。
+    // ユーザーの詳細、本人メニューが覆っている間は、背後のタイムラインを読んだことにしない（既読を進めない）。
     if app.mode != Mode::GlobalSearch
         && app.mode != Mode::Devices
         && app.mode != Mode::Omikuji
@@ -991,6 +1013,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
                 | Mode::ConfirmEncryptDm(_)
                 | Mode::StatusEditor
                 | Mode::UserDetail { .. }
+                | Mode::OwnMenu
         )
         && !app.devices.has_open_verification()
     {
@@ -2331,6 +2354,14 @@ fn draw_user_detail(frame: &mut Frame, app: &App, user_id: &str) {
     }
     lines.push(Line::from(name));
     lines.push(Line::from(""));
+    // 在席は記号と文字で示す。不明なら出さない。
+    if let Some(presence) = app.presence_of(user_id) {
+        lines.push(Line::from(vec![
+            Span::raw("在席:"),
+            presence_span(presence),
+            Span::raw(format!(" {}", presence.label())),
+        ]));
+    }
     let status = match outside {
         Some(OutsideState::WaitingRoster | OutsideState::Loading) => {
             lines.push(Line::styled("ステータス: 読み込み中…", DIM));
@@ -2381,7 +2412,10 @@ fn draw_user_detail(frame: &mut Frame, app: &App, user_id: &str) {
     }
     lines.push(Line::from(""));
     if user_id == app.me.id {
-        lines.push(Line::styled("s: ステータスを編集 / Esc: 閉じる", DIM));
+        lines.push(Line::styled(
+            "s: ステータスを編集 / A: 在席と通知 / Esc: 閉じる",
+            DIM,
+        ));
     } else {
         lines.push(Line::styled("Esc: 閉じる", DIM));
     }
@@ -2397,6 +2431,76 @@ fn draw_user_detail(frame: &mut Frame, app: &App, user_id: &str) {
         "ユーザーの詳細",
         scrolled(rows, room, |_| 0, &app.user_detail),
     );
+}
+
+/// 在席の記号。アクティブは緑の丸、離席は灰色の輪。
+fn presence_span(presence: Presence) -> Span<'static> {
+    let color = match presence {
+        Presence::Active => Color::Green,
+        Presence::Away => Color::DarkGray,
+    };
+    Span::styled(format!(" {}", presence.mark()), Style::new().fg(color))
+}
+
+/// 本人メニュー（在席の手動切替と通知の一時停止）。
+fn draw_own_menu(frame: &mut Frame, app: &App) {
+    let now = jiff::Timestamp::now();
+    let own = &app.own;
+    let mut name = vec![Span::styled(
+        sanitize_display(&app.me.display_name).to_string(),
+        Style::new().add_modifier(Modifier::BOLD),
+    )];
+    if let Some(presence) = own.presence {
+        name.push(presence_span(presence));
+        name.push(Span::raw(format!(" {}", presence.label())));
+    }
+    let mut lines = vec![Line::from(name)];
+    // 本人の設定を読むまでは、オンともオフとも示さない（読み込みは失敗しても再試行する）。
+    lines.push(Line::from(match own.dnd_at(now) {
+        Some(until) => format!("通知: オフ（{} まで）", clock_label(until)),
+        None if own.profile.is_none() => "通知: 確認中…".to_owned(),
+        None => "通知: オン".to_owned(),
+    }));
+    lines.push(Line::from(""));
+    let actions = own.actions(now);
+    let choice = own.menu.selected(&actions);
+    let first = lines.len();
+    for (i, action) in actions.iter().enumerate() {
+        let (marker, style) = if Some(i) == choice {
+            ("▶ ", Style::new().fg(ACCENT).add_modifier(Modifier::BOLD))
+        } else {
+            ("  ", Style::new())
+        };
+        lines.push(Line::styled(format!("{marker}{}", action.label()), style));
+    }
+    let mut tail = vec![Line::from("")];
+    if own.menu.busy {
+        tail.push(Line::styled("保存しています…", DIM));
+    }
+    if let Some(error) = &own.menu.error {
+        tail.push(Line::styled(error.clone(), Style::new().fg(Color::Red)));
+    }
+    tail.push(Line::styled("j k: 選ぶ / Enter: 変更 / Esc: 閉じる", DIM));
+    // 小さい端末では、保存の状態・エラー・案内を残し、選んでいる操作が見える所まで上を削る。
+    let width = POPUP_WIDTH.min(frame.area().width);
+    let room = usize::from(frame.area().height.saturating_sub(2));
+    if popup_rows(&lines, width) + popup_rows(&tail, width) > room {
+        tail.remove(0);
+        let keep = room.saturating_sub(popup_rows(&tail, width));
+        let target = choice.map_or(first, |i| first + i);
+        let mut start = 0;
+        while start < target && popup_rows(&lines[start..=target], width) > keep {
+            start += 1;
+        }
+        let mut end = target + 1;
+        while end < lines.len() && popup_rows(&lines[start..=end], width) <= keep {
+            end += 1;
+        }
+        lines.truncate(end);
+        lines.drain(..start);
+    }
+    lines.extend(tail);
+    draw_popup(frame, "在席と通知", lines);
 }
 
 fn draw_inbox(frame: &mut Frame, app: &App, index: usize) {
@@ -2491,6 +2595,17 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             ),
             DIM,
         )];
+        // 自分の在席と、通知の一時停止の期限。
+        if let Some(presence) = app.own.presence {
+            spans.push(presence_span(presence));
+            spans.push(Span::styled(format!(" {}", presence.label()), DIM));
+        }
+        if let Some(until) = app.own.dnd_at(jiff::Timestamp::now()) {
+            spans.push(Span::styled(
+                format!(" 通知オフ（{} まで）", clock_label(until)),
+                Style::new().fg(Color::Yellow),
+            ));
+        }
         // 自分のステータス。長い文は先頭だけにする（全文は U で見る）。
         match app.store.user_status(&app.me.id, now_utc()) {
             Some(status) => {
@@ -2605,6 +2720,7 @@ const HELP: &[(&str, &str)] = &[
     ("K", "キーワード通知の追加・届け先の変更・削除"),
     ("s", "自分のステータスを設定 / 消す"),
     ("U", "ユーザーの詳細 (投稿者 / DM の相手 / 自分)"),
+    ("A", "在席（離席中 / アクティブ）と通知の一時停止・再開"),
     ("N", "通知レベルを変更 (すべて / メンション / ミュート)"),
     ("Y", "カスタム絵文字を同期"),
     ("/", "チャンネル・スレッドを検索"),
@@ -3342,6 +3458,82 @@ mod tests {
             }
         }
         panic!("{text} が画面にない");
+    }
+
+    #[tokio::test]
+    async fn presence_asks_the_dms_on_screen_before_those_scrolled_out_of_the_sidebar() {
+        let mut app = app();
+        let n = 150;
+        let channels: Vec<(String, Value)> = (0..n)
+            .map(|i| {
+                (
+                    format!("d{i}"),
+                    json!({ "id": format!("d{i}"), "channel_name": format!("dm:u1:p{i}"),
+                            "is_private": "t", "is_dm": "t" }),
+                )
+            })
+            .collect();
+        let members: Vec<(String, Value)> = (0..n)
+            .flat_map(|i| {
+                [
+                    (
+                        format!("a{i}"),
+                        json!({ "user_id": "u1", "channel_id": format!("d{i}") }),
+                    ),
+                    (
+                        format!("b{i}"),
+                        json!({ "user_id": format!("p{i}"), "channel_id": format!("d{i}") }),
+                    ),
+                ]
+            })
+            .collect();
+        fn rows(list: &[(String, Value)]) -> Vec<(&str, Value)> {
+            list.iter()
+                .map(|(key, row)| (key.as_str(), row.clone()))
+                .collect()
+        }
+        app.on_shape(ShapeEvent::Batch(ShapeId::Channels, batch(rows(&channels))));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::ChannelUsers,
+            batch(rows(&members)),
+        ));
+        // サイドバーの末尾までスクロールする。
+        app.sidebar_index = app.sidebar_items().len() - 1;
+        let visible_peers = |app: &App| -> Vec<String> {
+            app.sidebar_items()
+                .iter()
+                .filter_map(|item| match item {
+                    SidebarItem::Channel(id) | SidebarItem::Pinned(id)
+                        if app.sidebar_visible.contains(id) =>
+                    {
+                        app.store
+                            .channel(id)
+                            .and_then(|c| app.store.dm_peer(c, "u1"))
+                            .map(str::to_owned)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        // 描く前は見えている範囲が分からず、サイドバーの順に先頭の 100 人。
+        let before: Vec<String> = app
+            .presence_targets()
+            .into_iter()
+            .map(|t| t.user_id)
+            .collect();
+        assert_eq!(before.len(), 100);
+        render(&mut app);
+        let shown = visible_peers(&app);
+        assert!(shown.len() >= 5, "{shown:?}");
+        // 末尾の行は、サイドバーの順では 100 人の外にある。
+        assert!(shown.iter().any(|peer| !before.contains(peer)));
+        let targets: Vec<String> = app
+            .presence_targets()
+            .into_iter()
+            .map(|t| t.user_id)
+            .collect();
+        assert_eq!(targets.len(), 100);
+        assert_eq!(targets[..shown.len()], shown[..]);
     }
 
     #[tokio::test]
@@ -6919,7 +7111,7 @@ mod tests {
     async fn status_popups_do_not_mark_the_timeline_read() {
         let mut app = app();
         press(&mut app, KeyCode::Enter);
-        for open in ['s', 'U'] {
+        for open in ['s', 'U', 'A'] {
             press(&mut app, KeyCode::Char(open));
             assert_ne!(app.mode, Mode::Normal);
             app.newest_shown = None;
@@ -6929,6 +7121,25 @@ mod tests {
         }
         render(&mut app);
         assert!(app.newest_shown.is_some());
+    }
+
+    #[tokio::test]
+    async fn the_own_menu_keeps_the_chosen_action_and_error_on_a_small_terminal() {
+        let mut app = app();
+        app.own.dnd_until = Some(jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1));
+        press(&mut app, KeyCode::Char('A'));
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        app.own.menu.error = Some("保存失敗".into());
+        let screen = render_sized(&mut app, 40, 8);
+        assert!(screen.contains("▶ 通知を再開"), "{screen}");
+        assert!(screen.contains("保存失敗"), "{screen}");
+        assert!(screen.contains("Esc"), "{screen}");
+        // Back at the top, the first action shows again.
+        press(&mut app, KeyCode::Char('j'));
+        let screen = render_sized(&mut app, 40, 8);
+        assert!(screen.contains("▶ ログイン状態を離席中に変更"), "{screen}");
     }
 
     #[tokio::test]
@@ -7194,6 +7405,115 @@ mod tests {
             }],
         });
         assert!(app.active_threads[0].thread_archive_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn presence_marks_names_and_the_status_line_shows_paused_notifications() {
+        use crate::api::{PresenceRow, PresenceTarget};
+        use crate::ui::app::presence::Presence;
+        let mut app = app();
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            batch(vec![
+                (
+                    "u1",
+                    json!({ "id": "u1", "user_name": "alice", "display_name": "Alice" }),
+                ),
+                (
+                    "u2",
+                    json!({ "id": "u2", "user_name": "bob", "display_name": "Bob" }),
+                ),
+                (
+                    "u3",
+                    json!({ "id": "u3", "user_name": "carol", "display_name": "Carol" }),
+                ),
+            ]),
+        ));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Channels,
+            batch(vec![
+                (
+                    "d1",
+                    json!({ "id": "d1", "channel_name": "dm:u1:u2", "is_private": "t", "is_dm": "t" }),
+                ),
+                (
+                    "d2",
+                    json!({ "id": "d2", "channel_name": "dm:u1:u3", "is_private": "t", "is_dm": "t" }),
+                ),
+            ]),
+        ));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::ChannelUsers,
+            batch(vec![
+                ("a", json!({ "user_id": "u1", "channel_id": "d1" })),
+                ("b", json!({ "user_id": "u2", "channel_id": "d1" })),
+                ("c", json!({ "user_id": "u1", "channel_id": "d2" })),
+                ("d", json!({ "user_id": "u3", "channel_id": "d2" })),
+            ]),
+        ));
+        // 不明のあいだは記号を出さない。
+        let screen = render(&mut app);
+        assert!(screen.contains("@Bob"), "{screen}");
+        assert!(!screen.contains("@Bob ●"), "{screen}");
+        assert!(!screen.contains("通知オフ"), "{screen}");
+
+        let now = std::time::Instant::now();
+        let target = |id: &str| PresenceTarget {
+            user_id: id.into(),
+            channel_id: None,
+        };
+        let (seq, _) = app
+            .own
+            .presences
+            .start(now, vec![target("u2"), target("u3")])
+            .unwrap();
+        app.own.presences.finish(
+            now,
+            seq,
+            Ok(vec![PresenceRow {
+                user_id: "u2".into(),
+                presence: "active".into(),
+            }]),
+        );
+        app.own.presence = Some(Presence::Away);
+        let until: jiff::Timestamp = "2099-01-01T03:04:00Z".parse().unwrap();
+        app.own.dnd_until = Some(until);
+        let screen = render(&mut app);
+        assert!(screen.contains("@Bob ●"), "{screen}");
+        assert!(
+            !screen.contains("@Carol ●") && !screen.contains("@Carol ○"),
+            "{screen}"
+        );
+        assert!(screen.contains("Alice (@alice) ○ 離席中"), "{screen}");
+        assert!(
+            screen.contains(&format!("通知オフ（{} まで）", clock_label(until))),
+            "{screen}"
+        );
+
+        app.mode = Mode::UserDetail {
+            user_id: "u2".into(),
+        };
+        let screen = render(&mut app);
+        assert!(screen.contains("在席: ● アクティブ"), "{screen}");
+        app.mode = Mode::UserDetail {
+            user_id: "u3".into(),
+        };
+        assert!(!render(&mut app).contains("在席:"));
+
+        app.mode = Mode::OwnMenu;
+        app.own.manual_away = Some(true);
+        let screen = render(&mut app);
+        assert!(screen.contains("在席と通知"), "{screen}");
+        assert!(screen.contains("▶ アクティブに変更"), "{screen}");
+        assert!(screen.contains("通知を再開"), "{screen}");
+        assert!(HELP.iter().any(|(key, _)| *key == "A"));
+        // 本人の設定を読むまでは、通知をオンと示さない。
+        app.own.dnd_until = None;
+        let screen = render(&mut app);
+        assert!(screen.contains("通知: 確認中…"), "{screen}");
+        assert!(!screen.contains("通知: オン"), "{screen}");
+        app.own.profile = Some(serde_json::from_value(json!({"id":"u1"})).unwrap());
+        assert!(render(&mut app).contains("通知: オン"));
     }
 
     #[tokio::test]

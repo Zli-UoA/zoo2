@@ -1857,7 +1857,8 @@ async fn websocket_control_frames_and_scoped_presence_commands() -> anyhow::Resu
     assert_eq!(hello["type"], "hello");
     for kind in ["presence_query", "presence_sub"] {
         ws.send(Message::Text(
-            json!({"type":kind,"id":kind,"users":[f.owner]})
+            // 重複した ID と存在しない ID を含めても、対象の1人だけを1行で返す。
+            json!({"type":kind,"id":kind,"users":[f.owner,"no-such-user",f.owner]})
                 .to_string()
                 .into(),
         ))
@@ -1875,6 +1876,7 @@ async fn websocket_control_frames_and_scoped_presence_commands() -> anyhow::Resu
         .with_context(|| format!("waiting for {kind} response"))?;
         assert_eq!(snapshot["type"], "presence_snapshot");
         assert_eq!(snapshot["users"][0]["user_id"], f.owner);
+        assert_eq!(snapshot["users"].as_array().unwrap().len(), 1, "{snapshot}");
     }
     // Presence is refreshed when a real lease changes.
     ok(

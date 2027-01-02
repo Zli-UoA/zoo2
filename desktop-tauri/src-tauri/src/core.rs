@@ -35,9 +35,9 @@ use zoo2_client_core::{
 use zoo2_client_types::{
     api::{ChannelNotificationSettings, Me, NotificationLevel},
     ipc::{
-        BrowserLogin, DeviceLogin, ErrorCode, FocusState, IpcError, LoginFailed, LoginMethod,
-        LoginPrompt, NotificationSettings, OpenTarget, PROTOCOL_VERSION, SessionInfo, SessionState,
-        UiMode, event,
+        BrowserLogin, DeviceLogin, DndState, ErrorCode, FocusState, IpcError, LoginFailed,
+        LoginMethod, LoginPrompt, NotificationSettings, OpenTarget, PROTOCOL_VERSION, SessionInfo,
+        SessionState, UiMode, event,
     },
     notify::{self, NotifyContext, Toast},
     shape::{Batch, ShapeId},
@@ -75,6 +75,8 @@ pub struct Core {
     downloads: crate::downloads::Downloads,
     /// 待っている E2EE の再認証。新しく始めたら、前のものは取り消す。
     reauth: std::sync::Mutex<Option<AbortHandle>>,
+    /// DND の定期取得を、次の周期を待たずにすぐ行わせる（画面の読み込み直しで保留を解いたとき）。
+    dnd_refetch: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -156,9 +158,31 @@ struct Inner {
     /// ウィンドウが前面にあるか (Tauri のウィンドウのイベントで知る)。
     window_focused: bool,
     dnd_until: Option<DateTime>,
+    /// WebView から保存済みの値を受け取るたびに進める。それより前に始めた取得の応答で戻さない
+    /// （版が分からないときだけ使う）。
+    dnd_seq: u64,
+    /// `dnd_until` の本人のプロフィールの版（`profile_rev`）。古い版の値（取得の応答や WebView
+    /// から遅れて届いた値）で戻さない。
+    dnd_rev: Option<i64>,
     /// ログインしてから、DND を 1 回は取りに行ったか。それまでは通知を出さない
     /// (DND の間に起動したとき、取れる前に届いた通知を出さないため)。
     dnd_checked: bool,
+    /// WebView の通知の一時停止・再開の保存の結果がまだ分からない（`DndState::settling`）。
+    /// この間は、`dnd_until` が保存の前の値かもしれないので、新着の OS 通知を出さない。
+    dnd_settling: bool,
+    /// 画面を読み込み直してから、新しい画面の値をまだ受け取っていない。この間の `settling` は
+    /// 前の画面から遅れて届いたものなので使わない（新しい画面は、保存の保留の前に必ず保留なしの
+    /// 値を送る）。
+    dnd_awaiting_page: bool,
+    /// 読み込み直しで DND を未確認に戻すたびに進める。それより前に始めた定期取得の応答は、
+    /// 保存の前の値かもしれないので、値も確認済みの印も使わない。
+    dnd_epoch: u64,
+    /// 画面がオフラインになった後、今の接続で本人の設定をまだ確かめていない（`DndState::unconfirmed`）。
+    /// 切断の間にほかの端末で一時停止したかもしれないので、この間の新着の OS 通知は `held_toasts` に
+    /// 保留し、確かめた設定で出すかを決める。
+    dnd_unconfirmed: bool,
+    /// `dnd_unconfirmed` の間に届いた新着の OS 通知（古いものから。`MAX_HELD_TOASTS` 件まで）。
+    held_toasts: Vec<Toast>,
     /// 出している着信のトースト（招待の ID → トースト）。
     call_toasts: HashMap<String, CallToast>,
     /// 着信のトーストを一度出した（または出さないと決めた）招待。前面と背面を行き来しても出し直さない。
@@ -204,6 +228,7 @@ impl Core {
             notifications: std::sync::Mutex::new(load_notification_settings()),
             downloads,
             reauth: std::sync::Mutex::new(None),
+            dnd_refetch: tokio::sync::Notify::new(),
             inner: Mutex::new(Inner {
                 generation: 0,
                 state: SessionState::Starting,
@@ -212,7 +237,14 @@ impl Core {
                 focus: FocusState::default(),
                 window_focused: true,
                 dnd_until: None,
+                dnd_seq: 0,
+                dnd_rev: None,
                 dnd_checked: false,
+                dnd_settling: false,
+                dnd_awaiting_page: false,
+                dnd_epoch: 0,
+                dnd_unconfirmed: false,
+                held_toasts: Vec::new(),
                 call_toasts: HashMap::new(),
                 call_toast_seen: HashSet::new(),
                 pending_accept: None,
@@ -453,7 +485,12 @@ impl Core {
         session.tasks.push(self.spawn_dnd_refresh(generation, api));
         inner.session = Some(session);
         inner.dnd_until = None;
+        inner.dnd_rev = None;
         inner.dnd_checked = false;
+        inner.dnd_settling = false;
+        inner.dnd_awaiting_page = false;
+        inner.dnd_unconfirmed = false;
+        inner.held_toasts.clear();
         self.set_state(&mut inner, SessionState::Ready { me });
     }
 
@@ -491,29 +528,55 @@ impl Core {
         let core = self.clone();
         tokio::spawn(async move {
             loop {
+                let (seq, epoch) = {
+                    let inner = core.inner.lock().await;
+                    (inner.dnd_seq, inner.dnd_epoch)
+                };
                 let profile = api.my_profile().await;
                 let mut inner = core.inner.lock().await;
                 if inner.generation != generation {
                     return;
                 }
-                // 取れなかったときは前の値のままにする。初回に取れなかったときは、
-                // 通知を止め続けないよう、DND なしとして通知を出し始める。
-                if let Ok(profile) = profile {
-                    inner.dnd_until = profile
-                        .dnd_until
-                        .as_deref()
-                        .and_then(notify::parse_dnd_until);
-                }
-                let first_check = !inner.dnd_checked;
-                inner.dnd_checked = true;
-                // DND を取る前に届いた着信は、まだ判定していない。初めて取れたときに、判定し直す。
-                if first_check {
-                    core.reconcile_call_toasts(&mut inner, false);
+                // 取得中に画面を読み込み直して未確認に戻したなら、この応答は使わない（読み込み直しが
+                // `dnd_refetch` で知らせているので、下の待ちはすぐ終わって取り直す）。
+                if refresh_counts(epoch, inner.dnd_epoch) {
+                    core.apply_dnd_refresh(&mut inner, seq, profile);
                 }
                 drop(inner);
-                tokio::time::sleep(DND_REFRESH).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(DND_REFRESH) => {}
+                    _ = core.dnd_refetch.notified() => {}
+                }
             }
         })
+    }
+
+    /// 定期取得の応答を使う。取れなかったときは前の値のままにする。初回に取れなかったときは、
+    /// 通知を止め続けないよう、DND なしとして通知を出し始める。取得中に WebView から
+    /// 保存済みの値を受け取っていたら、この応答はそれより古いかもしれないので使わない。
+    /// 厳密に新しい版なら使い、同じ版か版が分からなければ取得中に受け取ったかで決める。
+    fn apply_dnd_refresh(
+        &self,
+        inner: &mut Inner,
+        seq: u64,
+        profile: Result<zoo2_client_core::api::MyProfile>,
+    ) {
+        if let Ok(profile) = profile
+            && refresh_applies(inner.dnd_rev, profile.profile_rev, inner.dnd_seq == seq)
+        {
+            inner.dnd_until = profile
+                .dnd_until
+                .as_deref()
+                .and_then(notify::parse_dnd_until);
+            inner.dnd_rev = profile.profile_rev.or(inner.dnd_rev);
+        }
+        Self::close_call_toasts_for_pause(inner);
+        let first_check = !inner.dnd_checked;
+        inner.dnd_checked = true;
+        // DND を取る前に届いた着信は、まだ判定していない。初めて取れたときに、判定し直す。
+        if first_check {
+            self.reconcile_call_toasts(inner, false);
+        }
     }
 
     /// Shape のバッチを 1 つ処理する。(b) の `zoo_notifications_observed` もここを通る。
@@ -541,8 +604,9 @@ impl Core {
                 .window_focused
                 .then(|| inner.focus.channel_id.clone())
                 .flatten();
-            let dnd_until = inner.dnd_until;
-            let dnd_checked = inner.dnd_checked;
+            let unconfirmed = inner.dnd_unconfirmed;
+            let dnd_until = deciding_dnd(inner.dnd_until, unconfirmed);
+            let dnd_checked = notifications_decidable(inner.dnd_checked, inner.dnd_settling);
             let Some(session) = inner.session.as_mut() else {
                 return;
             };
@@ -560,7 +624,8 @@ impl Core {
                 Vec::new()
             };
             session.store.apply(&id, batch);
-            toasts
+            // 切断の後、今の接続で本人の設定を確かめるまでは出さずに保留する（`release_held_toasts`）。
+            hold_until_confirmed(&mut inner.held_toasts, unconfirmed, toasts)
         };
         for toast in toasts {
             self.show_toast(toast);
@@ -617,14 +682,8 @@ impl Core {
             }
             return;
         }
-        let in_dnd = NotifyContext {
-            me: me.clone(),
-            enabled: true,
-            now: Some(now),
-            dnd_until: inner.dnd_until,
-            focused_channel: None,
-        }
-        .in_dnd();
+        // 保存の結果が分からない間は、DND と同じく出さない（あとから出すこともしない）。
+        let in_dnd = call_paused(inner.dnd_until, inner.dnd_settling, now);
         // 着信のダイアログがあるのは React の画面だけ。同梱の画面では、前面でもトーストを出す。
         let in_front = self.ui == UiMode::Remote && self.window_in_front(inner);
         let api = session.api.clone();
@@ -681,6 +740,8 @@ impl Core {
             // 引けなければ、決まった文言のまま出す。閉じる指示が先に来ていたら、出さずに閉じる。
             let (inviter_id, channel_id) = (invite.inviter_id.clone(), invite.channel_id.clone());
             let (title, body) = (invite.title.clone(), invite.body.clone());
+            let pending_core = core.clone();
+            let pending_id = id.clone();
             tauri::async_runtime::spawn(async move {
                 if handle.is_closed() {
                     return;
@@ -693,10 +754,23 @@ impl Core {
                 .ok()
                 .and_then(Result::ok)
                 .flatten();
+                // 名前を引く間に通知の一時停止が反映された（または保存の結果が分からなくなった）
+                // なら、出さずに閉じる。出すのも同じロックの中で行う。一時停止の反映は同じロックの
+                // 中で `close_call_toasts_for_pause` を呼ぶので、その前なら出さず、その後なら
+                // 出したもの（OS に出す途中のものも）を閉じる。
+                let mut inner = pending_core.inner.lock().await;
+                if call_paused(inner.dnd_until, inner.dnd_settling, now_utc()) {
+                    if let Some(toast) = inner.call_toasts.remove(&pending_id) {
+                        toast.close();
+                    }
+                    return;
+                }
+                // OS への表示は別のスレッドで行うので、ロックを持ったまま呼んでも待たない。
                 match name {
                     Some(name) => toast::show_call_invite(&handle, &name, "着信", actions),
                     None => toast::show_call_invite(&handle, &title, &body, actions),
                 }
+                drop(inner);
             });
         }
         // Shape から消えなかったときの保険。受け取った時刻 + 招待の長さ + 数秒で閉じる。
@@ -714,6 +788,17 @@ impl Core {
         if let Some(toast) = self.inner.lock().await.call_toasts.remove(invite_id) {
             toast.close();
         }
+    }
+
+    /// 一時停止か保存の結果が分からない保留を反映した直後に、同じロックの中で呼ぶ。名前を引いた後の
+    /// 表示も同じロックの中で一時停止を確かめるので、どちらが先でも、一時停止の間に着信は残らない。
+    fn close_call_toasts_for_pause(inner: &mut Inner) {
+        close_call_toasts_if_paused(
+            &mut inner.call_toasts,
+            inner.dnd_until,
+            inner.dnd_settling,
+            now_utc(),
+        );
     }
 
     fn close_all_call_toasts(inner: &mut Inner) {
@@ -1163,7 +1248,12 @@ impl Core {
         // 画面はチャンネル未選択に戻るので、前のチャンネルの通知を抑え続けないよう消す。
         inner.focus = FocusState::default();
         inner.dnd_until = None;
+        inner.dnd_rev = None;
         inner.dnd_checked = false;
+        inner.dnd_settling = false;
+        inner.dnd_awaiting_page = false;
+        inner.dnd_unconfirmed = false;
+        inner.held_toasts.clear();
         Self::close_all_call_toasts(inner);
         inner.call_toast_seen.clear();
         inner.pending_accept = None;
@@ -1184,6 +1274,104 @@ impl Core {
             .await??;
         }
         Ok(())
+    }
+
+    /// 本人メニューで保存した通知の一時停止（`zoo_set_dnd`）。
+    pub async fn set_dnd(&self, dnd: DndState) {
+        let mut inner = self.inner.lock().await;
+        let current = inner.session.as_ref().map(|session| session.me.id.as_str());
+        let Some(until) = saved_dnd(current, &dnd) else {
+            return;
+        };
+        // 読み込み直した後、新しい画面の最初の値より前に届いた保留は前の画面のもの。値も
+        // 保存の前のものかもしれないので、何も使わない（取り直しを待つ）。
+        if stale_from_old_page(inner.dnd_awaiting_page, dnd.settling) {
+            return;
+        }
+        inner.dnd_awaiting_page = false;
+        // 画面がまだ本人の設定を読めていない: 値は使わず（手元の期限・版・確認済みの印を残す）、
+        // オフラインの後の保留だけを使う。
+        if !applies_dnd_value(&dnd) {
+            inner.dnd_unconfirmed = dnd.unconfirmed;
+            let toasts = Self::release_held_toasts(&mut inner);
+            drop(inner);
+            for toast in toasts {
+                self.show_toast(toast);
+            }
+            return;
+        }
+        // 保存の結果が分かったか（版の比較で値を使わないときも、保留は画面の知らせに従う）。
+        inner.dnd_settling = dnd.settling;
+        // 今の接続で確かめたか（版の比較で値を使わないときも、画面の知らせに従う）。
+        inner.dnd_unconfirmed = dnd.unconfirmed;
+        // 取得の応答や別のタブの値のほうが新しい版なら、遅れて届いたこの値は使わない。
+        if newer_rev(inner.dnd_rev, dnd.profile_rev) != Some(false) {
+            inner.dnd_until = until;
+            inner.dnd_rev = dnd.profile_rev.or(inner.dnd_rev);
+            inner.dnd_seq += 1;
+            let first_check = !inner.dnd_checked;
+            inner.dnd_checked = true;
+            if first_check {
+                self.reconcile_call_toasts(&mut inner, false);
+            }
+        }
+        Self::close_call_toasts_for_pause(&mut inner);
+        let toasts = Self::release_held_toasts(&mut inner);
+        drop(inner);
+        for toast in toasts {
+            self.show_toast(toast);
+        }
+    }
+
+    /// 今の接続で本人の設定を確かめたら、保留していた新着を、その設定で出すかを決める。一時停止中
+    /// （保存の結果が分からない間を含む）なら出さない（あとから出すこともしない）。既読になった・消えた
+    /// 通知と、表示中のチャンネルの通知も出さない。
+    fn release_held_toasts(inner: &mut Inner) -> Vec<Toast> {
+        if inner.dnd_unconfirmed || inner.held_toasts.is_empty() {
+            return Vec::new();
+        }
+        let paused =
+            call_paused(inner.dnd_until, inner.dnd_settling, now_utc()) || !inner.dnd_checked;
+        let focused = inner
+            .window_focused
+            .then(|| inner.focus.channel_id.clone())
+            .flatten();
+        let Some(session) = inner.session.as_ref() else {
+            inner.held_toasts.clear();
+            return Vec::new();
+        };
+        release_held(&mut inner.held_toasts, paused, |toast| {
+            focused.as_deref() != Some(toast.channel_id.as_str())
+                && session
+                    .store
+                    .notification(&toast.notification_id)
+                    .is_some_and(|notification| !notification.is_read)
+        })
+    }
+
+    /// 画面を読み込み直した。前の画面が送った保存中の保留は、知らせる画面がもうないので解く。
+    /// 保留していたなら、手元の値は保存の前のものかもしれないので、取り直すまで通知を出さない。
+    pub async fn page_reloaded(&self) {
+        let mut inner = self.inner.lock().await;
+        // 確かめていない間も、手元の値は切断の前のものかもしれないので、保存の保留と同じく取り直す。
+        // 保留していた新着は前の画面のもの（新しい画面は今の行を reset で送る）なので出さない。
+        let (checked, refetch) = reload_dnd(
+            inner.dnd_settling || inner.dnd_unconfirmed,
+            inner.dnd_checked,
+        );
+        inner.dnd_settling = false;
+        inner.dnd_unconfirmed = false;
+        inner.held_toasts.clear();
+        inner.dnd_checked = checked;
+        inner.dnd_awaiting_page = true;
+        if refetch {
+            inner.dnd_epoch += 1;
+        }
+        drop(inner);
+        if refetch {
+            // 取得に失敗しても、定期取得は `dnd_checked` を戻すので、通知は止まったままにならない。
+            self.dnd_refetch.notify_one();
+        }
     }
 
     pub async fn set_focus(&self, focus: FocusState) {
@@ -1765,10 +1953,131 @@ async fn prepare_verified_device_login(
     Ok((login, auto_open_url, deadline))
 }
 
+/// 版 `incoming` の値が、知っている版 `known` より古くないか。どちらかが分からなければ `None`。
+fn newer_rev(known: Option<i64>, incoming: Option<i64>) -> Option<bool> {
+    Some(incoming? >= known?)
+}
+
+/// 定期取得の応答を使うか。`untouched` は取得中に WebView から値を受け取っていないこと。
+/// 同じ版の応答は、取得中に受け取った値より古いかもしれない（旧サーバーは通知の停止だけの保存で
+/// 版を上げない）ので、受け取っていないときだけ使う。
+fn refresh_applies(known: Option<i64>, incoming: Option<i64>, untouched: bool) -> bool {
+    match (known, incoming) {
+        (Some(known), Some(incoming)) => incoming > known || (incoming == known && untouched),
+        _ => untouched,
+    }
+}
+
+/// 新着の通知を出すかを決められるか。DND を一度は取れていて、通知の一時停止の保存の結果が
+/// 分からないまま動いていないとき（`settling` の間は、`dnd_until` が保存の前の値かもしれない）。
+fn notifications_decidable(checked: bool, settling: bool) -> bool {
+    checked && !settling
+}
+
+/// 着信のトーストを、通知の一時停止のために出さないか。停止中か、停止・再開の保存の結果が
+/// 分からない間（`settling`）。表示を決めるときと、相手の名前を引いた後に出す直前に確かめる。
+fn call_paused(dnd_until: Option<DateTime>, settling: bool, now: DateTime) -> bool {
+    NotifyContext {
+        now: Some(now),
+        dnd_until,
+        ..NotifyContext::default()
+    }
+    .in_dnd()
+        || settling
+}
+
+/// 切断の後、今の接続で本人の設定を確かめるまで保留する新着の上限。超えたら古いものから捨てる。
+const MAX_HELD_TOASTS: usize = 20;
+
+/// `zoo_set_dnd` の期限・版・保存の保留を使うか。画面が本人の設定をまだ読めていないとき
+/// （`dnd_unknown`）は、オフラインの後の保留（`unconfirmed`）だけを使う。
+fn applies_dnd_value(dnd: &DndState) -> bool {
+    !dnd.dnd_unknown
+}
+
+/// 新着を出すかを決めるときに使う一時停止の期限。今の接続で確かめていない間は、切断の前の値で
+/// 除外せずに保留し（切断の間にほかの端末で再開したかもしれない）、確かめた値で決める
+/// （`release_held`）。
+fn deciding_dnd(dnd_until: Option<DateTime>, unconfirmed: bool) -> Option<DateTime> {
+    if unconfirmed { None } else { dnd_until }
+}
+
+/// 今の接続で本人の設定を確かめていなければ、出す新着を `held` に保留して、何も出さない。
+fn hold_until_confirmed(
+    held: &mut Vec<Toast>,
+    unconfirmed: bool,
+    toasts: Vec<Toast>,
+) -> Vec<Toast> {
+    if !unconfirmed {
+        return toasts;
+    }
+    held.extend(toasts);
+    let over = held.len().saturating_sub(MAX_HELD_TOASTS);
+    held.drain(..over);
+    Vec::new()
+}
+
+/// 保留していた新着を、確かめた設定で出すものに絞って返す。一時停止中なら何も出さない。
+fn release_held(held: &mut Vec<Toast>, paused: bool, shows: impl Fn(&Toast) -> bool) -> Vec<Toast> {
+    let toasts = std::mem::take(held);
+    if paused {
+        return Vec::new();
+    }
+    toasts.into_iter().filter(|toast| shows(toast)).collect()
+}
+
+/// 通知の一時停止（保存の結果が分からない間を含む）が反映されたら、出ている着信のトーストと、
+/// 相手の名前を引いていて出す途中のトーストをすべて閉じる（出す途中のものは出さない）。閉じた
+/// 招待は `call_toast_seen` に残るので、あとから出すこともしない。閉じたら `true`。
+fn close_call_toasts_if_paused(
+    toasts: &mut HashMap<String, CallToast>,
+    dnd_until: Option<DateTime>,
+    settling: bool,
+    now: DateTime,
+) -> bool {
+    if !call_paused(dnd_until, settling, now) || toasts.is_empty() {
+        return false;
+    }
+    for (_, toast) in toasts.drain() {
+        toast.close();
+    }
+    true
+}
+
+/// 画面を読み込み直したときの DND の扱い。保存の保留を解くときは、手元の値を未確認に戻して
+/// すぐ取り直す（`(dnd_checked, 取り直すか)`）。保留していなければ、そのまま使う。
+fn reload_dnd(settling: bool, checked: bool) -> (bool, bool) {
+    if settling {
+        (false, true)
+    } else {
+        (checked, false)
+    }
+}
+
+/// 定期取得の応答を使うか（値と、確認済みの印の両方）。`started` は取得を始めたときの
+/// `dnd_epoch`。その後に読み込み直しで未確認に戻していれば、保存の前の値かもしれない。
+fn refresh_counts(started: u64, epoch: u64) -> bool {
+    started == epoch
+}
+
+/// `zoo_set_dnd` の値が、読み込み直す前の画面から遅れて届いたものか。新しい画面は自分の保存で
+/// 保留を送る前に必ず保留なしの値を送るので、それより前に届いた保留は前の画面のもの。
+fn stale_from_old_page(awaiting_page: bool, settling: bool) -> bool {
+    awaiting_page && settling
+}
+
+/// `zoo_set_dnd` で受け取った値。今のセッションの利用者のものでなければ `None`（使わない）。
+fn saved_dnd(current: Option<&str>, dnd: &DndState) -> Option<Option<DateTime>> {
+    if current != Some(dnd.user_id.as_str()) {
+        return None;
+    }
+    Some(dnd.dnd_until.as_deref().and_then(notify::parse_dnd_until))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        BrowserLaunchGate, DeviceAuthorization, Duration, ErrorCode, Instant,
+        BrowserLaunchGate, DeviceAuthorization, DndState, Duration, ErrorCode, Instant,
         build_no_redirect_http_client, ensure_device_login_not_expired, is_confirmed_login_issuer,
         is_same_issuer_origin, poll_device_authorization_until, prepare_verified_device_login,
         resolve_and_validate_redirect, strip_user_code_from_verification_uri, token,
@@ -1781,6 +2090,192 @@ mod tests {
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     };
+
+    #[test]
+    fn saved_dnd_applies_only_to_the_current_user() {
+        let dnd = |user: &str, until: Option<&str>| DndState {
+            user_id: user.into(),
+            dnd_until: until.map(str::to_owned),
+            ..DndState::default()
+        };
+        let until = super::saved_dnd(Some("me"), &dnd("me", Some("2026-11-14T10:00:00Z")))
+            .expect("今の利用者の値は使う");
+        assert_eq!(
+            until.map(|until| until.to_string()),
+            Some("2026-11-14T10:00:00".to_owned())
+        );
+        // 再開（期限なし）も、今の利用者なら反映する。
+        assert_eq!(super::saved_dnd(Some("me"), &dnd("me", None)), Some(None));
+        // 別の利用者の値と、ログインしていないときの値は捨てる。
+        assert_eq!(super::saved_dnd(Some("me"), &dnd("other", None)), None);
+        assert_eq!(super::saved_dnd(None, &dnd("me", None)), None);
+    }
+
+    #[test]
+    fn new_notifications_wait_for_the_settings_of_this_connection_after_a_disconnect() {
+        use zoo2_client_types::notify::Toast;
+        let toast = |id: &str| Toast {
+            notification_id: id.into(),
+            channel_id: "c".into(),
+            message_id: None,
+            notification_type: "mention".into(),
+            title: "t".into(),
+            body: "b".into(),
+        };
+        let ids = |toasts: &[Toast]| {
+            toasts
+                .iter()
+                .map(|toast| toast.notification_id.clone())
+                .collect::<Vec<_>>()
+        };
+        // 確かめていない間は、切断の前の一時停止で除外しない（確かめた値で決める）。
+        let later = jiff::civil::date(2026, 1, 1).at(13, 0, 0, 0);
+        assert_eq!(super::deciding_dnd(Some(later), true), None);
+        assert_eq!(super::deciding_dnd(Some(later), false), Some(later));
+        let mut held = Vec::new();
+        // 確かめた後は、そのまま出す。
+        assert_eq!(
+            ids(&super::hold_until_confirmed(
+                &mut held,
+                false,
+                vec![toast("a")]
+            )),
+            ["a"]
+        );
+        assert!(held.is_empty());
+        // 切断の後、確かめるまでは出さずに保留する（上限を超えたら古いものから捨てる）。
+        for n in 0..super::MAX_HELD_TOASTS + 2 {
+            let shown = super::hold_until_confirmed(&mut held, true, vec![toast(&n.to_string())]);
+            assert!(shown.is_empty());
+        }
+        assert_eq!(held.len(), super::MAX_HELD_TOASTS);
+        assert_eq!(held[0].notification_id, "2");
+        // 切断の間にほかの端末で一時停止していた: 確かめた設定では出さない（あとからも出さない）。
+        assert!(super::release_held(&mut held, true, |_| true).is_empty());
+        assert!(held.is_empty());
+        // 一時停止していなければ、まだ未読のものだけを出す。
+        super::hold_until_confirmed(&mut held, true, vec![toast("x"), toast("read")]);
+        let shown = super::release_held(&mut held, false, |toast| toast.notification_id != "read");
+        assert_eq!(ids(&shown), ["x"]);
+        assert!(held.is_empty());
+    }
+
+    #[test]
+    fn a_hold_without_a_value_keeps_the_known_pause() {
+        // 画面がまだ本人の設定を読めていないときの保留は、値（再開を表す `None` ではない）を使わない。
+        let hold: DndState = serde_json::from_value(serde_json::json!({
+            "user_id": "me", "dnd_until": null, "unconfirmed": true, "dnd_unknown": true
+        }))
+        .unwrap();
+        assert!(hold.unconfirmed);
+        assert!(!super::applies_dnd_value(&hold));
+        // 値のある知らせ（旧版の画面を含む）は使う。
+        let value: DndState = serde_json::from_value(serde_json::json!({
+            "user_id": "me", "dnd_until": null, "unconfirmed": true
+        }))
+        .unwrap();
+        assert!(super::applies_dnd_value(&value));
+    }
+
+    #[test]
+    fn a_pause_closes_shown_and_pending_call_toasts() {
+        use crate::toast::CallToast;
+        use std::collections::HashMap;
+        let now = jiff::civil::date(2026, 1, 1).at(12, 0, 0, 0);
+        let later = jiff::civil::date(2026, 1, 1).at(13, 0, 0, 0);
+        // 名前を引いて出す途中のトースト（まだ OS に出していない）。
+        let pending = CallToast::default();
+        let toasts = || HashMap::from([("invite".to_owned(), pending.clone())]);
+        // 一時停止していなければ、そのまま。
+        let mut open = toasts();
+        assert!(!super::close_call_toasts_if_paused(
+            &mut open, None, false, now
+        ));
+        assert_eq!(open.len(), 1);
+        assert!(!pending.is_closed());
+        // 保存の結果が分からない保留でも閉じる。
+        let mut settling = toasts();
+        assert!(super::close_call_toasts_if_paused(
+            &mut settling,
+            None,
+            true,
+            now
+        ));
+        assert!(settling.is_empty());
+        assert!(pending.is_closed());
+        // 一時停止を反映したら閉じ、出す途中のものは OS に出さない（`is_closed` を確かめてから出す）。
+        let shown = CallToast::default();
+        let mut paused = HashMap::from([("invite".to_owned(), shown.clone())]);
+        assert!(super::close_call_toasts_if_paused(
+            &mut paused,
+            Some(later),
+            false,
+            now
+        ));
+        assert!(paused.is_empty());
+        assert!(shown.is_closed());
+    }
+
+    #[test]
+    fn notifications_wait_while_a_pause_save_is_settling() {
+        assert!(super::notifications_decidable(true, false));
+        // 待つのをやめた保存の結果が分からない間は、保存の前の値で通知を出さない。
+        assert!(!super::notifications_decidable(true, true));
+        assert!(!super::notifications_decidable(false, false));
+        // 着信のトーストは、停止中と保存の結果が分からない間は出さない（名前を引いた後も確かめる）。
+        let now = jiff::civil::date(2026, 1, 1).at(12, 0, 0, 0);
+        let later = jiff::civil::date(2026, 1, 1).at(13, 0, 0, 0);
+        assert!(super::call_paused(Some(later), false, now));
+        assert!(!super::call_paused(Some(now), false, later));
+        assert!(super::call_paused(None, true, now));
+        assert!(!super::call_paused(None, false, now));
+        // 画面を読み込み直して保留を解くときは、取り直すまで決めない。
+        assert_eq!(super::reload_dnd(true, true), (false, true));
+        assert_eq!(super::reload_dnd(false, true), (true, false));
+        assert_eq!(super::reload_dnd(false, false), (false, false));
+        // 保存の前に始めた定期取得が、読み込み直しで未確認に戻した後に答えた: その応答では
+        // 確認済みにも、値の更新にも使わない。読み込み直しの後に始めた取得は使う。
+        let started = 0;
+        let reloaded = started + 1;
+        assert!(!super::refresh_counts(started, reloaded));
+        assert!(super::refresh_counts(reloaded, reloaded));
+        // 読み込み直したあと、前の画面から遅れて届いた保留は使わない。新しい画面の最初の値の
+        // あとは使う。
+        assert!(super::stale_from_old_page(true, true));
+        assert!(!super::stale_from_old_page(true, false));
+        assert!(!super::stale_from_old_page(false, true));
+        // 旧版の画面は `settling` を送らない。
+        let old: DndState = serde_json::from_str(r#"{"user_id":"me","dnd_until":null}"#).unwrap();
+        assert!(!old.settling);
+        let settling: DndState =
+            serde_json::from_str(r#"{"user_id":"me","dnd_until":null,"settling":true}"#).unwrap();
+        assert!(settling.settling);
+    }
+
+    #[test]
+    fn a_refresh_of_the_same_revision_keeps_a_value_saved_while_it_was_read() {
+        // 新しい版の応答は、取得中に保存した値があっても使う。
+        assert!(super::refresh_applies(Some(3), Some(4), false));
+        // 同じ版の応答は、取得中に保存した値がなければ使い、あれば使わない
+        // （旧サーバーは通知の停止だけの保存で版を上げない）。
+        assert!(super::refresh_applies(Some(3), Some(3), true));
+        assert!(!super::refresh_applies(Some(3), Some(3), false));
+        // 古い版は使わない。版が分からなければ、取得中に受け取ったかで決める。
+        assert!(!super::refresh_applies(Some(3), Some(2), true));
+        assert!(super::refresh_applies(None, Some(2), true));
+        assert!(!super::refresh_applies(Some(3), None, false));
+    }
+
+    #[test]
+    fn dnd_values_are_ordered_by_profile_revision_when_known() {
+        // 新しい版と同じ版は使い、古い版は使わない。
+        assert_eq!(super::newer_rev(Some(3), Some(4)), Some(true));
+        assert_eq!(super::newer_rev(Some(3), Some(3)), Some(true));
+        assert_eq!(super::newer_rev(Some(3), Some(2)), Some(false));
+        // 版が分からない値（旧サーバー・旧画面）は、受け取った順で決める。
+        assert_eq!(super::newer_rev(None, Some(2)), None);
+        assert_eq!(super::newer_rev(Some(3), None), None);
+    }
 
     #[test]
     fn login_url_origin_validation_requires_same_https_or_loopback_origin() {

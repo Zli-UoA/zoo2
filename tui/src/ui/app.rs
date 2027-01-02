@@ -39,6 +39,7 @@ use crate::{
 pub(super) mod commands;
 mod inbox;
 mod keywords;
+pub(super) mod presence;
 pub(super) mod status;
 
 const NOTICE_TTL: Duration = Duration::from_secs(6);
@@ -86,12 +87,34 @@ pub enum AppEvent {
     /// ステータスの保存の結果（保存の番号, 消したかと保存した値 / 失敗）。
     StatusSaved {
         seq: u64,
-        result: Result<(bool, status::OwnStatus), status::SaveError>,
+        result: Result<(bool, crate::api::MyProfile), status::SaveError>,
     },
-    /// Shape にない自分のステータスの取得の結果（取得の番号, プロフィール / 失敗の文）。
-    OwnStatusLoaded {
+    /// heartbeat の結果（本人の設定の世代, 応答）。
+    /// 認証の準備を待つ間にリースか無操作の期限が切れ、heartbeat を送らなかった。
+    HeartbeatSkipped {
+        generation: u64,
+    },
+    HeartbeatDone {
+        generation: u64,
+        /// 認証を待った後に実際に送った時刻と残り秒数（送る前に失敗したら None）。
+        sent: Option<(std::time::SystemTime, u32)>,
+        result: Result<crate::api::HeartbeatReply, ()>,
+    },
+    /// 相手の在席の照会の結果。
+    PresenceQueried {
         seq: u64,
+        result: Result<Vec<crate::api::PresenceRow>, ()>,
+    },
+    /// 本人の設定（手動の離席・通知の一時停止）の取得。
+    OwnProfileLoaded {
+        generation: u64,
         result: Result<crate::api::MyProfile, String>,
+    },
+    /// 本人メニューの保存の結果。
+    OwnSaved {
+        seq: u64,
+        action: presence::OwnAction,
+        result: Result<crate::api::MyProfile, status::SaveError>,
     },
     /// 名簿にいない相手のプロフィールの取得の結果（取得の番号, プロフィール / 失敗の文）。
     OutsideProfileLoaded {
@@ -401,6 +424,8 @@ pub enum Mode {
     UserDetail {
         user_id: String,
     },
+    /// 本人メニュー（在席の手動切替と通知の一時停止。状態は `App::own`）。
+    OwnMenu,
     /// 通知の未読 Shape に含まれる、メッセージを開ける通知。
     Inbox {
         index: usize,
@@ -539,6 +564,8 @@ pub struct App {
     /// その年の自動表示を確認したか。操作中のモードでは保留し、通常モードに戻ってから判定する。
     omikuji_checked_year: Option<i16>,
     pub sidebar_index: usize,
+    /// 最後に描いたサイドバーで、枠の内側に見えていたチャンネル。
+    pub(in crate::ui) sidebar_visible: HashSet<String>,
     pub active_threads: Vec<ThreadSummary>,
     pub archived_threads: Vec<ThreadSummary>,
     /// 遅れた取得結果で、再開後の一覧を上書きしないための取得開始時刻。
@@ -567,6 +594,8 @@ pub struct App {
     pub(super) unread_messages: Vec<String>,
     pub(super) keywords: keywords::Editor,
     pub(super) status_editor: status::Editor,
+    /// 自分の在席・通知の一時停止と、相手の在席の照会。
+    pub(super) own: presence::Own,
     /// ユーザーの詳細の表示位置（狭い端末で `PgUp`・`PgDn`）。
     pub(super) user_detail: status::Scroll,
     /// 名簿にいない相手の詳細で読むステータス。
@@ -738,6 +767,7 @@ impl App {
             omikuji_initialized: false,
             omikuji_checked_year: None,
             sidebar_index: 0,
+            sidebar_visible: HashSet::new(),
             active_threads: Vec::new(),
             archived_threads: Vec::new(),
             threads_requested_at: [None, None],
@@ -761,6 +791,7 @@ impl App {
             unread_messages: Vec::new(),
             keywords: keywords::Editor::default(),
             status_editor: status::Editor::default(),
+            own: presence::Own::default(),
             user_detail: status::Scroll::default(),
             outside: status::Outside::default(),
             notice_failed: HashSet::new(),
@@ -1322,7 +1353,23 @@ impl App {
         match event {
             AppEvent::KeywordResult(result) => self.finish_keywords(result),
             AppEvent::StatusSaved { seq, result } => self.finish_status(seq, result),
-            AppEvent::OwnStatusLoaded { seq, result } => self.finish_own_status(seq, result),
+            AppEvent::HeartbeatDone {
+                generation,
+                sent,
+                result,
+            } => self.finish_heartbeat(generation, sent, result),
+            AppEvent::HeartbeatSkipped { generation } => self.skip_heartbeat(generation),
+            AppEvent::PresenceQueried { seq, result } => {
+                self.own.presences.finish(Instant::now(), seq, result)
+            }
+            AppEvent::OwnProfileLoaded { generation, result } => {
+                self.finish_own_profile(generation, result)
+            }
+            AppEvent::OwnSaved {
+                seq,
+                action,
+                result,
+            } => self.finish_own(seq, action, result),
             AppEvent::OutsideProfileLoaded { seq, result } => self.finish_outside(seq, result),
             AppEvent::NoticesWritten(ids, ok) => {
                 self.notice_busy = false;
@@ -2002,6 +2049,7 @@ impl App {
             self.stop_typing();
         }
         self.mark_current_read();
+        self.poll_presence();
         self.ticks += 1;
     }
 
@@ -2591,12 +2639,20 @@ impl App {
                 self.read_poll.wake();
                 self.emoji_poll.wake();
                 self.typing_poll.wake();
+                self.wake_presence();
             } else {
+                self.own.presences.pause();
                 self.forwards.clear();
                 self.stop_typing();
                 self.typing.clear();
             }
             return;
+        }
+        // 本人の操作として在席を更新する（内容は送らない）。
+        match &event {
+            Event::Key(key) if key.kind == KeyEventKind::Press => self.record_input(),
+            Event::Paste(_) | Event::Mouse(_) => self.record_input(),
+            _ => {}
         }
         let key = match event {
             Event::Key(key) => key,
@@ -2622,6 +2678,7 @@ impl App {
             Mode::Keywords => self.on_keyword_key(key),
             Mode::StatusEditor => self.on_status_key(key),
             Mode::UserDetail { user_id } => self.on_user_detail_key(key, user_id),
+            Mode::OwnMenu => self.on_own_menu_key(key),
             Mode::Forward(form) => self.on_forward_key(key, form),
             Mode::Links { targets, index } => self.on_links_key(key, targets, index),
             Mode::Shortcuts(picker) => self.on_shortcuts_key(key, picker),
@@ -2771,6 +2828,7 @@ impl App {
             }
             KeyCode::Char('s') => self.open_status_editor(),
             KeyCode::Char('U') => self.open_user_detail(),
+            KeyCode::Char('A') => self.open_own_menu(),
             KeyCode::Char('E') => {
                 self.mode = Mode::Encryption;
                 self.encryption.open();
