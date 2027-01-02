@@ -804,9 +804,21 @@ async function keepsCachedStateAfterTransientRefresh(
         deleted_at: null,
         created_at: null,
       },
+      {
+        id: "dm1",
+        channel_name: "dm:u1:u2",
+        description: null,
+        is_private: true,
+        is_dm: true,
+        encrypted: false,
+        membership_epoch: 1,
+        archive_at: null,
+        deleted_at: null,
+        created_at: null,
+      },
     ],
     users: [],
-    memberships: { "c1:u1": true },
+    memberships: { "c1:u1": true, "dm1:u1": true, "dm1:u2": true },
     messagesByChannel: {
       c1: [
         {
@@ -825,7 +837,7 @@ async function keepsCachedStateAfterTransientRefresh(
       ],
     },
     activeChannelId: "c1",
-    drafts: { c1: "unsent offline draft" },
+    drafts: { c1: "unsent offline draft", dm1: "kept dm draft" },
     pendingSends: [
       {
         id: "offline-pending",
@@ -844,6 +856,8 @@ async function keepsCachedStateAfterTransientRefresh(
   let refreshCalls = 0;
   const app = await open("../App.tsx", {
     locale: "en-US",
+    width: 1080,
+    height: 800,
     storage: {
       "zoo.nsh.auth": auth,
       "zoo.nsh.login": JSON.stringify({
@@ -892,6 +906,47 @@ async function keepsCachedStateAfterTransientRefresh(
           },
         };
       },
+      "GET https://zoo.test/api/shapes/*": (request: StubRequest) => {
+        const url = new URL(request.url);
+        if (url.pathname === "/api/shapes/channels") {
+          return shapeResponse([
+            insert("c1", {
+              id: "c1",
+              channel_name: "general",
+              description: "General chat",
+              is_private: "f",
+              is_dm: "f",
+              encrypted: "f",
+              deleted_at: null,
+              archive_at: null,
+            }),
+            insert("dm1", {
+              id: "dm1",
+              channel_name: "dm:u1:u2",
+              description: null,
+              is_private: "t",
+              is_dm: "t",
+              encrypted: "f",
+              deleted_at: null,
+              archive_at: null,
+            }),
+          ]);
+        }
+        if (url.pathname === "/api/shapes/channel_users") {
+          return shapeResponse([
+            insert("c1:u1", { channel_id: "c1", user_id: "u1" }),
+            insert("dm1:u1", { channel_id: "dm1", user_id: "u1" }),
+            insert("dm1:u2", { channel_id: "dm1", user_id: "u2" }),
+          ]);
+        }
+        if (url.pathname === "/api/shapes/users") {
+          return shapeResponse([
+            insert("u1", { id: "u1", user_name: "alice", display_name: "Alice", avatar_url: null, is_bot: "f", is_guest: "f" }),
+            insert("u2", { id: "u2", user_name: "bob", display_name: "Bob", avatar_url: null, is_bot: "f", is_guest: "f" }),
+          ]);
+        }
+        return channelShape(request);
+      },
       "POST https://zoo.test/api/messages/forwards/resolve": {
         status: 200,
         body: {
@@ -922,6 +977,9 @@ async function keepsCachedStateAfterTransientRefresh(
   await app.waitFor("id:pending-restore-offline-pending");
   expect(app.shows("text:offline pending send")).toBe(true);
   expect(app.value("id:composer")).toBe("unsent offline draft");
+  await app.press("id:channel-dm1");
+  await app.waitFor("id:channel-dm1");
+  expect(app.value("id:composer")).toBe("kept dm draft");
   const relogged = app.storage();
   expect(relogged["zoo.nsh.reauth.cache"]).toBeUndefined();
   const nextAuth = JSON.parse(relogged["zoo.nsh.auth"] ?? "null") as Record<string, unknown>;

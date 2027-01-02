@@ -67,6 +67,8 @@ export interface CacheRuntime {
   confirmPendingSends: () => Promise<void>;
   persistCache: (trimmed?: boolean) => Promise<void>;
   schedulePersist: () => void;
+  preserveReauthInputs: (cacheKey: string | null) => void;
+  restoreReauthInputs: (cacheKey: string | null) => boolean;
 }
 
 export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
@@ -754,6 +756,62 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
     }, 300);
   }
 
+  function preserveReauthInputs(cacheKey: string | null) {
+    if (!cacheKey) {
+      sessionState.reauthInputs = null;
+      return;
+    }
+    const savedDrafts: Record<string, string> = {};
+    for (const [key, value] of Object.entries(drafts())) {
+      if (value !== "" && !isPersistableDraftKey(key)) savedDrafts[key] = value;
+    }
+    const savedPending: Record<string, PendingSend> = {};
+    for (const [id, pending] of Object.entries(pendingSends())) {
+      if (!isPersistableDraftKey(pending.key)) savedPending[id] = pending;
+    }
+    const savedRecovered: Record<string, RecoveredSend> = {};
+    for (const [key, recovered] of Object.entries(recoveredSends())) {
+      if (!isPersistableDraftKey(key)) savedRecovered[key] = recovered;
+    }
+    const attachmentCounts: Record<string, number> = {};
+    for (const [key, count] of composerAttachmentCounts) {
+      if (count > 0 && !isPersistableDraftKey(key)) attachmentCounts[key] = count;
+    }
+    const hasAny =
+      Object.keys(savedDrafts).length > 0 ||
+      Object.keys(savedPending).length > 0 ||
+      Object.keys(savedRecovered).length > 0 ||
+      Object.keys(attachmentCounts).length > 0;
+    sessionState.reauthInputs = hasAny
+      ? {
+          cacheKey,
+          drafts: savedDrafts,
+          pendingSends: savedPending,
+          recoveredSends: savedRecovered,
+          attachmentCounts,
+        }
+      : null;
+  }
+
+  function restoreReauthInputs(cacheKey: string | null): boolean {
+    const preserved = sessionState.reauthInputs;
+    sessionState.reauthInputs = null;
+    if (!preserved || !cacheKey || preserved.cacheKey !== cacheKey) return false;
+    if (Object.keys(preserved.drafts).length > 0) {
+      drafts.update((current) => ({ ...current, ...preserved.drafts }));
+    }
+    if (Object.keys(preserved.pendingSends).length > 0) {
+      pendingSends.update((current) => ({ ...current, ...preserved.pendingSends }));
+    }
+    if (Object.keys(preserved.recoveredSends).length > 0) {
+      recoveredSends.update((current) => ({ ...current, ...preserved.recoveredSends }));
+    }
+    for (const [key, count] of Object.entries(preserved.attachmentCounts)) {
+      composerAttachmentCounts.set(key, count);
+    }
+    return true;
+  }
+
   return {
     restoreUser,
     restoreChannel,
@@ -775,5 +833,7 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
     confirmPendingSends,
     persistCache,
     schedulePersist,
+    preserveReauthInputs,
+    restoreReauthInputs,
   };
 }

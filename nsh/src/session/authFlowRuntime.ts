@@ -29,6 +29,7 @@ export interface AuthFlowRuntimeDeps {
   pendingSends: Signal<Record<string, PendingSend>>;
   phase: Signal<Phase>;
   recovering: Signal<boolean>;
+  restoreReauthInputs: (cacheKey: string | null) => boolean;
   refreshReadStates: () => Promise<void>;
   refreshThemeTopics: () => Promise<void>;
   saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean>;
@@ -61,6 +62,7 @@ export function createAuthFlowRuntime(deps: AuthFlowRuntimeDeps): AuthFlowRuntim
     me,
     users,
     recovering,
+    restoreReauthInputs,
     deviceFlow,
     browserLoginUrl,
     loginBusy,
@@ -162,6 +164,9 @@ export function createAuthFlowRuntime(deps: AuthFlowRuntimeDeps): AuthFlowRuntim
           // 旧セッションのキャッシュを削除できなくてもログインは続ける。
         }
       }
+      const restoredInputs = restoreReauthInputs(
+        preservedCacheKey === cacheKey ? cacheKey : null,
+      );
       if (!isCurrent()) return;
       me.set(user);
       sessionState.cacheUserId = user.id;
@@ -191,9 +196,9 @@ export function createAuthFlowRuntime(deps: AuthFlowRuntimeDeps): AuthFlowRuntim
       void startE2ee();
       void refreshReadStates();
       void refreshThemeTopics();
-      if (restoredCache) {
+      if (restoredCache || restoredInputs) {
         selectChannelInternal(null);
-        if (restoredCache.activeChannelId) {
+        if (restoredCache?.activeChannelId) {
           selectChannelInternal(restoredCache.activeChannelId);
         }
       }

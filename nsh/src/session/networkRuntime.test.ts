@@ -69,8 +69,10 @@ function runtimeFor(
   options: {
     claimRefreshToken?: (expected: OidcStoredAuth) => Promise<RefreshClaimResult>;
     releaseRefreshTokenClaim?: (expected: OidcStoredAuth) => Promise<void>;
+    disconnectSip?: () => void;
     phase?: Signal<Phase>;
     getPersistCache?: () => () => Promise<void>;
+    preserveReauthInputs?: (cacheKey: string | null) => void;
     setReauthCacheKey?: (key: string | null) => Promise<void>;
   } = {},
 ) {
@@ -78,10 +80,13 @@ function runtimeFor(
     auth,
     claimRefreshToken: options.claimRefreshToken ?? (async () => ({ status: "claimed" })),
     releaseRefreshTokenClaim: options.releaseRefreshTokenClaim ?? (async () => {}),
+    disconnectSip: options.disconnectSip ?? (() => {}),
     getCallController: () => ({ leave: () => {} }) as never,
     cancelPendingLogin: () => {},
     getClearCachedState: () => () => {},
     getPersistCache: options.getPersistCache ?? (() => async () => {}),
+    getPreserveReauthInputs: () => options.preserveReauthInputs ?? (() => {}),
+    getRestoreReauthInputs: () => () => false,
     getNativePushController: () => ({ setAccount: async () => {} }) as never,
     getStopSubscriptions: () => () => {},
     isCurrent: () => true,
@@ -271,7 +276,9 @@ test("does not resend a refresh token after the exchange result becomes unknown"
   const phase = fakeSignal<Phase>("ready");
   let tokenCalls = 0;
   let persistCalls = 0;
+  let sipDisconnects = 0;
   const reauthKeys: (string | null)[] = [];
+  const preservedKeys: (string | null)[] = [];
   const saved: StoredAuth[] = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: unknown) => {
@@ -291,8 +298,14 @@ test("does not resend a refresh token after the exchange result becomes unknown"
       },
       {
         phase,
+        disconnectSip: () => {
+          sipDisconnects += 1;
+        },
         getPersistCache: () => async () => {
           persistCalls += 1;
+        },
+        preserveReauthInputs: (key) => {
+          preservedKeys.push(key);
         },
         setReauthCacheKey: async (key) => {
           reauthKeys.push(key);
@@ -305,7 +318,9 @@ test("does not resend a refresh token after the exchange result becomes unknown"
     expect(auth()).toBeNull();
     expect(phase()).toBe("login");
     expect(persistCalls).toBe(1);
+    expect(sipDisconnects).toBe(1);
     expect(reauthKeys).toEqual([cacheStorageKey(initial, "u1")]);
+    expect(preservedKeys).toEqual([cacheStorageKey(initial, "u1")]);
 
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(1);

@@ -217,8 +217,11 @@ export function createSession(): Session {
       cancelPendingLogin,
       claimRefreshToken,
       releaseRefreshTokenClaim,
+      disconnectSip: disconnectSipRef,
       getClearCachedState: clearCachedStateRef,
       getPersistCache: persistCacheRef,
+      getPreserveReauthInputs: preserveReauthInputsRef,
+      getRestoreReauthInputs: () => restoreReauthInputsRef,
       getNativePushController: nativePushControllerRef,
       getStopSubscriptions: stopSubscriptionsRef,
       isCurrent,
@@ -773,6 +776,8 @@ export function createSession(): Session {
     confirmPendingSends,
     persistCache,
     schedulePersist,
+    preserveReauthInputs,
+    restoreReauthInputs,
   } = createCacheRuntime({
       activeChannelId,
       apiFetch,
@@ -998,6 +1003,7 @@ export function createSession(): Session {
       refreshReadStates,
       refreshThemeTopics,
       restoreCache,
+      restoreReauthInputs: restoreReauthInputsRef,
       saveAuth,
       savePrefs,
       schedulePersist,
@@ -1042,6 +1048,18 @@ export function createSession(): Session {
 
   function persistCacheRef(): () => Promise<void> {
     return () => persistCache();
+  }
+
+  function preserveReauthInputsRef(): (cacheKey: string | null) => void {
+    return preserveReauthInputs;
+  }
+
+  function restoreReauthInputsRef(cacheKey: string | null): boolean {
+    return restoreReauthInputs(cacheKey);
+  }
+
+  function disconnectSipRef(): void {
+    sipController.disconnect();
   }
 
   async function setReauthCacheKeyRef(key: string | null): Promise<void> {
@@ -1116,6 +1134,7 @@ export function createSession(): Session {
       recovering,
       refreshNotificationPermissionInternal,
       restoreCache,
+      restoreReauthInputs: restoreReauthInputsRef,
       saveAuth,
       savePrefs,
       selectChannelInternal,

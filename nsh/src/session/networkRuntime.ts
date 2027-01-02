@@ -55,10 +55,13 @@ export interface NetworkRuntimeDeps {
   auth: Signal<StoredAuth | null>;
   claimRefreshToken: (expected: OidcStoredAuth) => Promise<RefreshClaimResult>;
   releaseRefreshTokenClaim: (expected: OidcStoredAuth) => Promise<void>;
+  disconnectSip: () => void;
   getCallController: () => CallController;
   cancelPendingLogin: () => void;
   getClearCachedState: () => (removeStorage: boolean) => void;
   getPersistCache: () => () => Promise<void>;
+  getPreserveReauthInputs: () => (cacheKey: string | null) => void;
+  getRestoreReauthInputs: () => (cacheKey: string | null) => boolean;
   getNativePushController: () => NativePushController;
   getStopSubscriptions: () => () => void;
   isCurrent: () => boolean;
@@ -91,10 +94,13 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     auth,
     claimRefreshToken,
     releaseRefreshTokenClaim,
+    disconnectSip,
     getCallController,
     cancelPendingLogin,
     getClearCachedState,
     getPersistCache,
+    getPreserveReauthInputs,
+    getRestoreReauthInputs,
     getNativePushController,
     getStopSubscriptions,
     isCurrent,
@@ -139,6 +145,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     if (!current.tokens.refresh_token) {
       throw new ApiError("Session expired", 401);
     }
+    if (sessionState.loggingOut) throw new TransientAuthError();
     const outcome = await refreshCurrentAuthOutcome();
     const next = auth();
     if (outcome === "ok" && next && next.mode === "oidc") {
@@ -176,7 +183,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
   function requireReauthForUnknownRefresh(removeStoredAuth = true): Promise<void> {
     if (reauthTask) return reauthTask;
     reauthTask = (async () => {
-      if (!isCurrent()) return;
+      if (!isCurrent() || sessionState.loggingOut) return;
       const current = auth();
       const cacheUserId = sessionState.cacheUserId;
       const cacheKey =
@@ -186,9 +193,11 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
       } catch {
         // キャッシュを保存できなくても、ログイン画面へ移る。
       }
-      if (!isCurrent()) return;
+      if (!isCurrent() || sessionState.loggingOut) return;
       await setReauthCacheKey(cacheKey);
+      getPreserveReauthInputs()(cacheKey);
       void getCallController().leave();
+      disconnectSip();
       getStopSubscriptions()();
       getClearCachedState()(false);
       sessionState.unknownRefreshTokens.clear();
@@ -209,6 +218,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
   async function refreshCurrentAuthOutcome(): Promise<RefreshOutcome> {
     const initial = auth();
     if (!initial || initial.mode !== "oidc") return "expired";
+    if (sessionState.loggingOut) return "transient";
     if (hasUnknownRefreshToken(initial)) {
       await requireReauthForUnknownRefresh();
       return "transient";
@@ -435,6 +445,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     void getCallController().leave();
     getStopSubscriptions()();
     getClearCachedState()(true);
+    getRestoreReauthInputs()(null);
     await setReauthCacheKey(null);
     sessionState.unknownRefreshTokens.clear();
     const logoutAuth = auth() ?? current;

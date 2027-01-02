@@ -42,6 +42,7 @@ export interface AuthMethodsDeps {
   pendingSends: Signal<Record<string, PendingSend>>;
   phase: Signal<Phase>;
   recovering: Signal<boolean>;
+  restoreReauthInputs: (cacheKey: string | null) => boolean;
   refreshNotificationPermissionInternal: () => Promise<void>;
   restoreCache: (cache: CacheData) => void;
   saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean>;
@@ -87,6 +88,7 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
     pendingSends,
     phase,
     recovering,
+    restoreReauthInputs,
     refreshNotificationPermissionInternal,
     restoreCache,
     saveAuth,
@@ -316,47 +318,81 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
     async logout() {
       cancelPendingLogin();
       sessionState.pendingNotificationPress = null;
+      sessionState.loggingOut = true;
       const manager = sessionState.e2eeManager;
       const current = auth();
       const currentMe = me();
-      if (manager && current && currentMe) {
-        const base = trimBaseUrl(current.apiBaseUrl);
-        const userId = currentMe.id;
-        const deleted = await deleteE2eeDevice(manager.deviceId);
-        if (!deleted) {
-          const list = await loadPendingE2eeDeletions();
-          const next = list.filter(
-            (item) =>
-              !(item.baseUrl === base && item.userId === userId && item.deviceId === manager.deviceId),
-          );
-          next.push({ baseUrl: base, userId, deviceId: manager.deviceId });
-          await savePendingE2eeDeletions(next);
-        }
-        await manager.clearStorage();
-      }
-      await disableWebPushOnLogout();
-      sipController.disconnect();
-      void callController.leave();
-      stopSubscriptions();
-      clearCachedState(true);
-      sessionState.reauthCacheKey = null;
+      const cacheUserId = currentMe?.id ?? sessionState.cacheUserId;
+      const cacheKey =
+        current && cacheUserId ? cacheStorageKey(current, cacheUserId) : null;
       try {
-        await Storage.removeItem(REAUTH_CACHE_KEY);
-      } catch {
-        // 印を削除できなくてもログアウトは続ける。
+        if (manager && current && currentMe) {
+          const base = trimBaseUrl(current.apiBaseUrl);
+          const userId = currentMe.id;
+          let deleted = false;
+          try {
+            deleted = await deleteE2eeDevice(manager.deviceId);
+          } catch {
+            deleted = false;
+          }
+          if (!deleted) {
+            const list = await loadPendingE2eeDeletions();
+            const next = list.filter(
+              (item) =>
+                !(item.baseUrl === base && item.userId === userId && item.deviceId === manager.deviceId),
+            );
+            next.push({ baseUrl: base, userId, deviceId: manager.deviceId });
+            await savePendingE2eeDeletions(next);
+          }
+          try {
+            await manager.clearStorage();
+          } catch {
+            // 端末のローカル削除に失敗してもログアウトは続ける。
+          }
+        }
+        try {
+          await disableWebPushOnLogout();
+        } catch {
+          // Push 解除の失敗でローカルログアウトを止めない。
+        }
+      } finally {
+        sipController.disconnect();
+        void callController.leave();
+        stopSubscriptions();
+        clearCachedState(true);
+        restoreReauthInputs(null);
+        if (cacheKey) {
+          try {
+            await Storage.removeItem(cacheKey);
+          } catch {
+            // キャッシュを削除できなくてもログアウトは続ける。
+          }
+        }
+        sessionState.reauthCacheKey = null;
+        try {
+          await Storage.removeItem(REAUTH_CACHE_KEY);
+        } catch {
+          // 印を削除できなくてもログアウトは続ける。
+        }
+        sessionState.unknownRefreshTokens.clear();
+        // 端末削除などの途中でトークンが更新されていれば、最新の認証情報を削除条件に使う。
+        // 別タブで切り替わったアカウントの認証情報は、saveAuth 側の照合で保護される。
+        const logoutAuth = auth() ?? current;
+        me.set(null);
+        auth.set(null);
+        nativePushController.setOpenThread(null);
+        try {
+          await nativePushController.setAccount(null);
+        } catch {
+          // 通知アカウントの解除失敗でローカルログアウトを止めない。
+        }
+        sessionState.discovery = null;
+        sessionState.discoveryIssuer = null;
+        if (logoutAuth) await saveAuth(null, logoutAuth);
+        notice.set(null);
+        phase.set("login");
+        sessionState.loggingOut = false;
       }
-      // 端末削除などの途中でトークンが更新されていれば、最新の認証情報を削除条件に使う。
-      // 別タブで切り替わったアカウントの認証情報は、saveAuth 側の照合で保護される。
-      const logoutAuth = auth() ?? current;
-      me.set(null);
-      auth.set(null);
-      nativePushController.setOpenThread(null);
-      await nativePushController.setAccount(null);
-      sessionState.discovery = null;
-      sessionState.discoveryIssuer = null;
-      if (logoutAuth) await saveAuth(null, logoutAuth);
-      notice.set(null);
-      phase.set("login");
     },
   };
 }

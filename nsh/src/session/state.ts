@@ -2,9 +2,19 @@ import type { Discovery } from "../auth";
 import type { CallState } from "../call";
 import type { DeviceNotificationTarget } from "../deviceNotifications";
 import type { E2eeManager } from "../e2ee";
-import type { NotificationLevel, ReadState, Row, WorkspaceEmoji } from "../types";
+import type { NotificationLevel, PendingSend, ReadState, RecoveredSend, Row, WorkspaceEmoji } from "../types";
+
+export interface ReauthPreservedInputs {
+  cacheKey: string;
+  drafts: Record<string, string>;
+  pendingSends: Record<string, PendingSend>;
+  recoveredSends: Record<string, RecoveredSend>;
+  attachmentCounts: Record<string, number>;
+}
 
 export interface SessionMutableState {
+  loggingOut: boolean;
+  reauthInputs: ReauthPreservedInputs | null;
   sasExpireTimer: ReturnType<typeof setInterval> | null;
   disposed: boolean;
   shapesAbort: AbortController | null;
@@ -90,6 +100,8 @@ export interface SessionMutableState {
 
 export function createSessionMutableState(initialCallState: CallState): SessionMutableState {
   return {
+    loggingOut: false,
+    reauthInputs: null,
     sasExpireTimer: null,
     disposed: false,
     shapesAbort: null,
