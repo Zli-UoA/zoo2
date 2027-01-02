@@ -165,17 +165,35 @@ test("claims a refresh token once across tabs and removes rotated auth after log
       tab1.claimRefreshToken(alice),
       tab2.claimRefreshToken(alice),
     ]);
-    expect(claims).toEqual(["claimed", "unknown"]);
+    expect(claims.map((claim) => claim.status)).toEqual(["claimed", "unknown"]);
     const marked = parseStoredAuth(await store.read(authStorageKey()));
     expect(marked?.mode === "oidc" && marked.refreshTokenUnknown).toBe(true);
     expect(marked?.mode === "oidc" && marked.tokens.refresh_token).toBe("alice-refresh-1");
+    await tab1.releaseRefreshTokenClaim(alice);
+    const released = parseStoredAuth(await store.read(authStorageKey()));
+    expect(released?.mode === "oidc" && released.refreshTokenUnknown).toBeUndefined();
+    expect(await tab1.claimRefreshToken(alice)).toEqual({ status: "claimed" });
 
     // 交換結果の保存中にログアウトしても、ローテーション後の同じセッションを削除する。
+    await tab1.saveAuth(alice);
     const saving = tab1.saveAuth(refreshed, alice);
     const removing = tab1.saveAuth(null, alice);
     expect(await saving).toBe(true);
     expect(await removing).toBe(true);
     expect(await store.read(authStorageKey())).toBeNull();
+
+    // 別タブが同じセッションのトークンを更新済みなら、その認証情報を返す。
+    await tab1.saveAuth(alice);
+    await tab1.saveAuth(refreshed, alice);
+    const adopted = await tab2.claimRefreshToken(alice);
+    expect(adopted.status).toBe("reloaded");
+    expect(adopted.status === "reloaded" && adopted.auth.tokens.refresh_token).toBe(
+      "alice-refresh-2",
+    );
+    const afterAdopt = parseStoredAuth(await store.read(authStorageKey()));
+    expect(afterAdopt?.mode === "oidc" && afterAdopt.refreshTokenUnknown).toBeUndefined();
+
+
 
     // 別セッションのログインは更新結果・ログアウトのどちらでも上書き・削除しない。
     const bob: OidcStoredAuth = {

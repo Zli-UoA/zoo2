@@ -176,6 +176,7 @@ export function createSession(): Session {
     savePrefs,
     saveAuth,
     claimRefreshToken,
+    releaseRefreshTokenClaim,
     cleanOidcSettings,
   } = createLoginAndPrefs({
       browserLoginUrl,
@@ -215,6 +216,7 @@ export function createSession(): Session {
       getCallController: callControllerRef,
       cancelPendingLogin,
       claimRefreshToken,
+      releaseRefreshTokenClaim,
       getClearCachedState: clearCachedStateRef,
       getPersistCache: persistCacheRef,
       getNativePushController: nativePushControllerRef,

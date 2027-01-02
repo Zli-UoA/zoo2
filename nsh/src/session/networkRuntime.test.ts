@@ -4,6 +4,7 @@ import { parseStoredAuth, type Discovery, type OidcStoredAuth, type StoredAuth }
 import { initialCallState } from "../call";
 import { cacheStorageKey } from "./contract";
 import type { Phase } from "./contract";
+import type { RefreshClaimResult } from "./loginAndPrefs";
 import { createNetworkRuntime } from "./networkRuntime";
 import { createSessionMutableState } from "./state";
 
@@ -66,9 +67,8 @@ function runtimeFor(
   saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean> = async () =>
     true,
   options: {
-    claimRefreshToken?: (
-      expected: OidcStoredAuth,
-    ) => Promise<"claimed" | "unknown" | "stale" | "failed">;
+    claimRefreshToken?: (expected: OidcStoredAuth) => Promise<RefreshClaimResult>;
+    releaseRefreshTokenClaim?: (expected: OidcStoredAuth) => Promise<void>;
     phase?: Signal<Phase>;
     getPersistCache?: () => () => Promise<void>;
     setReauthCacheKey?: (key: string | null) => Promise<void>;
@@ -76,7 +76,8 @@ function runtimeFor(
 ) {
   return createNetworkRuntime({
     auth,
-    claimRefreshToken: options.claimRefreshToken ?? (async () => "claimed"),
+    claimRefreshToken: options.claimRefreshToken ?? (async () => ({ status: "claimed" })),
+    releaseRefreshTokenClaim: options.releaseRefreshTokenClaim ?? (async () => {}),
     getCallController: () => ({ leave: () => {} }) as never,
     cancelPendingLogin: () => {},
     getClearCachedState: () => () => {},
@@ -156,7 +157,7 @@ test("hands interrupted pre-send discovery waiters to a new refresh attempt", as
       {
         claimRefreshToken: async () => {
           claimCalls += 1;
-          return "claimed";
+          return { status: "claimed" };
         },
       },
     );
@@ -493,7 +494,7 @@ test("does not send a refresh request when the in-flight marker cannot be saved"
       {
         claimRefreshToken: async () => {
           claimCalls += 1;
-          return "failed";
+          return { status: "failed" };
         },
       },
     );
@@ -541,7 +542,7 @@ test("does not send a refresh request when another tab already marked the token 
         phase,
         claimRefreshToken: async () => {
           claimCalls += 1;
-          return "unknown";
+          return { status: "unknown" };
         },
       },
     );
@@ -551,6 +552,113 @@ test("does not send a refresh request when another tab already marked the token 
     expect(saveCalls).toBe(0);
     expect(phase()).toBe("login");
     expect(auth()).toBeNull();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("adopts a token already refreshed by another tab without sending", async () => {
+  const auth = fakeSignal<StoredAuth | null>(oidc("old-access", "old-refresh"));
+  const sessionState = createSessionMutableState(initialCallState);
+  sessionState.discovery = discovery;
+  sessionState.discoveryIssuer = discovery.issuer;
+  let tokenCalls = 0;
+  let saveCalls = 0;
+  const refreshed: OidcStoredAuth = {
+    ...oidc("new-access", "new-refresh"),
+    tokens: {
+      access_token: "new-access",
+      refresh_token: "new-refresh",
+      expires_at: Math.floor(Date.now() / 1000) + 300,
+      token_type: "Bearer",
+    },
+  };
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    if (String(input) !== discovery.tokenEndpoint) {
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    }
+    tokenCalls += 1;
+    return jsonResponse({
+      access_token: "unexpected-access",
+      refresh_token: "unexpected-refresh",
+      expires_in: 300,
+      token_type: "Bearer",
+    });
+  }) as typeof fetch;
+  try {
+    const runtime = runtimeFor(
+      auth,
+      sessionState,
+      async () => {
+        saveCalls += 1;
+        return true;
+      },
+      {
+        claimRefreshToken: async () => ({ status: "reloaded", auth: refreshed }),
+      },
+    );
+    expect(await runtime.refreshCurrentAuth()).toBe(true);
+    expect(tokenCalls).toBe(0);
+    expect(saveCalls).toBe(0);
+    expect(currentTokens(auth)?.access_token).toBe("new-access");
+    expect(currentTokens(auth)?.refresh_token).toBe("new-refresh");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("releases the refresh token marker when a pre-send claim is interrupted", async () => {
+  const auth = fakeSignal<StoredAuth | null>(oidc("old-access", "old-refresh"));
+  const sessionState = createSessionMutableState(initialCallState);
+  sessionState.discovery = discovery;
+  sessionState.discoveryIssuer = discovery.issuer;
+  let tokenCalls = 0;
+  let claimCalls = 0;
+  let releaseCalls = 0;
+  let resolveFirstClaim: ((value: RefreshClaimResult) => void) | null = null;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    if (String(input) !== discovery.tokenEndpoint) {
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    }
+    tokenCalls += 1;
+    return jsonResponse({
+      access_token: "new-access",
+      refresh_token: "new-refresh",
+      expires_in: 300,
+      token_type: "Bearer",
+    });
+  }) as typeof fetch;
+  try {
+    const runtime = runtimeFor(
+      auth,
+      sessionState,
+      async () => true,
+      {
+        claimRefreshToken: async () => {
+          claimCalls += 1;
+          if (claimCalls === 1) {
+            return new Promise<RefreshClaimResult>((resolve) => {
+              resolveFirstClaim = resolve;
+            });
+          }
+          return { status: "claimed" };
+        },
+        releaseRefreshTokenClaim: async () => {
+          releaseCalls += 1;
+        },
+      },
+    );
+    const first = runtime.refreshCurrentAuth();
+    await waitFor(() => claimCalls === 1);
+    runtime.interruptAuthRefresh();
+    resolveFirstClaim!({ status: "claimed" });
+    expect(await first).toBe(true);
+    expect(releaseCalls).toBe(1);
+    expect(claimCalls).toBe(2);
+    expect(tokenCalls).toBe(1);
+    expect(currentTokens(auth)?.refresh_token).toBe("new-refresh");
   } finally {
     globalThis.fetch = originalFetch;
   }

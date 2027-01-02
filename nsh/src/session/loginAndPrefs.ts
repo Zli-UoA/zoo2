@@ -18,7 +18,12 @@ export interface LoginAndPrefsDeps {
   sessionState: SessionMutableState;
 }
 
-export type RefreshClaimResult = "claimed" | "unknown" | "stale" | "failed";
+export type RefreshClaimResult =
+  | { status: "claimed" }
+  | { status: "reloaded"; auth: OidcStoredAuth }
+  | { status: "unknown" }
+  | { status: "stale" }
+  | { status: "failed" };
 
 export interface LoginAndPrefs {
   cancelPendingLogin: () => void;
@@ -26,6 +31,7 @@ export interface LoginAndPrefs {
   savePrefs: () => Promise<void>;
   saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean>;
   claimRefreshToken: (expected: OidcStoredAuth) => Promise<RefreshClaimResult>;
+  releaseRefreshTokenClaim: (expected: OidcStoredAuth) => Promise<void>;
   cleanOidcSettings: (settings: OidcSettings) => OidcSettings;
 }
 
@@ -120,17 +126,39 @@ export function createLoginAndPrefs(deps: LoginAndPrefsDeps): LoginAndPrefs {
       try {
         const raw = await secretStore().read(authStorageKey());
         const saved = parseStoredAuth(raw);
-        if (!saved || !sameAuthSession(saved, expected)) return "stale";
-        if (saved.mode !== "oidc") return "stale";
-        if (saved.refreshTokenUnknown === true) return "unknown";
-        await secretStore().write(
-          authStorageKey(),
-          JSON.stringify({ ...saved, refreshTokenUnknown: true } satisfies OidcStoredAuth),
-        );
-        return "claimed";
+        if (!saved || saved.mode !== "oidc") return { status: "stale" };
+        if (sameAuthSession(saved, expected)) {
+          if (saved.refreshTokenUnknown === true) return { status: "unknown" };
+          await secretStore().write(
+            authStorageKey(),
+            JSON.stringify({ ...saved, refreshTokenUnknown: true } satisfies OidcStoredAuth),
+          );
+          return { status: "claimed" };
+        }
+        if (sameAuthForRemoval(saved, expected)) {
+          if (saved.refreshTokenUnknown === true) return { status: "unknown" };
+          return { status: "reloaded", auth: saved };
+        }
+        return { status: "stale" };
       } catch {
         notice.set("Could not save the session");
-        return "failed";
+        return { status: "failed" };
+      }
+    });
+  }
+
+  function releaseRefreshTokenClaim(expected: OidcStoredAuth): Promise<void> {
+    return withAuthStorageLock(async () => {
+      try {
+        const raw = await secretStore().read(authStorageKey());
+        const saved = parseStoredAuth(raw);
+        if (!saved || saved.mode !== "oidc") return;
+        if (!sameAuthSession(saved, expected) || saved.refreshTokenUnknown !== true) return;
+        const next: OidcStoredAuth = { ...saved };
+        delete next.refreshTokenUnknown;
+        await secretStore().write(authStorageKey(), JSON.stringify(next));
+      } catch {
+        // 印を戻せない場合も、このセッションでは再送を抑止する。
       }
     });
   }
@@ -153,6 +181,7 @@ export function createLoginAndPrefs(deps: LoginAndPrefsDeps): LoginAndPrefs {
     savePrefs,
     saveAuth,
     claimRefreshToken,
+    releaseRefreshTokenClaim,
     cleanOidcSettings,
   };
 }

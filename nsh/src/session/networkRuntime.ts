@@ -54,6 +54,7 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 export interface NetworkRuntimeDeps {
   auth: Signal<StoredAuth | null>;
   claimRefreshToken: (expected: OidcStoredAuth) => Promise<RefreshClaimResult>;
+  releaseRefreshTokenClaim: (expected: OidcStoredAuth) => Promise<void>;
   getCallController: () => CallController;
   cancelPendingLogin: () => void;
   getClearCachedState: () => (removeStorage: boolean) => void;
@@ -89,6 +90,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
   const {
     auth,
     claimRefreshToken,
+    releaseRefreshTokenClaim,
     getCallController,
     cancelPendingLogin,
     getClearCachedState,
@@ -275,28 +277,54 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
           try {
             claim = await claimRefreshToken(sending);
           } catch {
-            claim = "failed";
+            claim = { status: "failed" };
           }
-          if (!isCurrent()) return "expired";
+          if (controller.signal.aborted) {
+            if (claim.status === "claimed") await releaseRefreshTokenClaim(sending);
+            if (timedOut) return "transient";
+            if (!isCurrent()) return "expired";
+            continue;
+          }
+          if (!isCurrent()) {
+            if (claim.status === "claimed") await releaseRefreshTokenClaim(sending);
+            return "expired";
+          }
           const latestAfterMark = auth();
           if (
             !latestAfterMark ||
             latestAfterMark.mode !== "oidc" ||
             !sameAuthSession(latestAfterMark, sending)
           ) {
+            if (claim.status === "claimed") await releaseRefreshTokenClaim(sending);
             return "stale";
           }
-          if (claim === "unknown") {
+          if (claim.status === "unknown") {
             // 別タブが印を付けている。このタブは交換せずログイン画面へ移るが、
             // 進行中の別タブの認証情報を消さない。
             rememberUnknownRefreshToken(sending);
             await requireReauthForUnknownRefresh(false);
             return "transient";
           }
-          if (claim === "stale") return "stale";
-          if (claim !== "claimed") return "transient";
-          // ここから refresh token を送る。送信後は中断もタイムアウトもせず、
-          // 応答を受け取って保存する（ローテーション済み token を失わない）。
+          if (claim.status === "stale") return "stale";
+          if (claim.status === "failed") return "transient";
+          if (claim.status === "reloaded") {
+            // 別タブが同じセッションのトークンを更新済みなら、送信せずその結果を使う。
+            auth.set(claim.auth);
+            const now = Math.floor(Date.now() / 1000);
+            if (
+              claim.auth.tokens.access_token &&
+              claim.auth.tokens.expires_at > now + 60
+            ) {
+              sessionState.unknownRefreshTokens.clear();
+              clearTimeout(timer);
+              sessionState.refreshAbort = null;
+              return "ok";
+            }
+            current = claim.auth;
+            continue;
+          }
+          // claim.status === "claimed": ここから refresh token を送る。送信後は中断も
+          // タイムアウトもせず、応答を受け取って保存する（ローテーション済み token を失わない）。
           clearTimeout(timer);
           sessionState.refreshAbort = null;
           try {
