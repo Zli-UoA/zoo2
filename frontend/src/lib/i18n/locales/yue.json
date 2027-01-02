@@ -2524,7 +2524,8 @@
       "permissionNeeded": "需要權限",
       "stopped": "已停用",
       "swipeRecognized": "認到回覆手勢",
-      "swipeTry": "喺度向左掃試吓"
+      "swipeTry": "喺度向左掃試吓",
+      "savingPresence": "儲存緊…"
     },
     "bubble": {
       "self": "自己",

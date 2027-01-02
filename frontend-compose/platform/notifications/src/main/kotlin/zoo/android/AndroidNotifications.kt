@@ -116,7 +116,13 @@ class AndroidNotifications(
     private fun trackPause(own: OwnPresence) {
         if (!own.loaded) return
         // 端末の時計で期限を過ぎて届いた停止（まだサーバーで終わりを確かめていない）も、その期限を記録する。
-        val next = own.dndUntil ?: own.expiredUnconfirmed ?: own.dndResumedAt ?: return
+        val next = own.dndUntil ?: own.expiredUnconfirmed ?: own.dndResumedAt ?: run {
+            // 確かめた設定に停止も再開の時刻もないのに、記録した終わりがまだ先（ほかの端末で期間を縮め、その停止が期限で
+            // 終わった）。その後の新着を捨て続けないよう、確かめた時刻まで縮める（消すと、停止中に作られた行も出る）。
+            val now = System.currentTimeMillis()
+            val settled = !own.pauseUnsettled && !own.behindRoster && !own.reconnectUnconfirmed
+            if (settled && pauseEnd.let { it != null && it > now }) now else return
+        }
         if (next == pauseEnd) return
         pauseEnd = next
         pausePrefs.edit().putLong(pauseKey, next).apply()

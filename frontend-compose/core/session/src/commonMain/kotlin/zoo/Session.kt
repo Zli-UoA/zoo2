@@ -842,7 +842,11 @@ class Session(
         val old = env
         env = next
         // 背面では Compose のフレームが止まるので、画面のオン・オフなどを待たずに在席の処理へ渡す。
-        if (presenceState.isInitialized()) presence.update(next.online, next.visible, next.interactive)
+        if (presenceState.isInitialized()) {
+            // 下で同期を張り直すとき（名簿より先に通知が同期することがある）は、本人の設定を確かめるまで新着の判断を保留する。
+            val resync = next.online && (reconnect || !old.online || (!old.visible && next.visible))
+            presence.update(next.online, next.visible, next.interactive, resync)
+        }
         toastController.setVisible(next.visible)
         if (old.path.substringBefore('?') != next.path.substringBefore('?')) {
             // アプリ内のリンクで別のチャンネルのスレッドを開くときは、移動先のパスで決まる。

@@ -107,7 +107,7 @@ class ConnectedScreenState(
     /** 通知の一時停止のシート（設定 → アカウントの「通知」から開く）。 */
     var pausingNotifications by mutableStateOf(false)
     /** 手動の離席・通知の一時停止を保存中。続けて押しても 1 件ずつにする。 */
-    var savingPresence by mutableStateOf(false)
+    override var savingPresence by mutableStateOf(false)
         private set
     /**
      * 通知の一時停止のシートを開いたときの停止の期限（停止していなければ null）。シートの項目はこの値で決め、開いている間に

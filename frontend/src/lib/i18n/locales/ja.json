@@ -2524,7 +2524,8 @@
       "permissionNeeded": "許可が必要",
       "stopped": "停止中",
       "swipeRecognized": "返信ジェスチャーを認識しました",
-      "swipeTry": "ここを左にスワイプして試す"
+      "swipeTry": "ここを左にスワイプして試す",
+      "savingPresence": "保存中…"
     },
     "bubble": {
       "self": "自分",

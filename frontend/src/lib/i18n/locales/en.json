@@ -2524,7 +2524,8 @@
       "permissionNeeded": "Permission needed",
       "stopped": "Off",
       "swipeRecognized": "Reply gesture recognized",
-      "swipeTry": "Swipe left here to try it"
+      "swipeTry": "Swipe left here to try it",
+      "savingPresence": "Saving…"
     },
     "bubble": {
       "self": "You",

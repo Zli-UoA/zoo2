@@ -2524,7 +2524,8 @@
       "permissionNeeded": "허가 필요",
       "stopped": "꺼짐",
       "swipeRecognized": "회답 손동작을 인식했습니다",
-      "swipeTry": "여기를 왼쪽으로 밀어 시험"
+      "swipeTry": "여기를 왼쪽으로 밀어 시험",
+      "savingPresence": "저장 중…"
     },
     "bubble": {
       "self": "나",

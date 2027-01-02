@@ -1762,6 +1762,152 @@ class PresenceHubTest {
     }
 
     @Test
+    fun theReconnectHoldAppliesBeforeTheFirstReadAndKeepsTheKnownPause() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        // 最初の読み込みが失敗した（設定を一度も読めていない）。
+        server.failProfile = true
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertFalse(hub.own.value.loaded)
+        hub.update(online = false, visible = true, interactive = true)
+        runCurrent()
+        assertTrue(hub.own.value.reconnectUnconfirmed, "読めていなくても、切断したら保留する")
+        // 知っている停止の値は、保留で書き換えない。
+        val until = testScheduler.currentTime + 60 * minute
+        hub.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5,
+            "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(until).toString()))
+        hub.update(online = true, visible = true, interactive = true, resync = true)
+        runCurrent()
+        assertTrue(hub.own.value.reconnectUnconfirmed)
+        assertEquals(until, hub.own.value.dndUntil)
+        hub.update(online = false, visible = true, interactive = true)
+        runCurrent()
+        assertEquals(until, hub.own.value.dndUntil)
+    }
+
+    @Test
+    fun aResyncThatStaysOnlineHoldsUntilAReadOfThisConnectionOrTheRoster() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        // オンラインのまま同期を張り直した（回線の切り替え）。読み込みが答えるまで保留する。
+        server.profileGate = CompletableDeferred()
+        val reads = server.reads().size
+        hub.update(online = true, visible = true, interactive = true, resync = true)
+        runCurrent()
+        assertTrue(hub.own.value.reconnectUnconfirmed)
+        assertEquals(reads + 1, server.reads().size, "張り直したら本人の設定を読む")
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        assertFalse(hub.own.value.reconnectUnconfirmed)
+        // 前面への復帰で張り直したときも、読み込みは 1 回で確かめる。
+        hub.update(online = true, visible = false, interactive = true)
+        runCurrent()
+        val before = server.reads().size
+        server.profileGate = CompletableDeferred()
+        hub.update(online = true, visible = true, interactive = true, resync = true)
+        runCurrent()
+        assertTrue(hub.own.value.reconnectUnconfirmed)
+        // 名簿が今の接続で同じ版を示したら、読み込みを待たずに確かめ済みにする。
+        hub.rosterSynced(5)
+        assertFalse(hub.own.value.reconnectUnconfirmed)
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        assertEquals(before + 1, server.reads().size)
+    }
+
+    @Test
+    fun aRosterVersionAheadAfterAReconnectIsReadAgainEveryThirtySecondsUntilOneAnswers() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        hub.update(online = false, visible = true, interactive = true)
+        runCurrent()
+        // 戻った後の読み込みが失敗し、名簿が版 6 を示した。その版の読み込みも失敗した。
+        server.failProfile = true
+        hub.update(online = true, visible = true, interactive = true)
+        runCurrent()
+        server.rev = 6
+        hub.rosterSynced(6)
+        runCurrent()
+        assertFalse(hub.own.value.reconnectUnconfirmed)
+        assertTrue(hub.own.value.behindRoster)
+        val reads = server.reads().size
+        advanceTimeBy(PRESENCE_HELD_READ_RETRY_MS)
+        runCurrent()
+        assertEquals(reads + 1, server.reads().size, "名簿の版に追いつくまで30秒ごとに読み直す")
+        server.failProfile = false
+        advanceTimeBy(PRESENCE_HELD_READ_RETRY_MS)
+        runCurrent()
+        assertFalse(hub.own.value.behindRoster)
+        val done = server.reads().size
+        advanceTimeBy(5 * minute)
+        runCurrent()
+        assertEquals(done, server.reads().size, "追いついたらやめる")
+    }
+
+    @Test
+    fun aFailedFirstReadIsRetriedEveryThirtySecondsWhileOnline() = runTest {
+        val server = Server(this)
+        server.rev = 5
+        server.failProfile = true
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        assertFalse(hub.own.value.loaded)
+        val reads = server.reads().size
+        advanceTimeBy(PRESENCE_HELD_READ_RETRY_MS)
+        runCurrent()
+        assertEquals(reads + 1, server.reads().size, "読めるまで30秒ごとに読み直す")
+        server.failProfile = false
+        advanceTimeBy(PRESENCE_HELD_READ_RETRY_MS)
+        runCurrent()
+        assertTrue(hub.own.value.loaded)
+        val done = server.reads().size
+        advanceTimeBy(5 * minute)
+        runCurrent()
+        assertEquals(done, server.reads().size)
+    }
+
+    @Test
+    fun anAnsweredReadThatCannotBeAdoptedKeepsRetryingTheUnknownPauseSave() = runTest {
+        // 版を返さない旧サーバー。
+        val server = Server(this)
+        val hub = hub(server)
+        hub.start(online = true, visible = true, interactive = true)
+        runCurrent()
+        server.failProfile = true
+        assertTrue(runCatching { hub.pauseNotifications(testScheduler.currentTime + 60 * minute) }.isFailure)
+        runCurrent()
+        assertTrue(hub.own.value.pauseUnsettled)
+        // 10秒後に読み直しが答えたが、読む間にほかの保存（ステータスなど）の応答を採用したので、この答えは使えない。
+        advanceTimeBy(10 * second)
+        server.failProfile = false
+        server.profileGate = CompletableDeferred()
+        val read = async { hub.loadOwn(fresh = true) }
+        runCurrent()
+        hub.adoptProfile(obj("presence_override" to "auto"))
+        server.profileGate!!.complete(Unit)
+        server.profileGate = null
+        runCurrent()
+        read.await()
+        assertTrue(hub.own.value.pauseUnsettled, "採用できない答えでは保留を解かない")
+        val reads = server.reads().size
+        advanceTimeBy(PRESENCE_HELD_READ_RETRY_MS)
+        runCurrent()
+        assertEquals(reads + 1, server.reads().size, "まだ保留しているので、間隔を置いて読み直す")
+        assertFalse(hub.own.value.pauseUnsettled)
+    }
+
+    @Test
     fun anAnsweredReadCancelsTheHeldReadRetrySoALaterHoldWaitsTheFullInterval() = runTest {
         val server = Server(this)
         server.rev = 5

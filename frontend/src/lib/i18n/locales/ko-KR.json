@@ -2524,7 +2524,8 @@
       "permissionNeeded": "허용 필요",
       "stopped": "꺼짐",
       "swipeRecognized": "답장 제스처를 인식했습니다",
-      "swipeTry": "여기를 왼쪽으로 스와이프해 보세요"
+      "swipeTry": "여기를 왼쪽으로 스와이프해 보세요",
+      "savingPresence": "저장 중…"
     },
     "bubble": {
       "self": "나",

@@ -230,7 +230,7 @@ class AndroidNotificationsTest {
                 it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }.map { it.tag },
                 "再開より前に作られ、遅れて届いた行は出さない")
             // 次の停止が期限で終わったら（再開の時刻は null に戻る）、その期限を残す。
-            val second = System.currentTimeMillis() + 7_200_000
+            val second = System.currentTimeMillis() - 60_000
             f.app.presence.adoptProfile(obj("presence_override" to "auto",
                 "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(second).toString()))
             f.notifications.update(emptyList())
@@ -360,6 +360,74 @@ class AndroidNotificationsTest {
             f.notifications.update(rows)
             runCurrent()
             assertEquals(listOf(notificationTag("me", "after")), shownTags(f), "確かめた値（再開の後）で出す")
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun aConfirmedSettingWithoutAPauseCutsAKnownEndThatIsStillAhead() = runTest {
+        val f = Fixture(backgroundScope)
+        val prefs = org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("notification-pause", 0)
+        try {
+            // この端末は1時間の停止を知っていた。その間にほかの端末が期間を縮め、その停止は期限で終わった（停止も再開の
+            // 時刻もない設定が届く）。
+            val known = System.currentTimeMillis() + 3_600_000
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 5,
+                "dnd_until" to kotlinx.datetime.Instant.fromEpochMilliseconds(known).toString()))
+            f.notifications.update(emptyList())
+            assertEquals(known, prefs.getLong("https://zoo.test|me", -1))
+            val confirmedAt = System.currentTimeMillis()
+            f.app.presence.adoptProfile(obj("presence_override" to "auto", "profile_rev" to 7))
+            f.notifications.update(emptyList())
+            val end = prefs.getLong("https://zoo.test|me", -1)
+            assertTrue(end in confirmedAt..System.currentTimeMillis(), "確かめた時刻まで縮める: $end")
+            // その後に作られた行は出し、縮めた時刻より前（停止中だったかもしれない）の行は出さない。
+            f.notifications.update(listOf(rowAt("before", confirmedAt - 60_000), rowAt("after", System.currentTimeMillis() + 60_000)))
+            assertEquals(listOf(notificationTag("me", "after")), shownTags(f))
+        } finally {
+            f.close()
+        }
+    }
+
+    @Test @Config(sdk = [35])
+    fun aResyncThatStaysOnlineHoldsRowsUntilThePauseMadeElsewhereIsRead() = runTest {
+        val now = System.currentTimeMillis()
+        val until = kotlinx.datetime.Instant.fromEpochMilliseconds(now + 3_600_000).toString()
+        var pausedElsewhere = false
+        val gate = CompletableDeferred<Unit>()
+        val f = Fixture(backgroundScope, engine = MockEngine { request ->
+            if (request.method.value != "GET" || request.url.encodedPath != "/api/users/me/profile") {
+                return@MockEngine respondError(io.ktor.http.HttpStatusCode.ServiceUnavailable)
+            }
+            if (!pausedElsewhere) return@MockEngine respond(obj("presence_override" to "auto", "profile_rev" to 5).toString())
+            gate.await()
+            respond(obj("presence_override" to "auto", "profile_rev" to 6, "dnd_until" to until).toString())
+        })
+        fun waitFor(done: () -> Boolean) {
+            val end = System.currentTimeMillis() + 5_000
+            while (!done() && System.currentTimeMillis() < end) {
+                Thread.sleep(10)
+                runCurrent()
+            }
+            assertTrue(done())
+        }
+        try {
+            f.app.presence.start(online = true, visible = false, interactive = false)
+            waitFor { f.app.presence.settingsRev == 5L }
+            // オフラインにならずに同期を張り直した（回線の切り替え・前面への復帰）。その間にほかの端末で停止していた。
+            pausedElsewhere = true
+            f.app.update(f.app.env.copy(online = true), reconnect = true)
+            runCurrent()
+            val rows = listOf(rowAt("during", now + 1_000))
+            f.notifications.update(rows)
+            runCurrent()
+            assertTrue(shownTags(f).isEmpty(), "今の接続で本人の設定を確かめるまで出さない")
+            gate.complete(Unit)
+            waitFor { f.app.presence.own.value.dndUntil != null && !f.app.presence.own.value.reconnectUnconfirmed }
+            f.notifications.update(rows)
+            runCurrent()
+            assertTrue(shownTags(f).isEmpty())
         } finally {
             f.close()
         }

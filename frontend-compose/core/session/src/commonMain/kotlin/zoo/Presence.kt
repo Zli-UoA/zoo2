@@ -300,9 +300,18 @@ class PresenceHub(
         othersState.value = emptyMap()
     }
 
-    /** オンライン、アプリの前面（照会する画面が見えている）、端末の画面がオン。 */
-    fun update(online: Boolean, visible: Boolean, interactive: Boolean) {
+    /**
+     * オンライン、アプリの前面（照会する画面が見えている）、端末の画面がオン。[resync] は、Session が同期を張り直す
+     * （オンラインへの復帰、オンラインのままの再接続・回線の切り替え、前面への復帰）。張り直した同期では、名簿より先に
+     * 通知が同期することがあるので、今の接続で本人の設定を確かめるまで新着の判断を保留し、本人の設定を読む。
+     */
+    fun update(online: Boolean, visible: Boolean, interactive: Boolean, resync: Boolean = false) {
         if (!started || stopped) return
+        val held = resync && online
+        if (held && !ownState.value.reconnectUnconfirmed) {
+            connectionMark = readStarts
+            ownState.update { it.copy(reconnectUnconfirmed = true) }
+        }
         val wasOnline = this.online
         val wasVisible = this.visible
         val wasInteractive = this.interactive
@@ -360,6 +369,8 @@ class PresenceHub(
             // 相手の照会だけを止める（進行中の照会も取り消す）。本人の送信は続ける。
             cancelQuery()
         }
+        // 上で読み始めていなければ（オンラインのままの再接続）、ここで読む。読み込み中なら、その後の読み直しに任せる。
+        if (held) refreshOwn()
     }
 
     /** 画面オフで zoo が背面になった。次に前面に戻っても、zoo を開く操作に数えない（[update]）。 */
@@ -695,6 +706,8 @@ class PresenceHub(
             pauseUnknownSince?.let { since -> if (started > since && confirmed) pauseUnknownSince = null }
             markPauseUnsettled()
             if (confirmsConnection) ownState.update { if (it.reconnectUnconfirmed) it.copy(reconnectUnconfirmed = false) else it }
+            // 答えを採用できず（旧サーバーで読む間に保存があった、古い版）、まだ保留しているなら、間隔を置いて読み直す。
+            retryHeldRead()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -719,10 +732,14 @@ class PresenceHub(
     }
 
     /**
-     * 読み込みの答えを待って新着を保留している。結果の分からない停止の保存か、再接続の後に今の接続で設定を確かめていない
-     * （オンラインの間だけ。切断中は戻ったときに読む）。
+     * 読み込みの答えを待って新着を保留している。結果の分からない停止の保存か、オンラインの間に、本人の設定をまだ読めて
+     * いない・名簿で見た版に追いついていない・再接続の後に今の接続で確かめていない（切断中は戻ったときに読む）。
      */
-    private fun holdsRead(): Boolean = pauseUnknownSince != null || online && ownState.value.reconnectUnconfirmed
+    private fun holdsRead(): Boolean {
+        if (pauseUnknownSince != null) return true
+        val own = ownState.value
+        return online && (!own.loaded || own.behindRoster || own.reconnectUnconfirmed)
+    }
     private var heldReadTimer: Job? = null
 
     /** 本人のプロフィールの最新の版（この処理が受け取った版と、名簿・ステータスの保存から分かった版の新しいほう）。 */

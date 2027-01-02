@@ -24,6 +24,8 @@ interface SettingsContent : SettingsWindow {
      */
     /** [baseRev] は行を描いたときの本人の設定の版（保存の `base_rev`）。 */
     fun setManualAway(away: Boolean, baseRev: Long?)
+    /** 手動の離席・通知の一時停止を保存している（応答と「アクティブに変更」の送信を待つ間）。在席の行は押せない。 */
+    val savingPresence: Boolean
     /** 通知の一時停止のシートを開く。 */
     fun openNotificationPause()
 
@@ -53,8 +55,12 @@ interface SettingsContent : SettingsWindow {
         // シートと同じ表記（日をまたげば日付も、ロケールの12/24時間表記）にする。
         val notifications = if (until == null) app.t("userStatus.on") else app.t("userStatus.off") + " · " +
             app.t("userStatus.until", "time" to statusUntilTime(until, now, java.util.Locale.forLanguageTag(app.env.locale)))
+        val plain = toggle.replace("<strong>", "").replace("</strong>", "")
+        // 保存中は押せない行にし、保存中と示す（押しても保存しない操作を、押せるように見せない）。
+        val presence = if (savingPresence) SettingsEntry.Information("presence-saving", plain, app.t("android.settings.savingPresence"))
+            else SettingsEntry.Command(presenceRowId(own.manualAway, app.presence.settingsRev), plain, strongMarkup(toggle))
         return listOf(
-            SettingsEntry.Command(presenceRowId(own.manualAway, app.presence.settingsRev), toggle.replace("<strong>", "").replace("</strong>", ""), strongMarkup(toggle)),
+            presence,
             SettingsEntry.Destination("notification-pause", app.t("notifications.title"), notifications),
         )
     }
