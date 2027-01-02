@@ -1,3 +1,4 @@
+import { useStatusView } from "../profile/status-context";
 import { sidebarItemClassName } from "../ui/sidebar-row-styles";
 import { DropIndicator } from "./DropIndicator";
 import { useTranslation } from "react-i18next";
@@ -14,6 +15,7 @@ export function DmListItem({
   channel,
   label,
   avatarUrl,
+  peerId,
   active,
   unread = false,
   onOpen,
@@ -32,6 +34,7 @@ export function DmListItem({
   channel: ChannelRow;
   label: string;
   avatarUrl?: string | null;
+  peerId?: string;
   active: boolean;
   unread?: boolean;
   onOpen: () => void;
@@ -50,6 +53,7 @@ export function DmListItem({
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
 }) {
   const { t } = useTranslation();
+  const status = useStatusView();
   const group = isGroupDm(channel.channel_name);
   return (
     <div
@@ -103,9 +107,10 @@ export function DmListItem({
             <UsersIcon className="size-3.5" />
           </span>
         ) : (
-          <AppAvatar label={label} src={avatarUrl} size="sm" aria-hidden />
+          <AppAvatar userId={peerId} label={label} src={avatarUrl} size="sm" aria-hidden />
         )}
         <span className="min-w-0 flex-1 truncate">{label}</span>
+        {peerId && status?.emoji(peerId)}
         {channel.encrypted ? (
           // 同じ相手との平文の DM と暗号化 DM は別の項目になるので、開く前に区別できるようにする。
           <span

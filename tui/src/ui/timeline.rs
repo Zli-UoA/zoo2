@@ -82,6 +82,8 @@ pub fn build(messages: &[&Message], ctx: &Context, width: u16) -> Timeline {
         links: Vec::new(),
     };
     let today = Zoned::now().date();
+    // ステータスの期限は描くたびに端末の時計で判定する（期限切れは出さない）。
+    let now_utc = super::app::status::now_utc();
     let mut last_date = None;
     // 暗号化チャンネルで、読み込んだうちの暗号化したメッセージを見たか（#367）。
     // 最初のものの前に「ここから暗号化されています」の区切りを出し、それより後ろの、切り替える前の形の行
@@ -121,6 +123,7 @@ pub fn build(messages: &[&Message], ctx: &Context, width: u16) -> Timeline {
             message,
             created.as_ref(),
             today,
+            now_utc,
             ctx,
             unencrypted_after_encrypted,
             width - INDENT,
@@ -199,6 +202,7 @@ fn message_lines(
     message: &Message,
     created: Option<&Zoned>,
     today: jiff::civil::Date,
+    now_utc: DateTime,
     ctx: &Context,
     unencrypted_after_encrypted: bool,
     width: usize,
@@ -215,6 +219,14 @@ fn message_lines(
             Style::new().add_modifier(Modifier::BOLD),
         ),
     ];
+    // 一覧では絵文字だけを添える。文と期限はユーザーの詳細（U）で見る。
+    if let Some(status) = author
+        .and_then(|user| user.status_at(now_utc))
+        .filter(|status| !status.emoji.is_empty())
+    {
+        header.push(Span::raw(" "));
+        header.push(Span::raw(super::app::status::short_emoji(&status.emoji)));
+    }
     if author.is_some_and(|user| user.is_bot) {
         header.push(Span::styled(" [bot]", DIM));
     }

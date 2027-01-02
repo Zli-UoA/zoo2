@@ -1,0 +1,896 @@
+import { useSyncExternalStore, type ReactNode } from "react";
+import { Dialog, DialogContent, DialogTitle } from "../ui/dialog";
+import { SettingRow } from "../ui/control-panel";
+import { Switch } from "../ui/switch";
+import {
+  StatusContext,
+  liveStatus,
+  parseInstant,
+  useExpiryClock,
+  type StatusRow,
+} from "./status-context";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLinkItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
+} from "../ui/dropdown-menu";
+import { BellOff, Clock3, Globe2, Smile, UserPen, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Trans, useTranslation } from "react-i18next";
+import { useKitchenCatalog } from "../../hooks/useKitchenCatalog";
+import { kitchenParts } from "../../lib/emoji/kitchen";
+import { ReactionEmoji } from "../chat/messages/ReactionEmoji";
+import { ReactionPicker } from "../chat/messages/ReactionPicker";
+import { MfmAccountsProvider } from "../chat/messages/MfmAccounts";
+import { useAuthZAccounts } from "../../lib/emoji/accounts";
+import { isAvatarSource } from "../chat/AppIdentity";
+import { Avatar, AvatarBadge, AvatarFallback, AvatarImage } from "../ui/avatar";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { Select } from "../ui/select";
+
+export type StatusMember = {
+  id: string;
+  name: string;
+  handle: string;
+  avatarUrl?: string | null;
+  /** Unknown presence (not loaded or failed) shows no lamp. */
+  presence?: "active" | "away";
+  emoji: string;
+  text: string;
+  expiresAt: number | null;
+  /** Unset time zones omit the local time row. */
+  timeZone?: string;
+  /** The own profile revision this value comes from; saves send it as `base_rev`. */
+  rev?: number;
+};
+
+/** The status saved on the server, as answered (the editor judges the expiry when it shows it). */
+export type SavedStatus = { emoji: string; text: string; expiresAt: number | null };
+
+/**
+ * Another save landed first. `rev` is the current revision to save from after checking, and
+ * `current` the status saved now, shown next to the kept input.
+ */
+export class StatusConflictError extends Error {
+  constructor(
+    readonly rev: number,
+    readonly current: SavedStatus,
+  ) {
+    super("profile_conflict");
+    this.name = "StatusConflictError";
+  }
+}
+
+function Glyph({ emoji }: { emoji: string }) {
+  const { catalog } = useKitchenCatalog(!!kitchenParts(emoji));
+  return (
+    <span className="inline-flex max-w-full items-center overflow-hidden">
+      <ReactionEmoji emoji={emoji} catalog={catalog} />
+    </span>
+  );
+}
+
+function InlineGlyph({ emoji }: { emoji: string }) {
+  return (
+    <span className="inline-flex max-w-10 align-middle">
+      <Glyph emoji={emoji} />
+    </span>
+  );
+}
+
+/** A row outside the shared roster has no place in the provider's clock, so it watches its own expiry. */
+function RowEmoji({ row, now, clock }: { row: StatusRow; now: number; clock: () => number }) {
+  const current = useExpiryClock([parseInstant(row.status_expires_at)], now, clock);
+  const { emoji } = liveStatus(row, current);
+  return emoji ? <InlineGlyph emoji={emoji} /> : null;
+}
+
+function Lamp({ member }: { member: StatusMember }) {
+  const { t } = useTranslation();
+  if (!member.presence) return null;
+  return (
+    <AvatarBadge presence={member.presence}>
+      <span className="sr-only">
+        {member.presence === "active" ? t("userStatus.active") : t("userStatus.away")}
+      </span>
+    </AvatarBadge>
+  );
+}
+function StatusAvatar({ member, large = false }: { member: StatusMember; large?: boolean }) {
+  return (
+    <Avatar size={large ? "lg" : "default"}>
+      {isAvatarSource(member.avatarUrl) && <AvatarImage src={member.avatarUrl} alt="" />}
+      <AvatarFallback>{member.name.slice(0, 1)}</AvatarFallback>
+      <Lamp member={member} />
+    </Avatar>
+  );
+}
+
+function Identity({ member, large = false }: { member: StatusMember; large?: boolean }) {
+  return (
+    <>
+      <StatusAvatar member={member} large={large} />
+      <span className="flex min-w-0 flex-col items-start">
+        <span className="max-w-full truncate font-semibold">{member.name}</span>
+        <span className="max-w-full truncate text-xs text-muted-foreground">@{member.handle}</span>
+      </span>
+    </>
+  );
+}
+
+export function StatusMenu({
+  member,
+  now,
+  clock,
+  onEdit,
+  onManualAway,
+  pausedUntil,
+  onPause,
+  profileUrl,
+}: {
+  member: StatusMember;
+  now: number;
+  /** Current time for new pause deadlines; `now` may lag behind while nothing expires. */
+  clock: () => number;
+  onEdit: () => void;
+  /** The AuthZ page for the name and icon. The rail's avatar opened it before this menu. */
+  profileUrl?: string | null;
+  onManualAway?: (away: boolean) => void;
+  pausedUntil?: number | null;
+  onPause?: (until: number | null) => void;
+}) {
+  const { t } = useTranslation();
+  const active = member.presence === "active";
+  const paused = pausedUntil != null && pausedUntil > now;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={<Button variant="ghost" size="icon-touch" />}
+        aria-label={t("userStatus.menu", { name: member.name })}
+      >
+        <StatusAvatar member={member} />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="top"
+        align="start"
+        sideOffset={8}
+        className="w-80 max-w-[calc(100vw-1rem)]"
+      >
+        <div className="flex items-center gap-3 p-3 text-sm">
+          <Identity member={member} large />
+        </div>
+        <DropdownMenuItem onClick={onEdit}>
+          <span className="flex w-full min-w-0 items-center gap-2 rounded-md border border-input bg-background px-3 py-2 text-muted-foreground">
+            <span className="flex max-w-10">
+              {member.emoji ? <Glyph emoji={member.emoji} /> : <Smile />}
+            </span>
+            <span className="truncate">{t("userStatus.update")}</span>
+          </span>
+        </DropdownMenuItem>
+        {profileUrl && (
+          <DropdownMenuLinkItem href={profileUrl}>
+            <span className="flex items-center gap-2 px-2 py-1.5">
+              <UserPen />
+              {t("auth.profile")}
+            </span>
+          </DropdownMenuLinkItem>
+        )}
+        {(onManualAway || onPause) && <DropdownMenuSeparator />}
+        {onManualAway && (
+          <DropdownMenuItem onClick={() => onManualAway(active)}>
+            <span className="px-2 py-1.5 whitespace-normal">
+              {active ? (
+                <Trans i18nKey="userStatus.setAway" components={{ strong: <strong /> }} />
+              ) : (
+                <Trans i18nKey="userStatus.setActive" components={{ strong: <strong /> }} />
+              )}
+            </span>
+          </DropdownMenuItem>
+        )}
+        {onPause && (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger>
+              <span className="flex flex-1 items-center justify-between gap-2 px-2 py-1.5">
+                {t("notifications.title")}
+                <span className="flex items-center gap-1.5 text-muted-foreground">
+                  {paused && <BellOff />}
+                  {paused ? t("userStatus.off") : t("userStatus.on")}
+                </span>
+              </span>
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              {paused && (
+                <>
+                  <DropdownMenuItem onClick={() => onPause(null)}>
+                    {t("userStatus.resume")}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                </>
+              )}
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>{t("userStatus.pause")}</DropdownMenuLabel>
+                {(
+                  [
+                    [30, t("userStatus.minutes30")],
+                    [60, t("userStatus.hours1")],
+                    [120, t("userStatus.hours2")],
+                  ] as const
+                ).map(([minutes, label]) => (
+                  <DropdownMenuItem
+                    key={minutes}
+                    onClick={() => onPause(clock() + minutes * 60000)}
+                  >
+                    <span className="py-1">{label}</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuGroup>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function localTime(timestamp: number, locale: string, timeZone?: string) {
+  return new Intl.DateTimeFormat(locale, {
+    timeZone,
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZoneName: "shortOffset",
+  }).format(timestamp);
+}
+
+function StatusEditor({
+  member,
+  shared,
+  clock,
+  saving,
+  onSave,
+  onCancel,
+}: {
+  member: StatusMember;
+  /** The shared status clock's time. It moves back with a wall clock corrected on wake-up. */
+  shared: number;
+  /** Read at each render so relative expiries start from the moment of editing. */
+  clock: () => number;
+  /** This editor's save is in flight. */
+  saving: boolean;
+  onSave: (next: StatusMember) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const { t } = useTranslation();
+  const now = clock();
+  const [picker, setPicker] = useState(false);
+  const [failed, setFailed] = useState<"failed" | "conflict" | "cleared" | null>(null);
+  // The revision the editor opened with, not the one that arrives while editing: a change saved
+  // elsewhere meanwhile must make this save fail instead of being overwritten.
+  const [baseRev, setBaseRev] = useState(member.rev);
+  // The status saved elsewhere, shown after a conflict until the user copies it into the input.
+  const [conflict, setConflict] = useState<SavedStatus | null>(null);
+  // "Keep" means the deadline shown when editing started (or the one copied from a conflict),
+  // not whatever the own value becomes after a conflict.
+  const [kept, setKept] = useState(member.expiresAt);
+  // The shared clock follows the own value, which may no longer carry these deadlines (another
+  // device saved without one). Re-render when they pass so "keep" and the conflict panel update.
+  // Based on the shared clock, so a wall clock set back on wake-up re-arms this timer too.
+  useExpiryClock([kept, conflict?.expiresAt ?? null], shared, clock);
+  // While saving, the inputs are disabled (as on Android and in the TUI): a change made after
+  // sending would not be saved, and closing on success would drop it.
+  // After a failure, return focus to the input, which lost it when it was disabled.
+  const [refocus, setRefocus] = useState(false);
+  useEffect(() => {
+    if (!refocus || saving) return;
+    setRefocus(false);
+    textInput.current?.focus();
+  }, [refocus, saving]);
+  // Keep the input when saving fails so the user can retry.
+  const save = async (next: StatusMember, clearing = false) => {
+    setFailed(null);
+    try {
+      await onSave({ ...next, rev: baseRev });
+    } catch (error) {
+      if (error instanceof StatusConflictError) {
+        // The next save starts from the value now shown, after the user has checked it.
+        setBaseRev(error.rev);
+        const current = error.current;
+        if (clearing) {
+          // A rejected clear stays a clear: empty the input so saving again sends the clear,
+          // not the value from before it.
+          setEmoji("");
+          setText("");
+          setExpiry("never");
+          const at = clock();
+          const live = current.expiresAt !== null && current.expiresAt <= at ? null : current;
+          if (!live?.emoji && !live?.text) {
+            // Nothing to compare: the saved status is already unset.
+            setConflict(null);
+            setFailed("cleared");
+            setRefocus(true);
+            return;
+          }
+        }
+        setConflict(current);
+        setFailed("conflict");
+      } else {
+        setFailed("failed");
+      }
+      setRefocus(true);
+    }
+  };
+  const [emoji, setEmoji] = useState(member.emoji);
+  const [text, setText] = useState(member.text);
+  const textInput = useRef<HTMLInputElement>(null);
+
+  const [picked, setExpiry] = useState(member.expiresAt ? "keep" : "never");
+  const keepAt = kept !== null && kept > now ? kept : null;
+  // If the current status expires while editing, "keep" disappears from the list. Save what the
+  // list then shows (its first choice) instead of treating the missing deadline as "never".
+  const expiry = picked === "keep" && keepAt === null ? "30" : picked;
+  const [custom, setCustom] = useState("");
+  const tooLong = Array.from(text).length > 100;
+  // Relative choices count from the given moment: rendering for the preview, submit for saving.
+  const expiryFrom = (at: number) => {
+    const end = new Date(at);
+    end.setHours(24, 0, 0, 0);
+    return expiry === "keep"
+      ? keepAt
+      : expiry === "never"
+        ? null
+        : expiry === "today"
+          ? end.getTime()
+          : expiry === "custom"
+            ? Date.parse(custom)
+            : at + Number(expiry) * 60000;
+  };
+  const expiresAt = expiryFrom(now);
+  const hasStatus = !!(emoji || text.trim());
+  return (
+    <form
+      className="flex flex-col gap-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const at = clock();
+        const next = expiryFrom(at);
+        if (hasStatus && next !== null && !(next > at)) {
+          setFailed("failed");
+          return;
+        }
+        // Saving empty text and emoji clears the status, the same as the clear button.
+        void save(
+          {
+            ...member,
+            emoji,
+            text: text.trim(),
+            expiresAt: hasStatus ? next : null,
+          },
+          !hasStatus,
+        );
+      }}
+    >
+      <div className="space-y-2">
+        <h3 className="font-semibold">{t("userStatus.status")}</h3>
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-label={t("reactions.tabEmoji")}
+            disabled={saving}
+            onClick={() => setPicker(true)}
+          >
+            {emoji ? <Glyph emoji={emoji} /> : <Smile />}
+          </Button>
+          <ReactionPicker open={picker} onOpenChange={setPicker} onSelect={setEmoji} />
+          <Input
+            ref={textInput}
+            className="min-w-0 flex-1"
+            aria-label={t("userStatus.status")}
+            aria-invalid={tooLong}
+            disabled={saving}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={t("userStatus.placeholder")}
+          />
+          {emoji && (
+            <Button
+              type="button"
+              size="icon"
+              variant="ghost"
+              aria-label={t("userStatus.removeEmoji")}
+              disabled={saving}
+              onClick={() => setEmoji("")}
+            >
+              <X />
+            </Button>
+          )}
+        </div>
+        {tooLong && (
+          <span role="alert" className="text-xs text-destructive">
+            {Array.from(text).length} / 100
+          </span>
+        )}
+      </div>
+      <label className="grid gap-2">
+        {t("userStatus.expiry")}
+        <Select
+          className="w-full"
+          disabled={!hasStatus || saving}
+          value={expiry}
+          onChange={(e) => setExpiry(e.target.value)}
+        >
+          {keepAt && <option value="keep">{t("userStatus.keep")}</option>}
+          <option value="30">{t("userStatus.halfHour")}</option>
+          <option value="60">{t("userStatus.hour")}</option>
+          <option value="today">{t("userStatus.today")}</option>
+          <option value="custom">{t("userStatus.custom")}</option>
+          <option value="never">{t("userStatus.never")}</option>
+        </Select>
+      </label>
+      {expiry === "custom" && hasStatus && (
+        <Input
+          type="datetime-local"
+          aria-label={t("userStatus.custom")}
+          value={custom}
+          disabled={saving}
+          required
+          onChange={(e) => setCustom(e.target.value)}
+        />
+      )}
+      <p className="text-xs text-muted-foreground">{t("userStatus.visibility")}</p>
+      {failed === "cleared" ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t("userStatus.alreadyCleared")}
+        </p>
+      ) : (
+        failed && (
+          <p role="alert" className="text-sm text-destructive">
+            {failed === "conflict" ? t("userStatus.conflict") : t("userStatus.saveFailed")}
+          </p>
+        )
+      )}
+      {conflict && (
+        <SavedElsewhere
+          status={conflict}
+          now={now}
+          disabled={saving}
+          onUse={() => {
+            // Continue in the input. Move focus before the panel (and this button) goes away:
+            // otherwise the dialog moves focus from the removed button to itself on the next
+            // frame, and what the user has started typing by then stops reaching the input.
+            textInput.current?.focus();
+            // Judge the expiry when copying, as shown: an expired status copies as unset.
+            const at = clock();
+            const live = conflict.expiresAt !== null && conflict.expiresAt <= at ? null : conflict;
+            setEmoji(live?.emoji ?? "");
+            setText(live?.text ?? "");
+            setKept(live?.expiresAt ?? null);
+            setExpiry(live?.expiresAt ? "keep" : "never");
+            setConflict(null);
+            setFailed(null);
+          }}
+        />
+      )}
+      <div className="flex flex-wrap justify-end gap-2">
+        {(member.text || member.emoji) && (
+          <Button
+            className="mr-auto"
+            type="button"
+            variant="ghost"
+            disabled={saving}
+            onClick={() => void save({ ...member, emoji: "", text: "", expiresAt: null }, true)}
+          >
+            {t("userStatus.clear")}
+          </Button>
+        )}
+        <Button type="button" variant="ghost" onClick={onCancel}>
+          {t("common.cancel")}
+        </Button>
+        <Button
+          type="submit"
+          disabled={saving || tooLong || (hasStatus && expiresAt !== null && !(expiresAt > now))}
+        >
+          {t("common.save")}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+/** After a conflict: the status saved now, next to the kept input, with a way to start from it. */
+function SavedElsewhere({
+  status,
+  now,
+  disabled,
+  onUse,
+}: {
+  status: SavedStatus;
+  now: number;
+  disabled: boolean;
+  onUse: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const live = status.expiresAt !== null && status.expiresAt <= now ? null : status;
+  return (
+    <section
+      aria-label={t("userStatus.savedNow")}
+      className="space-y-2 rounded-lg bg-muted p-4 text-sm"
+    >
+      <h3 className="text-xs font-medium text-muted-foreground">{t("userStatus.savedNow")}</h3>
+      <div className="flex flex-wrap items-start gap-2 font-medium">
+        {live?.emoji && <Glyph emoji={live.emoji} />}
+        <span className="whitespace-pre-wrap wrap-anywhere">
+          {live?.text || (!live?.emoji && t("userStatus.unset"))}
+        </span>
+      </div>
+      {live?.expiresAt && (
+        <p className="flex items-center gap-2 text-xs text-muted-foreground">
+          <Clock3 className="size-4" />
+          {t("userStatus.until", { time: localTime(live.expiresAt, i18n.language) })}
+        </p>
+      )}
+      <div className="flex justify-end">
+        <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={onUse}>
+          {t("userStatus.useSaved")}
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+function ProfileStatus({ member, now }: { member: StatusMember; now: number }) {
+  const { t, i18n } = useTranslation();
+  return (
+    <div className="space-y-3 text-sm">
+      <div className="space-y-2 rounded-lg bg-muted p-4">
+        <h3 className="text-xs font-medium text-muted-foreground">{t("userStatus.status")}</h3>
+        <div className="flex flex-wrap items-start gap-2 font-medium">
+          {member.emoji && <Glyph emoji={member.emoji} />}
+          <span className="whitespace-pre-wrap wrap-anywhere">
+            {member.text || (!member.emoji && t("userStatus.unset"))}
+          </span>
+        </div>
+        {member.expiresAt && (
+          <p className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Clock3 className="size-4" />
+            {t("userStatus.until", {
+              time: localTime(member.expiresAt, i18n.language),
+            })}
+          </p>
+        )}
+      </div>
+      {member.timeZone && (
+        <div className="flex items-center gap-3">
+          <Globe2 className="size-5 text-muted-foreground" />
+          <div className="min-w-0 wrap-anywhere">
+            <h3 className="text-xs text-muted-foreground">
+              {t("userStatus.local")} · {member.timeZone}
+            </h3>
+            <p className="mt-1 font-medium tabular-nums">
+              {localTime(now, i18n.language, member.timeZone)}
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The status of a user outside the shared roster (no shared channel). Read once when the profile
+ * is shown, through the profile API that checks who may see it. Until the answer it shows that it
+ * is loading, not "unset"; a failure offers a retry.
+ */
+function OutsideProfileStatus({
+  userId,
+  load,
+  now: shared,
+  clock,
+}: {
+  userId: string;
+  load: (userId: string, signal: AbortSignal) => Promise<StatusRow>;
+  /** The shared status clock. It moves on wake-up, so the expiry is judged again then. */
+  now: number;
+  clock: () => number;
+}) {
+  const [row, setRow] = useState<StatusRow | "loading" | "failed">("loading");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    setRow("loading");
+    const controller = new AbortController();
+    load(userId, controller.signal).then(
+      (value) => {
+        if (!controller.signal.aborted) setRow(value);
+      },
+      () => {
+        if (!controller.signal.aborted) setRow("failed");
+      },
+    );
+    return () => controller.abort();
+  }, [userId, load, attempt]);
+  const loaded = typeof row === "object" ? row : null;
+  const now = useExpiryClock([parseInstant(loaded?.status_expires_at)], shared, clock);
+  if (loaded) {
+    return (
+      <ProfileStatus
+        member={{ id: userId, name: "", handle: "", ...liveStatus(loaded, now) }}
+        now={now}
+      />
+    );
+  }
+  return (
+    <PendingProfileStatus
+      retry={row === "failed" ? () => setAttempt((value) => value + 1) : undefined}
+    />
+  );
+}
+
+/** A profile status not known yet: loading, or (with `retry`) failed to load. Never "unset". */
+function PendingProfileStatus({ retry }: { retry?: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <div className="space-y-2 rounded-lg bg-muted p-4 text-sm">
+      <h3 className="text-xs font-medium text-muted-foreground">{t("userStatus.status")}</h3>
+      {retry ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p role="alert" className="text-destructive">
+            {t("userStatus.loadFailed")}
+          </p>
+          <Button type="button" variant="outline" size="sm" onClick={retry}>
+            {t("userStatus.retry")}
+          </Button>
+        </div>
+      ) : (
+        <p role="status" className="text-muted-foreground">
+          {t("common.loading")}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function readDeviceZone() {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
+function observeDeviceZone(refresh: () => void) {
+  // Browsers have no common timezonechange event. Check locally while visible.
+  const check = () => {
+    if (!document.hidden) refresh();
+  };
+  const timer = window.setInterval(check, 60000);
+  window.addEventListener("focus", check);
+  window.addEventListener("pageshow", check);
+  document.addEventListener("visibilitychange", check);
+  return () => {
+    window.clearInterval(timer);
+    window.removeEventListener("focus", check);
+    window.removeEventListener("pageshow", check);
+    document.removeEventListener("visibilitychange", check);
+  };
+}
+function manualOnly() {
+  return () => {};
+}
+
+/** The device time zone, re-read locally while automatic mode is on. */
+export function useDeviceZone(manualZone: string | null) {
+  return useSyncExternalStore(
+    manualZone === null ? observeDeviceZone : manualOnly,
+    manualZone === null ? readDeviceZone : () => manualZone,
+  );
+}
+
+function ZoneSettings({
+  zone,
+  manual,
+  onChange,
+}: {
+  zone: string;
+  manual: boolean;
+  onChange: (zone: string | null) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingRow icon={<Globe2 />} label={t("userStatus.zone")} description={t("userStatus.public")}>
+      <div className="flex flex-col items-end gap-2 text-sm">
+        <label className="flex items-center gap-2">
+          {t("userStatus.auto")}
+          <Switch
+            aria-label={t("userStatus.auto")}
+            checked={!manual}
+            onCheckedChange={(checked) => onChange(checked ? null : zone)}
+          />
+        </label>
+        {manual ? (
+          <Select
+            aria-label={t("userStatus.zone")}
+            value={zone}
+            onChange={(e) => onChange(e.target.value)}
+          >
+            {Array.from(new Set([zone, "UTC", ...Intl.supportedValuesOf("timeZone")])).map(
+              (value) => (
+                <option key={value}>{value}</option>
+              ),
+            )}
+          </Select>
+        ) : (
+          <span className="text-muted-foreground">{zone}</span>
+        )}
+      </div>
+    </SettingRow>
+  );
+}
+
+export function UserStatusProvider({
+  members,
+  selfId,
+  now,
+  clock = Date.now,
+  children,
+  onSave,
+  onManualAway,
+  onPause,
+  pausedUntil,
+  zone,
+  selfLoad,
+  profileUrl,
+  loadProfile,
+  rosterSynced = true,
+}: {
+  members: StatusMember[];
+  selfId: string;
+  /** The AuthZ page for the name and icon, linked from the own menu. */
+  profileUrl?: string | null;
+  /**
+   * Reads the status of a user outside `members` when their profile is opened. Only once the
+   * roster has synced (`rosterSynced`): before that, a co-member's row may simply not have arrived.
+   */
+  loadProfile?: (userId: string, signal: AbortSignal) => Promise<StatusRow>;
+  /** The roster (`members`) has finished its first network sync. Defaults to true. */
+  rosterSynced?: boolean;
+  /** The own status is not known yet; the editor opens once it is. */
+  selfLoad?: { state: "loading" | "failed"; retry: () => void };
+  now: number;
+  children: ReactNode;
+  /** Wall clock for new deadlines. Stories pass a fixed time. */
+  clock?: () => number;
+  /** Rejects when saving fails; the editor stays open with the input. */
+  onSave: (member: StatusMember) => Promise<void>;
+  onManualAway?: (away: boolean) => void;
+  onPause?: (until: number | null) => void;
+  pausedUntil?: number | null;
+  /** Time zone setting shown only in Settings. */
+  zone?: { value: string; manual: boolean; onChange: (zone: string | null) => void };
+}) {
+  const { t } = useTranslation();
+  const [editing, setEditing] = useState(false);
+  // Saving lives here so closing and reopening the editor cannot start a second save before
+  // the first answer: a later PATCH must not land before an earlier one.
+  const [session, setSession] = useState(0);
+  const sessionRef = useRef(0);
+  const [savingIn, setSavingIn] = useState<number | null>(null);
+  const savingRef = useRef(false);
+  // The dialog renders outside the shell, so it supplies the shared account list itself: the
+  // emoji picker searches account emojis and saved `:@name:` statuses resolve to images.
+  const accounts = useAuthZAccounts();
+  const byId = new Map(
+    members.map((member) => {
+      return [
+        member.id,
+        member.expiresAt !== null && member.expiresAt <= now
+          ? { ...member, emoji: "", text: "", expiresAt: null }
+          : member,
+      ] as const;
+    }),
+  );
+  const me = byId.get(selfId);
+  if (!me) return children;
+  return (
+    <StatusContext.Provider
+      value={{
+        account: (
+          <StatusMenu
+            member={me}
+            now={now}
+            clock={clock}
+            onEdit={() => {
+              sessionRef.current += 1;
+              setSession(sessionRef.current);
+              setEditing(true);
+            }}
+            onManualAway={onManualAway}
+            pausedUntil={pausedUntil}
+            onPause={onPause}
+            profileUrl={profileUrl}
+          />
+        ),
+        settings: zone && (
+          <ZoneSettings zone={zone.value} manual={zone.manual} onChange={zone.onChange} />
+        ),
+        badge: (id) => {
+          const member = byId.get(id);
+          return member && <Lamp member={member} />;
+        },
+        emoji: (id, row) => {
+          const member = byId.get(id);
+          if (!member) return row ? <RowEmoji row={row} now={now} clock={clock} /> : null;
+          return member.emoji ? <InlineGlyph emoji={member.emoji} /> : null;
+        },
+        profile: (id) => {
+          const member = byId.get(id);
+          if (member) return <ProfileStatus member={member} now={now} />;
+          if (!loadProfile) return null;
+          // Wait for the roster first, so a co-member's row arriving late is not fetched again.
+          if (!rosterSynced) return <PendingProfileStatus />;
+          return (
+            <OutsideProfileStatus key={id} userId={id} load={loadProfile} now={now} clock={clock} />
+          );
+        },
+      }}
+    >
+      {children}
+      <MfmAccountsProvider accounts={accounts}>
+        <Dialog open={editing} onOpenChange={setEditing}>
+          <DialogContent>
+            <DialogTitle>{t("userStatus.edit")}</DialogTitle>
+            {savingIn !== null && savingIn !== session ? (
+              // Reopened while saving: start from the answer, not from the value before it.
+              <p role="status" className="text-sm text-muted-foreground">
+                {t("userStatus.saving")}
+              </p>
+            ) : selfLoad?.state === "loading" ? (
+              <p role="status" className="text-sm text-muted-foreground">
+                {t("common.loading")}
+              </p>
+            ) : selfLoad ? (
+              <div className="flex flex-col gap-4">
+                <p role="alert" className="text-sm text-destructive">
+                  {t("userStatus.loadFailed")}
+                </p>
+                <div className="flex justify-end">
+                  <Button type="button" onClick={selfLoad.retry}>
+                    {t("userStatus.retry")}
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <StatusEditor
+                member={me}
+                shared={now}
+                clock={clock}
+                saving={savingIn !== null}
+                onCancel={() => setEditing(false)}
+                onSave={async (next) => {
+                  if (savingRef.current) return;
+                  const opened = sessionRef.current;
+                  savingRef.current = true;
+                  setSavingIn(opened);
+                  try {
+                    await onSave(next);
+                    // Close only the editor that saved, not one reopened in the meantime.
+                    if (sessionRef.current === opened) setEditing(false);
+                  } finally {
+                    savingRef.current = false;
+                    setSavingIn(null);
+                  }
+                }}
+              />
+            )}
+          </DialogContent>
+        </Dialog>
+      </MfmAccountsProvider>
+    </StatusContext.Provider>
+  );
+}

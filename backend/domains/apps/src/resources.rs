@@ -5,7 +5,7 @@ use super::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{MatchedPath, Path, State},
     middleware,
     routing::{delete, get, patch, post},
 };
@@ -258,20 +258,42 @@ pub fn router(state: &AppState) -> Router<AppState> {
             )),
         )
 }
-async fn my_profile(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
+/// Status columns as readers should see them: an expired status is empty even before maintenance clears it.
+const LIVE_STATUS: &str = "'status_text',CASE WHEN u.status_expires_at<=now() THEN '' ELSE u.status_text END,'status_emoji',CASE WHEN u.status_expires_at<=now() THEN '' ELSE u.status_emoji END,'status_expires_at',CASE WHEN u.status_expires_at<=now() THEN NULL ELSE u.status_expires_at END";
+async fn own_profile(tx: &mut toasty::Transaction<'_>, user: &str) -> Result<Value, AppError> {
+    one(tx,&format!("SELECT json_build_object('id',u.id,'profile_rev',u.profile_rev,'display_name',u.display_name,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{{}}')::jsonb,'presence',COALESCE(e.presence,'away'),'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',e.dnd_until)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[user]).await
+}
+async fn my_profile(
+    State(s): State<AppState>,
+    a: Actor,
+    route: MatchedPath,
+) -> Result<Json<Value>, AppError> {
     a.require("users:read")?;
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    let mut v=one(&mut tx,"SELECT json_build_object('id',u.id,'display_name',u.display_name,'status_text',u.status_text,'status_emoji',u.status_emoji,'status_expires_at',u.status_expires_at,'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'preferences',COALESCE(e.preferences,'{}')::jsonb,'presence',COALESCE(e.presence,'away'),'presence_override',COALESCE(e.presence_override,'auto'),'dnd_until',e.dnd_until)::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1",&[&a.user.id]).await?;
-    if a.principal
-        .as_ref()
-        .is_some_and(|p| !p.scopes.iter().any(|s| s == "preferences:read"))
+    let v = own_profile(&mut tx, &a.user.id).await?;
+    Ok(Json(readable_own_profile(&a, app_api(&a, &route), v)))
+}
+/// Whether the App rules apply: an App's token, or the App API (`/api/apps/v1/*`) whoever calls it.
+/// The handlers are shared with the routes for people, so the route decides too, not the caller
+/// alone (docs/user-status.md).
+fn app_api(a: &Actor, route: &MatchedPath) -> bool {
+    a.principal.is_some() || route.as_str().starts_with("/api/apps/v1/")
+}
+/// The own profile as `a` may read it: under the App rules, the private settings need
+/// `preferences:read` (a person's own sign-in on the App API has no scopes, so it gets none).
+/// GET and the 409 of a save from an older `base_rev` both answer through this.
+fn readable_own_profile(a: &Actor, app: bool, mut v: Value) -> Value {
+    if app
+        && a.principal
+            .as_ref()
+            .is_none_or(|p| !p.scopes.iter().any(|s| s == "preferences:read"))
     {
         for key in ["preferences", "presence_override", "dnd_until"] {
             v.as_object_mut().unwrap().remove(key);
         }
     }
-    Ok(Json(v))
+    v
 }
 async fn user_profile(
     State(s): State<AppState>,
@@ -282,7 +304,7 @@ async fn user_profile(
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
     a.visible_user(&mut tx, &id).await?;
-    let v=one(&mut tx,"SELECT json_build_object('id',u.id,'user_name',u.user_name,'display_name',u.display_name,'avatar_url',u.avatar_url,'status_text',u.status_text,'status_emoji',u.status_emoji,'status_expires_at',u.status_expires_at,'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'presence',COALESCE(e.presence,'away'))::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1",&[&id]).await?;
+    let v=one(&mut tx,&format!("SELECT json_build_object('id',u.id,'user_name',u.user_name,'display_name',u.display_name,'avatar_url',u.avatar_url,{LIVE_STATUS},'fields',u.profile_fields::jsonb,'guest_kind',u.guest_kind,'presence',COALESCE(e.presence,'away'))::text FROM users u LEFT JOIN user_event_settings e ON e.user_id=u.id WHERE u.id=$1"),&[&id]).await?;
     Ok(Json(v))
 }
 #[derive(Deserialize)]
@@ -298,6 +320,9 @@ struct Profile {
     presence: Option<String>,
     #[serde(default, deserialize_with = "present_value")]
     dnd_until: Option<Value>,
+    /// The `profile_rev` the client edited from. A different current revision means another save
+    /// landed first: nothing is written and the answer is 409 `profile_conflict`.
+    base_rev: Option<i64>,
 }
 fn present_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
@@ -317,8 +342,10 @@ fn timestamp(v: &Value) -> Result<String, AppError> {
 async fn profile(
     State(s): State<AppState>,
     a: Actor,
+    route: MatchedPath,
     Json(b): Json<Profile>,
 ) -> Result<Json<Value>, AppError> {
+    let app = app_api(&a, &route);
     if b.display_name.is_some()
         || b.status_text.is_some()
         || b.status_emoji.is_some()
@@ -329,6 +356,10 @@ async fn profile(
     }
     if b.preferences.is_some() || b.presence.is_some() || b.dnd_until.is_some() {
         a.require("preferences:write")?;
+    }
+    // A conflict answers with the current profile, so `base_rev` needs the scope that GET needs.
+    if b.base_rev.is_some() {
+        a.require("users:read")?;
     }
     if let Some(name) = &b.display_name {
         s.host.validate_display_name(name)?;
@@ -356,6 +387,20 @@ async fn profile(
         &[&a.user.id],
     )
     .await?;
+    // Checked under the row lock, so a delayed save cannot overwrite a later one.
+    if let Some(base) = b.base_rev
+        && old["profile_rev"].as_i64() != Some(base)
+    {
+        let mut extra = serde_json::Map::new();
+        let current = own_profile(&mut tx, &a.user.id).await?;
+        extra.insert("profile".into(), readable_own_profile(&a, app, current));
+        return Err(AppError::Coded {
+            status: axum::http::StatusCode::CONFLICT,
+            code: "profile_conflict",
+            message: "profile_conflict".into(),
+            extra,
+        });
+    }
     if old["is_bot"] == true && b.display_name.is_some() {
         return Err(AppError::Forbidden(
             "Manage a bot's display name through its App profile".into(),
@@ -390,12 +435,32 @@ async fn profile(
         }
     }
     let expires = b.status_expires_at.as_ref().map(timestamp).transpose()?;
-    let body = json!({"display_name":b.display_name,"status_text":b.status_text,"status_emoji":b.status_emoji,"status_expires_at":expires,"fields":b.fields});
-    let v = s
-        .host
-        .update_profile(&mut tx, &a.user.id, &body.to_string())
-        .await?
-        .ok_or_else(resource_not_found)?;
+    // Interactive clients offer only future expiries. Apps keep their existing contract.
+    if !app
+        && let Some(at) = expires.as_deref().filter(|at| !at.is_empty())
+        && at
+            .parse::<jiff::Timestamp>()
+            .is_ok_and(|at| at <= jiff::Timestamp::now())
+    {
+        return Err(AppError::BadRequest(
+            "Status expiry must be in the future".into(),
+        ));
+    }
+    let writes_user = b.display_name.is_some()
+        || b.status_text.is_some()
+        || b.status_emoji.is_some()
+        || b.status_expires_at.is_some()
+        || b.fields.is_some();
+    let v = if writes_user {
+        let body = json!({"display_name":b.display_name,"status_text":b.status_text,"status_emoji":b.status_emoji,"status_expires_at":expires,"fields":b.fields});
+        s.host
+            .update_profile(&mut tx, &a.user.id, &body.to_string())
+            .await?
+            .ok_or_else(resource_not_found)?
+    } else {
+        // Settings-only changes must not touch users, which every roster Shape replicates.
+        one(&mut tx,"SELECT json_build_object('id',id,'status_text',status_text,'status_emoji',status_emoji,'fields',profile_fields::jsonb)::text FROM users WHERE id=$1",&[&a.user.id]).await?
+    };
     if b.preferences.is_some() || b.presence.is_some() || b.dnd_until.is_some() {
         let dnd = b.dnd_until.as_ref().map(timestamp).transpose()?;
         let settings = json!({"preferences":b.preferences,"presence":b.presence,"dnd_until":dnd});
@@ -403,6 +468,12 @@ async fn profile(
             .update_event_preferences(&mut tx, &a.user.id, &settings.to_string())
             .await?;
     }
+    // Interactive clients get the saved state, including expiry and presence settings.
+    let v = if !app {
+        own_profile(&mut tx, &a.user.id).await?
+    } else {
+        v
+    };
     tx.commit().await?;
     Ok(Json(v))
 }

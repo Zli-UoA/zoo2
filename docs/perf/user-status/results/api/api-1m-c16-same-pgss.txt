@@ -1,0 +1,8 @@
+408 | 0.000 | 674.747 | 4499.59 | SELECT row_to_json(u)::text FROM users u WHERE id=$1 FOR UPD
+408 | 0.000 | 69.168 | 115.62 | UPDATE users SET display_name=COALESCE($2::jsonb->>'display_
+408 | 0.000 | 0.101 | 0.24 | SELECT json_build_object('id',u.id,'profile_rev',u.profile_r
+408 | 0.000 | 0.052 | 0.23 | SELECT json_build_object('disabled',EXISTS(SELECT 1 FROM use
+958 | 0.000 | 0.000 | 0.01 | BEGIN
+21 | 0.000 | 0.020 | 0.03 | SELECT json_build_object('attempts',attempts)::text FROM dis
+31 | 0.000 | 0.012 | 0.03 | UPDATE user_event_settings SET presence='away' WHERE presenc
+550 | 0.000 | 0.001 | 0.00 | COMMIT

@@ -119,6 +119,7 @@ export function ThreadParticipantsDialog({
           >
             {visible.map((participant) => (
               <MemberRow
+                userId={participant.id}
                 key={participant.id}
                 label={participantLabel(participant)}
                 avatarUrl={participant.avatar_url}

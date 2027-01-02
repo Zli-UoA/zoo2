@@ -35,6 +35,19 @@ export function useUsers(enabled = true) {
   });
 }
 
+/**
+ * 共有名簿（users Shape）の初回ネットワーク同期が終わったか。保存済みの行だけでも isReady に
+ * なるため、名簿の値を確定として扱う前（本人のステータスの編集など）にこれを待つ。
+ */
+export function useUsersNetworkSynced(enabled = true) {
+  const { users, namespace } = useCollections();
+  const demand = useMemo(
+    () => (enabled ? collectionDemand(namespace, "users") : null),
+    [enabled, namespace],
+  );
+  return useInitialNetworkSync(users, demand);
+}
+
 /** 全ユーザーが必要な画面専用。起動時の全件購読を避けるため、ここだけが allUsers Shape を使う。 */
 export function useAllUsers(enabled = true) {
   const { allUsers } = useCollections();

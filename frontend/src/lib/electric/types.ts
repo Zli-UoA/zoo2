@@ -26,6 +26,12 @@ export type UserRow = {
   bot_mentionable?: boolean;
   /** 利用者から DM を始められる Bot（承認済み・dm_enabled・通知専用でない）。暗号化 DM には入れない。 */
   bot_dm_enabled?: boolean;
+  /** ステータス。期限切れでも清掃まで残るため、表示側で status_expires_at を判定する。 */
+  status_text?: string | null;
+  status_emoji?: string | null;
+  status_expires_at?: TimestampString | null;
+  /** 本人のプロフィールの版（int8 は文字列で届く）。保存のたびに増え、どの保存の反映かを判定する。 */
+  profile_rev?: string | null;
   created_at: TimestampString;
   updated_at: TimestampString | null;
 };

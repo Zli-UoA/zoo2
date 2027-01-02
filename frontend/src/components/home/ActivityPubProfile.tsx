@@ -1,3 +1,4 @@
+import { useStatusView } from "../profile/status-context";
 import { coalescedRefresh } from "../../lib/coalescedRefresh";
 import { ActivityPubProfileDetails } from "./ActivityPubProfileDetails";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -31,6 +32,7 @@ export function ActivityPubProfile({
   actorId: string;
   avatarUrls: ReadonlyMap<string, string | null | undefined>;
 }) {
+  const status = useStatusView();
   const { t } = useTranslation();
   const { config } = useCollections();
   const { currentUserId } = useCurrentUser();
@@ -91,6 +93,7 @@ export function ActivityPubProfile({
             account={account}
             avatar={
               <ActivityPubAvatar
+                localUserId={account.remote ? undefined : account.id}
                 name={account.display_name || account.user_name}
                 avatar={account.avatar}
                 avatarUrl={
@@ -103,6 +106,7 @@ export function ActivityPubProfile({
               />
             }
           />
+          {!account.remote && status?.profile(account.id)}
           <div className="flex flex-wrap items-center gap-3">
             {account.remote ? (
               <Button

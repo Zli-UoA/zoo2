@@ -1,3 +1,4 @@
+import { useStatusView, type StatusRow } from "../profile/status-context";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -8,6 +9,7 @@ import { AppAvatar, openApp } from "./AppIdentity";
  * （`ThreadParticipantsDialog`）で、アバター・名前・「作成者」「あなた」の印をそろえる。
  */
 export function MemberRow({
+  userId,
   label,
   avatarUrl,
   isBot = false,
@@ -16,7 +18,11 @@ export function MemberRow({
   isMe = false,
   badge,
   actions,
+  user,
 }: {
+  userId: string;
+  /** Roster row used when the user is outside the shared users Shape. */
+  user?: StatusRow;
   label: string;
   avatarUrl?: string | null;
   isBot?: boolean;
@@ -30,17 +36,20 @@ export function MemberRow({
   /** 行の右端の操作（キックなど）。 */
   actions?: ReactNode;
 }) {
+  const status = useStatusView();
   const { t } = useTranslation();
   return (
     <li className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-accent/60">
-      <AppAvatar label={label} isBot={isBot} src={avatarUrl} size="sm" />
+      <AppAvatar userId={userId} label={label} isBot={isBot} src={avatarUrl} size="sm" />
       <span className="min-w-0 flex-1 truncate text-sm">
         {isBot && appId ? (
           <button type="button" onClick={() => openApp(appId)}>
             {label} <span className="text-xs text-muted-foreground">APP</span>
           </button>
         ) : (
-          label
+          <>
+            {label} {status?.emoji(userId, user)}
+          </>
         )}
       </span>
       {badge}

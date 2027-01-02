@@ -682,6 +682,7 @@ erDiagram
       text status_text
       text status_emoji
       timestamptz status_expires_at
+      bigint profile_rev
       text profile_fields
     }
     users }o--o| apps : users_app_id_fkey

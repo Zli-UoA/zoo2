@@ -1,3 +1,4 @@
+import { useStatusView } from "../profile/status-context";
 import { useTranslation } from "react-i18next";
 import { PlusIcon, UsersIcon } from "lucide-react";
 import { cn } from "cn";
@@ -54,6 +55,7 @@ export function DmSection({
   className?: string;
 }) {
   const { t } = useTranslation();
+  const status = useStatusView();
   const { locale } = useLocale();
 
   const labels = useMemo(
@@ -122,6 +124,7 @@ export function DmSection({
                 onClick={onOpenSelf}
               >
                 <AppAvatar
+                  userId={me?.id}
                   label={me ? userLabel(me) : t("dms.selfNotes")}
                   src={me?.avatar_url}
                   size="sm"
@@ -130,6 +133,7 @@ export function DmSection({
                 <span className="min-w-0 flex-1 truncate">
                   {me ? t("dms.selfName", { name: userLabel(me) }) : t("dms.selfNotes")}
                 </span>
+                {me && status?.emoji(me.id)}
               </button>
             ) : null}
             {showSelfRow && selfFailed ? (
@@ -147,6 +151,7 @@ export function DmSection({
               const peer = users.find((user) => user.id === peerId);
               return (
                 <DmListItem
+                  peerId={peerId}
                   key={channel.id}
                   channel={channel}
                   label={labels.get(channel.id) ?? t("dms.untitled")}

@@ -1,0 +1,6 @@
+## [2] UPDATE users (status set, expiry +1h) with triggers
+  rows*loops=  30000 (rows=30000 loops=1)  Bitmap Index Scan on app_deliveries_hourly_count  <- SELECT COALESCE((SELECT events FROM app_event_limits WHERE installatio
+  rows*loops=  30000 (rows=30000 loops=1)  Bitmap Heap Scan on app_deliveries  <- SELECT COALESCE((SELECT events FROM app_event_limits WHERE installatio
+## [4] settings update (presence away + dnd)
+  rows*loops=  30000 (rows=30000 loops=1)  Bitmap Index Scan on app_deliveries_hourly_count  <- SELECT COALESCE((SELECT events FROM app_event_limits WHERE installatio
+  rows*loops=  30000 (rows=30000 loops=1)  Bitmap Heap Scan on app_deliveries  <- SELECT COALESCE((SELECT events FROM app_event_limits WHERE installatio

@@ -1,3 +1,4 @@
+import { useStatusView } from "../profile/status-context";
 import { SipPanel } from "../sip/SipPanel";
 import { useWorkspaceEmojis } from "../../lib/emoji/workspace";
 import { ExternalLink } from "../ui/external-link";
@@ -66,12 +67,13 @@ import { joinUrl } from "../../lib/config";
 import { ConfirmActionDialog } from "../ui/confirm-action-dialog";
 import { PaneHeader } from "./PaneHeader";
 import { LogoutButton } from "../auth/LogoutSetting";
-import { accountProfileUrl } from "../../lib/oidc/accountUrl";
+import { ownProfileUrl } from "../../lib/oidc/accountUrl";
 import { useAppUpdateAvailable } from "../../lib/pwa/update-available";
 import { useSip } from "../sip/SipProvider";
 import { LAB_FEATURES } from "../../lib/labs";
 
 export function ZooSettings() {
+  const status = useStatusView();
   const { t, i18n } = useTranslation();
   const munhwaoFilterEnabled = useSyncExternalStore(
     subscribeMunhwaoFilterPreference,
@@ -90,9 +92,7 @@ export function ZooSettings() {
   const { isAdmin, currentUserId } = useCurrentUser();
   const sip = useSip();
   const updateAvailable = useAppUpdateAvailable();
-  const profileUrl = config.oidc
-    ? accountProfileUrl(config.oidc.issuer, isDesktopSession() ? null : window.location.origin)
-    : null;
+  const profileUrl = ownProfileUrl(config.oidc);
   const available = (id: SettingsTab) => {
     if (id === "account") return homeVisible || !!config.oidc;
     if (id === "admin") return isAdmin;
@@ -222,6 +222,7 @@ export function ZooSettings() {
                     <ExternalLink href={profileUrl}>{t("auth.profile")}</ExternalLink>
                   </SettingsSection>
                 ) : null}
+                {status?.settings}
                 {homeVisible ? <ActivityPubSettings key={currentUserId} /> : null}
                 {config.oidc ? (
                   <div className="mt-6 overflow-hidden rounded-lg border border-destructive/50">
