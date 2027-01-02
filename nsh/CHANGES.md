@@ -1,3 +1,11 @@
+# Zoo NSH 0.1.1
+
+Bug fixes for Zoo NSH.
+
+- Keep the selected channel-list tab (All / Unread / Threads) when opening a channel on a narrow screen and after restarting.
+- Retry suspended Electric Shape requests when the app returns from the background so loading finishes after resume.
+- Load older messages in batches of 50 when scrolling up, using the existing `messages` Shape connection's subset snapshot.
+
 # Zoo NSH 0.1.0
 
 Initial release of Zoo NSH, a Native Shell client for Zoo.

@@ -1,12 +1,12 @@
 {
   "name": "Zoo NSH",
   "id": "works.zli.zoo.nsh",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "icon.svg",
   "schemes": [
     "works.zli.zoo.nsh"
   ],
-  "build": 1,
+  "build": 2,
   "nsh": ">=0.12.0, <0.13",
   "updater": {
     "url": "https://github.com/Zli-UoA/zoo2/releases/download/nsh-updater/latest.json",

@@ -268,9 +268,10 @@ test("updates device notification permission, settings, keyword delivery and DND
   const liveWaiters: ((response: unknown) => void)[] = [];
   const deliverLive = (messages: unknown[]) => {
     const response = shapeResponse(messages);
-    const waiter = liveWaiters.shift();
-    if (waiter) waiter(response);
-    else queuedLive.push(response);
+    // 前面復帰で Shape を張り直すと、中断した要求の待ち手が残る。新しい要求も同じ応答を受け取る。
+    const waiters = liveWaiters.splice(0);
+    for (const waiter of waiters) waiter(response);
+    if (waiters.length === 0) queuedLive.push(response);
   };
   const liveResponse = () =>
     queuedLive.length > 0

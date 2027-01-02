@@ -15,7 +15,7 @@ import { type ThemeTopic } from "../admin";
 import { secretStore } from "../secureStore";
 import { NativePushController, apnsEnvironment, apnsRegistrationId, randomSecretHex, type NativePushState } from "../nativePush";
 import { asString, parseJsonObject, type ApubNotification, type AttachmentDisplay, type Channel, type DecryptedMessage, type EncryptedAttachmentInfo, type LinkPreviewData, type Message, type NotificationItem, type NotificationKeyword, type NotificationLevel, type PendingSend, type ReadState, type RecoveredSend, type User, type WorkspaceEmoji } from "../types";
-import { defaultPrefs, newId } from "./contract";
+import { REAUTH_CACHE_KEY, defaultPrefs, newId } from "./contract";
 import { createAdminApi } from "./adminApi";
 import { createAppsApi } from "./appsApi";
 import { createSipApiMethods } from "./sipApiMethods";
@@ -50,6 +50,7 @@ import { createEmojiRuntime } from "./emojiRuntime";
 import { createApiHelpers } from "./apiHelpers";
 import { createLoginAndPrefs } from "./loginAndPrefs";
 import { createSessionMutableState } from "./state";
+import { reconnectShapeStreams } from "../electric";
 import type { DeviceFlowState, EncryptedAttachmentLoadCode, EncryptedAttachmentLoadResult, LoginPrefs, Phase, SasEntry, Session } from "./contract";
 
 export function createSession(): Session {
@@ -97,6 +98,8 @@ export function createSession(): Session {
   const channelsUpToDate = signal(false);
   const channelUsersUpToDate = signal(false);
   const messagesUpToDate = signal(false);
+  const messagesHasOlder = signal(false);
+  const messagesLoadingOlder = signal(false);
   const recovering = signal(false);
   const deviceFlow = signal<DeviceFlowState | null>(null);
   const browserLoginUrl = signal<string | null>(null);
@@ -172,6 +175,9 @@ export function createSession(): Session {
     loginErrorMessage,
     savePrefs,
     saveAuth,
+    claimRefreshToken,
+    releaseRefreshTokenClaim,
+    recoverRefreshAuth,
     cleanOidcSettings,
   } = createLoginAndPrefs({
       browserLoginUrl,
@@ -198,6 +204,7 @@ export function createSession(): Session {
     authHeaders,
     ensureAccessToken,
     refreshCurrentAuth,
+    interruptAuthRefresh,
     handleUnauthorized,
     expireSession,
     parseApiError,
@@ -209,7 +216,15 @@ export function createSession(): Session {
       auth,
       getCallController: callControllerRef,
       cancelPendingLogin,
+      claimRefreshToken,
+      releaseRefreshTokenClaim,
+      disconnectSip: disconnectSipRef,
       getClearCachedState: clearCachedStateRef,
+      getPersistCache: persistCacheRef,
+      getPreserveReauthInputs: preserveReauthInputsRef,
+      getRestoreReauthInputs: () => restoreReauthInputsRef,
+      getMergeReauthCache: () => mergeReauthCacheRef,
+      removeCacheStorage: removeCacheStorageRef,
       getNativePushController: nativePushControllerRef,
       getStopSubscriptions: stopSubscriptionsRef,
       isCurrent,
@@ -218,6 +233,7 @@ export function createSession(): Session {
       notificationKeywords,
       phase,
       saveAuth,
+      setReauthCacheKey: setReauthCacheKeyRef,
       sessionState,
   });
 
@@ -618,6 +634,8 @@ export function createSession(): Session {
       messageRows,
       messages,
       messagesUpToDate,
+      messagesHasOlder,
+      messagesLoadingOlder,
       navigateToChannelLink,
       notice,
       notificationKeywords,
@@ -761,6 +779,9 @@ export function createSession(): Session {
     confirmPendingSends,
     persistCache,
     schedulePersist,
+    preserveReauthInputs,
+    restoreReauthInputs,
+    mergeReauthCache,
   } = createCacheRuntime({
       activeChannelId,
       apiFetch,
@@ -842,6 +863,8 @@ export function createSession(): Session {
       messageRows,
       messages,
       messagesUpToDate,
+      messagesHasOlder,
+      messagesLoadingOlder,
       nativePushController,
       notifications,
       optimisticIds,
@@ -864,6 +887,7 @@ export function createSession(): Session {
     applyShapeBatch,
     spawnShape,
     loadThreadMessages,
+    loadOlderMessages,
     fetchActiveMessageRow,
   } = createShapeRuntime({
       apiFetch,
@@ -883,6 +907,8 @@ export function createSession(): Session {
       messageRows,
       messages,
       messagesUpToDate,
+      messagesHasOlder,
+      messagesLoadingOlder,
       notice,
       notificationRows,
       notifyActiveMessageChanged: updateActiveLinkedMessage,
@@ -966,6 +992,7 @@ export function createSession(): Session {
       callController,
       cancelPendingLogin,
       clearCachedState,
+      confirmPendingSends,
       deviceFlow,
       flushPendingNotificationPress,
       isCurrent,
@@ -973,13 +1000,18 @@ export function createSession(): Session {
       loginErrorMessage,
       me,
       notice,
+      parseCache,
+      pendingSends,
       phase,
       recovering,
       refreshReadStates,
       refreshThemeTopics,
+      restoreCache,
+      restoreReauthInputs: restoreReauthInputsRef,
       saveAuth,
       savePrefs,
       schedulePersist,
+      selectChannelInternal,
       sessionState,
       sipController,
       startE2ee,
@@ -1016,6 +1048,48 @@ export function createSession(): Session {
 
   function clearCachedStateRef(): (removeStorage: boolean) => void {
     return clearCachedState;
+  }
+
+  function persistCacheRef(): () => Promise<void> {
+    return () => persistCache();
+  }
+
+  function preserveReauthInputsRef(): (cacheKey: string | null) => boolean {
+    return preserveReauthInputs;
+  }
+
+  function restoreReauthInputsRef(cacheKey: string | null): boolean {
+    return restoreReauthInputs(cacheKey);
+  }
+
+  async function mergeReauthCacheRef(cacheKey: string | null): Promise<void> {
+    await mergeReauthCache(cacheKey);
+  }
+
+  function disconnectSipRef(): void {
+    sipController.disconnect();
+  }
+
+  async function removeCacheStorageRef(cacheKey: string | null): Promise<void> {
+    if (!cacheKey) return;
+    try {
+      await Storage.removeItem(cacheKey);
+    } catch {
+      // キャッシュを削除できなくてもログアウト・ログイン画面への遷移は続ける。
+    }
+  }
+
+  async function setReauthCacheKeyRef(key: string | null): Promise<void> {
+    sessionState.reauthCacheKey = key;
+    try {
+      if (key) {
+        await Storage.setItem(REAUTH_CACHE_KEY, key);
+      } else {
+        await Storage.removeItem(REAUTH_CACHE_KEY);
+      }
+    } catch {
+      // 印を保存できなくても、この起動中は sessionState で照合する。
+    }
   }
 
   function nativePushControllerRef(): NativePushController {
@@ -1076,7 +1150,9 @@ export function createSession(): Session {
       phase,
       recovering,
       refreshNotificationPermissionInternal,
+      recoverRefreshAuth,
       restoreCache,
+      restoreReauthInputs: restoreReauthInputsRef,
       saveAuth,
       savePrefs,
       selectChannelInternal,
@@ -1257,6 +1333,8 @@ export function createSession(): Session {
     channels,
     memberships,
     messages,
+    messagesHasOlder,
+    messagesLoadingOlder,
     activeChannelId,
     threadRootId,
     threadRoot,
@@ -1415,8 +1493,13 @@ export function createSession(): Session {
     isChannelEncrypted,
 
     selectChannel: selectChannelInternal,
+    loadOlderMessages,
 
     openThread: openThreadInternal,
+    reconnectShapes: () => {
+      reconnectShapeStreams();
+      interruptAuthRefresh();
+    },
 
     authorName: authorNameOf,
     authorAvatar: authorAvatarOf,

@@ -67,6 +67,9 @@ export interface CacheRuntime {
   confirmPendingSends: () => Promise<void>;
   persistCache: (trimmed?: boolean) => Promise<void>;
   schedulePersist: () => void;
+  preserveReauthInputs: (cacheKey: string | null) => boolean;
+  restoreReauthInputs: (cacheKey: string | null) => boolean;
+  mergeReauthCache: (cacheKey: string | null) => Promise<void>;
 }
 
 export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
@@ -754,6 +757,147 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
     }, 300);
   }
 
+  function preserveReauthInputs(cacheKey: string | null): boolean {
+    if (!cacheKey) {
+      sessionState.reauthInputs = null;
+      return false;
+    }
+    const existing =
+      sessionState.reauthInputs?.cacheKey === cacheKey
+        ? sessionState.reauthInputs
+        : null;
+    const savedDrafts: Record<string, string> = { ...(existing?.drafts ?? {}) };
+    let hasNonPersistableInputs = existing?.hasNonPersistableInputs ?? false;
+    for (const [key, value] of Object.entries(drafts())) {
+      if (value !== "") {
+        savedDrafts[key] = value;
+        if (!isPersistableDraftKey(key)) hasNonPersistableInputs = true;
+      }
+    }
+    const savedPending: Record<string, PendingSend> = {
+      ...(existing?.pendingSends ?? {}),
+    };
+    for (const [id, pending] of Object.entries(pendingSends())) {
+      if (pending.text !== "" || pending.attachments.length > 0) {
+        savedPending[id] = pending;
+        if (!isPersistableDraftKey(pending.key)) hasNonPersistableInputs = true;
+      }
+    }
+    const savedRecovered: Record<string, RecoveredSend> = {
+      ...(existing?.recoveredSends ?? {}),
+    };
+    for (const [key, recovered] of Object.entries(recoveredSends())) {
+      if (recovered.text !== "" || (recovered.attachments?.length ?? 0) > 0) {
+        savedRecovered[key] = recovered;
+        if (!isPersistableDraftKey(key)) hasNonPersistableInputs = true;
+      }
+    }
+    const attachmentCounts: Record<string, number> = {
+      ...(existing?.attachmentCounts ?? {}),
+    };
+    for (const [key, count] of composerAttachmentCounts) {
+      if (count > 0) {
+        attachmentCounts[key] = count;
+        if (!isPersistableDraftKey(key)) hasNonPersistableInputs = true;
+      }
+    }
+    const hasAny =
+      Object.keys(savedDrafts).length > 0 ||
+      Object.keys(savedPending).length > 0 ||
+      Object.keys(savedRecovered).length > 0 ||
+      Object.keys(attachmentCounts).length > 0;
+    sessionState.reauthInputs = hasAny
+      ? {
+          cacheKey,
+          drafts: savedDrafts,
+          pendingSends: savedPending,
+          recoveredSends: savedRecovered,
+          attachmentCounts,
+          hasNonPersistableInputs,
+        }
+      : null;
+    return hasNonPersistableInputs;
+  }
+
+  async function mergeReauthCache(cacheKey: string | null): Promise<void> {
+    if (!cacheKey) return;
+    try {
+      const existing = parseCache(await Storage.getItem(cacheKey));
+      if (!existing) return;
+      const mergedDrafts: Record<string, string> = { ...existing.drafts };
+      for (const [key, value] of Object.entries(drafts())) {
+        if (value !== "" && isPersistableDraftKey(key) && !(key in mergedDrafts)) {
+          mergedDrafts[key] = value;
+        }
+      }
+      const mergedPending: PendingSend[] = [...(existing.pendingSends ?? [])];
+      const pendingIds = new Set(mergedPending.map((pending) => pending.id));
+      for (const pending of Object.values(pendingSends())) {
+        if (
+          !pendingIds.has(pending.id) &&
+          (pending.text !== "" || pending.attachments.length > 0) &&
+          isPersistableDraftKey(pending.key)
+        ) {
+          mergedPending.push({
+            ...pending,
+            status: pending.status === "failed" ? "failed" : "sending",
+            attachments: pending.attachments.map((attachment) => ({ ...attachment })),
+          });
+        }
+      }
+      const mergedRecovered: Record<string, RecoveredSend> = {
+        ...existing.recoveredSends,
+      };
+      for (const [key, recovered] of Object.entries(recoveredSends())) {
+        if (
+          !(key in mergedRecovered) &&
+          !(recovered.text === "" && (recovered.attachments?.length ?? 0) === 0) &&
+          isPersistableDraftKey(key)
+        ) {
+          mergedRecovered[key] = {
+            id: recovered.id,
+            text: recovered.text,
+            attachment_ids: [...recovered.attachment_ids],
+            ...(recovered.attachments && recovered.attachments.length > 0
+              ? { attachments: recovered.attachments.map((attachment) => ({ ...attachment })) }
+              : {}),
+          };
+        }
+      }
+      await Storage.setItem(
+        cacheKey,
+        JSON.stringify({
+          ...existing,
+          drafts: mergedDrafts,
+          pendingSends: mergedPending,
+          recoveredSends: mergedRecovered,
+          savedAt: Date.now(),
+        } satisfies CacheData),
+      );
+    } catch {
+      // 共有キャッシュを読めない・書けない場合も退避済みのメモリー入力で復元する。
+    }
+  }
+
+  function restoreReauthInputs(cacheKey: string | null): boolean {
+    const preserved = sessionState.reauthInputs;
+    sessionState.reauthInputs = null;
+    if (!preserved || !cacheKey || preserved.cacheKey !== cacheKey) return false;
+    if (Object.keys(preserved.drafts).length > 0) {
+      drafts.update((current) => ({ ...current, ...preserved.drafts }));
+    }
+    if (Object.keys(preserved.pendingSends).length > 0) {
+      pendingSends.update((current) => ({ ...current, ...preserved.pendingSends }));
+    }
+    if (Object.keys(preserved.recoveredSends).length > 0) {
+      recoveredSends.update((current) => ({ ...current, ...preserved.recoveredSends }));
+    }
+    for (const [key, count] of Object.entries(preserved.attachmentCounts)) {
+      composerAttachmentCounts.set(key, count);
+    }
+    return true;
+  }
+
   return {
     restoreUser,
     restoreChannel,
@@ -775,5 +919,8 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
     confirmPendingSends,
     persistCache,
     schedulePersist,
+    preserveReauthInputs,
+    restoreReauthInputs,
+    mergeReauthCache,
   };
 }

@@ -1,6 +1,6 @@
 import { openUrl, Storage } from "nsh";
 import { authStorageKey, parseStoredAuth, trimBaseUrl, validateDevSettings, validateOidcSettings } from "../auth";
-import type { DevSettings, OidcSettings, StoredAuth } from "../auth";
+import type { DevSettings, OidcSettings, OidcStoredAuth, StoredAuth } from "../auth";
 import { CallController } from "../call";
 import { CALL_SOUNDS_KEY, parseCallSoundsEnabled } from "../callSounds";
 import { CALL_AUDIO_DEVICES_STORAGE_KEY, CALL_AUDIO_PROCESSING_STORAGE_KEY, normalizeMeshAudioProcessing } from "../meshMedia";
@@ -9,11 +9,28 @@ import { secretStore } from "../secureStore";
 import { SipController } from "../sip";
 import { asString, parseJsonObject } from "../types";
 import type { Channel, PendingSend, User } from "../types";
-import { DEVICE_NOTIFICATIONS_KEY, LEGACY_CACHE_KEY, PREFS_KEY, TRANSLATION_KEY, cacheStorageKey, knownAuthUserId, loadPendingE2eeDeletions, newId, parsePrefs, savePendingE2eeDeletions } from "./contract";
+import { DEVICE_NOTIFICATIONS_KEY, LEGACY_CACHE_KEY, PREFS_KEY, REAUTH_CACHE_KEY, TRANSLATION_KEY, cacheStorageKey, knownAuthUserId, loadPendingE2eeDeletions, newId, parsePrefs, savePendingE2eeDeletions } from "./contract";
 import type { CacheData, DeviceFlowState, LoginPrefs, Phase, Session } from "./contract";
 import { t } from "nsh/i18n";
 import type { Signal } from "nsh";
+import type { RefreshClaimResult } from "./loginAndPrefs";
 import type { SessionMutableState } from "./state";
+
+const LOGOUT_NETWORK_TIMEOUT_MS = 3000;
+
+async function withinTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), Math.max(0, ms));
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
 
 export interface AuthMethodsDeps {
   auth: Signal<StoredAuth | null>;
@@ -42,9 +59,11 @@ export interface AuthMethodsDeps {
   pendingSends: Signal<Record<string, PendingSend>>;
   phase: Signal<Phase>;
   recovering: Signal<boolean>;
+  recoverRefreshAuth: (expected: OidcStoredAuth) => Promise<RefreshClaimResult>;
+  restoreReauthInputs: (cacheKey: string | null) => boolean;
   refreshNotificationPermissionInternal: () => Promise<void>;
   restoreCache: (cache: CacheData) => void;
-  saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<void>;
+  saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean>;
   savePrefs: () => Promise<void>;
   selectChannelInternal: (channelId: string | null) => void;
   sessionState: SessionMutableState;
@@ -87,6 +106,8 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
     pendingSends,
     phase,
     recovering,
+    recoverRefreshAuth,
+    restoreReauthInputs,
     refreshNotificationPermissionInternal,
     restoreCache,
     saveAuth,
@@ -109,6 +130,7 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
       void (async () => {
         let prefsRaw: string | null = null;
         let authRaw: string | null = null;
+        let reauthRaw: string | null = null;
         let translationRaw: string | null = null;
         let notificationsRaw: string | null = null;
         let callSoundsRaw: string | null = null;
@@ -117,6 +139,7 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
         try {
           prefsRaw = await Storage.getItem(PREFS_KEY);
           authRaw = await secretStore().read(authStorageKey());
+          reauthRaw = await Storage.getItem(REAUTH_CACHE_KEY);
           translationRaw = await Storage.getItem(TRANSLATION_KEY);
           notificationsRaw = await Storage.getItem(DEVICE_NOTIFICATIONS_KEY);
           callSoundsRaw = await Storage.getItem(CALL_SOUNDS_KEY);
@@ -150,10 +173,39 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
         await refreshNotificationPermissionInternal();
         if (!isCurrent()) return;
         loginPrefs.set(parsePrefs(prefsRaw));
-        const stored = parseStoredAuth(authRaw);
+        sessionState.reauthCacheKey = reauthRaw;
+        let stored = parseStoredAuth(authRaw);
         if (!stored) {
+          if (reauthRaw) notice.set("Your session expired. Please sign in again.");
           phase.set("login");
           return;
+        }
+        if (
+          stored.mode === "oidc" &&
+          stored.tokens.refresh_token &&
+          stored.refreshTokenUnknown === true
+        ) {
+          const recovered = await recoverRefreshAuth(stored);
+          if (!isCurrent()) return;
+          if (recovered.status === "reloaded") {
+            stored = recovered.auth;
+          } else {
+            const knownUserId = knownAuthUserId(stored);
+            const cacheKey = knownUserId ? cacheStorageKey(stored, knownUserId) : null;
+            if (cacheKey) {
+              sessionState.reauthCacheKey = cacheKey;
+              try {
+                await Storage.setItem(REAUTH_CACHE_KEY, cacheKey);
+              } catch {
+                // 印を保存できなくても、この起動中は sessionState で照合する。
+              }
+            }
+            await saveAuth(null, stored);
+            if (!isCurrent()) return;
+            notice.set("Your session expired. Please sign in again.");
+            phase.set("login");
+            return;
+          }
         }
         if (callSoundsEnabled()) void ensureCallSoundsLoaded();
         const expectedUserId = knownAuthUserId(stored);
@@ -180,6 +232,14 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
           restoreCache(verifiedCache);
           auth.set(stored);
           sessionState.cacheUserId = verifiedCache.userId;
+          if (sessionState.reauthCacheKey) {
+            sessionState.reauthCacheKey = null;
+            try {
+              await Storage.removeItem(REAUTH_CACHE_KEY);
+            } catch {
+              // 印を削除できなくても、復元済みのキャッシュは使う。
+            }
+          }
           deviceFlow.set(null);
           browserLoginUrl.set(null);
           loginBusy.set(false);
@@ -283,41 +343,85 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
     async logout() {
       cancelPendingLogin();
       sessionState.pendingNotificationPress = null;
+      sessionState.loggingOut = true;
       const manager = sessionState.e2eeManager;
       const current = auth();
       const currentMe = me();
-      if (manager && current && currentMe) {
-        const base = trimBaseUrl(current.apiBaseUrl);
-        const userId = currentMe.id;
-        const deleted = await deleteE2eeDevice(manager.deviceId);
-        if (!deleted) {
-          const list = await loadPendingE2eeDeletions();
-          const next = list.filter(
-            (item) =>
-              !(item.baseUrl === base && item.userId === userId && item.deviceId === manager.deviceId),
-          );
-          next.push({ baseUrl: base, userId, deviceId: manager.deviceId });
-          await savePendingE2eeDeletions(next);
+      const cacheUserId = currentMe?.id ?? sessionState.cacheUserId;
+      const cacheKey =
+        (current && cacheUserId ? cacheStorageKey(current, cacheUserId) : null) ??
+        sessionState.reauthCacheKey;
+      const deadline = Date.now() + LOGOUT_NETWORK_TIMEOUT_MS;
+      const remaining = () => Math.max(0, deadline - Date.now());
+      try {
+        if (manager && current && currentMe) {
+          const base = trimBaseUrl(current.apiBaseUrl);
+          const userId = currentMe.id;
+          let deleted = false;
+          try {
+            deleted =
+              (await withinTimeout(deleteE2eeDevice(manager.deviceId), remaining())) === true;
+          } catch {
+            deleted = false;
+          }
+          if (!deleted) {
+            const list = await loadPendingE2eeDeletions();
+            const next = list.filter(
+              (item) =>
+                !(item.baseUrl === base && item.userId === userId && item.deviceId === manager.deviceId),
+            );
+            next.push({ baseUrl: base, userId, deviceId: manager.deviceId });
+            await savePendingE2eeDeletions(next);
+          }
+          try {
+            await manager.clearStorage();
+          } catch {
+            // 端末のローカル削除に失敗してもログアウトは続ける。
+          }
         }
-        await manager.clearStorage();
+        try {
+          await withinTimeout(disableWebPushOnLogout(), remaining());
+        } catch {
+          // Push 解除の失敗でローカルログアウトを止めない。
+        }
+      } finally {
+        sipController.disconnect();
+        void callController.leave();
+        stopSubscriptions();
+        clearCachedState(true);
+        restoreReauthInputs(null);
+        if (cacheKey) {
+          try {
+            await Storage.removeItem(cacheKey);
+          } catch {
+            // キャッシュを削除できなくてもログアウトは続ける。
+          }
+        }
+        sessionState.reauthCacheKey = null;
+        try {
+          await Storage.removeItem(REAUTH_CACHE_KEY);
+        } catch {
+          // 印を削除できなくてもログアウトは続ける。
+        }
+        sessionState.unknownRefreshTokens.clear();
+        // 端末削除などの途中でトークンが更新されていれば、最新の認証情報を削除条件に使う。
+        // 別タブで切り替わったアカウントの認証情報は、saveAuth 側の照合で保護される。
+        const logoutAuth = auth() ?? current;
+        me.set(null);
+        auth.set(null);
+        nativePushController.setOpenThread(null);
+        try {
+          await withinTimeout(nativePushController.setAccount(null), remaining());
+        } catch {
+          // 通知アカウントの解除失敗・タイムアウトでローカルログアウトを止めない。
+        }
+        sessionState.discovery = null;
+        sessionState.discoveryIssuer = null;
+        if (logoutAuth) await saveAuth(null, logoutAuth);
+        notice.set(null);
+        phase.set("login");
+        sessionState.loggingOut = false;
       }
-      await disableWebPushOnLogout();
-      sipController.disconnect();
-      void callController.leave();
-      stopSubscriptions();
-      clearCachedState(true);
-      // 端末削除などの途中でトークンが更新されていれば、最新の認証情報を削除条件に使う。
-      // 別タブで切り替わったアカウントの認証情報は、saveAuth 側の照合で保護される。
-      const logoutAuth = auth() ?? current;
-      me.set(null);
-      auth.set(null);
-      nativePushController.setOpenThread(null);
-      await nativePushController.setAccount(null);
-      sessionState.discovery = null;
-      sessionState.discoveryIssuer = null;
-      if (logoutAuth) await saveAuth(null, logoutAuth);
-      notice.set(null);
-      phase.set("login");
     },
   };
 }

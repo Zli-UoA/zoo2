@@ -245,6 +245,7 @@ export const TRANSLATION_KEY = "zoo.nsh.labs.translation";
 export const DEVICE_NOTIFICATIONS_KEY = "zoo.nsh.notifications.enabled";
 export const NATIVE_PUSH_PREFS_KEY = "zoo.nsh.nativePush.preferences";
 export const PENDING_E2EE_DELETIONS_KEY = "zoo.nsh.e2ee.pending_deletions";
+export const REAUTH_CACHE_KEY = "zoo.nsh.reauth.cache";
 export const DND_REFRESH_MS = 5 * 60 * 1000;
 
 export interface PendingE2eeDeletion {
@@ -474,6 +475,8 @@ export interface Session {
   channelsUpToDate: Signal<boolean>;
   channelUsersUpToDate: Signal<boolean>;
   messagesUpToDate: Signal<boolean>;
+  messagesHasOlder: Signal<boolean>;
+  messagesLoadingOlder: Signal<boolean>;
   recovering: Signal<boolean>;
   deviceFlow: Signal<DeviceFlowState | null>;
   browserLoginUrl: Signal<string | null>;
@@ -520,7 +523,9 @@ export interface Session {
   updatePrefs(update: (prefs: LoginPrefs) => LoginPrefs): void;
 
   selectChannel(channelId: string | null): void;
+  loadOlderMessages(): Promise<void>;
   openThread(messageId: string): void;
+  reconnectShapes(): void;
   closeThread(): void;
   sendMessage(
     content: string,

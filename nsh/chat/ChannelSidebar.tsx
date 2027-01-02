@@ -20,6 +20,10 @@ import { ChannelRow } from "./ChannelRow";
 import { CreateSheet } from "./CreateSheet";
 
 const SIDEBAR_UI_KEY = "zoo.nsh.channelSidebar.v1";
+function parseFilter(value: unknown): ChannelListFilter | null {
+  return value === "all" || value === "unread" || value === "threads" ? value : null;
+}
+
 function parseBoolRecord(value: unknown): Record<string, boolean> {
   const result: Record<string, boolean> = {};
   if (!value || typeof value !== "object" || Array.isArray(value)) return result;
@@ -249,37 +253,82 @@ export function ChannelSidebar(props: { session: Session }) {
   const createOpen = signal(false);
   const browserOpen = signal(false);
   const filter = signal<ChannelListFilter>("all");
+  let filterSelected = false;
+  let uiStateLoaded = false;
+  let persistAfterLoad = false;
   const collapsedSections = signal<Record<string, boolean>>({});
   const collapsedFolders = signal<Record<string, boolean>>({});
 
+  const writeUiState = (
+    filterValue: ChannelListFilter,
+    sections: Record<string, boolean>,
+    folders: Record<string, boolean>,
+  ) => {
+    void Storage.setItem(
+      SIDEBAR_UI_KEY,
+      JSON.stringify({
+        filter: filterValue,
+        sections,
+        folders,
+      }),
+    ).catch(() => {});
+  };
+  const persistUiState = () => {
+    if (!uiStateLoaded) {
+      persistAfterLoad = true;
+      return;
+    }
+    writeUiState(filter(), collapsedSections(), collapsedFolders());
+  };
+
   effect(() => {
     let alive = true;
-    void Storage.getItem(SIDEBAR_UI_KEY).then((raw) => {
-      if (!alive || !raw) return;
-      try {
-        const object = JSON.parse(raw) as Record<string, unknown>;
-        const sections = parseBoolRecord(object.sections);
-        const folders = parseBoolRecord(object.folders);
-        if (Object.keys(sections).length > 0) collapsedSections.set(sections);
-        if (Object.keys(folders).length > 0) collapsedFolders.set(folders);
-      } catch {
-        // Unreadable layout preferences fall back to everything expanded.
+    const applyLoadedUiState = (raw: string | null) => {
+      let sections: Record<string, boolean> = {};
+      let folders: Record<string, boolean> = {};
+      let savedFilter: ChannelListFilter | null = null;
+      if (raw) {
+        try {
+          const object = JSON.parse(raw) as Record<string, unknown>;
+          sections = parseBoolRecord(object.sections);
+          folders = parseBoolRecord(object.folders);
+          savedFilter = parseFilter(object.filter);
+        } catch {
+          // Unreadable layout preferences fall back to everything expanded.
+        }
       }
-    });
+      const mergedSections = { ...sections, ...collapsedSections() };
+      const mergedFolders = { ...folders, ...collapsedFolders() };
+      if (!alive) {
+        // 狭い画面でチャンネルを開くとアンマウントされる。保留中の操作は
+        // 読み込んだ折りたたみ状態と合わせて保存する。
+        if (persistAfterLoad) {
+          persistAfterLoad = false;
+          writeUiState(
+            filterSelected ? filter() : (savedFilter ?? filter()),
+            mergedSections,
+            mergedFolders,
+          );
+        }
+        return;
+      }
+      if (!filterSelected && savedFilter) filter.set(savedFilter);
+      collapsedSections.set(mergedSections);
+      collapsedFolders.set(mergedFolders);
+      uiStateLoaded = true;
+      if (persistAfterLoad) {
+        persistAfterLoad = false;
+        writeUiState(filter(), mergedSections, mergedFolders);
+      }
+    };
+    void Storage.getItem(SIDEBAR_UI_KEY)
+      .then((raw) => applyLoadedUiState(raw))
+      .catch(() => applyLoadedUiState(null));
     return () => {
       alive = false;
     };
   });
 
-  const persistUiState = () => {
-    void Storage.setItem(
-      SIDEBAR_UI_KEY,
-      JSON.stringify({
-        sections: collapsedSections(),
-        folders: collapsedFolders(),
-      }),
-    ).catch(() => {});
-  };
   const toggleSection = (key: string) => {
     collapsedSections.update((current) => ({
       ...current,
@@ -292,6 +341,11 @@ export function ChannelSidebar(props: { session: Session }) {
       ...current,
       [prefix]: current[prefix] !== true,
     }));
+    persistUiState();
+  };
+  const selectFilter = (value: ChannelListFilter) => {
+    filterSelected = true;
+    filter.set(value);
     persistUiState();
   };
 
@@ -350,7 +404,7 @@ export function ChannelSidebar(props: { session: Session }) {
       <View class="px-2 py-2">
         <SegmentedTabs
           value={filter()}
-          onChange={(value) => filter.set(value)}
+          onChange={selectFilter}
           accessibilityLabel={t("chat.title")}
           options={[
             { value: "all", label: t("channels.filterAll"), testID: "sidebar-filter-all" },

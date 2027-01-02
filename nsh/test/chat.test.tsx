@@ -710,6 +710,93 @@ test("keeps parent posts when recent channel messages are replies and loads the 
   await app.waitFor("text:older parent post");
 });
 
+test("removes a held reply when the thread subset reports it deleted", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  const author = {
+    id: "u2",
+    user_name: "bob",
+    display_name: "Bob",
+    avatar_url: null,
+  };
+  const root = {
+    id: "root-1",
+    user_id: "u2",
+    channel_id: "c1",
+    content: "thread parent",
+    created_at: "2026-12-30 00:00:00.000",
+    updated_at: null,
+    deleted_at: null,
+    parent_id: null,
+    display_data: { author, reply_count: 2 },
+  };
+  const replies = [1, 2].map((index) => ({
+    id: `reply-${index}`,
+    user_id: "u2",
+    channel_id: "c1",
+    content: `held reply ${index}`,
+    created_at: `2026-12-30 01:0${index}:00.000`,
+    updated_at: null,
+    deleted_at: null,
+    parent_id: "root-1",
+    display_data: { author },
+  }));
+  let replyDeleted = false;
+  let threadLoads = 0;
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth },
+    network: baseRoutes({
+      "GET https://zoo.test/api/shapes/*": (request: StubRequest) => {
+        const url = new URL(request.url);
+        if (url.pathname !== "/api/shapes/messages") return channelShape(request);
+        if (url.searchParams.get("live") === "true") return { status: 204, delay: 60000 };
+        if (url.searchParams.get("channel_id") !== "c1") return shapeResponse([]);
+        const where = url.searchParams.get("subset__where") ?? "";
+        if (where.includes("parent_id IS NULL")) {
+          return shapeResponse([insert("root-1", root)]);
+        }
+        if (where === "parent_id = $1") {
+          threadLoads += 1;
+          return shapeResponse(
+            replies.map((row) =>
+              insert(
+                row.id,
+                replyDeleted && row.id === "reply-1"
+                  ? { ...row, deleted_at: "2026-12-30 02:00:00.000" }
+                  : row,
+              ),
+            ),
+          );
+        }
+        if (where === "id = $1") {
+          const id = JSON.parse(url.searchParams.get("subset__params") ?? "{}")["1"];
+          return shapeResponse(id === root.id ? [insert(root.id, root)] : []);
+        }
+        return shapeResponse([]);
+      },
+    }),
+  });
+  await app.waitFor("text:general");
+  await app.press("text:general");
+  await app.waitFor("text:thread parent");
+  await app.press("text:Replies · 2");
+  await app.waitFor("text:held reply 1");
+  await app.waitFor("text:held reply 2");
+  await app.press("text:Close");
+  await app.waitFor("text:thread parent");
+
+  replyDeleted = true;
+  await app.press("text:Replies · 2");
+  await app.waitUntil(() => threadLoads >= 2);
+  await app.wait(80);
+  expect(app.shows("text:held reply 1")).toBe(false);
+  expect(app.shows("text:held reply 2")).toBe(true);
+});
+
 test("stops uploading remaining picked files after switching accounts", async () => {
   const auth = JSON.stringify({
     mode: "dev",

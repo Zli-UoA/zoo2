@@ -1,6 +1,7 @@
 import { expect, open, test } from "nsh/test";
 import { Zoo } from "zoo-native";
 import { DEFAULTS } from "../src/auth";
+import { cacheStorageKey } from "../src/session/contract";
 import { type StubRequest, baseRoutes, channelShape, insert, routesWithoutPostMessages, shapeResponse, sha256Base64Url, unsignedJwt } from "./harness";
 
 test("signs in with a dev server and reads a channel", async () => {
@@ -686,4 +687,186 @@ test("does not restore an old account's draft when token refresh is superseded b
   await app.waitFor("text:hello from shape");
   expect(app.value("id:composer")).toBe("");
   expect(JSON.stringify(app.storage())).not.toContain("from alice");
+});
+
+async function runExpiredTokenLogout(mode: "success" | "failure" | "hang") {
+  const now = 1_800_000_000_000;
+  const oidc = {
+    mode: "oidc",
+    apiBaseUrl: "https://zoo.test",
+    issuer: DEFAULTS.issuer,
+    clientId: DEFAULTS.clientId,
+    resource: DEFAULTS.resource,
+    scope: DEFAULTS.scope,
+    userId: "u1",
+    tokens: {
+      access_token: "old-access",
+      refresh_token: "refresh-1",
+      expires_at: Math.floor(now / 1000) + 63,
+      token_type: "Bearer",
+    },
+  };
+  const cacheKey = cacheStorageKey(oidc as never, "u1");
+  const cache = {
+    version: 1,
+    userId: "u1",
+    me: { id: "u1", user_name: "alice", display_name: "Alice", avatar_url: null, is_bot: false, is_guest: false },
+    channels: [
+      {
+        id: "c1",
+        channel_name: "general",
+        description: "General chat",
+        is_private: false,
+        is_dm: false,
+        encrypted: false,
+        membership_epoch: 1,
+        archive_at: null,
+        deleted_at: null,
+        created_at: null,
+      },
+    ],
+    users: [],
+    memberships: { "c1:u1": true },
+    messagesByChannel: {},
+    activeChannelId: "c1",
+    drafts: { c1: "draft to erase on logout" },
+    pendingSends: [],
+    recoveredSends: {},
+    savedAt: now,
+  };
+  let tokenCalls = 0;
+  let releaseHangingToken: ((value: unknown) => void) | null = null;
+  const pushDeleteAuth: (string | undefined)[] = [];
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    platform: "web",
+    clock: { time: now },
+    storage: {
+      "zoo.nsh.auth": JSON.stringify(oidc),
+      [cacheKey]: JSON.stringify(cache),
+    },
+    host: {
+      handlers: {
+        "push.unsubscribe": () => ({
+          unsubscribed: true,
+          endpoint: "https://push.test/sub-logout",
+        }),
+      },
+    },
+    network: baseRoutes({
+      "GET https://account.zli.works/api/auth/.well-known/openid-configuration": {
+        body: {
+          issuer: DEFAULTS.issuer,
+          token_endpoint: "https://account.zli.works/api/auth/token",
+        },
+      },
+      "POST https://account.zli.works/api/auth/token": () => {
+        tokenCalls += 1;
+        if (mode === "failure") {
+          return { status: 400, body: { error: "invalid_grant" } };
+        }
+        if (mode === "hang") {
+          return new Promise((resolve) => {
+            releaseHangingToken = resolve;
+          });
+        }
+        return {
+          body: {
+            access_token: "new-access",
+            refresh_token: "new-refresh",
+            expires_in: 300,
+            token_type: "Bearer",
+          },
+        };
+      },
+      "DELETE https://zoo.test/api/push/subscriptions": (request: StubRequest) => {
+        pushDeleteAuth.push(request.headers["authorization"]);
+        return { status: 200, body: { ok: true } };
+      },
+    }),
+  });
+  await app.waitFor("text:general");
+  await app.press("text:Settings");
+  await app.waitFor("text:Sign out");
+  await app.clock!.fastForward(4000);
+  await app.press("text:Sign out");
+  if (mode === "hang") await app.clock!.fastForward(3000);
+  await app.waitFor("text:Sign in to Zoo");
+  expect(app.shows("text:Your session expired. Please sign in again.")).toBe(false);
+  expect(tokenCalls).toBe(1);
+  expect(pushDeleteAuth).toEqual(mode === "success" ? ["Bearer new-access"] : []);
+  const stored = app.storage();
+  expect(stored["zoo.nsh.auth"]).toBeUndefined();
+  expect(stored[cacheKey]).toBeUndefined();
+  expect(stored["zoo.nsh.reauth.cache"]).toBeUndefined();
+  if (mode === "hang") {
+    releaseHangingToken!({ status: 503, body: { error: "temporarily_unavailable" } });
+    await app.wait(30);
+  }
+}
+
+test("logs out locally with an expired token and removes the cached state", async () => {
+  await runExpiredTokenLogout("success");
+});
+
+test("logs out locally when token refresh is rejected during logout", async () => {
+  await runExpiredTokenLogout("failure");
+});
+
+test("bounds the wait for a hanging token refresh during logout", async () => {
+  await runExpiredTokenLogout("hang");
+});
+
+test("removes the preserved reauth cache when logging out from the identity failure screen", async () => {
+  const oidc = {
+    mode: "oidc",
+    apiBaseUrl: "https://zoo.test",
+    issuer: DEFAULTS.issuer,
+    clientId: DEFAULTS.clientId,
+    resource: DEFAULTS.resource,
+    scope: DEFAULTS.scope,
+    tokens: {
+      access_token: "fresh-access",
+      refresh_token: "fresh-refresh",
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      token_type: "Bearer",
+    },
+  };
+  const cacheKey = cacheStorageKey(oidc as never, "u1");
+  const cache = {
+    version: 1,
+    userId: "u1",
+    me: { id: "u1", user_name: "alice", display_name: "Alice", avatar_url: null, is_bot: false, is_guest: false },
+    channels: [],
+    users: [],
+    memberships: {},
+    messagesByChannel: {},
+    activeChannelId: null,
+    drafts: { c1: "draft on failure screen" },
+    pendingSends: [],
+    recoveredSends: {},
+    savedAt: Date.now(),
+  };
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: {
+      "zoo.nsh.auth": JSON.stringify(oidc),
+      "zoo.nsh.reauth.cache": cacheKey,
+      [cacheKey]: JSON.stringify(cache),
+    },
+    network: baseRoutes({
+      "GET https://zoo.test/api/users/me": {
+        status: 503,
+        body: { error: "unavailable" },
+      },
+    }),
+  });
+  await app.waitFor("text:Sign out");
+  expect(app.storage()[cacheKey]).toBeDefined();
+  await app.press("text:Sign out");
+  await app.waitFor("text:Sign in to Zoo");
+  const stored = app.storage();
+  expect(stored["zoo.nsh.auth"]).toBeUndefined();
+  expect(stored[cacheKey]).toBeUndefined();
+  expect(stored["zoo.nsh.reauth.cache"]).toBeUndefined();
 });

@@ -3,10 +3,14 @@ import { normalizeCallInvite } from "../call";
 import type { CallInvite } from "../call";
 import { ShapeStream } from "../electric";
 import type { ShapeBatch } from "../electric";
+import { snapshotContainsChange } from "../electricProtocol";
 import { asString, normalizeChannel, normalizeMessage, normalizeNotification, normalizeNotificationLevel, normalizeUser, parseJsonObject } from "../types";
 import type { Channel, Message, NotificationItem, NotificationLevel, PendingSend, Row, User } from "../types";
 import type { SessionMutableState } from "./state";
+import { messageOrder } from "./contract";
 import type { Signal } from "nsh";
+
+const MESSAGE_PAGE_SIZE = 50;
 
 export interface ShapeRuntimeDeps {
   apiFetch: (path: string, init?: RequestInit, retry?: boolean) => Promise<Response>;
@@ -26,6 +30,8 @@ export interface ShapeRuntimeDeps {
   messageRows: Map<string, Message>;
   messages: Signal<Message[]>;
   messagesUpToDate: Signal<boolean>;
+  messagesHasOlder: Signal<boolean>;
+  messagesLoadingOlder: Signal<boolean>;
   notice: Signal<string | null>;
   notificationRows: Map<string, NotificationItem>;
   notifyActiveMessageChanged: (channelId: string, messageId: string, message: Message | null) => void;
@@ -72,6 +78,7 @@ export interface ShapeRuntime {
       | "callInvites"
       | "messages", url: string, params: Record<string, string>, signalForStream: AbortSignal, channelId?: string, generation?: number) => void;
   loadThreadMessages: (channelId: string, messageId: string) => void;
+  loadOlderMessages: () => Promise<void>;
   fetchActiveMessageRow: (channelId: string, messageId: string, signal?: AbortSignal) => Promise<{ status: "found"; message: Message } | { status: "missing" }>;
 }
 
@@ -90,6 +97,8 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     channelsUpToDate,
     channelUsersUpToDate,
     messagesUpToDate,
+    messagesHasOlder,
+    messagesLoadingOlder,
     recovering,
     pendingSends,
     callInvites,
@@ -437,6 +446,22 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     if (kind !== "callInvites" && (changed || batch.upToDate)) schedulePersist();
   }
 
+  interface MessageHistoryCursor {
+    createdAt: string;
+    id: string;
+  }
+
+  interface MessageHistoryChange {
+    op: "update" | "delete";
+    keys: string[];
+    row?: Row;
+    txids?: unknown[];
+  }
+
+  interface MessageHistoryChanges {
+    operations: MessageHistoryChange[];
+  }
+
   interface ActiveMessageContext {
     channelId: string;
     generation: number;
@@ -445,6 +470,39 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     stream: ShapeStream;
     keys: Map<string, string>;
     seen: Set<string>;
+    historyCursor: MessageHistoryCursor | null;
+    historyInitialized: boolean;
+    hasOlder: boolean;
+    loadingOlder: boolean;
+    historyRequestId: number;
+    historyAbort: AbortController | null;
+    historyChanges: MessageHistoryChanges | null;
+  }
+
+  function publishOlderState(context: ActiveMessageContext) {
+    if (!isCurrent() || activeMessageContext !== context) return;
+    messagesHasOlder.set(context.hasOlder);
+    messagesLoadingOlder.set(context.loadingOlder);
+  }
+
+  function isOlderMessage(candidate: Message, than: Message): boolean {
+    return (
+      messageOrder(than) - messageOrder(candidate) > 0 ||
+      (messageOrder(than) === messageOrder(candidate) &&
+        than.id.localeCompare(candidate.id) > 0)
+    );
+  }
+
+  function resetHistory(context: ActiveMessageContext) {
+    context.historyRequestId += 1;
+    context.historyAbort?.abort();
+    context.historyAbort = null;
+    context.historyChanges = null;
+    context.historyCursor = null;
+    context.historyInitialized = false;
+    context.hasOlder = false;
+    context.loadingOlder = false;
+    publishOlderState(context);
   }
 
   interface SubsetEntry {
@@ -455,7 +513,10 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
 
   let activeMessageContext: ActiveMessageContext | null = null;
 
-  function parseSubsetEntries(payload: unknown): SubsetEntry[] {
+  function parseSubsetSnapshot(payload: unknown): {
+    entries: SubsetEntry[];
+    metadata: unknown;
+  } {
     const envelope = parseJsonObject(payload);
     const entries: unknown[] = Array.isArray(payload)
       ? payload
@@ -473,7 +534,13 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
         message: normalizeMessage(value),
       });
     }
-    return result;
+    return {
+      entries: result,
+      metadata:
+        envelope && !Array.isArray(payload) && envelope.metadata !== undefined
+          ? envelope.metadata
+          : null,
+    };
   }
 
   async function fetchSubset(
@@ -485,7 +552,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       limit: number;
     },
     signal?: AbortSignal,
-  ): Promise<SubsetEntry[]> {
+  ): Promise<{ entries: SubsetEntry[]; metadata: unknown }> {
     if (
       !isCurrent() ||
       context.generation !== sessionState.messageGeneration ||
@@ -533,12 +600,23 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     ) {
       throw new Error("Aborted");
     }
-    return parseSubsetEntries(payload);
+    const snapshot = parseSubsetSnapshot(payload);
+    if (snapshot.metadata !== null) {
+      context.stream.recordSnapshot(
+        snapshot.metadata,
+        snapshot.entries
+          .map((entry) => entry.key)
+          .filter((key): key is string => key !== null),
+      );
+    }
+    return snapshot;
   }
 
   function applySubsetEntry(
     context: ActiveMessageContext,
     entry: SubsetEntry,
+    supplemental = true,
+    rebuild = true,
   ): Message | null {
     if (
       !isCurrent() ||
@@ -548,14 +626,37 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       return null;
     }
     const message = entry.message;
-    if (!message || message.channel_id !== context.channelId || message.deleted_at) {
+    if (!message || message.channel_id !== context.channelId) {
+      return null;
+    }
+    if (message.deleted_at) {
+      const id = message.id;
+      const removedRow = messageRows.delete(id);
+      const removedOptimistic = optimisticIds.delete(id);
+      const wasPresent = removedRow || removedOptimistic;
+      const wasSupplemental = sessionState.supplementalMessageIds.delete(id);
+      context.seen.delete(id);
+      for (const [key, value] of context.keys) {
+        if (value === id) context.keys.delete(key);
+      }
+      const hadPending = !!pendingSends()[id];
+      if (hadPending) removePendingRecord(id, false);
+      notifyActiveMessageChanged(context.channelId, id, null);
+      if ((wasPresent || wasSupplemental || hadPending) && rebuild) {
+        rebuildMessages();
+        schedulePersist();
+      }
       return null;
     }
     const wasPresent = messageRows.has(message.id);
     optimisticIds.delete(message.id);
     messageRows.set(message.id, message);
-    if (!message.parent_id && !wasPresent) {
-      sessionState.supplementalMessageIds.add(message.id);
+    if (supplemental) {
+      if (!message.parent_id && !wasPresent) {
+        sessionState.supplementalMessageIds.add(message.id);
+      }
+    } else {
+      sessionState.supplementalMessageIds.delete(message.id);
     }
     if (entry.key) {
       context.keys.set(entry.key, message.id);
@@ -563,8 +664,10 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       context.stream.seedRow(entry.key, entry.row);
     }
     if (pendingSends()[message.id]) removePendingRecord(message.id, false);
-    rebuildMessages();
-    schedulePersist();
+    if (rebuild) {
+      rebuildMessages();
+      schedulePersist();
+    }
     return message;
   }
 
@@ -581,7 +684,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     void (async () => {
       try {
         const rootNeeded = !messageRows.has(messageId);
-        const requests: Promise<SubsetEntry[]>[] = [
+        const requests: Promise<{ entries: SubsetEntry[]; metadata: unknown }>[] = [
           fetchSubset(context, {
             where: "parent_id = $1",
             params: { "1": messageId },
@@ -607,7 +710,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
         ) {
           return;
         }
-        for (const entries of batches) {
+        for (const { entries } of batches) {
           for (const entry of entries) {
             if (entry.message?.channel_id !== channelId) continue;
             applySubsetEntry(context, entry);
@@ -617,6 +720,134 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
         // チャンネルを切り替えた、または一時的に取得できなかった。
       }
     })();
+  }
+
+  async function loadOlderMessages(): Promise<void> {
+    const context = activeMessageContext;
+    if (
+      !isCurrent() ||
+      !context ||
+      context.generation !== sessionState.messageGeneration ||
+      !context.historyInitialized ||
+      !context.hasOlder ||
+      context.loadingOlder ||
+      !context.historyCursor
+    ) {
+      return;
+    }
+    const cursor = { ...context.historyCursor };
+    context.loadingOlder = true;
+    const requestId = ++context.historyRequestId;
+    const controller = new AbortController();
+    const changesDuringFetch: MessageHistoryChanges = { operations: [] };
+    context.historyAbort = controller;
+    context.historyChanges = changesDuringFetch;
+    publishOlderState(context);
+    try {
+      const { entries, metadata } = await fetchSubset(
+        context,
+        {
+          where:
+            "deleted_at IS NULL AND parent_id IS NULL AND created_at <= $1 AND (created_at < $1 OR (created_at = $1 AND id < $2))",
+          params: { "1": cursor.createdAt, "2": cursor.id },
+          orderBy: "created_at DESC, id DESC",
+          limit: MESSAGE_PAGE_SIZE + 1,
+        },
+        controller.signal,
+      );
+      if (
+        !isCurrent() ||
+        context.generation !== sessionState.messageGeneration ||
+        activeMessageContext !== context ||
+        context.historyRequestId !== requestId
+      ) {
+        return;
+      }
+      const valid = entries.filter((entry) => {
+        const message = entry.message;
+        return (
+          message !== null &&
+          message.channel_id === context.channelId &&
+          !message.deleted_at &&
+          !message.parent_id
+        );
+      });
+      const page = valid.slice(0, MESSAGE_PAGE_SIZE);
+      const pageState = page.map((entry) => ({ entry, deleted: false }));
+      const byKey = new Map<string, number>();
+      const byId = new Map<string, number>();
+      pageState.forEach(({ entry }, index) => {
+        if (entry.key !== null) byKey.set(entry.key, index);
+        if (entry.message) byId.set(entry.message.id, index);
+      });
+      for (const change of changesDuringFetch.operations) {
+        if (snapshotContainsChange(metadata, change.txids)) continue;
+        const indices = new Set<number>();
+        for (const key of change.keys) {
+          const keyIndex = byKey.get(key);
+          if (keyIndex !== undefined) indices.add(keyIndex);
+          const idIndex = byId.get(key);
+          if (idIndex !== undefined) indices.add(idIndex);
+        }
+        for (const index of indices) {
+          if (change.op === "delete") {
+            pageState[index]!.deleted = true;
+          } else if (change.row) {
+            const current = pageState[index]!;
+            const mergedRow = { ...current.entry.row, ...change.row };
+            pageState[index] = {
+              deleted: false,
+              entry: {
+                key: current.entry.key,
+                row: mergedRow,
+                message: normalizeMessage(mergedRow) ?? current.entry.message,
+              },
+            };
+          }
+        }
+      }
+      const applied = pageState
+        .filter((state) => !state.deleted)
+        .map((state) => state.entry);
+      for (const entry of applied) {
+        applySubsetEntry(context, entry, false, false);
+      }
+      const last = page[page.length - 1]?.message;
+      if (last && last.created_at) {
+        context.historyCursor = { createdAt: last.created_at, id: last.id };
+      }
+      context.hasOlder = valid.length > MESSAGE_PAGE_SIZE;
+      context.loadingOlder = false;
+      context.historyAbort = null;
+      if (context.historyChanges === changesDuringFetch) {
+        context.historyChanges = null;
+      }
+      if (applied.length > 0) {
+        rebuildMessages();
+        schedulePersist();
+      }
+      publishOlderState(context);
+    } catch {
+      if (
+        !isCurrent() ||
+        context.generation !== sessionState.messageGeneration ||
+        activeMessageContext !== context ||
+        context.historyRequestId !== requestId
+      ) {
+        return;
+      }
+      context.loadingOlder = false;
+      context.historyAbort = null;
+      if (context.historyChanges === changesDuringFetch) {
+        context.historyChanges = null;
+      }
+      publishOlderState(context);
+    } finally {
+      if (context.historyAbort === controller) context.historyAbort = null;
+      if (context.historyChanges === changesDuringFetch) {
+        context.historyChanges = null;
+      }
+    }
   }
 
   async function fetchActiveMessageRow(
@@ -639,7 +870,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     ) {
       throw new Error("No active message stream");
     }
-    const entries = await fetchSubset(
+    const { entries } = await fetchSubset(
       context,
       {
         where: "id = $1",
@@ -693,7 +924,26 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
             snapshot: {
               where: "deleted_at IS NULL AND parent_id IS NULL",
               orderBy: "created_at DESC, id DESC",
-              limit: 50,
+              limit: MESSAGE_PAGE_SIZE,
+            },
+            onReconnect: () => {
+              if (!isCurrent()) return;
+              const historyContext = activeMessageContext;
+              if (
+                !historyContext ||
+                historyContext.channelId !== channelId ||
+                historyContext.generation !== sessionState.messageGeneration ||
+                !historyContext.loadingOlder
+              ) {
+                return;
+              }
+              historyContext.historyRequestId += 1;
+              historyContext.historyAbort?.abort();
+              historyContext.historyAbort = null;
+              historyContext.historyChanges = null;
+              historyContext.loadingOlder = false;
+              publishOlderState(historyContext);
+              void loadOlderMessages();
             },
           }
         : {}),
@@ -701,6 +951,12 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
         if (!isCurrent()) return;
         if (kind === "messages") {
           if (generation !== sessionState.messageGeneration) return;
+          const messageContext =
+            activeMessageContext &&
+            activeMessageContext.channelId === channelId &&
+            activeMessageContext.generation === generation
+              ? activeMessageContext
+              : null;
           if (batch.reset) {
             const preservedRows = [...messageRows.values()].filter(
               (message) => message.pending !== undefined || optimisticIds.has(message.id),
@@ -716,11 +972,49 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
             keys.clear();
             pruned = false;
             reloadThreadAfterReset = true;
+            if (messageContext) resetHistory(messageContext);
+          }
+          const historyChanges = messageContext?.historyChanges ?? null;
+          if (historyChanges) {
+            for (const ignored of batch.ignoredUpdates ?? []) {
+              const keysToUpdate = [ignored.key];
+              const mappedId = keys.get(ignored.key);
+              if (mappedId) keysToUpdate.push(mappedId);
+              const rowId = asString(ignored.row.id);
+              if (rowId) keysToUpdate.push(rowId);
+              historyChanges.operations.push({
+                op: "update",
+                keys: keysToUpdate,
+                row: ignored.row,
+                ...(ignored.txids ? { txids: ignored.txids } : {}),
+              });
+            }
           }
           let changed = batch.reset;
           let pendingChanged = false;
           for (const change of batch.changes) {
             changed = true;
+            if (historyChanges) {
+              const mappedId = keys.get(change.key);
+              if (change.op === "delete") {
+                historyChanges.operations.push({
+                  op: "delete",
+                  keys: [change.key, mappedId].filter((key): key is string => !!key),
+                  ...(change.txids ? { txids: change.txids } : {}),
+                });
+              } else if (change.row) {
+                const keysToUpdate = [change.key];
+                if (mappedId) keysToUpdate.push(mappedId);
+                const rowId = asString(change.row.id);
+                if (rowId) keysToUpdate.push(rowId);
+                historyChanges.operations.push({
+                  op: "update",
+                  keys: keysToUpdate,
+                  row: change.row,
+                  ...(change.txids ? { txids: change.txids } : {}),
+                });
+              }
+            }
             if (change.op === "delete") {
               const messageId = keys.get(change.key) ?? change.key;
               keys.delete(change.key);
@@ -756,6 +1050,32 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
               }
             }
             pruned = true;
+          }
+          if (messageContext && batch.snapshot && !messageContext.historyInitialized) {
+            let count = 0;
+            let oldest: Message | null = null;
+            for (const change of batch.changes) {
+              if (change.op !== "upsert" || !change.row) continue;
+              const message = normalizeMessage(change.row);
+              if (
+                !message ||
+                message.deleted_at ||
+                message.parent_id ||
+                message.channel_id !== channelId
+              ) {
+                continue;
+              }
+              count += 1;
+              if (!oldest || isOlderMessage(message, oldest)) oldest = message;
+            }
+            messageContext.historyInitialized = true;
+            messageContext.historyCursor =
+              oldest && oldest.created_at
+                ? { createdAt: oldest.created_at, id: oldest.id }
+                : null;
+            messageContext.hasOlder =
+              count >= MESSAGE_PAGE_SIZE && messageContext.historyCursor !== null;
+            publishOlderState(messageContext);
           }
           if (changed) rebuildMessages();
           if (batch.upToDate) {
@@ -808,11 +1128,22 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
         stream,
         keys,
         seen,
+        historyCursor: null,
+        historyInitialized: false,
+        hasOlder: false,
+        loadingOlder: false,
+        historyRequestId: 0,
+        historyAbort: null,
+        historyChanges: null,
       };
       activeMessageContext = context;
       signalForStream.addEventListener(
         "abort",
         () => {
+          context.historyRequestId += 1;
+          context.historyAbort?.abort();
+          context.historyAbort = null;
+          context.historyChanges = null;
           if (activeMessageContext === context) activeMessageContext = null;
         },
         { once: true },
@@ -825,6 +1156,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     applyShapeBatch,
     spawnShape,
     loadThreadMessages,
+    loadOlderMessages,
     fetchActiveMessageRow,
   };
 }

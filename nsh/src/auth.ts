@@ -39,6 +39,8 @@ export interface OidcStoredAuth extends OidcSettings {
   sessionId?: string;
   /** 最後に /api/users/me で確認したユーザー ID（オフラインキャッシュの分離に使う）。 */
   userId?: string;
+  /** 送信後の結果が不明になった refresh token を自動再送しない印。 */
+  refreshTokenUnknown?: boolean;
 }
 
 export interface DevStoredAuth extends DevSettings {
@@ -93,6 +95,8 @@ export class AccessTokenRefreshError extends Error {
   constructor(
     message: string,
     readonly transient: boolean,
+    /** 送信後の失敗などで AuthZ 側での消費を確認できない（同じ refresh token を再送しない）。 */
+    readonly uncertain = false,
   ) {
     super(message);
     this.name = "AccessTokenRefreshError";
@@ -186,11 +190,15 @@ async function parseError(response: Response): Promise<string> {
   return `HTTP ${response.status}: ${body.trim()}`;
 }
 
-export async function fetchDiscovery(issuerRaw: string): Promise<Discovery> {
+export async function fetchDiscovery(
+  issuerRaw: string,
+  signal?: AbortSignal,
+): Promise<Discovery> {
   const issuer = trimBaseUrl(issuerRaw);
   const url = `${issuer}/.well-known/openid-configuration`;
   const response = await fetch(url, {
     headers: { Accept: "application/json" },
+    signal,
   });
   if (!response.ok) throw new Error(`OIDC discovery failed: ${await parseError(response)}`);
   const discovery = parseDiscovery(await response.json());
@@ -486,6 +494,7 @@ export async function tokenRequest(
   discovery: Discovery,
   settings: { clientId: string; resource: string },
   form: URLSearchParams,
+  signal?: AbortSignal,
 ): Promise<TokenResult> {
   form.set("client_id", settings.clientId.trim());
   const resource = settings.resource.trim();
@@ -497,6 +506,7 @@ export async function tokenRequest(
       "Content-Type": "application/x-www-form-urlencoded",
     },
     body: form.toString(),
+    signal,
   });
   const text = await response.text();
   if (response.ok) {
@@ -551,13 +561,14 @@ function transientDiscoveryFailure(error: unknown): boolean {
 export async function refreshAccessToken(
   auth: OidcStoredAuth,
   discovery?: Discovery,
+  signal?: AbortSignal,
 ): Promise<{ auth: OidcStoredAuth; discovery: Discovery }> {
   if (!auth.tokens.refresh_token) {
     throw new AccessTokenRefreshError("No refresh token is available", false);
   }
   let ep: Discovery;
   try {
-    ep = discovery ?? (await fetchDiscovery(auth.issuer));
+    ep = discovery ?? (await fetchDiscovery(auth.issuer, signal));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     throw new AccessTokenRefreshError(message, transientDiscoveryFailure(error));
@@ -567,10 +578,12 @@ export async function refreshAccessToken(
   form.set("refresh_token", auth.tokens.refresh_token);
   let result: TokenResult;
   try {
+    // 送信後の refresh token 交換は中断・タイムアウトさせない。
+    // サーバー側でローテーション済みの token を失わないよう、結果を受け取るまで待つ。
     result = await tokenRequest(ep, auth, form);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new AccessTokenRefreshError(message, true);
+    throw new AccessTokenRefreshError(message, true, true);
   }
   if (!result.ok) {
     if (result.error === "invalid_grant") {
@@ -582,12 +595,18 @@ export async function refreshAccessToken(
       result.error === "temporarily_unavailable" ||
       result.error === "server_error" ||
       /^http_(408|429|5\d\d)$/.test(result.error);
-    throw new AccessTokenRefreshError(`Token refresh failed: ${result.error}`, transient);
+    throw new AccessTokenRefreshError(
+      `Token refresh failed: ${result.error}`,
+      transient,
+      transient,
+    );
   }
   const tokens = tokensFromResponse(result.tokens);
   if (!tokens.refresh_token) tokens.refresh_token = auth.tokens.refresh_token;
+  const nextAuth: OidcStoredAuth = { ...auth, tokens };
+  delete nextAuth.refreshTokenUnknown;
   return {
-    auth: { ...auth, tokens },
+    auth: nextAuth,
     discovery: ep,
   };
 }
@@ -655,6 +674,7 @@ export function parseStoredAuth(raw: string | null): StoredAuth | null {
           ? { sessionId: object.sessionId }
           : {}),
         ...(typeof object.userId === "string" && object.userId ? { userId: object.userId } : {}),
+        ...(object.refreshTokenUnknown === true ? { refreshTokenUnknown: true } : {}),
         ...(typeof object.reauthRedirectUri === "string" && object.reauthRedirectUri.trim()
           ? { reauthRedirectUri: object.reauthRedirectUri.trim() }
           : {}),
@@ -682,7 +702,7 @@ export function parseStoredAuth(raw: string | null): StoredAuth | null {
  * トークン更新中のアクセストークンや期限だけの違いは許すが、別アカウント・別接続・
  * ローテーション後の別セッションへの書き戻しは許さない。
  */
-export function sameAuthSession(saved: StoredAuth, expected: StoredAuth): boolean {
+function sameAuthBase(saved: StoredAuth, expected: StoredAuth): boolean {
   if (saved.mode !== expected.mode) return false;
   if (trimBaseUrl(saved.apiBaseUrl) !== trimBaseUrl(expected.apiBaseUrl)) return false;
   if (saved.mode === "dev" && expected.mode === "dev") {
@@ -697,11 +717,27 @@ export function sameAuthSession(saved: StoredAuth, expected: StoredAuth): boolea
   ) {
     return false;
   }
-  if (saved.userId !== expected.userId) return false;
+  return saved.userId === expected.userId;
+}
+
+export function sameAuthSession(saved: StoredAuth, expected: StoredAuth): boolean {
+  if (!sameAuthBase(saved, expected)) return false;
+  if (saved.mode !== "oidc" || expected.mode !== "oidc") return true;
   if (saved.tokens.refresh_token || expected.tokens.refresh_token) {
     return saved.tokens.refresh_token === expected.tokens.refresh_token;
   }
   return saved.tokens.access_token === expected.tokens.access_token;
+}
+
+/**
+ * ログアウトの削除対象を判定する。同じログインセッションなら、直前にローテーションされた
+ * トークンでも削除する。別アカウント・別セッションは削除しない。
+ */
+export function sameAuthForRemoval(saved: StoredAuth, expected: StoredAuth): boolean {
+  if (!sameAuthBase(saved, expected)) return false;
+  if (saved.mode !== "oidc" || expected.mode !== "oidc") return true;
+  if (saved.sessionId || expected.sessionId) return saved.sessionId === expected.sessionId;
+  return sameAuthSession(saved, expected);
 }
 
 /**
