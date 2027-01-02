@@ -313,6 +313,10 @@ pub struct DndState {
     /// 新着の OS 通知は保留し、確かめた設定で出すかを決める。旧版の画面は送らない（`false`）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unconfirmed: bool,
+    /// 画面が本人の設定をまだ一度も読めていない（`dnd_until` と `profile_rev` は値ではない）。
+    /// アプリは手元の期限・版・確認済みの印を変えず、`unconfirmed` の保留だけを使う。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dnd_unknown: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

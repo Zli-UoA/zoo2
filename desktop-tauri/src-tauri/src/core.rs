@@ -1289,6 +1289,17 @@ impl Core {
             return;
         }
         inner.dnd_awaiting_page = false;
+        // 画面がまだ本人の設定を読めていない: 値は使わず（手元の期限・版・確認済みの印を残す）、
+        // オフラインの後の保留だけを使う。
+        if !applies_dnd_value(&dnd) {
+            inner.dnd_unconfirmed = dnd.unconfirmed;
+            let toasts = Self::release_held_toasts(&mut inner);
+            drop(inner);
+            for toast in toasts {
+                self.show_toast(toast);
+            }
+            return;
+        }
         // 保存の結果が分かったか（版の比較で値を使わないときも、保留は画面の知らせに従う）。
         inner.dnd_settling = dnd.settling;
         // 今の接続で確かめたか（版の比較で値を使わないときも、画面の知らせに従う）。
@@ -1978,6 +1989,12 @@ fn call_paused(dnd_until: Option<DateTime>, settling: bool, now: DateTime) -> bo
 /// 切断の後、今の接続で本人の設定を確かめるまで保留する新着の上限。超えたら古いものから捨てる。
 const MAX_HELD_TOASTS: usize = 20;
 
+/// `zoo_set_dnd` の期限・版・保存の保留を使うか。画面が本人の設定をまだ読めていないとき
+/// （`dnd_unknown`）は、オフラインの後の保留（`unconfirmed`）だけを使う。
+fn applies_dnd_value(dnd: &DndState) -> bool {
+    !dnd.dnd_unknown
+}
+
 /// 新着を出すかを決めるときに使う一時停止の期限。今の接続で確かめていない間は、切断の前の値で
 /// 除外せずに保留し（切断の間にほかの端末で再開したかもしれない）、確かめた値で決める
 /// （`release_held`）。
@@ -2141,6 +2158,23 @@ mod tests {
         let shown = super::release_held(&mut held, false, |toast| toast.notification_id != "read");
         assert_eq!(ids(&shown), ["x"]);
         assert!(held.is_empty());
+    }
+
+    #[test]
+    fn a_hold_without_a_value_keeps_the_known_pause() {
+        // 画面がまだ本人の設定を読めていないときの保留は、値（再開を表す `None` ではない）を使わない。
+        let hold: DndState = serde_json::from_value(serde_json::json!({
+            "user_id": "me", "dnd_until": null, "unconfirmed": true, "dnd_unknown": true
+        }))
+        .unwrap();
+        assert!(hold.unconfirmed);
+        assert!(!super::applies_dnd_value(&hold));
+        // 値のある知らせ（旧版の画面を含む）は使う。
+        let value: DndState = serde_json::from_value(serde_json::json!({
+            "user_id": "me", "dnd_until": null, "unconfirmed": true
+        }))
+        .unwrap();
+        assert!(super::applies_dnd_value(&value));
     }
 
     #[test]

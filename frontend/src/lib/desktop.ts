@@ -207,6 +207,7 @@ let dndPending: {
   profile_rev?: number;
   settling?: true;
   unconfirmed?: true;
+  dnd_unknown?: true;
 } | null = null;
 
 /**
@@ -235,6 +236,20 @@ export function desktopSetDnd(
     ...(settling && { settling: true }),
     ...(unconfirmed && { unconfirmed: true }),
   };
+  sendDnd();
+}
+
+/**
+ * オフラインになった後、本人の設定をまだ一度も読めていない（期限も版も分からない）ときに、
+ * アプリへ新着の OS 通知の保留だけを渡す。アプリは手元の期限と版を変えず、今の接続で確かめた値
+ * （`desktopSetDnd`）を受け取るまで保留する。`desktopSetDnd` と同じ順で送る。
+ */
+export function desktopHoldNotifications(userId: string): void {
+  dndPending = { user_id: userId, dnd_until: null, unconfirmed: true, dnd_unknown: true };
+  sendDnd();
+}
+
+function sendDnd(): void {
   if (dndInFlight) return;
   dndInFlight = true;
   void (async () => {
