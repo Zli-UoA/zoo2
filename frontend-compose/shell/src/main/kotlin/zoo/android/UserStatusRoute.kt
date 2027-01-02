@@ -211,60 +211,63 @@ internal fun UserStatusSheets(
         LocalKitchenReactionImage provides kitchenImage,
         LocalTimelineImageOnline provides env.online,
     ) {
-        // AndroidShell の外で描くため、表示言語（期限の表記と字形）をここで渡す。
-        ProvideAppTextStyle(env.locale) {
-            if (editor != null) UserStatusEditorSheet(editor, colors, env.online, visible = env.visible,
-                pickEmoji = { state.pickingStatusEmoji = true },
-                dismiss = {
-                    state.pickingStatusEmoji = false
-                    if (state.statusEditor === editor) state.statusEditor = null
-                },
-            ) { status ->
-                if (editor.saving) return@UserStatusEditorSheet
-                editor.saving = true
-                editor.failed = false
-                editor.conflict = false
-                editor.alreadyCleared = false
-                session.scope.launch {
-                    try {
-                        session.saveUserStatus(status, editor.baseRev)
+        // AndroidShell の外で描くため、Material の配色（日付・時刻の選択の文字色など）と、表示言語（期限の表記と字形）を
+        // ここで渡す。MaterialTheme は文字スタイルを置き換えるので、表示言語の外側に置く。
+        androidx.compose.material3.MaterialTheme(colorScheme = remember(env.dark) { appColorScheme(colors) }) {
+            ProvideAppTextStyle(env.locale) {
+                if (editor != null) UserStatusEditorSheet(editor, colors, env.online, visible = env.visible,
+                    pickEmoji = { state.pickingStatusEmoji = true },
+                    dismiss = {
+                        state.pickingStatusEmoji = false
                         if (state.statusEditor === editor) state.statusEditor = null
-                    } catch (conflict: UserStatusConflict) {
-                        // 保存されているプロフィールが、編集で読み込んだ版より新しかった（いつ・何で更新されたかは断定しない）。
-                        // 入力を残したまま現在値と版を受け取り、確かめてから保存し直してもらう。
-                        // 解除を送っていたときは解除前の入力を残さず、今の値も未設定なら解除済みと示す。
-                        if (status.isEmpty) editor.adoptAfterClear(conflict.current.status, conflict.current.rev, System.currentTimeMillis())
-                        else editor.adopt(conflict.current.status, conflict.current.rev)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        // 応答がない（15 秒）場合も含め、入力を残したまま、もう一度保存できるようにする。
-                        editor.failed = true
-                    } finally {
-                        editor.saving = false
+                    },
+                ) { status ->
+                    if (editor.saving) return@UserStatusEditorSheet
+                    editor.saving = true
+                    editor.failed = false
+                    editor.conflict = false
+                    editor.alreadyCleared = false
+                    session.scope.launch {
+                        try {
+                            session.saveUserStatus(status, editor.baseRev)
+                            if (state.statusEditor === editor) state.statusEditor = null
+                        } catch (conflict: UserStatusConflict) {
+                            // 保存されているプロフィールが、編集で読み込んだ版より新しかった（いつ・何で更新されたかは断定しない）。
+                            // 入力を残したまま現在値と版を受け取り、確かめてから保存し直してもらう。
+                            // 解除を送っていたときは解除前の入力を残さず、今の値も未設定なら解除済みと示す。
+                            if (status.isEmpty) editor.adoptAfterClear(conflict.current.status, conflict.current.rev, System.currentTimeMillis())
+                            else editor.adopt(conflict.current.status, conflict.current.rev)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // 応答がない（15 秒）場合も含め、入力を残したまま、もう一度保存できるようにする。
+                            editor.failed = true
+                        } finally {
+                            editor.saving = false
+                        }
                     }
                 }
-            }
-            if (detail != null) {
-                val row = usersById[detail.userId]
-                val name = row?.dmUserName() ?: detail.item?.title ?: row?.text("user_name").orEmpty()
-                val handle = (row?.text("user_name") ?: detail.item?.detail)?.removePrefix("@")?.takeIf { it.isNotEmpty() }?.let { "@$it" }
-                // 名簿に行がなければ、開いた一覧の項目（スレッドの参加者など）のアバターを引き継ぐ。名簿に行があれば、
-                // アバターが未設定でも名簿に従う（一覧の古い画像を出さない）。
-                val avatar = if (row != null) timelineAvatarUrl(session.config.apiBaseUrl, row)
-                    else detail.item?.takeIf { it.id == detail.userId }?.avatar
-                UserDetailSheet(name, handle, avatar,
-                    memberStatus.status, colors, load = memberStatus.load, retry = memberStatus.retry,
-                    dismiss = { if (state.channelWindow.userDetail === detail) state.channelWindow.userDetail = null },
-                    remove = detail.removal?.let { item ->
-                        {
-                            state.channelWindow.userDetail = null
-                            state.channelWindow.memberToRemove = item
-                        }
-                    },
-                    userId = detail.userId,
-                    presenceChannelId = state.navigation.channelId,
-                )
+                if (detail != null) {
+                    val row = usersById[detail.userId]
+                    val name = row?.dmUserName() ?: detail.item?.title ?: row?.text("user_name").orEmpty()
+                    val handle = (row?.text("user_name") ?: detail.item?.detail)?.removePrefix("@")?.takeIf { it.isNotEmpty() }?.let { "@$it" }
+                    // 名簿に行がなければ、開いた一覧の項目（スレッドの参加者など）のアバターを引き継ぐ。名簿に行があれば、
+                    // アバターが未設定でも名簿に従う（一覧の古い画像を出さない）。
+                    val avatar = if (row != null) timelineAvatarUrl(session.config.apiBaseUrl, row)
+                        else detail.item?.takeIf { it.id == detail.userId }?.avatar
+                    UserDetailSheet(name, handle, avatar,
+                        memberStatus.status, colors, load = memberStatus.load, retry = memberStatus.retry,
+                        dismiss = { if (state.channelWindow.userDetail === detail) state.channelWindow.userDetail = null },
+                        remove = detail.removal?.let { item ->
+                            {
+                                state.channelWindow.userDetail = null
+                                state.channelWindow.memberToRemove = item
+                            }
+                        },
+                        userId = detail.userId,
+                        presenceChannelId = state.navigation.channelId,
+                    )
+                }
             }
         }
     }
