@@ -33,6 +33,7 @@ const state = vi.hoisted(() => ({
   windowEvents: null as ((visible: boolean) => void) | null,
   desktopOrder: [] as string[],
   setDnd: vi.fn(),
+  holdDnd: vi.fn(),
   // The real collections context keeps one config object for the session.
   collections: { config: {} as Record<string, unknown> },
 }));
@@ -71,6 +72,7 @@ vi.mock("../../lib/desktop", () => ({
     return state.windowVisible;
   },
   desktopSetDnd: state.setDnd,
+  desktopHoldNotifications: state.holdDnd,
   isDesktopSession: () => state.desktop,
 }));
 vi.mock("../../lib/api/client", async (importOriginal) => ({
@@ -159,6 +161,7 @@ describe("LiveUserStatus", () => {
     state.windowEvents = null;
     state.desktopOrder = [];
     state.setDnd.mockReset();
+    state.holdDnd.mockReset();
     state.restored = false;
     state.ready = true;
     state.others = { peer: "active" };
@@ -506,6 +509,31 @@ describe("LiveUserStatus", () => {
     // The hold is released only with the settings read on this connection.
     const released = state.setDnd.mock.calls.slice(held).filter((call) => call[4] === false);
     expect(released.map((call) => call[1])).toEqual([until]);
+  });
+
+  it("holds the desktop app's notifications after going offline even before the first read answered", async () => {
+    state.desktop = true;
+    state.profile = { ...state.profile, profile_rev: 1 };
+    state.get.mockRejectedValue(new Error("down"));
+    renderSlots();
+    // Started (the desktop app first says whether the window is shown), and the first read failed.
+    await waitFor(() => expect(calls("/api/presence/heartbeat").length).toBeGreaterThan(0));
+    await waitFor(() => expect(state.get).toHaveBeenCalled());
+    // Nothing to hand over yet.
+    expect(state.setDnd).not.toHaveBeenCalled();
+    // Offline: the app holds new notifications without a value (it keeps its own).
+    act(() => void window.dispatchEvent(new Event("offline")));
+    await waitFor(() => expect(state.holdDnd).toHaveBeenCalledWith("me"));
+    expect(state.holdDnd).toHaveBeenCalledTimes(1);
+    expect(state.setDnd).not.toHaveBeenCalled();
+    // Another device paused meanwhile; back online, the read answers and releases with it.
+    const until = new Date(Date.now() + 3600_000).toISOString();
+    state.profile = { ...state.profile, dnd_until: until, profile_rev: 2 };
+    state.get.mockImplementation(async () => state.profile);
+    act(() => void window.dispatchEvent(new Event("online")));
+    await waitFor(() =>
+      expect(state.setDnd).toHaveBeenLastCalledWith("me", until, 2, false, false),
+    );
   });
 
   it("adopts the current settings when a pause meets a change saved elsewhere", async () => {
