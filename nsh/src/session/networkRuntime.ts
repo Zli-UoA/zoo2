@@ -62,6 +62,7 @@ export interface NetworkRuntimeDeps {
   getPersistCache: () => () => Promise<void>;
   getPreserveReauthInputs: () => (cacheKey: string | null) => boolean;
   getRestoreReauthInputs: () => (cacheKey: string | null) => boolean;
+  removeCacheStorage: (cacheKey: string | null) => Promise<void>;
   getNativePushController: () => NativePushController;
   getStopSubscriptions: () => () => void;
   isCurrent: () => boolean;
@@ -101,6 +102,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     getPersistCache,
     getPreserveReauthInputs,
     getRestoreReauthInputs,
+    removeCacheStorage,
     getNativePushController,
     getStopSubscriptions,
     isCurrent,
@@ -219,6 +221,28 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     return reauthTask;
   }
 
+  async function completeLoggedOutSession(current: OidcStoredAuth): Promise<void> {
+    if (!isCurrent()) return;
+    const cacheUserId = sessionState.cacheUserId;
+    const cacheKey =
+      (cacheUserId ? cacheStorageKey(current, cacheUserId) : null) ??
+      sessionState.reauthCacheKey;
+    void getCallController().leave();
+    disconnectSip();
+    getStopSubscriptions()();
+    getClearCachedState()(false);
+    getRestoreReauthInputs()(null);
+    await removeCacheStorage(cacheKey);
+    await setReauthCacheKey(null);
+    sessionState.unknownRefreshTokens.clear();
+    me.set(null);
+    auth.set(null);
+    void getNativePushController().setAccount(null);
+    cancelPendingLogin();
+    phase.set("login");
+    notice.set(null);
+  }
+
   async function refreshCurrentAuthOutcome(): Promise<RefreshOutcome> {
     const initial = auth();
     if (!initial || initial.mode !== "oidc") return "expired";
@@ -331,9 +355,13 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
             return "transient";
           }
           if (claim.status === "empty") {
-            // 別タブのログアウト・再認証で保存先が空になった。古い認証情報を捨てて
-            // キャッシュと入力を保持したままログイン画面へ移る。
-            await requireReauthForUnknownRefresh(false);
+            // 別タブで保存先が空になった。再認証用の印が残っているときだけキャッシュと
+            // 入力を保持し、明示的なログアウトならキャッシュを書き戻さず消去する。
+            if (claim.preserve) {
+              await requireReauthForUnknownRefresh(false);
+            } else {
+              await completeLoggedOutSession(sending);
+            }
             return "transient";
           }
           if (claim.status === "stale") return "stale";
@@ -463,7 +491,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
   }
 
   async function expireSession(message: string) {
-    if (!isCurrent()) return;
+    if (!isCurrent() || sessionState.loggingOut) return;
     const current = auth();
     void getCallController().leave();
     getStopSubscriptions()();

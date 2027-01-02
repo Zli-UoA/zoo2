@@ -3,7 +3,7 @@ import { OidcTokenError, authStorageKey, parseStoredAuth, sameAuthForRemoval, sa
 import type { OidcSettings, OidcStoredAuth, StoredAuth } from "../auth";
 import { BrowserAuthError } from "../browserAuth";
 import { secretStore } from "../secureStore";
-import { PREFS_KEY } from "./contract";
+import { PREFS_KEY, REAUTH_CACHE_KEY } from "./contract";
 import type { DeviceFlowState, LoginPrefs } from "./contract";
 import { t } from "nsh/i18n";
 import type { SessionMutableState } from "./state";
@@ -22,7 +22,7 @@ export type RefreshClaimResult =
   | { status: "claimed"; release: () => void }
   | { status: "reloaded"; auth: OidcStoredAuth }
   | { status: "unknown" }
-  | { status: "empty" }
+  | { status: "empty"; preserve: boolean }
   | { status: "stale" }
   | { status: "failed" };
 
@@ -131,7 +131,15 @@ export function createLoginAndPrefs(deps: LoginAndPrefsDeps): LoginAndPrefs {
         try {
           const raw = await secretStore().read(authStorageKey());
           const saved = parseStoredAuth(raw);
-          if (!saved) return { status: "empty" };
+          if (!saved) {
+            let preserve = false;
+            try {
+              preserve = (await Storage.getItem(REAUTH_CACHE_KEY)) !== null;
+            } catch {
+              preserve = false;
+            }
+            return { status: "empty", preserve };
+          }
           if (saved.mode !== "oidc") return { status: "stale" };
           if (sameAuthSession(saved, expected)) {
             if (saved.refreshTokenUnknown === true) return { status: "unknown" };

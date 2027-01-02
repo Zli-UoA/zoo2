@@ -223,6 +223,7 @@ export function createSession(): Session {
       getPersistCache: persistCacheRef,
       getPreserveReauthInputs: preserveReauthInputsRef,
       getRestoreReauthInputs: () => restoreReauthInputsRef,
+      removeCacheStorage: removeCacheStorageRef,
       getNativePushController: nativePushControllerRef,
       getStopSubscriptions: stopSubscriptionsRef,
       isCurrent,
@@ -1061,6 +1062,15 @@ export function createSession(): Session {
 
   function disconnectSipRef(): void {
     sipController.disconnect();
+  }
+
+  async function removeCacheStorageRef(cacheKey: string | null): Promise<void> {
+    if (!cacheKey) return;
+    try {
+      await Storage.removeItem(cacheKey);
+    } catch {
+      // キャッシュを削除できなくてもログアウト・ログイン画面への遷移は続ける。
+    }
   }
 
   async function setReauthCacheKeyRef(key: string | null): Promise<void> {

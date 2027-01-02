@@ -16,6 +16,22 @@ import type { Signal } from "nsh";
 import type { RefreshClaimResult } from "./loginAndPrefs";
 import type { SessionMutableState } from "./state";
 
+const LOGOUT_NETWORK_TIMEOUT_MS = 3000;
+
+async function withinTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), Math.max(0, ms));
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
 export interface AuthMethodsDeps {
   auth: Signal<StoredAuth | null>;
   browserLoginUrl: Signal<string | null>;
@@ -335,13 +351,16 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
       const cacheKey =
         (current && cacheUserId ? cacheStorageKey(current, cacheUserId) : null) ??
         sessionState.reauthCacheKey;
+      const deadline = Date.now() + LOGOUT_NETWORK_TIMEOUT_MS;
+      const remaining = () => Math.max(0, deadline - Date.now());
       try {
         if (manager && current && currentMe) {
           const base = trimBaseUrl(current.apiBaseUrl);
           const userId = currentMe.id;
           let deleted = false;
           try {
-            deleted = await deleteE2eeDevice(manager.deviceId);
+            deleted =
+              (await withinTimeout(deleteE2eeDevice(manager.deviceId), remaining())) === true;
           } catch {
             deleted = false;
           }
@@ -361,7 +380,7 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
           }
         }
         try {
-          await disableWebPushOnLogout();
+          await withinTimeout(disableWebPushOnLogout(), remaining());
         } catch {
           // Push 解除の失敗でローカルログアウトを止めない。
         }

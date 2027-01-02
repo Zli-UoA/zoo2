@@ -689,7 +689,7 @@ test("does not restore an old account's draft when token refresh is superseded b
   expect(JSON.stringify(app.storage())).not.toContain("from alice");
 });
 
-test("logs out locally with an expired token and removes the cached state", async () => {
+async function runExpiredTokenLogout(mode: "success" | "failure" | "hang") {
   const now = 1_800_000_000_000;
   const oidc = {
     mode: "oidc",
@@ -735,6 +735,7 @@ test("logs out locally with an expired token and removes the cached state", asyn
     savedAt: now,
   };
   let tokenCalls = 0;
+  let releaseHangingToken: ((value: unknown) => void) | null = null;
   const pushDeleteAuth: (string | undefined)[] = [];
   const app = await open("../App.tsx", {
     locale: "en-US",
@@ -761,6 +762,14 @@ test("logs out locally with an expired token and removes the cached state", asyn
       },
       "POST https://account.zli.works/api/auth/token": () => {
         tokenCalls += 1;
+        if (mode === "failure") {
+          return { status: 400, body: { error: "invalid_grant" } };
+        }
+        if (mode === "hang") {
+          return new Promise((resolve) => {
+            releaseHangingToken = resolve;
+          });
+        }
         return {
           body: {
             access_token: "new-access",
@@ -781,14 +790,31 @@ test("logs out locally with an expired token and removes the cached state", asyn
   await app.waitFor("text:Sign out");
   await app.clock!.fastForward(4000);
   await app.press("text:Sign out");
+  if (mode === "hang") await app.clock!.fastForward(3000);
   await app.waitFor("text:Sign in to Zoo");
   expect(app.shows("text:Your session expired. Please sign in again.")).toBe(false);
   expect(tokenCalls).toBe(1);
-  expect(pushDeleteAuth).toEqual(["Bearer new-access"]);
+  expect(pushDeleteAuth).toEqual(mode === "success" ? ["Bearer new-access"] : []);
   const stored = app.storage();
   expect(stored["zoo.nsh.auth"]).toBeUndefined();
   expect(stored[cacheKey]).toBeUndefined();
   expect(stored["zoo.nsh.reauth.cache"]).toBeUndefined();
+  if (mode === "hang") {
+    releaseHangingToken!({ status: 503, body: { error: "temporarily_unavailable" } });
+    await app.wait(30);
+  }
+}
+
+test("logs out locally with an expired token and removes the cached state", async () => {
+  await runExpiredTokenLogout("success");
+});
+
+test("logs out locally when token refresh is rejected during logout", async () => {
+  await runExpiredTokenLogout("failure");
+});
+
+test("bounds the wait for a hanging token refresh during logout", async () => {
+  await runExpiredTokenLogout("hang");
 });
 
 test("removes the preserved reauth cache when logging out from the identity failure screen", async () => {

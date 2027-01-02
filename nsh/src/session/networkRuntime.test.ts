@@ -71,8 +71,10 @@ function runtimeFor(
     releaseRefreshTokenClaim?: (expected: OidcStoredAuth) => Promise<void>;
     disconnectSip?: () => void;
     phase?: Signal<Phase>;
+    notice?: Signal<string | null>;
     getPersistCache?: () => () => Promise<void>;
     preserveReauthInputs?: (cacheKey: string | null) => boolean;
+    removeCacheStorage?: (cacheKey: string | null) => Promise<void>;
     setReauthCacheKey?: (key: string | null) => Promise<void>;
   } = {},
 ) {
@@ -87,11 +89,12 @@ function runtimeFor(
     getPersistCache: options.getPersistCache ?? (() => async () => {}),
     getPreserveReauthInputs: () => options.preserveReauthInputs ?? (() => false),
     getRestoreReauthInputs: () => () => false,
+    removeCacheStorage: options.removeCacheStorage ?? (async () => {}),
     getNativePushController: () => ({ setAccount: async () => {} }) as never,
     getStopSubscriptions: () => () => {},
     isCurrent: () => true,
     me: fakeSignal(null),
-    notice: fakeSignal(null),
+    notice: options.notice ?? fakeSignal(null),
     notificationKeywords: fakeSignal([]),
     phase: options.phase ?? fakeSignal("ready"),
     saveAuth,
@@ -744,16 +747,74 @@ test("moves to sign in with preserved inputs when another tab emptied the stored
     });
   }) as typeof fetch;
   try {
+    const removedKeys: (string | null)[] = [];
     const runtime = runtimeFor(auth, sessionState, async () => true, {
       phase,
-      claimRefreshToken: async () => ({ status: "empty" }),
+      claimRefreshToken: async () => ({ status: "empty", preserve: true }),
       getPersistCache: () => async () => {
         persistCalls += 1;
+      },
+      removeCacheStorage: async (key) => {
+        removedKeys.push(key);
       },
     });
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(0);
     expect(persistCalls).toBe(1);
+    expect(removedKeys).toEqual([]);
+    expect(phase()).toBe("login");
+    expect(auth()).toBeNull();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("does not write cache back when another tab logged out", async () => {
+  const auth = fakeSignal<StoredAuth | null>(oidc("old-access", "old-refresh"));
+  const sessionState = createSessionMutableState(initialCallState);
+  sessionState.discovery = discovery;
+  sessionState.discoveryIssuer = discovery.issuer;
+  sessionState.cacheUserId = "u1";
+  const phase = fakeSignal<Phase>("ready");
+  let tokenCalls = 0;
+  let persistCalls = 0;
+  let sipDisconnects = 0;
+  const removedKeys: (string | null)[] = [];
+  const notice = fakeSignal<string | null>("old notice");
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    if (String(input) !== discovery.tokenEndpoint) {
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    }
+    tokenCalls += 1;
+    return jsonResponse({
+      access_token: "new-access",
+      refresh_token: "new-refresh",
+      expires_in: 300,
+      token_type: "Bearer",
+    });
+  }) as typeof fetch;
+  try {
+    const runtime = runtimeFor(auth, sessionState, async () => true, {
+      phase,
+      notice,
+      disconnectSip: () => {
+        sipDisconnects += 1;
+      },
+      claimRefreshToken: async () => ({ status: "empty", preserve: false }),
+      getPersistCache: () => async () => {
+        persistCalls += 1;
+      },
+      removeCacheStorage: async (key) => {
+        removedKeys.push(key);
+      },
+    });
+    expect(await runtime.refreshCurrentAuth()).toBe(false);
+    expect(tokenCalls).toBe(0);
+    expect(persistCalls).toBe(0);
+    expect(sipDisconnects).toBe(1);
+    expect(removedKeys).toEqual([cacheStorageKey(oidc("old-access", "old-refresh"), "u1")]);
+    expect(notice()).toBeNull();
     expect(phase()).toBe("login");
     expect(auth()).toBeNull();
   } finally {
