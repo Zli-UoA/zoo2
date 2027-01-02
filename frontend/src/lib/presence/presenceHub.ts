@@ -1115,21 +1115,25 @@ export class PresenceHub {
       this.readFailed = true;
       // Keep the last known values; a missing own status can be retried.
       if (!this.stopped && !this.own.status) this.setOwn({ profileFailed: true });
-      // A pause save whose outcome is unknown holds the desktop app's notifications until a read
-      // answers: keep reading at an interval (the connection may come back without an `online`
-      // event), not only on opening the menu.
-      if (!this.stopped && this.pauseUnknownSince !== null) this.retryHeldRead();
+      // A pause save whose outcome is unknown, or settings not yet confirmed since going offline,
+      // hold the desktop app's notifications until a read answers: keep reading at an interval
+      // (the server may come back without another `online` event), not only on opening the menu.
+      if (!this.stopped && this.holdsNotifications()) this.retryHeldRead();
       return false;
     }
   }
-  /** The next read while a failed pause save holds notifications (see `readOwn`). */
+  /** The next read while the desktop app's notifications are held (see `readOwn`). */
   private heldReadTimer: number | undefined;
   private retryHeldRead() {
     if (this.heldReadTimer !== undefined) return;
     this.heldReadTimer = window.setTimeout(() => {
       this.heldReadTimer = undefined;
-      if (!this.stopped && this.pauseUnknownSince !== null) void this.loadOwn();
+      if (!this.stopped && this.holdsNotifications()) void this.loadOwn();
     }, HELD_READ_RETRY_MS);
+  }
+  /** A failed pause save or an unconfirmed reconnect holds the desktop app's notifications. */
+  private holdsNotifications() {
+    return this.pauseUnknownSince !== null || this.own.reconnectUnconfirmed === true;
   }
 
   /**

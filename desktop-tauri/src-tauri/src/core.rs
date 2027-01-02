@@ -604,9 +604,9 @@ impl Core {
                 .window_focused
                 .then(|| inner.focus.channel_id.clone())
                 .flatten();
-            let dnd_until = inner.dnd_until;
-            let dnd_checked = notifications_decidable(inner.dnd_checked, inner.dnd_settling);
             let unconfirmed = inner.dnd_unconfirmed;
+            let dnd_until = deciding_dnd(inner.dnd_until, unconfirmed);
+            let dnd_checked = notifications_decidable(inner.dnd_checked, inner.dnd_settling);
             let Some(session) = inner.session.as_mut() else {
                 return;
             };
@@ -1978,6 +1978,13 @@ fn call_paused(dnd_until: Option<DateTime>, settling: bool, now: DateTime) -> bo
 /// 切断の後、今の接続で本人の設定を確かめるまで保留する新着の上限。超えたら古いものから捨てる。
 const MAX_HELD_TOASTS: usize = 20;
 
+/// 新着を出すかを決めるときに使う一時停止の期限。今の接続で確かめていない間は、切断の前の値で
+/// 除外せずに保留し（切断の間にほかの端末で再開したかもしれない）、確かめた値で決める
+/// （`release_held`）。
+fn deciding_dnd(dnd_until: Option<DateTime>, unconfirmed: bool) -> Option<DateTime> {
+    if unconfirmed { None } else { dnd_until }
+}
+
 /// 今の接続で本人の設定を確かめていなければ、出す新着を `held` に保留して、何も出さない。
 fn hold_until_confirmed(
     held: &mut Vec<Toast>,
@@ -2104,6 +2111,10 @@ mod tests {
                 .map(|toast| toast.notification_id.clone())
                 .collect::<Vec<_>>()
         };
+        // 確かめていない間は、切断の前の一時停止で除外しない（確かめた値で決める）。
+        let later = jiff::civil::date(2026, 1, 1).at(13, 0, 0, 0);
+        assert_eq!(super::deciding_dnd(Some(later), true), None);
+        assert_eq!(super::deciding_dnd(Some(later), false), Some(later));
         let mut held = Vec::new();
         // 確かめた後は、そのまま出す。
         assert_eq!(

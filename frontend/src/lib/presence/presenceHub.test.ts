@@ -1388,6 +1388,32 @@ describe("PresenceHub", () => {
     expect(reads()).toBe(before + 1);
   });
 
+  it("keeps reading the own settings after coming back online until a read confirms them", async () => {
+    env = setup();
+    env.server.profile = { presence: "active", presence_override: "auto", profile_rev: 1 };
+    const hub = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const reads = () => env.client.get.mock.calls.length;
+    env.fire(env.win, "offline");
+    // Back online, but the server does not answer yet: the read fails.
+    env.client.get.mockRejectedValue(new Error("down"));
+    env.fire(env.win, "online");
+    await vi.advanceTimersByTimeAsync(0);
+    const failed = reads();
+    expect(hub.getOwn().reconnectUnconfirmed).toBe(true);
+    // Still down 30 s later: read again, still unconfirmed.
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(reads()).toBe(failed + 1);
+    expect(hub.getOwn().reconnectUnconfirmed).toBe(true);
+    // The server answers the next read: confirmed, and no more reads after that.
+    env.client.get.mockImplementation(async () => env.server.profile);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(hub.getOwn().reconnectUnconfirmed).toBe(false);
+    const settled = reads();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(reads()).toBe(settled);
+  });
+
   it("reads the own settings once more when back online during a read that then fails", async () => {
     env = setup();
     // The first read started offline and fails only after the connection came back.

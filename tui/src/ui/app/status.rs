@@ -762,7 +762,14 @@ impl App {
             }
             Err(SaveError::Conflict(profile)) if seq == self.status_editor.seq => {
                 self.learn_own_profile(&profile);
-                let current = OwnStatus::from_profile(&profile);
+                // 遅れて届いた 409 より新しい版（その間に共有の取得・Shape・保存で知った値）があれば、
+                // そちらを今の値として示し、次の保存もその版から送る。同じ版なら応答。
+                let read = self.own.profile.as_ref().map(OwnStatus::from_profile);
+                let shape = self.store.user(&self.me.id).map(OwnStatus::from_user);
+                let current = OwnStatus::from_profile(&profile)
+                    .newer(read)
+                    .newer(shape)
+                    .newer(self.status_editor.known.clone());
                 // 今の値を自分の値にし、入力は残す。次の保存はこの版から（確認してから保存し直す）。
                 // 今の値は入力の横に示す（本文や絵文字を見ずに保存し直して、戻してしまわないように）。
                 let editor = &mut self.status_editor;
@@ -1366,6 +1373,41 @@ mod tests {
             .map(|body| body["base_rev"].clone())
             .collect();
         assert_eq!(bases, [json!(0), json!(5)]);
+    }
+
+    #[tokio::test]
+    async fn a_late_conflict_shows_a_newer_profile_read_meanwhile() {
+        let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        feed_me(
+            &mut app,
+            json!({"id":"u1","user_name":"alice","status_text":"A","profile_rev":"0"}),
+        );
+        press(&mut app, KeyCode::Char('s'));
+        app.status_editor.text = "B".into();
+        // 保存を送った（応答は遅れる）。
+        app.status_editor.seq += 1;
+        app.status_editor.busy = true;
+        let seq = app.status_editor.seq;
+        // その間に、別の端末が版3を保存し、共有の取得が読んだ（取得の応答と同じく覚える）。
+        let read: MyProfile = serde_json::from_value(json!({
+            "id":"u1","status_text":"版3","status_emoji":"","profile_rev":3
+        }))
+        .unwrap();
+        app.learn_own_profile(&read);
+        app.learn_own_status(OwnStatus::from_profile(&read));
+        // 版2の 409 が後から届いた: 知っている版3を今の値として示し、次の保存も版3から送る。
+        app.finish_status(
+            seq,
+            Err(SaveError::Conflict(
+                serde_json::from_value(json!({
+                    "id":"u1","status_text":"版2","status_emoji":"","profile_rev":2
+                }))
+                .unwrap(),
+            )),
+        );
+        assert_eq!(app.status_editor.error.as_deref(), Some(CONFLICT_MESSAGE));
+        assert_eq!(app.status_editor.conflict.clone().unwrap().parts().1, "版3");
+        assert_eq!(app.status_editor.base_rev, 3);
     }
 
     #[tokio::test]
