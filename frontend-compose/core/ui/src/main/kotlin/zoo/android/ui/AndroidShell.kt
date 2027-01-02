@@ -190,6 +190,26 @@ fun ProvideAppLocale(content: @Composable () -> Unit) {
     )
 }
 
+/**
+ * アプリの配色を Material の配色にしたもの。[AndroidShell] と、その外で描く Material の部品（ステータスの編集シートの
+ * 日付・時刻の選択など）で共通に使う。未指定の文字色（日付・曜日・見出しなど）も、この配色の明暗に合わせる。
+ * `MaterialTheme` は文字スタイルを置き換えるので、[ProvideAppTextStyle] の外側で渡す。
+ */
+fun appColorScheme(colors: AndroidColors): androidx.compose.material3.ColorScheme =
+    (if (colors.dark) darkColorScheme() else lightColorScheme()).copy(
+        primary = colors.accent,
+        onPrimary = Color.Black,
+        primaryContainer = colors.headerLight,
+        onPrimaryContainer = colors.foreground,
+        background = colors.background,
+        surface = colors.background,
+        onSurface = colors.foreground,
+        surfaceVariant = colors.quietSurface,
+        onSurfaceVariant = colors.secondary,
+        outline = colors.inputHint,
+        outlineVariant = colors.inputBoundary,
+    )
+
 @Composable
 fun AndroidShell(
     selected: TopPage?,
@@ -216,21 +236,7 @@ fun AndroidShell(
         val fadeHeight = with(LocalDensity.current) { (statusBar + 144.dp).toPx() }
         Brush.verticalGradient(listOf(colors.headerLight, colors.background), endY = fadeHeight)
     } else null
-    val scheme = remember(colors) {
-        (if (dark) darkColorScheme() else lightColorScheme()).copy(
-            primary = colors.accent,
-            onPrimary = Color.Black,
-            primaryContainer = colors.headerLight,
-            onPrimaryContainer = colors.foreground,
-            background = colors.background,
-            surface = colors.background,
-            onSurface = colors.foreground,
-            surfaceVariant = colors.quietSurface,
-            onSurfaceVariant = colors.secondary,
-            outline = colors.inputHint,
-            outlineVariant = colors.inputBoundary,
-        )
-    }
+    val scheme = remember(colors) { appColorScheme(colors) }
     MaterialTheme(colorScheme = scheme) {
         val surface = if (settingsSurface) colors.settingsBackground else colors.background
         ProvideAppTextStyle(language) {
