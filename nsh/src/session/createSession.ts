@@ -50,6 +50,7 @@ import { createEmojiRuntime } from "./emojiRuntime";
 import { createApiHelpers } from "./apiHelpers";
 import { createLoginAndPrefs } from "./loginAndPrefs";
 import { createSessionMutableState } from "./state";
+import { reconnectShapeStreams } from "../electric";
 import type { DeviceFlowState, EncryptedAttachmentLoadCode, EncryptedAttachmentLoadResult, LoginPrefs, Phase, SasEntry, Session } from "./contract";
 
 export function createSession(): Session {
@@ -97,6 +98,8 @@ export function createSession(): Session {
   const channelsUpToDate = signal(false);
   const channelUsersUpToDate = signal(false);
   const messagesUpToDate = signal(false);
+  const messagesHasOlder = signal(false);
+  const messagesLoadingOlder = signal(false);
   const recovering = signal(false);
   const deviceFlow = signal<DeviceFlowState | null>(null);
   const browserLoginUrl = signal<string | null>(null);
@@ -618,6 +621,8 @@ export function createSession(): Session {
       messageRows,
       messages,
       messagesUpToDate,
+      messagesHasOlder,
+      messagesLoadingOlder,
       navigateToChannelLink,
       notice,
       notificationKeywords,
@@ -842,6 +847,8 @@ export function createSession(): Session {
       messageRows,
       messages,
       messagesUpToDate,
+      messagesHasOlder,
+      messagesLoadingOlder,
       nativePushController,
       notifications,
       optimisticIds,
@@ -864,6 +871,7 @@ export function createSession(): Session {
     applyShapeBatch,
     spawnShape,
     loadThreadMessages,
+    loadOlderMessages,
     fetchActiveMessageRow,
   } = createShapeRuntime({
       apiFetch,
@@ -883,6 +891,8 @@ export function createSession(): Session {
       messageRows,
       messages,
       messagesUpToDate,
+      messagesHasOlder,
+      messagesLoadingOlder,
       notice,
       notificationRows,
       notifyActiveMessageChanged: updateActiveLinkedMessage,
@@ -1257,6 +1267,8 @@ export function createSession(): Session {
     channels,
     memberships,
     messages,
+    messagesHasOlder,
+    messagesLoadingOlder,
     activeChannelId,
     threadRootId,
     threadRoot,
@@ -1415,8 +1427,10 @@ export function createSession(): Session {
     isChannelEncrypted,
 
     selectChannel: selectChannelInternal,
+    loadOlderMessages,
 
     openThread: openThreadInternal,
+    reconnectShapes: () => reconnectShapeStreams(),
 
     authorName: authorNameOf,
     authorAvatar: authorAvatarOf,

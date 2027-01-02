@@ -1,13 +1,13 @@
 # NSH クライアントの検証手順と結果
 
-最終更新: 2027-01-01。機能の可否は [nsh-parity.md](nsh-parity.md)、実装の説明は [nsh/README.md](../nsh/README.md) を参照してください。
+最終更新: 2027-01-02。機能の可否は [nsh-parity.md](nsh-parity.md)、実装の説明は [nsh/README.md](../nsh/README.md) を参照してください。
 
 ## 自動チェック
 
 | コマンド | 結果 |
 | --- | --- |
 | `cd nsh && nsh check` | 型エラーなし |
-| `cd nsh && nsh test` | 284 テストすべて成功（ヘッドレステスト。Electric 9・ロケール一致 1 を含む） |
+| `cd nsh && nsh test` | 291 テストすべて成功（ヘッドレステスト。Electric 12・ロケール一致 1 を含む） |
 | `nix develop -c make nsh-tui-test` | 24 テストすべて成功（NSH 0.12.0 の `--target tui`、インメモリーターミナル） |
 | `make tui-check` | client-core と TUI の fmt・clippy・テストが成功 |
 | `nix develop -c bash -c 'cd nsh && nsh package --target web'` | 成功。16.3 MB、アプリ JS 1,300,320 bytes（1,269.8 KB、`host.7d5bad54de.js`、NSH 0.12.0） |
@@ -40,6 +40,13 @@ USE_BIOMETRIC
 - 検証: `nsh check` 型エラーなし、`nsh test` 284 テスト成功、`make nsh-tui-test` 24 テスト成功、Web パッケージ 16.3 MB（アプリ JS 1,300,320 bytes）。ローカルの Docker で frontend イメージをビルドし、`/nsh/` の配信と CSP・キャッシュヘッダー、`/nsh` の相対リダイレクト、欠落ファイルの 404、content hash 付きファイルの `immutable` を確認しました。実 GitHub Releases を使った自動更新の実機・エミュレーター確認と macOS / Windows / iOS は未実施です。
 
 チャンネル一覧の改善は、セクション・テーマトピックのフォルダ・探索候補・並び替え・メンバー数・スレッド一覧の応答の単体テスト（[src/channelList.test.ts](../nsh/src/channelList.test.ts)、7件）と、NSH のヘッドレス UI（Pinned / テーマトピックの最長プレフィックスのフォルダ / DMs の並びと開閉状態の端末保存・再起動後の復元、All / Unread / Threads の切り替え、スレッド一覧の続きの読み込みとチャンネル・スレッドを開く操作、チャンネルブラウザーの検索・並び替え・メンバー数・アーカイブ表示・参加・失敗表示・開いて閲覧）で確認しました。コンポーネントは `nsh/chat/`（チャンネル一覧・行・ブラウザー・作成）・`nsh/calls/`（通話バー・着信）・`nsh/sip/`（SIP 管理）に分割し、`AppView.tsx` の行数を約 2.3 万行から約 2.1 万行に減らしました。
+
+## NSH 0.1.1 の不具合修正（2027-01-02）
+
+- サイドバーの All / Unread / Threads の選択を `zoo.nsh.channelSidebar.v1` に保存するようにしました。狭い画面ではチャンネルを開くとサイドバーがアンマウントされるため、戻ったときと再起動後に選択が All へ戻っていました。テスト: `keeps the sidebar filter after opening a channel on a narrow screen`、`restores the saved sidebar filter on restart`。
+- アプリをバックグラウンドから復帰したとき、実行中の Shape 接続の停止した要求を中断し、現在の handle / offset と読み込み済みの行を保ったまま即座に再試行する `ShapeStream.reconnect()` / `reconnectShapeStreams()` を追加し、`AppView` の前面復帰 effect から `Session.reconnectShapes()` を呼ぶようにしました。`AbortSignal` を無視する fetch でも再試行が待たされないよう、要求を wake / abort と競合させ、遅れて返った古い応答はプロトコル状態へ反映しません。テスト: `ShapeStream reconnects a suspended request without losing the snapshot state`、`reconnectShapeStreams wakes every active stream`、`ShapeStream reconnect retries immediately when a suspended fetch ignores abort`、`reconnects an active channel's message stream when the app returns from the background`。
+- メッセージ一覧の上端に近づいたとき、既存のアクティブな `messages` Shape 接続（同じ handle / offset）の subset snapshot で古い親投稿を 50 件ずつ追加取得するようにしました。`deleted_at IS NULL AND parent_id IS NULL AND (created_at < $1 OR (created_at = $1 AND id < $2))` / `created_at DESC, id DESC` / `subset__limit=51` でページを取得し、先頭 50 件を通常一覧へ `supplementalMessageIds` に入れずに表示します。51 件取れなければ終端として `messagesHasOlder` を下げ、チャンネル切り替え・`stopSubscriptions`・Shape のリセットでは履歴のカーソルと状態を消します。接続数・Shape は増やしません。テスト: `loads older messages with the active shape connection's subset snapshot`（同じ `created_at` の行を含む keyset、重複・追加取得なし、`subset__where` / `subset__order_by` / `subset__limit` / `subset__params` と表示を確認）。
+- 検証: `nsh check` 型エラーなし、`nsh test` 291 テストすべて成功、`make nsh-tui-test` 24 テストすべて成功。実機・エミュレーターでの前面復帰の目視確認は未実施です。
 
 ## UI の共通化と操作性（2026-12-31）
 
@@ -85,7 +92,7 @@ NSH 0.12.0 のターミナルバックエンド（`nsh run --target tui`、テ�
 - Electric の delete は各 Shape で受信した `change.key` と保存した行 ID／複合キーの対応表を使って削除する（channels / users / channel_users / notifications / user_pinned_channels / channel_notification_settings / call_invites / messages）。テスト: `removes rows deleted with an Electric key that differs from the row id`
 - 送信待ちのキャッシュは本文と添付の両方が空の場合だけ除外し、添付だけの送信待ちを復元できるようにした。テスト: `restores attachment-only pending sends from cache`
 - HTTP エラー時に次の下書きを入力中なら、送信待ちを失敗行（`failed`）として残し、後から「下書きに戻す」で復元できるようにした。テスト: `keeps a failed send when the next draft is already being typed`
-- メッセージの通常一覧は親投稿（`parent_id IS NULL`）の最新 50 件を `subset__where=deleted_at IS NULL AND parent_id IS NULL` / `subset__order_by=created_at DESC, id DESC` / `subset__limit=50` の snapshot で取得し、同じ Shape の `log=changes_only` live 更新を続けるようにした。開いたスレッドの返信（`parent_id = $1`）と範囲外の親投稿（`id = $1`）は、同じ接続の handle / offset を使って追加の subset snapshot で取得し、通常一覧とは別の範囲として扱う。添付 URL は表示中のルート・スレッドの行だけ取得する。テスト: `ShapeStream loads a bounded subset snapshot before following changes`、`keeps parent posts when recent channel messages are replies and loads the thread separately`（古い履歴の追加読み込みは未実装の残課題）
+- メッセージの通常一覧は親投稿（`parent_id IS NULL`）の最新 50 件を `subset__where=deleted_at IS NULL AND parent_id IS NULL` / `subset__order_by=created_at DESC, id DESC` / `subset__limit=50` の snapshot で取得し、同じ Shape の `log=changes_only` live 更新を続けるようにした。開いたスレッドの返信（`parent_id = $1`）と範囲外の親投稿（`id = $1`）は、同じ接続の handle / offset を使って追加の subset snapshot で取得し、通常一覧とは別の範囲として扱う。上端では古い親投稿を 50 件ずつ同じ接続の subset snapshot で `(created_at, id)` の keyset により追加取得する。添付 URL は表示中のルート・スレッドの行だけ取得する。テスト: `ShapeStream loads a bounded subset snapshot before following changes`、`keeps parent posts when recent channel messages are replies and loads the thread separately`、`loads older messages with the active shape connection's subset snapshot`
 - 自動既読（`maybeMarkRead`）は POST の応答の既読状態を反映し、最新メッセージ ID が変われば同じチャンネルを開いたままでも再送する。手動の `markChannelRead` も応答を反映する。テスト: `updates unread state from the auto mark-read response`
 - 既存 Web の再認証コールバックは、NSH の認可リクエスト（state が `nsh_` で始まる）のときだけ localStorage に認可コードを置く。NSH 側は待機の完了・拒否・キャンセル・期限切れで Storage の使い捨てエントリを削除する
 - 第2回レビュー対応: 保存済みの認証情報が更新・削除の対象セッションと一致するときだけ書き込み・削除するようにし、別タブでアカウントを切り替えた後に旧タブのトークン更新やログアウトが書き戻さないようにした。テスト: `does not write an old tab's token refresh or logout over another account`

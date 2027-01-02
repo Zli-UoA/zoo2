@@ -474,6 +474,8 @@ export interface Session {
   channelsUpToDate: Signal<boolean>;
   channelUsersUpToDate: Signal<boolean>;
   messagesUpToDate: Signal<boolean>;
+  messagesHasOlder: Signal<boolean>;
+  messagesLoadingOlder: Signal<boolean>;
   recovering: Signal<boolean>;
   deviceFlow: Signal<DeviceFlowState | null>;
   browserLoginUrl: Signal<string | null>;
@@ -520,7 +522,9 @@ export interface Session {
   updatePrefs(update: (prefs: LoginPrefs) => LoginPrefs): void;
 
   selectChannel(channelId: string | null): void;
+  loadOlderMessages(): Promise<void>;
   openThread(messageId: string): void;
+  reconnectShapes(): void;
   closeThread(): void;
   sendMessage(
     content: string,

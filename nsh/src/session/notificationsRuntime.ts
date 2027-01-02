@@ -60,6 +60,8 @@ export interface NotificationsRuntimeDeps {
   messageRows: Map<string, Message>;
   messages: Signal<Message[]>;
   messagesUpToDate: Signal<boolean>;
+  messagesHasOlder: Signal<boolean>;
+  messagesLoadingOlder: Signal<boolean>;
   navigateToChannelLink: (target: ChannelLinkTarget) => void;
   notice: Signal<string | null>;
   notificationKeywords: Signal<NotificationKeyword[]>;
@@ -177,6 +179,8 @@ export function createNotificationsRuntime(deps: NotificationsRuntimeDeps): Noti
     channelsUpToDate,
     channelUsersUpToDate,
     messagesUpToDate,
+    messagesHasOlder,
+    messagesLoadingOlder,
     recovering,
     notificationPermission,
     deviceNotificationsEnabled,
@@ -320,6 +324,8 @@ export function createNotificationsRuntime(deps: NotificationsRuntimeDeps): Noti
     channelsUpToDate.set(false);
     channelUsersUpToDate.set(false);
     messagesUpToDate.set(false);
+    messagesHasOlder.set(false);
+    messagesLoadingOlder.set(false);
     recovering.set(false);
   }
 

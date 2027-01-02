@@ -158,6 +158,11 @@ export function Conversation(props: { session: Session; onOpenSettings: () => vo
             keyExtractor={(message) => message.id}
             inverted
             contentClass="gap-0.5 py-2"
+            onLoadMore={() => {
+              if (session.messagesHasOlder() && !session.messagesLoadingOlder()) {
+                void session.loadOlderMessages();
+              }
+            }}
             empty={<EmptyMessages session={session} />}
           >
             {(message) => (

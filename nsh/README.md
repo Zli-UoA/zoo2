@@ -12,11 +12,12 @@ Zoo2 の Native Shell (NSH) クライアントの検証実装です。既存の 
 - セッショントークンと E2EE の状態・保存鍵は `nsh-secure-storage` の `SecretStore` で OS のシークレットストア（Keychain / AndroidKeyStore / Credential Manager / Secret Service / ブラウザーの暗号化 IndexedDB）に保存し、旧 NSH Storage の平文エントリは初回読み取り時に移行して削除する。シークレットストアが利用できない環境（headless Linux など）では従来どおり NSH Storage にフォールバックする
 - backend の Shape プロキシ（`/api/shapes/*`）から Electric の差分同期を購読する
   - チャンネル（`channels`）、ユーザー（`users`）、参加情報（`channel_users`）、通知（`notifications`）、ピン留め（`user_pinned_channels`）、通知設定（`channel_notification_settings`）はセッションで 1 本ずつ共有する
-  - メッセージ（`messages`）は開いているチャンネルだけを 1 本購読し、チャンネルを切り替えると前の購読を止める。初回は親投稿（`parent_id IS NULL`）の最新 50 件を `subset__*` の snapshot で取得し、その位置から `log=changes_only` の live 更新を続ける。開いたスレッドの返信（`parent_id = $1`）と範囲外の親投稿（`id = $1`）は同じ接続の handle / offset を使った追加の subset snapshot で取得し、通常一覧とは分ける（添付 URL は表示中のメッセージとスレッドだけ取得する）
+  - メッセージ（`messages`）は開いているチャンネルだけを 1 本購読し、チャンネルを切り替えると前の購読を止める。初回は親投稿（`parent_id IS NULL`）の最新 50 件を `subset__*` の snapshot で取得し、その位置から `log=changes_only` の live 更新を続ける。一覧の上端に近づくと古い親投稿を 50 件ずつ、同じ接続の handle / offset を使った追加の subset snapshot で `(created_at, id)` の keyset により読み足す（51 件取れなければそこで終了）。開いたスレッドの返信（`parent_id = $1`）と範囲外の親投稿（`id = $1`）も同じ接続の subset snapshot で取得し、通常一覧とは分ける（添付 URL は表示中のメッセージとスレッドだけ取得する）
   - `live=true` のロングポーリング、`electric-handle` / `electric-offset` / `electric-cursor`、`409` と `must-refetch`、move-in / move-out、部分更新のマージを扱う
+  - アプリがバックグラウンドから前面に戻ると、実行中の Shape 接続の停止した要求を中断し、現在の handle / offset と読み込み済みの行を保ったまま即座に再試行する
 - チャンネル一覧とチャンネルを探す、チャンネルの作成、DM・グループ DM の開始、ピン留め
-  - サイドバーを Pinned / Channels（テーマトピックのプレフィックスでまとめる折りたたみフォルダ、最長一致）/ Direct messages に分け、セクションとフォルダの開閉を端末に保存する。アーカイブ・削除済みは出さない
-  - All / Unread / Threads の表示切り替え。Unread は既読状態の `has_unread` が立つチャンネルだけを残す。Threads は `GET /api/threads` の参加中スレッドを新しい順に表示し、続きを読み込めて、押すとそのチャンネルとスレッドを開く
+  - サイドバーを Pinned / Channels（テーマトピックのプレフィックスでまとめる折りたたみフォルダ、最長一致）/ Direct messages に分け、セクションとフォルダの開閉、All / Unread / Threads の選択を `zoo.nsh.channelSidebar.v1` に保存する。アーカイブ・削除済みは出さない
+  - All / Unread / Threads の表示切り替え。狭い画面でチャンネルを開いて戻っても、再起動後も選択を保つ。Unread は既読状態の `has_unread` が立つチャンネルだけを残す。Threads は `GET /api/threads` の参加中スレッドを新しい順に表示し、続きを読み込めて、押すとそのチャンネルとスレッドを開く
   - 右上の「探す」からチャンネルブラウザーを開き、参加できる公開チャンネルを名前で検索し、新しい順・古い順・A–Z・Z–A・メンバー数順に並べ替えて、説明・メンバー数・アーカイブ済みを表示する。その場で参加するか、開いて公開チャンネルのメッセージを閲覧でき、アーカイブ済みの表示切り替えと参加失敗のエラー表示に対応する
   - 未参加の公開チャンネルはサイドバーに羅列しない。ピン留めは Pinned にまとめ、ピンの位置順に並べる
   - テーマトピックはログイン時と再起動時の確認で取得し、オフラインキャッシュから復元する

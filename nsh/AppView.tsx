@@ -31,9 +31,19 @@ export function App() {
   effect(() => {
     return updater.startAutoCheck();
   });
+  let reconnectOnForeground = false;
   effect(() => {
-    if (lifecycle() === "background") return;
-    void Promise.resolve().then(() => updater.onForeground());
+    if (lifecycle() === "background") {
+      reconnectOnForeground = true;
+      return;
+    }
+    void Promise.resolve().then(() => {
+      if (reconnectOnForeground && lifecycle() !== "background") {
+        reconnectOnForeground = false;
+        session.reconnectShapes();
+      }
+      updater.onForeground();
+    });
   });
 
   return (

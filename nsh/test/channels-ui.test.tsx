@@ -218,7 +218,11 @@ test("groups channels into pinned, theme folders, and DMs with unread filtering 
     return parsed.sections?.dms === true;
   });
 
-  const stored = app.storage();
+  const stored = Object.fromEntries(
+    Object.entries(app.storage()).filter(
+      ([key]) => !key.startsWith("zoo.nsh.cache.v2:") && key !== "zoo.nsh.cache.v1",
+    ),
+  );
   app.dispose();
   const reopened = await open("../App.tsx", {
     locale: "en-US",
@@ -820,4 +824,96 @@ test("removes rows deleted with an Electric key that differs from the row id", a
   releaseDelete!();
   await app.waitUntil(() => !app.shows("id:channel-c2"));
   expect(app.shows("text:temporary")).toBe(false);
+});
+
+
+test("keeps the sidebar filter after opening a channel on a narrow screen", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  const network = baseRoutes({
+    "GET https://zoo.test/api/channel-read-states*": {
+      status: 200,
+      body: [
+        {
+          channel_id: "c1",
+          has_unread: true,
+          last_read_at: null,
+          unread_count: 1,
+          unread_count_truncated: false,
+          first_unread_at: null,
+        },
+      ],
+    },
+  });
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth },
+    network,
+    width: 390,
+    height: 844,
+    platform: "android",
+  });
+  await app.waitFor("text:general");
+  await app.press("id:sidebar-filter-unread");
+  await app.waitFor("id:channel-c1");
+  await app.waitUntil(() => app.accessibility("id:sidebar-filter-unread")?.selected === true);
+  expect(app.shows("id:channel-c3")).toBe(false);
+
+  await app.press("text:general");
+  await app.waitFor("text:hello from shape");
+  expect(app.shows("id:sidebar-header")).toBe(false);
+
+  await app.back();
+  await app.waitFor("id:sidebar-header");
+  expect(app.accessibility("id:sidebar-filter-unread")?.selected).toBe(true);
+  expect(app.shows("id:channel-c1")).toBe(true);
+  expect(app.shows("id:channel-c3")).toBe(false);
+  await app.waitUntil(() => {
+    const raw = app.storage()["zoo.nsh.channelSidebar.v1"];
+    if (!raw) return false;
+    return (JSON.parse(raw) as { filter?: string }).filter === "unread";
+  });
+});
+
+test("restores the saved sidebar filter on restart", async () => {
+  const auth = JSON.stringify({
+    mode: "dev",
+    apiBaseUrl: "https://zoo.test",
+    devUserId: "u1",
+  });
+  const network = baseRoutes({
+    "GET https://zoo.test/api/channel-read-states*": {
+      status: 200,
+      body: [
+        {
+          channel_id: "c1",
+          has_unread: true,
+          last_read_at: null,
+          unread_count: 1,
+          unread_count_truncated: false,
+          first_unread_at: null,
+        },
+      ],
+    },
+  });
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: {
+      "zoo.nsh.auth": auth,
+      "zoo.nsh.channelSidebar.v1": JSON.stringify({ filter: "unread" }),
+    },
+    network,
+    width: 390,
+    height: 844,
+    platform: "android",
+  });
+  await app.waitFor("text:general");
+  await app.waitUntil(
+    () => app.accessibility("id:sidebar-filter-unread")?.selected === true,
+  );
+  expect(app.shows("id:channel-c1")).toBe(true);
+  expect(app.shows("id:channel-c3")).toBe(false);
 });

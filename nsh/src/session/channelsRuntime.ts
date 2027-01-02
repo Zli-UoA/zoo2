@@ -34,6 +34,8 @@ export interface ChannelsRuntimeDeps {
   messageRows: Map<string, Message>;
   messages: Signal<Message[]>;
   messagesUpToDate: Signal<boolean>;
+  messagesHasOlder: Signal<boolean>;
+  messagesLoadingOlder: Signal<boolean>;
   nativePushController: NativePushController;
   notifications: Signal<NotificationItem[]>;
   optimisticIds: Set<string>;
@@ -83,6 +85,8 @@ export function createChannelsRuntime(deps: ChannelsRuntimeDeps): ChannelsRuntim
     messageRows,
     messages,
     messagesUpToDate,
+    messagesHasOlder,
+    messagesLoadingOlder,
     nativePushController,
     notifications,
     optimisticIds,
@@ -261,6 +265,8 @@ export function createChannelsRuntime(deps: ChannelsRuntimeDeps): ChannelsRuntim
     threadRoot.set(null);
     threadReplies.set([]);
     messagesUpToDate.set(false);
+    messagesHasOlder.set(false);
+    messagesLoadingOlder.set(false);
     activeChannelId.set(channelId);
     if (channelId) {
       loadMessagesFromCache(channelId);

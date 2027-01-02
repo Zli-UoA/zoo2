@@ -97,6 +97,8 @@ export class ShapeStream {
   private readyResolve: ((value: void) => void) | null = null;
   private readyReject: ((error: unknown) => void) | null = null;
   private readonly readyPromise: Promise<void>;
+  private wakeController = new AbortController();
+  private reconnecting = false;
 
   constructor(private readonly options: ShapeStreamOptions) {
     this.state = new ShapeState(options.changesOnly === true);
@@ -126,6 +128,61 @@ export class ShapeStream {
     return this.readyPromise;
   }
 
+  /**
+   * Aborts a request that may have been suspended while the app was in the
+   * background and retries from the current handle/offset. The protocol state
+   * and loaded rows stay in place, so a snapshot in flight is retried as is.
+   */
+  reconnect(): void {
+    if (this.options.signal.aborted) return;
+    this.reconnecting = true;
+    this.wakeController.abort();
+  }
+
+  private async runWithWake<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    const outer = this.options.signal;
+    const wake = this.wakeController.signal;
+    let rejectInterrupted: ((error: Error) => void) | null = null;
+    const interrupted = new Promise<never>((_resolve, reject) => {
+      rejectInterrupted = reject;
+    });
+    // The race may settle before `work`; its late rejection is not unhandled.
+    interrupted.catch(() => {});
+    const onInterrupt = () => {
+      controller.abort();
+      rejectInterrupted?.(new Error("Aborted"));
+    };
+    if (outer.aborted || wake.aborted) onInterrupt();
+    else {
+      outer.addEventListener("abort", onInterrupt, { once: true });
+      wake.addEventListener("abort", onInterrupt, { once: true });
+    }
+    let work: Promise<T>;
+    try {
+      work = run(controller.signal);
+    } catch (error) {
+      work = Promise.reject(error);
+    }
+    work.catch(() => {});
+    try {
+      // Do not wait for a fetch that ignores its abort signal: a request
+      // suspended in the background may otherwise never settle.
+      return await Promise.race([work, interrupted]);
+    } finally {
+      outer.removeEventListener("abort", onInterrupt);
+      wake.removeEventListener("abort", onInterrupt);
+    }
+  }
+
+  private async sleepWithWake(ms: number): Promise<void> {
+    try {
+      await this.runWithWake((wakeSignal) => sleep(ms, wakeSignal));
+    } catch {
+      // Woken by reconnect or outer abort; the loop checks both signals.
+    }
+  }
+
   /** Gives the stream a complete row for a key learned from a subset snapshot, so partial updates merge into it. */
   seedRow(key: string, row: Row): void {
     this.state.seedRow(key, row);
@@ -147,76 +204,101 @@ export class ShapeStream {
 
   async run(): Promise<void> {
     const signal = this.options.signal;
-    if (signal.aborted) {
-      this.settleReady(new Error("aborted"));
-      return;
-    }
-    let backoff = 500;
-    let delayNext = false;
-    let snapshotPending = this.options.snapshot !== undefined;
-    while (!signal.aborted) {
-      if (delayNext) {
-        await sleep(40, signal);
-        if (signal.aborted) break;
+    activeStreams.add(this);
+    try {
+      if (signal.aborted) {
+        this.settleReady(new Error("aborted"));
+        return;
       }
-      delayNext = true;
-      try {
-        if (snapshotPending && this.options.snapshot) {
-          const batch = await this.nextSnapshot(this.options.snapshot);
-          if (batch.reset) {
+      let backoff = 500;
+      let delayNext = false;
+      let snapshotPending = this.options.snapshot !== undefined;
+      while (!signal.aborted) {
+        if (this.reconnecting) {
+          this.reconnecting = false;
+          this.wakeController = new AbortController();
+          backoff = 500;
+          delayNext = false;
+        }
+        if (delayNext) {
+          await this.sleepWithWake(40);
+          if (signal.aborted) break;
+          if (this.reconnecting) continue;
+        }
+        delayNext = true;
+        try {
+          if (snapshotPending && this.options.snapshot) {
+            const batch = await this.runWithWake((wakeSignal) =>
+              this.nextSnapshot(this.options.snapshot!, wakeSignal),
+            );
+            if (this.reconnecting) continue;
+            if (batch.reset) {
+              this.options.onBatch(batch);
+              continue;
+            }
+            snapshotPending = false;
+            backoff = 500;
+            this.settleReady();
             this.options.onBatch(batch);
             continue;
           }
-          snapshotPending = false;
+          const batch = await this.runWithWake((wakeSignal) => this.nextBatch(wakeSignal));
+          if (this.reconnecting) continue;
           backoff = 500;
-          this.settleReady();
+          if (batch.reset && this.options.snapshot) snapshotPending = true;
           this.options.onBatch(batch);
-          continue;
-        }
-        const batch = await this.nextBatch();
-        backoff = 500;
-        if (batch.reset && this.options.snapshot) snapshotPending = true;
-        this.options.onBatch(batch);
-      } catch (error) {
-        if (signal.aborted) {
-          this.settleReady(new Error("aborted"));
-          return;
-        }
-        if (error instanceof UnauthorizedShapeError) {
-          try {
-            const refreshed = await this.options.onUnauthorized();
-            if (refreshed) continue;
-            this.settleReady(error);
-            this.options.onFatalError?.("unauthorized", "Authentication expired");
+        } catch (error) {
+          if (signal.aborted) {
+            this.settleReady(new Error("aborted"));
             return;
-          } catch (refreshError) {
-            if (signal.aborted) {
-              this.settleReady(new Error("aborted"));
-              return;
-            }
-            const message =
-              refreshError instanceof Error ? refreshError.message : String(refreshError);
-            this.options.onRecoverableError?.(message);
-            await sleep(backoff, signal);
-            backoff = Math.min(backoff * 2, 30_000);
-            continue;
           }
+          if (this.reconnecting) continue;
+          if (error instanceof UnauthorizedShapeError) {
+            try {
+              const refreshed = await this.options.onUnauthorized();
+              if (refreshed) continue;
+              this.settleReady(error);
+              this.options.onFatalError?.("unauthorized", "Authentication expired");
+              return;
+            } catch (refreshError) {
+              if (signal.aborted) {
+                this.settleReady(new Error("aborted"));
+                return;
+              }
+              if (this.reconnecting) continue;
+              const message =
+                refreshError instanceof Error ? refreshError.message : String(refreshError);
+              this.options.onRecoverableError?.(message);
+              await this.sleepWithWake(backoff);
+              if (signal.aborted) break;
+              if (this.reconnecting) continue;
+              backoff = Math.min(backoff * 2, 30_000);
+              continue;
+            }
+          }
+          if (error instanceof FatalShapeError) {
+            this.settleReady(error);
+            this.options.onFatalError?.("fatal", error.message);
+            return;
+          }
+          const message = error instanceof Error ? error.message : String(error);
+          this.options.onRecoverableError?.(message);
+          await this.sleepWithWake(backoff);
+          if (signal.aborted) break;
+          if (this.reconnecting) continue;
+          backoff = Math.min(backoff * 2, 30_000);
         }
-        if (error instanceof FatalShapeError) {
-          this.settleReady(error);
-          this.options.onFatalError?.("fatal", error.message);
-          return;
-        }
-        const message = error instanceof Error ? error.message : String(error);
-        this.options.onRecoverableError?.(message);
-        await sleep(backoff, signal);
-        backoff = Math.min(backoff * 2, 30_000);
       }
+      this.settleReady(new Error("aborted"));
+    } finally {
+      activeStreams.delete(this);
     }
-    this.settleReady(new Error("aborted"));
   }
 
-  private async nextSnapshot(snapshot: ShapeSnapshotOptions): Promise<ShapeBatch> {
+  private async nextSnapshot(
+    snapshot: ShapeSnapshotOptions,
+    signal: AbortSignal,
+  ): Promise<ShapeBatch> {
     const query = new URLSearchParams(this.options.params ?? {});
     query.set("log", "changes_only");
     query.set("offset", "-1");
@@ -233,8 +315,9 @@ export class ShapeStream {
         Accept: "application/json",
         ...(await this.options.headers()),
       },
-      signal: this.options.signal,
+      signal,
     });
+    if (signal.aborted) throw new Error("Aborted");
     if (response.status === 401) throw new UnauthorizedShapeError();
     if (response.status === 409) {
       this.state.restart(response.headers.get("electric-handle"));
@@ -250,6 +333,7 @@ export class ShapeStream {
       throw new Error(messageText);
     }
     const text = await response.text();
+    if (signal.aborted) throw new Error("Aborted");
     const messages =
       text.trim() === ""
         ? []
@@ -258,7 +342,7 @@ export class ShapeStream {
     return batch;
   }
 
-  private async nextBatch(): Promise<ShapeBatch> {
+  private async nextBatch(signal: AbortSignal): Promise<ShapeBatch> {
     const response = await this.fetchImpl(
       this.state.buildUrl(this.options.url, this.options.params),
       {
@@ -267,9 +351,10 @@ export class ShapeStream {
           Accept: "application/json",
           ...(await this.options.headers()),
         },
-        signal: this.options.signal,
+        signal,
       },
     );
+    if (signal.aborted) throw new Error("Aborted");
     if (response.status === 401) {
       throw new UnauthorizedShapeError();
     }
@@ -294,6 +379,7 @@ export class ShapeStream {
             if (body.trim() === "") return null;
             return JSON.parse(body) as unknown;
           }));
+    if (signal.aborted) throw new Error("Aborted");
 
     const { batch } = this.state.receive(
       response.status,
@@ -303,4 +389,11 @@ export class ShapeStream {
     this.settleReady();
     return batch;
   }
+}
+
+const activeStreams = new Set<ShapeStream>();
+
+/** Aborts suspended requests on every active shape stream so they retry now. */
+export function reconnectShapeStreams(): void {
+  for (const stream of [...activeStreams]) stream.reconnect();
 }

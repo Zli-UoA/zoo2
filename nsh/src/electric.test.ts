@@ -1,6 +1,7 @@
 import { expect, test } from "nsh/test";
 import {
   ShapeStream,
+  reconnectShapeStreams,
   type ElectricFetch,
   type ElectricFetchResponse,
 } from "./electric";
@@ -394,4 +395,173 @@ test("ShapeStream loads a bounded subset snapshot before following changes", asy
   expect(liveUrl.searchParams.get("offset")).toBe("123_0");
   expect(liveUrl.searchParams.get("log")).toBe("changes_only");
   expect(liveUrl.searchParams.get("subset__where")).toBeNull();
+});
+
+test("ShapeStream reconnects a suspended request without losing the snapshot state", async () => {
+  const controller = new AbortController();
+  const calls: string[] = [];
+  const batches: ShapeBatch[] = [];
+  const errors: string[] = [];
+  let startedResolve: (() => void) | null = null;
+  const started = new Promise<void>((resolve) => {
+    startedResolve = resolve;
+  });
+  const firstSignal: { current: AbortSignal | null } = { current: null };
+  const fetchImpl: ElectricFetch = (url, init) => {
+    calls.push(url);
+    if (calls.length === 1) {
+      firstSignal.current = init.signal;
+      startedResolve?.();
+      return new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => reject(new Error("aborted")), {
+          once: true,
+        });
+      });
+    }
+    return Promise.resolve(
+      fakeResponse(200, {
+        headers: {
+          "electric-handle": "snap-handle",
+          "electric-offset": "123_0",
+          "electric-up-to-date": "",
+        },
+        body: {
+          metadata: { xmin: "1", xmax: "1", xip_list: [] },
+          data: [
+            {
+              key: "public.messages:m1",
+              value: { id: "m1", channel_id: "c1", content: "latest" },
+              headers: { operation: "insert" },
+            },
+          ],
+        },
+      }),
+    );
+  };
+  const stream = new ShapeStream({
+    url: "https://zoo.test/api/shapes/messages",
+    params: { channel_id: "c1" },
+    headers: async () => ({}),
+    fetch: fetchImpl,
+    changesOnly: true,
+    snapshot: {
+      where: "deleted_at IS NULL AND parent_id IS NULL",
+      orderBy: "created_at DESC, id DESC",
+      limit: 50,
+    },
+    onBatch: (batch) => {
+      batches.push(batch);
+      controller.abort();
+    },
+    onRecoverableError: (message) => errors.push(message),
+    onUnauthorized: async () => false,
+    signal: controller.signal,
+  });
+  const running = stream.run();
+  await started;
+  stream.reconnect();
+  await stream.waitReady();
+  await running;
+  expect(firstSignal.current?.aborted).toBe(true);
+  expect(calls).toHaveLength(2);
+  expect(new URL(calls[1]!).searchParams.get("offset")).toBe("-1");
+  expect(new URL(calls[1]!).searchParams.get("subset__where")).toBe(
+    "deleted_at IS NULL AND parent_id IS NULL",
+  );
+  expect(batches[0]?.changes[0]?.row).toEqual({
+    id: "m1",
+    channel_id: "c1",
+    content: "latest",
+  });
+  expect(errors).toEqual([]);
+});
+
+test("reconnectShapeStreams wakes every active stream", async () => {
+  const controllers = [new AbortController(), new AbortController()];
+  let started = 0;
+  let startedResolve: (() => void) | null = null;
+  const allStarted = new Promise<void>((resolve) => {
+    startedResolve = resolve;
+  });
+  const streams = controllers.map((controller, index) => {
+    let calls = 0;
+    const stream = new ShapeStream({
+      url: `https://zoo.test/api/shapes/test-${index}`,
+      headers: async () => ({}),
+      fetch: (_url, init) => {
+        calls += 1;
+        if (calls === 1) {
+          started += 1;
+          if (started === 2) startedResolve?.();
+          return new Promise((_resolve, reject) => {
+            init.signal.addEventListener("abort", () => reject(new Error("aborted")), {
+              once: true,
+            });
+          });
+        }
+        return Promise.resolve(
+          fakeResponse(204, {
+            headers: { "electric-offset": "0_1" },
+          }),
+        );
+      },
+      onBatch: () => controller.abort(),
+      onUnauthorized: async () => false,
+      signal: controller.signal,
+    });
+    return stream;
+  });
+  const running = Promise.all(streams.map((stream) => stream.run()));
+  await allStarted;
+  reconnectShapeStreams();
+  await running;
+});
+
+test("ShapeStream reconnect retries immediately when a suspended fetch ignores abort", async () => {
+  const controller = new AbortController();
+  const calls: string[] = [];
+  const batches: ShapeBatch[] = [];
+  let resolveFirst: ((response: ElectricFetchResponse) => void) | null = null;
+  const fetchImpl: ElectricFetch = (url) => {
+    calls.push(url);
+    if (calls.length === 1) {
+      return new Promise((resolve) => {
+        resolveFirst = resolve;
+      });
+    }
+    return Promise.resolve(
+      fakeResponse(204, {
+        headers: { "electric-handle": "handle-1", "electric-offset": "1_0" },
+      }),
+    );
+  };
+  const stream = new ShapeStream({
+    url: "https://zoo.test/api/shapes/channels",
+    headers: async () => ({}),
+    fetch: fetchImpl,
+    onBatch: (batch) => {
+      batches.push(batch);
+      controller.abort();
+    },
+    onUnauthorized: async () => false,
+    signal: controller.signal,
+  });
+  const running = stream.run();
+  stream.reconnect();
+  await stream.waitReady();
+  await running;
+  expect(calls).toHaveLength(2);
+  expect(batches[0]?.upToDate).toBe(true);
+
+  // 中断した古い要求が後から返っても、現在の handle / offset を巻き戻さない。
+  resolveFirst!(
+    fakeResponse(200, {
+      headers: { "electric-handle": "stale-handle", "electric-offset": "9_9" },
+      body: [{ headers: { operation: "insert" }, key: "stale", value: { id: "stale" } }],
+    }),
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(stream.currentHandle()).toBe("handle-1");
+  expect(stream.currentOffset()).toBe("1_0");
 });
