@@ -28,12 +28,41 @@ struct ProfileView: View {
 
     private var user: Person { workspace.people[workspace.user.id] ?? workspace.user }
     private var server: URL? { try? ConnectionSettings.secureURL(workspace.client.serverURL) }
+    /// 本人のステータス（期限切れは `nil`）。名簿の本人の行から読む。
+    private var ownStatus: UserStatus? { user.status(at: workspace.statusNow) }
+
+    /// 本人のステータスの行。本人の値が分かってから出し、押すとその時点の値と版で編集を開く。
+    private var statusRow: some View {
+        Button { workspace.openStatusEditor(current: ownStatus) } label: {
+            HStack(spacing: AppDesign.spacing) {
+                if let emoji = ownStatus?.emoji, !emoji.isEmpty {
+                    StatusEmojiView(emoji: emoji, workspace: workspace)
+                } else {
+                    Image(systemName: "face.smiling").foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    if let status = ownStatus, !status.text.isEmpty {
+                        Text(status.text).foregroundStyle(.primary).lineLimit(2)
+                    } else {
+                        Text("ステータスを更新する").foregroundStyle(.secondary)
+                    }
+                    if let date = ownStatus?.expiresAt {
+                        Text(UserStatusFormat.until(date, now: workspace.statusNow)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("profile-status")
+    }
 
     var body: some View {
         AppForm {
             Section {
                 HStack(spacing: 12) {
-                    AvatarView(name: user.name, url: user.avatarURL, dimension: 56)
+                    PresenceAvatar(person: user, workspace: workspace, dimension: 56)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(user.name).font(.title2.bold())
                         Text("@\(user.user_name)").font(.subheadline).foregroundStyle(.secondary)
@@ -45,6 +74,20 @@ struct ProfileView: View {
                         .tint(AppDesign.externalLink)
                 }
             }
+            Section("ステータス") {
+                // 本人の値が分かるまで編集を開かない（分からないまま開くと、空欄の保存で設定済みの値を消してしまう）。
+                switch workspace.ownStatusLoad {
+                case .known: statusRow
+                case .loading:
+                    ProgressView("読み込み中…").frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("profile-status-loading")
+                case .failed:
+                    Text("ステータスを読み込めませんでした。").foregroundStyle(.red)
+                    Button("再読み込み") { Task { await workspace.retryOwnStatus() } }
+                        .accessibilityIdentifier("profile-status-retry")
+                }
+            }
+            OwnPresenceSection(workspace: workspace)
             if homeVisible {
             Section("公開プロフィール") {
                 if let profile {
@@ -90,6 +133,17 @@ struct ProfileView: View {
                                                     set: { if workspace.profileTab == owner { workspace.profileSettingsShown = $0 } })) {
             settingsDestination.safeAreaInset(edge: .top, spacing: 0) { CallBanner(workspace: workspace) }
         }
+        .task { await workspace.loadStatusEmojis() }
+        // 共有ユーザーに本人がいない（所属 0 件など）ときだけ、本人のプロフィールからステータスを読む。
+        .task(id: workspace.ownRowMissing) { await workspace.loadOwnStatusIfMissing() }
+        #if DEBUG
+        // 本人の値（保存済みのステータス）が分かってから開く。
+        .task(id: workspace.ownStatusLoad) {
+            guard workspace.captureStatusEditor, workspace.ownStatusLoad == .known else { return }
+            workspace.captureStatusEditor = false
+            workspace.openStatusEditor(current: ownStatus)
+        }
+        #endif
         .fullScreenCover(isPresented: $showZap) {
             if let client = workspace.client as? NativeChatClient { ZapCatalogView(api: client.api, user: user, workspace: workspace) }
         }
@@ -193,6 +247,8 @@ private struct ProfileSettingsView: View {
     let webSettings: URL?
     @State private var confirmingLogout = false
     @State private var enabling = false
+    /// この設定画面を開いて、本人のプロフィールを読み直したか（選択の画面から戻ったときは読まない）。
+    @State private var ownProfileReread = false
     @AppStorage(AppearancePreference.key) private var appearance = AppearancePreference.system
     @AppStorage(HomeVisibilityPreference.key) private var homeVisible = true
 
@@ -261,6 +317,10 @@ private struct ProfileSettingsView: View {
                 }
             }
             SiriSettingsSection(workspace: session.workspace)
+            // タイムゾーンは全員に公開するアカウントの設定。ステータスの編集や本人メニューには置かない。
+            if let workspace = session.workspace {
+                TimeZoneSettingsSection(store: workspace.timeZone) { workspace.reloadOwnProfileForSettings() }
+            }
             if let webSettings {
                 Section {
                     Link("Web版の設定を開く", destination: webSettings)
@@ -292,6 +352,14 @@ private struct ProfileSettingsView: View {
         .task(id: enabling) {
             if enabling { await session.notifications.enable(); enabling = false }
         }
+        .onAppear(perform: rereadOwnProfileOnce)
+    }
+
+    /// 別の端末でのタイムゾーンだけの変更は版を進めず名簿では分からないので、開いたときに本人のプロフィールを 1 回読む。
+    private func rereadOwnProfileOnce() {
+        guard !ownProfileReread, let workspace = session.workspace else { return }
+        ownProfileReread = true
+        workspace.reloadOwnProfileForSettings()
     }
 }
 

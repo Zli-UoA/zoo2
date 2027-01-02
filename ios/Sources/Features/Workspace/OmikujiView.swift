@@ -64,7 +64,8 @@ struct OmikujiView: View {
                     .frame(width: 52, height: 52)
                     .background(OmikujiPalette.paper.opacity(0.9), in: Circle())
                     .accessibilityHidden(true)
-                Text("\(presentation.year)年 元旦おみくじ")
+                // 数値の補間は桁区切り（2,027）になるので、年は文字列で入れる。
+                Text("\(String(presentation.year))年 元旦おみくじ")
                     .font(.title2.bold())
                     .multilineTextAlignment(.center)
                 Text("今年の運勢を占いました。何度でも見られます。")
@@ -110,7 +111,7 @@ struct OmikujiView: View {
                     .foregroundStyle(OmikujiPalette.vermilion)
                     .accessibilityHidden(true)
                 Spacer()
-                Text("\(zodiac) \(presentation.year)")
+                Text("\(zodiac) \(String(presentation.year))")
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(OmikujiPalette.paperForeground.opacity(0.75))
             }

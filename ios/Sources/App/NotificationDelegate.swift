@@ -64,6 +64,8 @@ final class NotificationDelegate: NSObject, UIApplicationDelegate, UNUserNotific
                 return
             }
             guard let target else { return }
+            // 通知を押したのは本人の操作。押したときに 1 回だけ数える（行き先を開くまでの再試行は数えない）。
+            if case .message(let destination) = target { session.workspace?.notificationTapped(destination) }
             if let controller { controller.opened(target) }
             else {
                 switch target {

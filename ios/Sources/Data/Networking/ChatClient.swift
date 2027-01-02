@@ -2,10 +2,19 @@ import Foundation
 import UIKit
 
 @MainActor
-protocol ChatClient: InboxClient, HomeClient, CallClient, TypingClient, GlobalSearchClient, AppInvokeClient, NotificationKeywordClient {
+protocol ChatClient: InboxClient, HomeClient, CallClient, TypingClient, PresenceClient, TimeZoneClient, GlobalSearchClient, AppInvokeClient, NotificationKeywordClient {
     var accountProfileURL: URL? { get }
     func publicProfile() async throws -> PublicProfile
     func updatePublicProfile(name: String, summary: String) async throws -> PublicProfile
+    /// 本人のステータスを保存し、保存後の値と版を返す（`PATCH /api/users/me/profile`）。
+    /// `baseRev` は編集を開いた値の版（`base_rev`）。サーバーの版と違えば保存せず `ProfileConflict` を投げる。
+    func updateStatus(_ status: UserStatus, baseRev: Int64?) async throws -> OwnProfile
+    /// 本人のプロフィール（ステータス・版・在席・手動の離席・通知の一時停止）を読む（`GET /api/users/me/profile`）。
+    /// セッションの開始時に 1 回だけ読み、在席の共有処理と本人のステータスで共有する。
+    func ownStatus() async throws -> OwnProfile
+    /// 相手のプロフィール（ステータスとタイムゾーン）を読む（`GET /api/users/{id}/profile`）。メンバー詳細を開いたときに 1 回だけ使う。
+    /// 名簿にいる人はタイムゾーンだけを使い、名簿にいない人は名簿の初回の同期の後に読み、ステータスにも使う。永続キャッシュしない。
+    func memberProfile(id: String) async throws -> MemberProfile
     func channels() async throws -> [Channel]
     func joinedThreads(before: String?, through: String?) async throws -> ChannelThreadPage
     func channel(id: String) async throws -> Channel

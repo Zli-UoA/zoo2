@@ -102,6 +102,8 @@ final class WatchCompanionController: NSObject {
         withObservationTracking {
             _ = service.snapshot()
             _ = notifications.enabled
+            // 通知の一時停止が反映されたら、出した（または出している途中の）着信の通知を消す。
+            _ = calls.incomingNotification
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard self?.observationID == id else { return }

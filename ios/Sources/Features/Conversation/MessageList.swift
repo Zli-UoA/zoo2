@@ -643,6 +643,9 @@ struct MessageList: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(name).font(.subheadline.bold())
+                        if let emoji = person?.status(at: workspace.statusNow)?.emoji, !emoji.isEmpty {
+                            StatusEmojiView(emoji: emoji, workspace: workspace)
+                        }
                         if person?.is_bot == true { Text("アプリ").font(.caption2).foregroundStyle(.secondary) }
                         if let date = message.date {
                             Text(date, format: message.id == parentID ? .dateTime.month().day().hour().minute() : .dateTime.hour().minute())

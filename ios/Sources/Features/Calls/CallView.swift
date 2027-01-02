@@ -879,7 +879,8 @@ private struct CallInviteView: View {
                                     else { selected.insert(person.id) }
                                 } label: {
                                     HStack(spacing: AppDesign.spacing) {
-                                        PersonRow(person: person)
+                                        // 招待画面を開いた後のステータスの変更も、名簿の最新の行で示す（期限の監視と同じ順で決める）。
+                                        PersonRow(person: workspace.statusRow(person), workspace: workspace)
                                         Spacer()
                                         Image(systemName: chosen.contains(person.id) ? "checkmark.circle.fill" : "circle")
                                     }.contentShape(Rectangle())
@@ -914,6 +915,8 @@ private struct CallInviteView: View {
             }
             .navigationTitle("メンバーを招待").navigationBarTitleDisplayMode(.inline)
             .task { await workspace.loadMembers(channelID: channel.id) }
+            // 表示中の候補のうち、名簿から読めない行の期限で表示を消せるようにする。
+            .statusExpiries(workspace.channelMembers[channel.id] ?? [], workspace: workspace)
         }
     }
 }

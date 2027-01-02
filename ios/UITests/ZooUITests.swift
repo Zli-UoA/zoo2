@@ -12,6 +12,16 @@ extension XCUIApplication {
         }
         return logout
     }
+
+    /// 設定の画面を、`element` が操作できる位置に来るまで送る。
+    @MainActor
+    func revealSetting(_ element: XCUIElement) -> XCUIElement {
+        for _ in 0..<6 {
+            if element.exists && element.isHittable { break }
+            swipeUp()
+        }
+        return element
+    }
 }
 
 final class ZooUITests: XCTestCase {
