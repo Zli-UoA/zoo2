@@ -293,6 +293,12 @@ test("waits for another tab's token exchange and adopts its saved result", async
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(resolved).toBe(false);
+    const otherSession = await tab2.claimRefreshToken({
+      ...alice,
+      sessionId: "session-b",
+      tokens: { ...alice.tokens, refresh_token: "other-refresh" },
+    });
+    expect(otherSession.status).toBe("stale");
     expect(await tab1.saveAuth(refreshed, alice)).toBe(true);
     claim.release();
     const [nextClaim, nextRecovery] = await Promise.all([waitingClaim, waitingRecovery]);

@@ -124,7 +124,7 @@ export function createLoginAndPrefs(deps: LoginAndPrefsDeps): LoginAndPrefs {
   }
 
   async function claimRefreshToken(expected: OidcStoredAuth): Promise<RefreshClaimResult> {
-    const release = await acquireRefreshExchangeLock();
+    const release = await acquireRefreshExchangeLock(expected);
     let handedOff = false;
     try {
       return await withAuthStorageLock(async () => {
@@ -166,7 +166,7 @@ export function createLoginAndPrefs(deps: LoginAndPrefsDeps): LoginAndPrefs {
   }
 
   function recoverRefreshAuth(expected: OidcStoredAuth): Promise<RefreshClaimResult> {
-    return acquireRefreshExchangeLock().then(async (release) => {
+    return acquireRefreshExchangeLock(expected).then(async (release) => {
       try {
         return await withAuthStorageLock(async () => {
           try {
@@ -260,7 +260,12 @@ function withAuthStorageLock<T>(work: () => Promise<T>): Promise<T> {
   return task;
 }
 
-function acquireRefreshExchangeLock(): Promise<() => void> {
+function refreshExchangeLockName(expected: OidcStoredAuth): string {
+  const scope = `${expected.apiBaseUrl}|${expected.issuer}|${expected.clientId}|${expected.resource}|${expected.userId ?? ""}`;
+  return `works.zli.zoo.nsh.auth.refresh:${encodeURIComponent(expected.sessionId ?? scope)}`;
+}
+
+function acquireRefreshExchangeLock(expected: OidcStoredAuth): Promise<() => void> {
   const locks = webLocks();
   if (!locks) return Promise.resolve(() => {});
   return new Promise<() => void>((resolve) => {
@@ -270,7 +275,7 @@ function acquireRefreshExchangeLock(): Promise<() => void> {
     });
     let granted = false;
     void locks
-      .request("works.zli.zoo.nsh.auth.refresh", async () => {
+      .request(refreshExchangeLockName(expected), async () => {
         granted = true;
         resolve(() => releaseGate());
         await gate;
