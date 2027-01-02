@@ -238,6 +238,12 @@ pub struct MyProfile {
     /// 本人のプロフィールの版（docs/user-status.md）。保存のたびに増える。旧サーバーでは None。
     #[serde(default)]
     pub profile_rev: Option<i64>,
+    /// IANA のタイムゾーン（docs/user-status.md）。全員に公開する。未設定なら None。
+    #[serde(default)]
+    pub time_zone: Option<String>,
+    /// 本人だけに返る、タイムゾーンを自動で設定するか。旧サーバーでは None（タイムゾーンを送らない）。
+    #[serde(default)]
+    pub time_zone_automatic: Option<bool>,
 }
 
 /// `PATCH /api/users/me/profile` の 409 `profile_conflict`。`base_rev` より後に別の保存が確定して
@@ -766,6 +772,22 @@ impl ApiClient {
             "status_expires_at": expires_at,
             "base_rev": base_rev,
         });
+        self.patch_profile(body).await
+    }
+
+    /// 自分のタイムゾーン（IANA 名）を保存する（docs/user-status.md）。`automatic` を付けると自動と
+    /// 手動を名前と一緒に切り替える。付けなければ端末が検出した値で、サーバーは自動のときだけ
+    /// 反映する（手動の値を遅れて届いた検出で上書きしない）。未知の名前と固定オフセットは 400。
+    /// タイムゾーンは版の対象ではないので `base_rev` は送らない。
+    pub async fn update_time_zone(
+        &self,
+        time_zone: &str,
+        automatic: Option<bool>,
+    ) -> Result<MyProfile> {
+        let mut body = json!({ "time_zone": time_zone });
+        if let Some(automatic) = automatic {
+            body["time_zone_automatic"] = json!(automatic);
+        }
         self.patch_profile(body).await
     }
 

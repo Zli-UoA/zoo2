@@ -469,6 +469,14 @@ pub trait Host: Rbac {
         user_id: &str,
         patch: &str,
     ) -> Result<Option<Value>, AppError>;
+    /// Save the own time zone; `automatic` None is an automatic detection (see core).
+    async fn update_time_zone(
+        &self,
+        tx: &mut Transaction<'_>,
+        user_id: &str,
+        time_zone: &str,
+        automatic: Option<bool>,
+    ) -> Result<bool, AppError>;
     async fn create_group(
         &self,
         tx: &mut Transaction<'_>,

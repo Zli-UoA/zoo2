@@ -18,8 +18,10 @@ use super::{
         commands::{CommandMenu, CommandPostConfirm, Listing, MENU_ROWS, ShortcutPicker},
         presence::{Presence, clock_label},
         status::{
-            Field, OutsideState, STATUS_MAX_CHARS, Scroll, expiry_label, now_utc, short_emoji,
+            Field, OutsideState, STATUS_MAX_CHARS, Scroll, ZoneRead, expiry_label, now_utc,
+            short_emoji,
         },
+        zone,
     },
     e2ee_chat::{self, ChannelEncryption, CreateForm, CreateKind},
     encryption::Screen,
@@ -2409,6 +2411,52 @@ fn draw_user_detail(frame: &mut Frame, app: &App, user_id: &str) {
         }
         None if unset_known => lines.push(Line::from("ステータス: 未設定")),
         None => {}
+    }
+    // 現地時刻。自分は本人の設定、相手は開いたときに読んだプロフィール。未設定・未取得なら省く。
+    let own_zone = app.own.zone.zone.as_ref().filter(|_| user_id == app.me.id);
+    let read = app
+        .outside
+        .zone
+        .as_ref()
+        .filter(|(id, _)| id == user_id && own_zone.is_none())
+        .map(|(_, read)| read);
+    let zone = match (own_zone, read) {
+        (Some(own), _) => own.name.clone(),
+        (None, Some(ZoneRead::Loaded(zone))) => zone.clone(),
+        (None, Some(ZoneRead::Loading)) => {
+            lines.push(Line::styled("現地時刻: 読み込み中…", DIM));
+            None
+        }
+        (None, Some(ZoneRead::Failed)) => {
+            lines.push(Line::from("現地時刻を読み込めませんでした（r: 再試行）"));
+            None
+        }
+        (None, None) => None,
+    };
+    if let Some(zone) = zone {
+        lines.push(Line::from(format!(
+            "現地時刻: {}",
+            sanitize_display(&zone::local_time_label(
+                jiff::Timestamp::now(),
+                &zone,
+                &jiff::tz::TimeZone::system(),
+            ))
+        )));
+    }
+    if let Some(own) = own_zone {
+        lines.push(Line::styled(
+            if own.automatic {
+                // 自動の値は、最後に端末の設定が変わったどの端末のものでもありうる。
+                "タイムゾーン: 自動"
+            } else {
+                "タイムゾーン: 手動"
+            },
+            DIM,
+        ));
+        lines.push(Line::styled(
+            "タイムゾーンと現地時刻は zoo の全員に表示され、地域を推測できます。自動と手動は Web などの設定の「アカウントとプロフィール」で切り替えます。",
+            DIM,
+        ));
     }
     lines.push(Line::from(""));
     if user_id == app.me.id {
@@ -7514,6 +7562,21 @@ mod tests {
         assert!(!screen.contains("通知: オン"), "{screen}");
         app.own.profile = Some(serde_json::from_value(json!({"id":"u1"})).unwrap());
         assert!(render(&mut app).contains("通知: オン"));
+    }
+
+    #[tokio::test]
+    async fn the_own_detail_says_automatic_without_naming_a_device() {
+        let mut app = app();
+        let me = app.me.id.clone();
+        app.own.zone.zone = Some(crate::ui::app::zone::OwnZone {
+            name: Some("Europe/Paris".into()),
+            automatic: true,
+        });
+        app.mode = Mode::UserDetail { user_id: me };
+        let screen = render(&mut app);
+        assert!(screen.contains("タイムゾーン: 自動"), "{screen}");
+        // The saved zone may be another device's, so this device's OS is not named.
+        assert!(!screen.contains("OS の設定"), "{screen}");
     }
 
     #[tokio::test]

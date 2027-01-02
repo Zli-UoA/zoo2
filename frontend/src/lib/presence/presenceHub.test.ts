@@ -220,6 +220,14 @@ function setup({
         await held(server.patchDelay, options?.signal);
         if (options?.body?.dnd_until !== undefined)
           server.profile = { ...server.profile, dnd_until: options.body.dnd_until };
+        if (options?.body?.time_zone !== undefined)
+          server.profile = {
+            ...server.profile,
+            time_zone: options.body.time_zone,
+            ...(options.body.time_zone_automatic !== undefined && {
+              time_zone_automatic: options.body.time_zone_automatic,
+            }),
+          };
         const presence = options?.body?.presence;
         // An expired lease reads as away until the next heartbeat.
         if (presence) server.profile = { presence: "away", presence_override: presence };
@@ -1924,6 +1932,669 @@ describe("PresenceHub", () => {
     // The next change is sent from that revision.
     await a.pauseNotifications(null);
     expect(env.calls.at(-1)?.[1]?.body).toEqual({ dnd_until: null, base_rev: 7 });
+  });
+
+  it("keeps the zone of the later save when an earlier save's message arrives after it", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const other = new channels.FakeChannel("zoo:presence:own:me");
+    const profile = { presence_override: "auto", dnd_until: null, profile_rev: 3 } as const;
+    // Zone saves keep the revision, so only the answer time orders them.
+    other.postMessage({
+      kind: "profile",
+      profile: { ...profile, time_zone: "Europe/Paris", time_zone_automatic: false },
+      savedAt: Date.now() + 2,
+    });
+    other.postMessage({
+      kind: "profile",
+      profile: { ...profile, time_zone: "Asia/Tokyo", time_zone_automatic: true },
+      savedAt: Date.now() + 1,
+    });
+    channels.flush();
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
+  });
+
+  it("does not let an earlier save's late message undo the zone a later read found", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    const saved = { presence_override: "auto", dnd_until: null, profile_rev: 3 } as const;
+    env.server.profile = { ...saved, time_zone: "Europe/Paris", time_zone_automatic: false };
+    // The other tab's save answered in the same millisecond as this read starts, and was
+    // numbered after an earlier one (not by the clock): it is still before the read.
+    const before = Date.now() + 5;
+    env.store.set("zoo:profile:saved:me", String(before));
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
+    // Another tab's save answered before this read started; its message arrives only now.
+    new channels.FakeChannel("zoo:presence:own:me").postMessage({
+      kind: "profile",
+      profile: { ...saved, time_zone: "Asia/Tokyo", time_zone_automatic: true },
+      savedAt: before,
+      zoneOnly: true,
+    });
+    channels.flush();
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
+  });
+
+  it("takes the zone of a status save answer that overlapped no other save as newly shown", async () => {
+    env = setup();
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Asia/Tokyo",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    const before = a.getOwn().zone;
+    // A time zone save to Paris lost its answer; a later status save answers with Paris applied.
+    // The device zone sync takes a newly shown zone as confirming the lost save (see
+    // `syncDeviceZone`), so it is not sent again over a zone another device saves later.
+    env.client.request.mockImplementationOnce(async () => ({
+      presence_override: "auto",
+      profile_rev: 6,
+      status_text: "会議中",
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    }));
+    await a.patchOwn({ status_text: "会議中" });
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: true });
+    expect(a.getOwn().zone).not.toBe(before);
+    expect(a.getOwn().zoneSettling).not.toBe(true);
+  });
+
+  it("does not take the zone from a save answer older than the revision already read", async () => {
+    env = setup();
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: false,
+    };
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn().rev).toBe(5);
+    // The save landed before another device's (revision 5) but answers only now.
+    env.client.request.mockImplementationOnce(async () => ({
+      presence_override: "auto",
+      profile_rev: 4,
+      time_zone: "Asia/Tokyo",
+      time_zone_automatic: false,
+    }));
+    await a.saveZone("Asia/Tokyo", false);
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
+  });
+
+  it("does not take the zone from another tab's answer older than the revision this tab read", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: false,
+    };
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    // The other tab saved before revision 5 landed, but its message is the newest one here.
+    new channels.FakeChannel("zoo:presence:own:me").postMessage({
+      kind: "profile",
+      profile: {
+        presence_override: "auto",
+        profile_rev: 4,
+        time_zone: "Asia/Tokyo",
+        time_zone_automatic: true,
+      },
+      savedAt: Date.now() + 10,
+    });
+    channels.flush();
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
+  });
+
+  it("does not let another tab's answer older than the revision read here drop a later heartbeat", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = { presence_override: "auto", profile_rev: 5 };
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn().override).toBe("auto");
+    const channel = new channels.FakeChannel("zoo:presence:own:me");
+    // A save from before revision 5 answers late; it is not adopted, so its time orders nothing.
+    channel.postMessage({
+      kind: "profile",
+      profile: { presence_override: "auto", profile_rev: 4 },
+      savedAt: Date.now() + 10,
+    });
+    // A heartbeat sent after it found away set by hand on another device.
+    channel.postMessage({ kind: "presence", presence: "away", sentAt: Date.now() + 5 });
+    channels.flush();
+    expect(a.getOwn()).toMatchObject({ override: "away", presence: "away" });
+  });
+
+  it("does not take the zone from a read older than the revision already known", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: false,
+    };
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    // A replica behind the save of revision 5 answers the next read.
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 4,
+      time_zone: "Asia/Tokyo",
+      time_zone_automatic: true,
+    };
+    new channels.FakeChannel("zoo:presence:own:me").postMessage({ kind: "reload" });
+    channels.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get).toHaveBeenCalledTimes(2);
+    expect(a.getOwn().zone).toEqual({ name: "Europe/Paris", automatic: false });
+  });
+
+  it("reads the zone again when a read found another one while a save waited for its answer", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    // The save lands first but answers late.
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    env.client.request.mockImplementationOnce(async () => {
+      await answered;
+      return {
+        presence_override: "auto",
+        profile_rev: 5,
+        time_zone: "Asia/Tokyo",
+        time_zone_automatic: true,
+      };
+    });
+    const saving = a.saveZone("Asia/Tokyo");
+    await vi.advanceTimersByTimeAsync(0);
+    // Another device then chose a zone by hand (same revision), and this tab read it.
+    env.server.profile = {
+      ...env.server.profile,
+      time_zone: "America/Chicago",
+      time_zone_automatic: false,
+    };
+    new channels.FakeChannel("zoo:presence:own:me").postMessage({ kind: "reload" });
+    channels.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    const reads = env.client.get.mock.calls.length;
+    answer();
+    await saving;
+    // Neither tab takes the late answer's zone, not even before reading again.
+    channels.flush();
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get.mock.calls.length).toBeGreaterThan(reads);
+    expect(a.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+  });
+
+  it("marks the zone as settling in every tab until the read after a save answer it did not take", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    env.client.request.mockImplementationOnce(async () => {
+      await answered;
+      return {
+        presence_override: "auto",
+        profile_rev: 5,
+        time_zone: "Asia/Tokyo",
+        time_zone_automatic: true,
+      };
+    });
+    const saving = a.saveZone("Asia/Tokyo");
+    await vi.advanceTimersByTimeAsync(0);
+    // A read in tab a finds another zone while the save waits for its answer.
+    env.server.profile = { ...env.server.profile, time_zone: "America/Chicago" };
+    await a.loadOwn();
+    expect(a.getOwn().zoneSettling).not.toBe(true);
+    // The server keeps Tokyo from here on; the reads are held until checked below.
+    env.server.profile = { ...env.server.profile, time_zone: "Asia/Tokyo" };
+    let release!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (release = resolve));
+    answer();
+    await saving;
+    channels.flush();
+    // Neither tab took the answer's zone: both still show Chicago, marked as settling.
+    expect(a.getOwn()).toMatchObject({ zone: { name: "America/Chicago" }, zoneSettling: true });
+    expect(b.getOwn().zoneSettling).toBe(true);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn()).toMatchObject({ zone: { name: "Asia/Tokyo" }, zoneSettling: false });
+    expect(b.getOwn()).toMatchObject({ zone: { name: "Asia/Tokyo" }, zoneSettling: false });
+  });
+
+  it("drops a heartbeat in flight when a zone-only save answers with a newer manual setting", async () => {
+    env = setup();
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 1,
+      time_zone: null,
+      time_zone_automatic: true,
+    };
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    // Another device set away by hand (revision 2); the zone save answers with it.
+    env.client.request.mockImplementationOnce(async () => ({
+      presence: "away",
+      presence_override: "away",
+      profile_rev: 2,
+      time_zone: "Asia/Tokyo",
+      time_zone_automatic: true,
+    }));
+    await a.saveZone("Asia/Tokyo");
+    expect(a.getOwn().override).toBe("away");
+    // The heartbeat sent before it answers from the older setting.
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn()).toMatchObject({ override: "away", presence: "away" });
+  });
+
+  it("reads again when a save's zone answered while a read was under way", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    let answerSave!: () => void;
+    const saveAnswered = new Promise<void>((resolve) => (answerSave = resolve));
+    env.client.request.mockImplementationOnce(async () => {
+      await saveAnswered;
+      return {
+        presence_override: "auto",
+        profile_rev: 5,
+        time_zone: "Asia/Tokyo",
+        time_zone_automatic: true,
+      };
+    });
+    const saving = a.saveZone("Asia/Tokyo");
+    await vi.advanceTimersByTimeAsync(0);
+    // Another device then chose a zone by hand (same revision); this tab's read finds it but
+    // answers only after the save.
+    env.server.profile = {
+      ...env.server.profile,
+      time_zone: "America/Chicago",
+      time_zone_automatic: false,
+    };
+    let answerRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (answerRead = resolve));
+    new channels.FakeChannel("zoo:presence:own:me").postMessage({ kind: "reload" });
+    channels.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    answerSave();
+    await saving;
+    expect(a.getOwn().zone).toEqual({ name: "Asia/Tokyo", automatic: true });
+    const reads = env.client.get.mock.calls.length;
+    env.server.profileDelay = Promise.resolve();
+    answerRead();
+    await vi.advanceTimersByTimeAsync(0);
+    // Which one landed last is not known from the answers: the server is read once more.
+    expect(env.client.get.mock.calls.length).toBe(reads + 1);
+    expect(a.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+  });
+
+  it("keeps the zone settling while a read that discarded its zone reads again", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    let answerSave!: () => void;
+    const saveAnswered = new Promise<void>((resolve) => (answerSave = resolve));
+    env.client.request.mockImplementationOnce(async () => {
+      await saveAnswered;
+      return {
+        presence_override: "auto",
+        profile_rev: 5,
+        time_zone: "Asia/Tokyo",
+        time_zone_automatic: true,
+      };
+    });
+    const saving = a.saveZone("Asia/Tokyo");
+    await vi.advanceTimersByTimeAsync(0);
+    env.server.profile = { ...env.server.profile, time_zone: "America/Chicago" };
+    let answerRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (answerRead = resolve));
+    void a.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    answerSave();
+    await saving;
+    // Taken during the read, the save's zone is not compared with the device's until it answers.
+    expect(a.getOwn()).toMatchObject({ zone: { name: "Asia/Tokyo" }, zoneSettling: true });
+    // The read answers after the save: its zone is not taken, and the next read is held.
+    let answerAgain!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (answerAgain = resolve));
+    answerRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn()).toMatchObject({ zone: { name: "Asia/Tokyo" }, zoneSettling: true });
+    answerAgain();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn()).toMatchObject({ zone: { name: "America/Chicago" }, zoneSettling: false });
+  });
+
+  it("keeps the zone settling until a newer revision seen during the read is read", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    };
+    // The first read fails, so the revision stays unknown.
+    env.client.get.mockRejectedValueOnce(new Error("offline"));
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn().rev).toBeUndefined();
+    // Another tab asks to read again; the Shape shows revision 6 during that read.
+    let answerRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (answerRead = resolve));
+    new channels.FakeChannel("zoo:presence:own:me").postMessage({ kind: "reload" });
+    channels.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn().zoneSettling).toBe(true);
+    a.noteRevision(6);
+    const settling: (boolean | undefined)[] = [];
+    a.subscribe(() => settling.push(a.getOwn().zoneSettling));
+    // The read in flight answers revision 5; the next one finds revision 6.
+    env.server.profile = { ...env.server.profile, profile_rev: 6, time_zone: "Asia/Tokyo" };
+    let answerAgain!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (answerAgain = resolve));
+    answerRead();
+    await vi.advanceTimersByTimeAsync(0);
+    // Revision 5 is older than the one seen: still settling while revision 6 is read.
+    expect(a.getOwn()).toMatchObject({ rev: 5, zoneSettling: true });
+    answerAgain();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn()).toMatchObject({ rev: 6, zone: { name: "Asia/Tokyo" }, zoneSettling: false });
+    expect(settling.indexOf(false)).toBe(settling.length - 1);
+  });
+
+  it("reads again for a save answer that comes as a read ends, and when asked while settling", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    a.noteRevision(5);
+    await vi.advanceTimersByTimeAsync(0);
+    let answerSave!: () => void;
+    const saveAnswered = new Promise<void>((resolve) => (answerSave = resolve));
+    env.client.request.mockImplementationOnce(async () => {
+      await saveAnswered;
+      return {
+        presence_override: "auto",
+        profile_rev: 5,
+        time_zone: "Asia/Tokyo",
+        time_zone_automatic: true,
+      };
+    });
+    const saving = a.saveZone("Asia/Tokyo");
+    await vi.advanceTimersByTimeAsync(0);
+    env.server.profile = { ...env.server.profile, time_zone: "America/Chicago" };
+    let answerRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (answerRead = resolve));
+    void a.loadOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    const reads = env.client.get.mock.calls.length;
+    // The save answers one step after the read: the read applies Chicago and its loop ends, then
+    // the save's answer is not taken and asks for another read before that read is let go.
+    env.server.profileDelay = Promise.resolve();
+    answerRead();
+    await Promise.resolve();
+    answerSave();
+    await saving;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get.mock.calls.length).toBeGreaterThan(reads);
+    expect(a.getOwn().zoneSettling).not.toBe(true);
+    // Asked while settling (a check of the device's zone), the hub reads even with all known.
+    env.client.get.mockRejectedValueOnce(new Error("offline"));
+    new channels.FakeChannel("zoo:presence:own:me").postMessage({ kind: "reload" });
+    channels.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn().zoneSettling).toBe(true);
+    const before = env.client.get.mock.calls.length;
+    a.retryOwn();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get.mock.calls.length).toBe(before + 1);
+    expect(a.getOwn().zoneSettling).toBe(false);
+  });
+
+  it("marks another tab's save as settling while a read here is under way", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    // Tab b reads; another device has saved Chicago by then.
+    env.server.profile = { ...env.server.profile, time_zone: "America/Chicago" };
+    let answerRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (answerRead = resolve));
+    void b.loadOwn();
+    await vi.advanceTimersByTimeAsync(10);
+    env.server.profileDelay = Promise.resolve();
+    // Tab a's save answers Tokyo (before Chicago landed) while that read is under way.
+    env.client.request.mockImplementationOnce(async () => ({
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Asia/Tokyo",
+      time_zone_automatic: true,
+    }));
+    await a.saveZone("Asia/Tokyo");
+    channels.flush();
+    expect(a.getOwn().zoneSettling).not.toBe(true);
+    expect(b.getOwn()).toMatchObject({ zone: { name: "Asia/Tokyo" }, zoneSettling: true });
+    answerRead();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(b.getOwn()).toMatchObject({ zone: { name: "America/Chicago" }, zoneSettling: false });
+  });
+
+  it("drops a heartbeat in flight for another tab's zone save with manual away before the first read", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = { presence_override: "auto", profile_rev: 1 };
+    let answerRead!: () => void;
+    env.server.profileDelay = new Promise<void>((resolve) => (answerRead = resolve));
+    let answerBeat!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answerBeat = resolve));
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    expect(a.getOwn().override).toBeUndefined();
+    // Away set by hand on another device (revision 2) arrives with another tab's zone save.
+    new channels.FakeChannel("zoo:presence:own:me").postMessage({
+      kind: "profile",
+      profile: {
+        presence: "away",
+        presence_override: "away",
+        profile_rev: 2,
+        time_zone: "Asia/Tokyo",
+        time_zone_automatic: true,
+      },
+      savedAt: Date.now() + 10,
+      zoneOnly: true,
+    });
+    channels.flush();
+    expect(a.getOwn().override).toBe("away");
+    // The heartbeat sent before it answers from the automatic setting.
+    answerBeat();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn()).toMatchObject({ override: "away", presence: "away" });
+    answerRead();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("reads again when another tab's save was sent before a zone this tab read", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    // Tab a's save lands first but answers late.
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    env.client.request.mockImplementationOnce(async () => {
+      await answered;
+      return {
+        presence_override: "auto",
+        profile_rev: 5,
+        time_zone: "Asia/Tokyo",
+        time_zone_automatic: true,
+      };
+    });
+    const saving = a.saveZone("Asia/Tokyo");
+    await vi.advanceTimersByTimeAsync(10);
+    // Another device then chose a zone by hand (same revision); only tab b reads it.
+    env.server.profile = {
+      ...env.server.profile,
+      time_zone: "America/Chicago",
+      time_zone_automatic: false,
+    };
+    await b.loadOwn();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    const reads = env.client.get.mock.calls.length;
+    answer();
+    await saving;
+    channels.flush();
+    // Tab b cannot tell which landed last: it reads again instead of taking tab a's zone.
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get.mock.calls.length).toBe(reads + 1);
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+  });
+
+  it("reads again when another tab's save was sent at the same time as a zone this tab read", async () => {
+    const channels = fakeChannels();
+    env = setup({ channels });
+    env.server.profile = {
+      presence_override: "auto",
+      profile_rev: 5,
+      time_zone: "Europe/Paris",
+      time_zone_automatic: true,
+    };
+    const a = env.open();
+    const b = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    channels.flush();
+    // Tab a's save lands first but answers late.
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    env.client.request.mockImplementationOnce(async () => {
+      await answered;
+      return {
+        presence_override: "auto",
+        profile_rev: 5,
+        time_zone: "Asia/Tokyo",
+        time_zone_automatic: true,
+      };
+    });
+    const saving = a.saveZone("Asia/Tokyo");
+    // The save is sent, but the clock does not move before tab b's read applies its zone.
+    await vi.advanceTimersByTimeAsync(0);
+    const sentAt = Date.now();
+    // Another device then chose a zone by hand (same revision); only tab b reads it.
+    env.server.profile = {
+      ...env.server.profile,
+      time_zone: "America/Chicago",
+      time_zone_automatic: false,
+    };
+    await b.loadOwn();
+    expect(Date.now()).toBe(sentAt);
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    const reads = env.client.get.mock.calls.length;
+    answer();
+    await saving;
+    channels.flush();
+    // Tab b cannot tell which landed last: it reads again instead of taking tab a's zone.
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.client.get.mock.calls.length).toBe(reads + 1);
+    expect(b.getOwn().zone).toEqual({ name: "America/Chicago", automatic: false });
+  });
+
+  it("keeps a heartbeat in flight valid across a save of the time zone alone", async () => {
+    env = setup();
+    // The profile still reads away from before; the heartbeat in flight makes it active.
+    env.server.profile = {
+      presence: "away",
+      presence_override: "auto",
+      profile_rev: 1,
+      time_zone: null,
+      time_zone_automatic: true,
+    };
+    let answer!: () => void;
+    env.server.beatDelay = new Promise<void>((resolve) => (answer = resolve));
+    const a = env.open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(env.count("/api/presence/heartbeat")).toBe(1);
+    await a.saveZone("Asia/Tokyo");
+    expect(a.getOwn().zone).toEqual({ name: "Asia/Tokyo", automatic: true });
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.getOwn().presence).toBe("active");
   });
 
   it("gives up a save without an answer so other tabs can save, and reads back the saved value", async () => {

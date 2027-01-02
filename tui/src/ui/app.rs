@@ -41,6 +41,7 @@ mod inbox;
 mod keywords;
 pub(super) mod presence;
 pub(super) mod status;
+pub(super) mod zone;
 
 const NOTICE_TTL: Duration = Duration::from_secs(6);
 /// 暗号化したメッセージを、本文の代わりに出すところ（スレッドの一覧など）。
@@ -109,6 +110,11 @@ pub enum AppEvent {
     OwnProfileLoaded {
         generation: u64,
         result: Result<crate::api::MyProfile, String>,
+    },
+    /// 端末が検出したタイムゾーンの保存の結果。`Err(true)` はサーバーが知らない名前（400）。
+    TimeZoneSaved {
+        detected: String,
+        result: Result<crate::api::MyProfile, bool>,
     },
     /// 本人メニューの保存の結果。
     OwnSaved {
@@ -633,6 +639,10 @@ pub struct App {
     /// 送信に失敗した本文。古い順。
     pub failed_drafts: Vec<FailedDraft>,
     pub notice: Option<(String, Instant)>,
+    /// 同じイベントの処理で出した、タイムゾーンの公開の案内。1回しか出さないので、同じ処理の後の
+    /// 通知（保存の成功など）で上書きせず、その通知に添える。端末の操作・tick・Shape・AppEvent の
+    /// 処理の始めに消し、別の処理の通知には添えない。
+    zone_notice: Option<String>,
     /// 新しい版があれば、その版。ステータス行に出し続ける。
     pub update_available: Option<String>,
     pub should_quit: bool,
@@ -811,6 +821,7 @@ impl App {
             target: Target::Channel,
             failed_drafts: Vec::new(),
             notice: None,
+            zone_notice: None,
             update_available: None,
             should_quit: false,
             unread: HashSet::new(),
@@ -991,7 +1002,19 @@ impl App {
     }
 
     pub fn notify(&mut self, message: impl Into<String>) {
-        self.notice = Some((message.into(), Instant::now()));
+        let mut message = message.into();
+        if let Some(zone) = &self.zone_notice
+            && *zone != message
+        {
+            message = format!("{message}。{zone}");
+        }
+        self.notice = Some((message, Instant::now()));
+    }
+
+    /// タイムゾーンの公開の案内を出す。同じイベントの処理の後の通知は、これを添えて出す。
+    pub(in crate::ui) fn notify_zone(&mut self, message: String) {
+        self.zone_notice = Some(message.clone());
+        self.notify(message);
     }
 
     /// API を裏で呼び、失敗したら通知に出す。成功の結果はシェイプで届く。
@@ -1027,6 +1050,8 @@ impl App {
     }
 
     pub fn on_shape(&mut self, event: ShapeEvent) {
+        // 公開の案内は、それを出した処理の中の通知にだけ添える。
+        self.zone_notice = None;
         let refresh_inbox = match &event {
             ShapeEvent::Batch(
                 id @ (ShapeId::Notifications
@@ -1344,7 +1369,10 @@ impl App {
     }
 
     pub fn on_app_event(&mut self, event: AppEvent) {
+        // 公開の案内は、それを出した処理の中の通知にだけ添える（前の処理や、後の端末の操作に添えない）。
+        self.zone_notice = None;
         self.apply_app_event(event);
+        self.zone_notice = None;
         // 暗号化の状態が変わったかもしれないので、開いている補完と選んだ App を確かめ直す。
         self.refresh_command_state();
     }
@@ -1371,6 +1399,7 @@ impl App {
                 result,
             } => self.finish_own(seq, action, result),
             AppEvent::OutsideProfileLoaded { seq, result } => self.finish_outside(seq, result),
+            AppEvent::TimeZoneSaved { detected, result } => self.finish_time_zone(detected, result),
             AppEvent::NoticesWritten(ids, ok) => {
                 self.notice_busy = false;
                 if !ok {
@@ -1996,6 +2025,8 @@ impl App {
     }
 
     pub fn on_tick(&mut self) {
+        // 公開の案内は、それを出した処理の中の通知にだけ添える。
+        self.zone_notice = None;
         if self.omikuji_initialized {
             self.refresh_omikuji(jiff::Zoned::now().date());
         }
@@ -2628,6 +2659,8 @@ impl App {
     }
 
     pub fn on_terminal_event(&mut self, event: Event) {
+        // 公開の案内は、それを出した処理の中の通知にだけ添える。
+        self.zone_notice = None;
         if matches!(event, Event::FocusLost | Event::FocusGained) {
             self.notice_since.clear();
             self.terminal_active = matches!(event, Event::FocusGained);
@@ -3165,6 +3198,8 @@ impl App {
     }
 
     pub fn on_channels_shape(&mut self, generation: u64, event: ShapeEvent) {
+        // 公開の案内は、それを出した処理の中の通知にだけ添える。
+        self.zone_notice = None;
         if generation != self.channels_sync_gen {
             return;
         }

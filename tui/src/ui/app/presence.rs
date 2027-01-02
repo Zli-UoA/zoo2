@@ -511,8 +511,8 @@ pub(in crate::ui) struct Own {
     /// 本人の設定の世代。保存のたびに進め、古い取得や heartbeat の応答で上書きしない。
     generation: u64,
     /// 本人の設定を読む時刻。None なら次の復帰まで読まない。
-    profile_due: Option<Instant>,
-    profile_in_flight: bool,
+    pub(super) profile_due: Option<Instant>,
+    pub(super) profile_in_flight: bool,
     /// 最後の取得が失敗した。
     profile_failed: bool,
     /// 取得中に、読み直しを求められた（接続の復帰・メニュー・前面への復帰）。取得の完了時に、
@@ -540,6 +540,8 @@ pub(in crate::ui) struct Own {
     /// 在席の送信・照会と本人の設定の取得をするか。単体テストでは、要求を数えるほかの
     /// テストに混ざらないよう既定で止め、在席のテストだけで有効にする。
     pub(in crate::ui) network: bool,
+    /// タイムゾーンの自動設定（docs/user-status.md）。
+    pub(in crate::ui) zone: super::zone::ZoneSync,
     /// テストで短くする本人の設定の取得の期限。None なら [`PROFILE_TIMEOUT`]。
     pub(in crate::ui) profile_timeout: Option<Duration>,
 }
@@ -567,6 +569,7 @@ impl Default for Own {
             shape_rev: None,
             confirm_auto: None,
             network: !cfg!(test),
+            zone: Default::default(),
             profile_timeout: None,
         }
     }
@@ -596,15 +599,14 @@ impl Own {
         actions
     }
 
-    /// `keep_presence`: 読み始めた後に heartbeat が受理されたので、その在席を残す。
-    /// `profile` の版が、知っている版より古くないか。版が分からなければ `fallback`（旧サーバー）。
     /// 本人の設定の取得を始めた時点を覚える（その後の heartbeat と点の不明を、取得より新しく扱う）。
     pub(in crate::ui) fn mark_read_start(&mut self) {
         self.profile_beats = self.beats;
         self.profile_cleared = self.cleared;
     }
 
-    fn fresh(&self, profile: &MyProfile, fallback: bool) -> bool {
+    /// `profile` の版が、知っている版より古くないか。版が分からなければ `fallback`（旧サーバー）。
+    pub(super) fn fresh(&self, profile: &MyProfile, fallback: bool) -> bool {
         match (profile.profile_rev, self.rev) {
             (Some(rev), Some(known)) => rev >= known,
             (Some(_), None) => true,
@@ -620,6 +622,7 @@ impl Own {
         }
     }
 
+    /// `keep_presence`: 読み始めた後に heartbeat が受理されたので、その在席を残す。
     fn apply_profile(&mut self, profile: &MyProfile, keep_presence: bool) {
         if let Some(value) = profile.presence_override.as_deref() {
             self.manual_away = Some(value == "away");
@@ -655,6 +658,7 @@ impl App {
             self.forget_own_presence();
         }
         self.poll_heartbeat();
+        self.check_device_zone(false);
     }
 
     /// この端末の在席の報告が止まった・失効したとき。他の端末が動いているかもしれないので、
@@ -675,6 +679,7 @@ impl App {
     /// 設定と通知の一時停止もこの版に合わせる（次の本人メニューの保存が、自分の保存で 409 に
     /// ならないように）。
     pub(super) fn learn_own_profile(&mut self, profile: &MyProfile) {
+        self.zone_saved(profile);
         if self.own.fresh(profile, true) {
             // A heartbeat sent before this answer may carry an older manual setting.
             self.own.generation += 1;
@@ -689,6 +694,7 @@ impl App {
             return;
         }
         self.poll_heartbeat();
+        self.retry_device_zone();
         self.poll_own_profile();
         if self.terminal_active {
             self.poll_presence_query();
@@ -832,6 +838,7 @@ impl App {
         self.own.profile_due = None;
         self.own.profile_in_flight = true;
         self.own.mark_read_start();
+        self.zone_read_started();
         let generation = self.own.generation;
         let api = self.api.clone();
         let tx = self.app_tx.clone();
@@ -903,6 +910,8 @@ impl App {
                         self.own.menu.rev = self.own.rev;
                     }
                 }
+                // 起動と再開で読んだ設定から、OS のタイムゾーンを確かめる。
+                self.zone_read(profile);
             }
             Err(_) => self.own.profile_due = Some(Instant::now() + PROFILE_RETRY),
         }
@@ -1085,6 +1094,7 @@ impl App {
         // 結果を知らせるのは最後の操作だけ。前の「アクティブに変更」の heartbeat の結果は、後から
         // 届いても知らせない（後の操作の成功の後に、前の操作の失敗を出さない）。
         self.own.confirm_auto = None;
+        self.profile_save_started();
         let menu = &mut self.own.menu;
         menu.busy = true;
         menu.error = None;
@@ -1111,7 +1121,7 @@ impl App {
             // 次の保存は知っている版を送るので 409 になり、黙って上書きしない。
             let result = match tokio::time::timeout(limit, saving).await {
                 Ok(result) => result.map_err(|err| match err.downcast_ref::<ProfileConflict>() {
-                    Some(conflict) => SaveError::Conflict(conflict.profile.clone()),
+                    Some(conflict) => SaveError::Conflict(Box::new(conflict.profile.clone())),
                     None => SaveError::Failed(err.to_string()),
                 }),
                 Err(_) => Err(SaveError::Failed("応答がありません".into())),
@@ -1130,11 +1140,28 @@ impl App {
         action: OwnAction,
         result: Result<MyProfile, SaveError>,
     ) {
+        self.apply_own_answer(seq, action, result);
+        // Every save sends one answer, also one the menu no longer waits for. After the answer
+        // took effect, so a read it starts is newer than this answer.
+        self.profile_save_finished();
+    }
+
+    fn apply_own_answer(
+        &mut self,
+        seq: u64,
+        action: OwnAction,
+        result: Result<MyProfile, SaveError>,
+    ) {
         if seq != self.own.menu.seq {
             return;
         }
         self.own.menu.busy = false;
         let current = self.mode == Mode::OwnMenu;
+        match &result {
+            Ok(profile) => self.zone_saved(profile),
+            Err(SaveError::Conflict(profile)) => self.zone_saved(profile),
+            Err(SaveError::Failed(_)) => {}
+        }
         let profile = match result {
             Ok(profile) => profile,
             Err(SaveError::Conflict(profile)) => {
@@ -2269,7 +2296,7 @@ mod tests {
         app.on_app_event(AppEvent::OwnSaved {
             seq: 2,
             action: OwnAction::Resume,
-            result: Err(SaveError::Conflict(profile(3, None))),
+            result: Err(SaveError::Conflict(Box::new(profile(3, None)))),
         });
         assert_eq!(app.own.presence, None);
         assert_eq!(app.own.dnd_at(Timestamp::now()), None);
@@ -2498,12 +2525,12 @@ mod tests {
         app.finish_own(
             seq,
             OwnAction::Resume,
-            Err(SaveError::Conflict(
+            Err(SaveError::Conflict(Box::new(
                 serde_json::from_value(json!({
                     "id":"u1","presence_override":"auto","dnd_until":null,"profile_rev":3
                 }))
                 .unwrap(),
-            )),
+            ))),
         );
         assert_eq!(app.own.dnd_at(Timestamp::now()), Some(until));
         assert!(app.own.menu.error.is_some());

@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
   ready: true,
   synced: true,
   profileId: "",
+  settings: false,
   /** Users in a long scrolled list (only its first rows are on screen). */
   list: [] as string[],
   outside: { status_emoji: "🌙", status_text: "", status_expires_at: null } as Record<
@@ -41,6 +42,7 @@ vi.mock("sonner", () => ({
   toast: {
     warning: (text: string) => state.toasts.push(["warning", text]),
     error: (text: string) => state.toasts.push(["error", text]),
+    info: (text: string) => state.toasts.push(["info", text]),
   },
 }));
 vi.mock("../../hooks/useCurrentUser", () => ({
@@ -92,6 +94,7 @@ function Slots() {
       <span data-testid="stale">{status?.emoji("stale")}</span>
       <span data-testid="outside">{status?.emoji("outside", state.outside)}</span>
       {status?.account}
+      {state.settings && <div data-testid="settings">{status?.settings}</div>}
       {state.profileId && <div data-testid="profile">{status?.profile(state.profileId)}</div>}
       {state.list.length > 0 && (
         <div style={{ height: 100, overflowY: "auto" }}>
@@ -200,6 +203,8 @@ describe("LiveUserStatus", () => {
     });
     state.synced = true;
     state.profileId = "";
+    state.settings = false;
+    localStorage.removeItem("zoo:time-zone:detected:me");
     state.list = [];
     state.toasts = [];
     state.collections = { config: {} };
@@ -1143,15 +1148,213 @@ describe("LiveUserStatus", () => {
     );
     await waitFor(() => expect(profile.textContent).toContain("出張中"));
     expect(farCalls()).toHaveLength(2);
-    // Roster members use the roster; nothing is fetched for them (the own profile is read once
-    // for presence, shared with the own status).
+    // Roster members show the roster's status at once; their time zone, which the roster does
+    // not carry, is read once with the profile (the own profile is read once for presence).
     state.get.mockClear();
+    state.get.mockImplementation(async (path: string) =>
+      path === "/api/users/peer/profile"
+        ? { id: "peer", status_text: "古い値", time_zone: "Asia/Kathmandu" }
+        : state.profile,
+    );
     state.profileId = "peer";
     renderSlots();
-    await waitFor(() =>
-      expect(screen.getAllByTestId("profile")[1].textContent).toContain("昼休み"),
+    const peer = screen.getAllByTestId("profile")[1];
+    expect(peer.textContent).toContain("昼休み");
+    await waitFor(() => expect(peer.textContent).toContain("Asia/Kathmandu、UTC+05:45"));
+    expect(peer.textContent).not.toContain("古い値");
+    expect(state.get.mock.calls.filter(([path]) => path !== "/api/users/me/profile")).toEqual([
+      ["/api/users/peer/profile", expect.anything()],
+    ]);
+  });
+
+  it("keeps a roster member's status and offers a retry when their time zone fails to load", async () => {
+    state.profileId = "peer";
+    const peerCalls = () =>
+      state.get.mock.calls.filter(([path]) => path === "/api/users/peer/profile");
+    state.get.mockImplementation(async (path: string) => {
+      if (path !== "/api/users/peer/profile") return state.profile;
+      if (peerCalls().length === 1) throw new Error("offline");
+      return { id: "peer", time_zone: "Asia/Kathmandu" };
+    });
+    renderSlots();
+    const peer = await screen.findByTestId("profile");
+    expect(peer.textContent).toContain("昼休み");
+    await waitFor(() => expect(peer.textContent).toContain("現地時刻を読み込めませんでした。"));
+    expect(peer.textContent).toContain("昼休み");
+    await userEvent.click(screen.getByRole("button", { name: "再試行" }));
+    await waitFor(() => expect(peer.textContent).toContain("Asia/Kathmandu、UTC+05:45"));
+    expect(peerCalls()).toHaveLength(2);
+  });
+
+  it("drops a time zone read for a roster member when they leave the roster", async () => {
+    state.profileId = "peer";
+    const peerCalls = () =>
+      state.get.mock.calls.filter(([path]) => path === "/api/users/peer/profile");
+    state.get.mockImplementation(async (path: string) => {
+      if (path !== "/api/users/peer/profile") return state.profile;
+      if (peerCalls().length === 1) return { id: "peer", time_zone: "Asia/Kathmandu" };
+      // No longer allowed to see them (a guest without a shared channel).
+      throw new ApiError(404, "not found");
+    });
+    const view = renderSlots();
+    const peer = await screen.findByTestId("profile");
+    await waitFor(() => expect(peer.textContent).toContain("Asia/Kathmandu、UTC+05:45"));
+    state.rows = state.rows.filter((row) => row.id !== "peer");
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
     );
-    expect(state.get.mock.calls.filter(([path]) => path !== "/api/users/me/profile")).toEqual([]);
+    await waitFor(() => expect(peerCalls()).toHaveLength(2));
+    await waitFor(() =>
+      expect(screen.getByTestId("profile").textContent).toContain("読み込めませんでした"),
+    );
+    expect(screen.getByTestId("profile").textContent).not.toContain("Asia/Kathmandu");
+    expect(screen.getByTestId("profile").textContent).not.toContain("昼休み");
+  });
+
+  it("applies the device time zone while automatic and says that everyone sees it", async () => {
+    const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    state.profile = { ...state.profile, time_zone: null, time_zone_automatic: true };
+    renderSlots();
+    await waitFor(() => expect(patchBodies()).toEqual([{ time_zone: device }]));
+    await waitFor(() =>
+      expect(state.toasts).toEqual([["info", expect.stringMatching(/zoo の全員に表示され/)]]),
+    );
+    // Shown again (focus, visibility): unchanged, so nothing more is sent.
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(patchBodies()).toHaveLength(1);
+  });
+
+  it("reads the own settings again from the time zone setting after the first read failed", async () => {
+    const manual = "Asia/Kathmandu";
+    state.profile = { ...state.profile, time_zone: manual, time_zone_automatic: false };
+    const reads = () => state.get.mock.calls.filter(([path]) => path === "/api/users/me/profile");
+    let fail = true;
+    state.get.mockImplementation(async () => {
+      if (fail) throw new Error("offline");
+      return state.profile;
+    });
+    const view = renderSlots();
+    await waitFor(() => expect(reads()).toHaveLength(1));
+    // Back online: opening the settings reads again and shows the setting.
+    state.settings = true;
+    view.rerender(
+      <LocaleProvider>
+        <LiveUserStatus>
+          <Slots />
+        </LiveUserStatus>
+      </LocaleProvider>,
+    );
+    const settings = await screen.findByTestId("settings");
+    await waitFor(() =>
+      expect(settings.textContent).toContain("タイムゾーンの設定を読み込めませんでした。"),
+    );
+    await waitFor(() => expect(reads().length).toBeGreaterThanOrEqual(2));
+    // A retry once the connection is back shows the setting to change.
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "再試行" }));
+    const toggle = await screen.findByRole("switch", { name: "自動で設定する" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("keeps a manual time zone and switches back to the device's from the settings", async () => {
+    const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const manual = device === "Asia/Kathmandu" ? "Australia/Eucla" : "Asia/Kathmandu";
+    // The device has moved since its last detection (made before the zone turned manual).
+    localStorage.setItem("zoo:time-zone:detected:me", manual);
+    state.profile = { ...state.profile, time_zone: manual, time_zone_automatic: false };
+    state.settings = true;
+    renderSlots();
+    const toggle = await screen.findByRole("switch", { name: "自動で設定する" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(
+      (screen.getByRole("combobox", { name: "タイムゾーン" }) as HTMLSelectElement).value,
+    ).toBe(manual);
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(patchBodies()).toEqual([]);
+    await userEvent.click(toggle);
+    await waitFor(() =>
+      expect(patchBodies()).toEqual([{ time_zone: device, time_zone_automatic: true }]),
+    );
+    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+    // Watching the device again once automatic does not send the same zone a second time.
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(patchBodies()).toEqual([{ time_zone: device, time_zone_automatic: true }]);
+    expect(localStorage.getItem("zoo:time-zone:detected:me")).toBe(device);
+    // Turning it off keeps the current value by hand.
+    await userEvent.click(toggle);
+    await waitFor(() =>
+      expect(patchBodies().at(-1)).toEqual({ time_zone: device, time_zone_automatic: false }),
+    );
+  });
+
+  it("keeps by hand the zone shown while automatic when turning automatic off", async () => {
+    const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const other = device === "Asia/Kathmandu" ? "Australia/Eucla" : "Asia/Kathmandu";
+    // Another device's zone is saved; this device has not moved since it last detected its own.
+    localStorage.setItem("zoo:time-zone:detected:me", device);
+    state.profile = { ...state.profile, time_zone: other, time_zone_automatic: true };
+    state.settings = true;
+    renderSlots();
+    const toggle = await screen.findByRole("switch", { name: "自動で設定する" });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    await userEvent.click(toggle);
+    await waitFor(() =>
+      expect(patchBodies().at(-1)).toEqual({ time_zone: device, time_zone_automatic: false }),
+    );
+  });
+
+  it("keeps the saved zone by hand when the server refuses this device's on turning automatic off", async () => {
+    const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const other = device === "Asia/Kathmandu" ? "Australia/Eucla" : "Asia/Kathmandu";
+    localStorage.setItem("zoo:time-zone:detected:me", device);
+    state.profile = { ...state.profile, time_zone: other, time_zone_automatic: true };
+    state.settings = true;
+    // The server's tz database does not know this device's zone; the saved one is kept.
+    answerPatches(
+      new ApiError(400, "invalid", { error: "invalid_time_zone" }),
+      (init: Call[1]) => ({
+        ...state.profile,
+        ...(init!.body as object),
+      }),
+    );
+    renderSlots();
+    const toggle = await screen.findByRole("switch", { name: "自動で設定する" });
+    await userEvent.click(toggle);
+    await waitFor(() =>
+      expect(patchBodies()).toEqual([
+        { time_zone: device, time_zone_automatic: false },
+        { time_zone: other, time_zone_automatic: false },
+      ]),
+    );
+    // Manual now: the list to choose another zone is shown.
+    await screen.findByRole("combobox", { name: "タイムゾーン" });
+    expect(state.toasts).toContainEqual(["error", expect.stringContaining("タイムゾーン")]);
+  });
+
+  it("reads the own profile when the settings open, for a zone changed on another device", async () => {
+    let reads = 0;
+    state.get.mockImplementation(async (path: string) => {
+      if (path !== "/api/users/me/profile") return state.profile;
+      reads += 1;
+      // Saving a zone keeps the revision: only a read finds the other device's choice.
+      const zone = reads === 1 ? "Asia/Kathmandu" : "Australia/Eucla";
+      return { ...state.profile, time_zone: zone, time_zone_automatic: false };
+    });
+    state.settings = true;
+    renderSlots();
+    await waitFor(() =>
+      expect(
+        (screen.getByRole("combobox", { name: "タイムゾーン" }) as HTMLSelectElement).value,
+      ).toBe("Australia/Eucla"),
+    );
+    expect(reads).toBe(2);
   });
 
   it("keeps the AuthZ profile link in the own menu next to presence and notifications", async () => {
@@ -1191,7 +1394,7 @@ describe("LiveUserStatus", () => {
           </LiveUserStatus>
         </LocaleProvider>,
       );
-    // The row arrives with the sync: the roster value is used and nothing is fetched.
+    // The row arrives with the sync: the roster value is used, and only the time zone is read.
     state.rows = [
       ...state.rows,
       {
@@ -1205,12 +1408,13 @@ describe("LiveUserStatus", () => {
     state.synced = true;
     rerender();
     await waitFor(() => expect(profile.textContent).toContain("在宅"));
-    expect(others()).toEqual([]);
+    await waitFor(() => expect(others()).toHaveLength(1));
+    expect(others()).toEqual([["/api/users/late/profile", expect.anything()]]);
     // Someone still absent after the sync is read once.
     state.profileId = "far";
     rerender();
     await waitFor(() => expect(screen.getByTestId("profile").textContent).toContain("出張中"));
-    expect(others()).toEqual([["/api/users/far/profile", expect.anything()]]);
+    expect(others().slice(1)).toEqual([["/api/users/far/profile", expect.anything()]]);
   });
 
   it("judges an outside profile's expiry again when the page wakes with a clock moved ahead", async () => {
