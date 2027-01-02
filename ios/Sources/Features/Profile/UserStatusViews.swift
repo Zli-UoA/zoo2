@@ -246,7 +246,8 @@ struct UserStatusEditor: View {
                     if let conflict = error as? ProfileConflict {
                         // 保存されている版が、編集で読み込んだ版より新しかった。サーバーの今の値を使い、確認してもらう。
                         workspace.adoptOwnProfile(conflict.profile)
-                        self.error = adopt(conflict.profile, after: request)
+                        // 遅れて届いた 409 なら、その間に知った新しい版の値を示し、次の保存の版にする。
+                        self.error = adopt(workspace.newestOwnProfile(after: conflict.profile), after: request)
                     } else {
                         if case ZooError.expiredSession = error { workspace.report(error) }
                         self.error = UserStatusSaveMessage.text(for: error)

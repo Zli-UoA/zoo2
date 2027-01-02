@@ -239,6 +239,25 @@ struct UserStatusTests {
         #expect(workspace.ownStatusRev == 6)
     }
 
+    @Test("遅れて届いた 409 の後は、その間に知った新しい版の値を示し、次の保存の版にする")
+    func lateConflictUsesNewestKnown() {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        let newer = UserStatus(emoji: "🍱", text: "昼休み", expiresAt: nil)
+        workspace.applyOwnStatus(OwnProfile(status: newer, rev: 6))
+        // 版 5 の 409 が、版 6 を知った後に届いた。
+        let late = OwnProfile(status: UserStatus(emoji: "🎧", text: "集中", expiresAt: nil), rev: 5, manualAway: true)
+        workspace.adoptOwnProfile(late)
+        let shown = workspace.newestOwnProfile(after: late)
+        #expect(shown.rev == 6)
+        #expect(shown.status == newer)
+        #expect(shown.manualAway == true)
+        #expect(workspace.ownStatusRev == 6)
+        // 409 の方が新しければ、その値と版を使う。
+        let fresh = OwnProfile(status: .empty, rev: 7)
+        #expect(workspace.newestOwnProfile(after: fresh) == fresh)
+    }
+
     @Test("届いた行は版だけで判定し、保存の版以上の行がその保存と前の保存を確認する。受け入れた版より古い行は使わない")
     func trackerSettlesByRevision() {
         func row(_ value: String, _ rev: Int64?) -> UserStatusRow { UserStatusRow(OwnProfile(status: text(value), rev: rev)) }

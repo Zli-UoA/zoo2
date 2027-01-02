@@ -603,6 +603,16 @@ final class WorkspaceStore {
     /// 共有ユーザーに本人の行がないときに読む本人のプロフィール。読めたらセッションで読み直さず、進行中は共有する。
     @ObservationIgnored private var ownStatusTask: Task<Void, Never>?
 
+    /// 409 の後に編集画面で示すサーバーの今の値と、次の保存の版。409 が遅れて届き、その間に名簿・取得・保存で
+    /// より新しい版を知っていたら、その値と版にする（409 の古い値を示したり、古い版で保存し直して 409 を繰り返したりしない）。
+    func newestOwnProfile(after conflict: OwnProfile) -> OwnProfile {
+        guard let shown = ownStatus.shown, let rev = ownStatus.rev, rev > (conflict.rev ?? .min) else { return conflict }
+        var profile = conflict
+        profile.status = UserStatus(emoji: shown.emoji, text: shown.text, expiresAt: shown.expiresAt.flatMap(UserStatus.parseExpiry))
+        profile.rev = rev
+        return profile
+    }
+
     /// 本人のステータスの編集を、`current`（表示中の本人の値）と分かっている最新の版で開く。値が分かるまでは開かない。
     func openStatusEditor(current: UserStatus?) {
         guard ownStatusLoad == .known else { return }
