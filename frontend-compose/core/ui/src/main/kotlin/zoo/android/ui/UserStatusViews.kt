@@ -250,9 +250,11 @@ fun UserStatusEditorSheet(
         val at = now()
         val zoneId = ZoneId.of(zone.id)
         // 過ぎた日時（開いたまま日付が変わったなど）から選び直すときは、次の正時から始める。
-        // 月名・曜日・見出しなど Material の文言も、端末ではなくアプリの表示言語にする。
+        // 12/24時間表記は端末の設定（未指定なら端末の言語の既定）に従うので、表示言語に置き換える前に読む。
+        val hours24 = android.text.format.DateFormat.is24HourFormat(androidx.compose.ui.platform.LocalContext.current)
+        // 月名・曜日・見出しなど Material の文言は、端末ではなくアプリの表示言語にする。
         ProvideAppLocale {
-            StatusDateTimePicker(state.customAt?.takeIf { it > at } ?: nextWholeHour(at, zoneId), at, now, zoneId, colors,
+            StatusDateTimePicker(state.customAt?.takeIf { it > at } ?: nextWholeHour(at, zoneId), at, now, hours24, zoneId, colors,
                 { pickingCustom = false }) {
                 pickingCustom = false
                 state.customAt = it
@@ -505,12 +507,12 @@ private fun nextWholeHour(now: Long, zone: ZoneId): Long =
 
 /**
  * 「日時を指定」の選択。Material の日付の選択（今日以降）の後に時刻の選択を出し、端末の現地日時 [zone] から求めた時刻を
- * [pick] に渡す。[now] は開いた時刻（選べる最初の日付）、[clock] は決定を押した時刻を返す。過去の時刻を選んだ場合は、
+ * [pick] に渡す。[now] は開いた時刻（選べる最初の日付）、[clock] は決定を押した時刻を返す。[hours24] は端末の12/24時間表記。過去の時刻を選んだ場合は、
  * 編集で保存できないことを示す（docs/user-status.md）。
  */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun StatusDateTimePicker(initial: Long, now: Long, clock: () -> Long, zone: ZoneId, colors: AndroidColors, dismiss: () -> Unit, pick: (Long) -> Unit) {
+private fun StatusDateTimePicker(initial: Long, now: Long, clock: () -> Long, hours24: Boolean, zone: ZoneId, colors: AndroidColors, dismiss: () -> Unit, pick: (Long) -> Unit) {
     val start = remember(initial, zone) { Instant.ofEpochMilli(initial).atZone(zone) }
     val today = remember(now, zone) { Instant.ofEpochMilli(now).atZone(zone).toLocalDate() }
     var day by remember { mutableStateOf<java.time.LocalDate?>(null) }
@@ -559,9 +561,7 @@ private fun StatusDateTimePicker(initial: Long, now: Long, clock: () -> Long, zo
             }
         }
     } else {
-        val context = androidx.compose.ui.platform.LocalContext.current
-        val time = androidx.compose.material3.rememberTimePickerState(start.hour, start.minute,
-            android.text.format.DateFormat.is24HourFormat(context))
+        val time = androidx.compose.material3.rememberTimePickerState(start.hour, start.minute, hours24)
         val palette = androidx.compose.material3.TimePickerDefaults.colors(
             containerColor = colors.background, clockDialColor = colors.inputSurface, selectorColor = colors.accent,
             clockDialSelectedContentColor = Color.Black, clockDialUnselectedContentColor = colors.foreground,

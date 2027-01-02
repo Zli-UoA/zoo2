@@ -214,6 +214,26 @@ class UserStatusSamplesTest {
     }
 
     @Test
+    @Config(qualifiers = "en-rUS-w360dp-h760dp-xhdpi")
+    fun theTimePickerKeepsTheDeviceHourFormatWhenTheAppLanguageDiffers() {
+        // 端末は米国英語（時刻形式は地域の既定で12時間）、アプリの表示言語は日本語。
+        val editor = UserStatusEditorState(UserStatus("🍱", "昼休み"))
+        ui.setContent {
+            ProvideAppTextStyle("ja") {
+                UserStatusEditorSheet(editor, AndroidColors(false), online = true, pickEmoji = {}, dismiss = {},
+                    now = { now }, zone = kotlinx.datetime.TimeZone.of("Asia/Tokyo")) {}
+            }
+        }
+        ui.onNodeWithText("日時を指定").performScrollTo().performClick()
+        ui.onNode(hasText("OK") and hasClickAction()).performClick()
+        ui.onNodeWithTag("user-status-custom-time").assertExists()
+        // 初期値の 13 時を、端末の12時間表記で午後 1 時として示す。読み上げの説明は表示言語（日本語）のまま。
+        ui.onNode(hasContentDescription("1 時") and hasText("01"), useUnmergedTree = true).assertExists()
+        ui.onNode(hasText("PM") and isSelected()).assertExists()
+        ui.onNodeWithText("13", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
     fun aRepeatedTimeIsResolvedWhenTheChoiceIsConfirmed() {
         // ニューヨークの夏時間が終わる 2026-11-01。1 回目の 1:30（EDT、05:30Z）の前の 1:20 に開き、1:30 を過ぎてから
         // 1:30 で決定すると、まだ来ていない 2 回目の 1:30（EST、06:30Z）を期限にする。
