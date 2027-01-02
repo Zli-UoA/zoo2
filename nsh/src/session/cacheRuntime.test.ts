@@ -19,7 +19,10 @@ function fakeSignal<T>(initial: T): Signal<T> {
 
 test("keeps preserved DM inputs when reauth runs again before restoration", () => {
   const sessionState = createSessionMutableState(initialCallState);
-  const drafts = fakeSignal<Record<string, string>>({ dm1: "dm draft" });
+  const drafts = fakeSignal<Record<string, string>>({
+    dm1: "dm draft",
+    c1: "waiting tab draft",
+  });
   const pendingSends = fakeSignal<Record<string, PendingSend>>({
     p1: {
       id: "p1",
@@ -51,6 +54,22 @@ test("keeps preserved DM inputs when reauth runs again before restoration", () =
           created_user_id: "",
           is_private: true,
           is_dm: true,
+          encrypted: false,
+          membership_epoch: 1,
+          archive_at: null,
+          deleted_at: null,
+          created_at: null,
+        },
+      ],
+      [
+        "c1",
+        {
+          id: "c1",
+          channel_name: "general",
+          description: null,
+          created_user_id: "",
+          is_private: false,
+          is_dm: false,
           encrypted: false,
           membership_epoch: 1,
           archive_at: null,
@@ -95,10 +114,12 @@ test("keeps preserved DM inputs when reauth runs again before restoration", () =
   expect(drafts()).toEqual({});
   expect(runtime.preserveReauthInputs("cache-key")).toBe(true);
   expect(sessionState.reauthInputs?.drafts.dm1).toBe("dm draft");
+  expect(sessionState.reauthInputs?.drafts.c1).toBe("waiting tab draft");
   expect(sessionState.reauthInputs?.pendingSends.p1?.text).toBe("dm pending");
 
   expect(runtime.restoreReauthInputs("cache-key")).toBe(true);
   expect(drafts().dm1).toBe("dm draft");
+  expect(drafts().c1).toBe("waiting tab draft");
   expect(pendingSends().p1?.text).toBe("dm pending");
   expect(recoveredSends().dm1?.text).toBe("dm recovered");
   expect(composerAttachmentCounts.get("dm1")).toBe(2);

@@ -768,25 +768,27 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
         : null;
     const savedDrafts: Record<string, string> = { ...(existing?.drafts ?? {}) };
     for (const [key, value] of Object.entries(drafts())) {
-      if (value !== "" && !isPersistableDraftKey(key)) savedDrafts[key] = value;
+      if (value !== "") savedDrafts[key] = value;
     }
     const savedPending: Record<string, PendingSend> = {
       ...(existing?.pendingSends ?? {}),
     };
     for (const [id, pending] of Object.entries(pendingSends())) {
-      if (!isPersistableDraftKey(pending.key)) savedPending[id] = pending;
+      if (pending.text !== "" || pending.attachments.length > 0) savedPending[id] = pending;
     }
     const savedRecovered: Record<string, RecoveredSend> = {
       ...(existing?.recoveredSends ?? {}),
     };
     for (const [key, recovered] of Object.entries(recoveredSends())) {
-      if (!isPersistableDraftKey(key)) savedRecovered[key] = recovered;
+      if (recovered.text !== "" || (recovered.attachments?.length ?? 0) > 0) {
+        savedRecovered[key] = recovered;
+      }
     }
     const attachmentCounts: Record<string, number> = {
       ...(existing?.attachmentCounts ?? {}),
     };
     for (const [key, count] of composerAttachmentCounts) {
-      if (count > 0 && !isPersistableDraftKey(key)) attachmentCounts[key] = count;
+      if (count > 0) attachmentCounts[key] = count;
     }
     const hasAny =
       Object.keys(savedDrafts).length > 0 ||
