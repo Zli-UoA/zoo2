@@ -12,6 +12,7 @@ import {
   desktopNotificationSettings,
   desktopPickDownloadDirectory,
   desktopSetBadge,
+  desktopHoldNotifications,
   desktopSetDnd,
   desktopSetDownloadSettings,
   desktopSetNotifications,
@@ -330,6 +331,13 @@ describe("desktopSetDnd", () => {
       dnd: { user_id: "me", dnd_until: null, profile_rev: 7, unconfirmed: true },
     });
     releases[3]?.(false);
+    // Before any value is known: only the hold, marked so the app keeps its own value.
+    desktopHoldNotifications("me");
+    await vi.waitFor(() => expect(internals.invoke).toHaveBeenCalledTimes(5));
+    expect(internals.invoke).toHaveBeenLastCalledWith("zoo_set_dnd", {
+      dnd: { user_id: "me", dnd_until: null, unconfirmed: true, dnd_unknown: true },
+    });
+    releases[4]?.(false);
   });
 });
 

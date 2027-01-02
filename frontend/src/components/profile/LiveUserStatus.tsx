@@ -19,6 +19,7 @@ import { apiPath } from "../../lib/api/path";
 import { ownProfileUrl } from "../../lib/oidc/accountUrl";
 import {
   desktopListen,
+  desktopHoldNotifications,
   desktopMainWindowVisible,
   desktopSetDnd,
   isDesktopSession,
@@ -120,7 +121,15 @@ function usePresenceHub(enabled: boolean, userId: string | null) {
     const stopDnd = isDesktopSession()
       ? next.subscribe(() => {
           const own = next.getOwn();
-          if (!own.dndKnown) return;
+          if (!own.dndKnown) {
+            // The pause is not known yet (the first read failed), but after going offline the app
+            // still holds new notifications until this connection confirms the settings. Its own
+            // deadline and revision stay; the first read then sends them with the release.
+            if (own.reconnectUnconfirmed !== true || shownDnd === "hold") return;
+            shownDnd = "hold";
+            desktopHoldNotifications(userId);
+            return;
+          }
           const until = own.dndUntil === null ? null : new Date(own.dndUntil).toISOString();
           const settling = own.dndSettling === true;
           const unconfirmed = own.reconnectUnconfirmed === true;
