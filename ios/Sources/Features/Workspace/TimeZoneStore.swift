@@ -581,6 +581,9 @@ final class TimeZoneStore {
             // 待つ間にサインアウト・アカウント切替があれば送らない。
             guard let self, !stopped, !Task.isCancelled else { return }
             let sent = taken
+            // 自動へ戻す値は、送る前に端末の前回の検出値として記録する。応答を失っても、後の取得が自動を示したときに
+            // 同じ値を二重に送らない（失敗して手動のままなら送らない。400 の値は、端末が変わるまで送らない）。
+            if let detected { memory.value = detected }
             saveStarted()
             let result: Result<OwnProfile, any Error>
             do { result = .success(try await client.updateTimeZone(name, automatic: automatic)) } catch { result = .failure(error) }
@@ -597,7 +600,6 @@ final class TimeZoneStore {
                     dropPendingDetection()
                     noticePending = nil
                 }
-                if let detected { memory.value = detected }
                 onSaved?(profile)
                 // 古い版か、待つ間に別の値を受け取って使わなかったときも、保存の間に変わった端末の値を確かめる。
                 if !receiveSaved(profile, sent: sent) { check() }

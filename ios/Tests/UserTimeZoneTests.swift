@@ -843,6 +843,30 @@ struct UserTimeZoneTests {
         #expect(harness.client.sent.last == ["time_zone": .string("Europe/Paris")])
     }
 
+    @Test("自動へ戻すときは、送る前に端末の値を前回の検出値として記録し、応答を失った後の取得が自動を示しても二重に送らない")
+    func switchingToAutomaticRecordsBeforeSending() async throws {
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/Paris", automatic: true))
+        harness.device = TimeZone(identifier: "Europe/Paris")!
+        let store = harness.store()
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await settle()
+        #expect(harness.client.sent.isEmpty)
+        // 別の端末で手動にされ、この端末は東京へ移った。
+        harness.client.zone = OwnTimeZone(name: "Europe/London", automatic: false)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        harness.device = TimeZone(identifier: "Asia/Tokyo")!
+        // 自動へ戻したが、応答を失った（サーバーでは確定していた）。
+        harness.client.failures = [URLError(.timedOut)]
+        store.setAutomatic(true)
+        try await waitUntil { harness.client.sent.count == 1 && !harness.client.waiting }
+        try await settle()
+        harness.client.zone = OwnTimeZone(name: "Asia/Tokyo", automatic: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await settle()
+        #expect(harness.client.sent.count == 1)
+    }
+
     @Test("前回の検出値から変わった端末のゾーンは、表示中のアカウントの値と同じでも送る。この端末で初めての検出が同じなら覚えるだけ")
     func changedDetectionIsSentEvenIfShown() async throws {
         #expect(TimeZoneDetection.action(detected: "Europe/Paris", last: "Asia/Tokyo", zone: OwnTimeZone(name: "Europe/Paris", automatic: true)) == .send)
