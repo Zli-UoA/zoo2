@@ -1299,6 +1299,52 @@ struct UserStatusTests {
         #expect(workspace.memberStatusLoad(shown) == .known)
     }
 
+    @Test("詳細を閉じている間に相手が共有名簿から外れても、開いたときに古い全件名簿の行を使わず、閲覧できなければステータスを示さない")
+    func memberLeavingWhileClosedIgnoresStaleDirectory() async throws {
+        let client = PreviewChatClient()
+        let sakura = "44444444-4444-4444-8444-444444444444"
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.people[sakura] != nil }
+        await workspace.loadDirectory()
+        // メンバー一覧が持っている行（ステータスつき）。
+        let held = try #require(workspace.people[sakura])
+        #expect(!held.status_text.isEmpty)
+        // 詳細を開かないまま、最後の共通チャンネルを離れ、閲覧できなくなった。
+        client.failingKinds = ["memberProfile"]
+        client.hiddenFromShared = [sakura]
+        try await sync(workspace)
+        #expect(client.requests("memberProfile").isEmpty)
+        #expect(workspace.statusRow(held).status_text.isEmpty)
+        #expect(workspace.memberStatusLoad(held) != .known)
+        await workspace.loadMemberProfile(held)
+        #expect(workspace.memberStatusLoad(held) == .failed)
+        #expect(workspace.statusRow(held).status_text.isEmpty)
+    }
+
+    @Test("詳細を閉じた後は、相手が共有名簿に戻ってまた外れても読み直さない")
+    func closedDetailDoesNotRereadAfterRejoin() async throws {
+        let client = PreviewChatClient()
+        let sakura = "44444444-4444-4444-8444-444444444444"
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.people[sakura] != nil }
+        let shown = Person(id: sakura, user_name: "sakura", display_name: "さくら")
+        await workspace.loadMemberProfile(shown)
+        client.hiddenFromShared = [sakura]
+        try await sync(workspace)
+        try await waitUntil { client.requests("memberProfile").count == 2 }
+        workspace.forgetMemberProfile(id: sakura)
+        // 戻って、また外れた。詳細は閉じているので読まない。
+        client.hiddenFromShared = []
+        try await sync(workspace)
+        client.hiddenFromShared = [sakura]
+        try await sync(workspace)
+        #expect(client.requests("memberProfile").count == 2)
+        // 次に開いたときは、新しく読む。
+        #expect(workspace.memberNeedsProfile(shown))
+    }
+
     @Test("名簿から外れた相手の読み直しは同期的に始め、直後に詳細を閉じたら取り消して値を残さない")
     func closingDetailCancelsLeftMemberReread() async throws {
         let client = PreviewChatClient()

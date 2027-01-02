@@ -516,9 +516,13 @@ final class WorkspaceStore {
     /// 名簿にいる間に読み始めた相手のプロフィール。名簿から外れたら（最後の共通チャンネルを離れた。ゲストは閲覧できなくなる）、
     /// 読んだ値も取得中の応答も捨て、名簿にいない相手として読み直す（閲覧できなければ失敗と示す）。
     @ObservationIgnored private var memberProfileInRoster: Set<String> = []
-    /// 詳細を開いている間に共有名簿から外れた相手。全件名簿は取り直すまで古いので、その行で名簿にいるとみなさず、ステータスも
-    /// 現地時刻も読み直したプロフィールだけで示す（詳細を閉じて開き直しても。共有名簿に戻るか、取り直した全件名簿にいるまで）。
+    /// 共有名簿から外れた相手（詳細を開いているかによらない）。全件名簿は取り直すまで古いので、その行で名簿にいるとみなさず、
+    /// ステータスも現地時刻も読み直したプロフィールだけで示す（共有名簿に戻るか、取り直した全件名簿にいるまで）。
     private(set) var memberLeftRoster: Set<String> = []
+    /// 前回の名簿の変化の時点の共有ユーザー。共有名簿から外れた相手を見つけるのに使う。
+    @ObservationIgnored private var lastSharedPeopleIDs: Set<String> = []
+    /// 今メンバー詳細を開いている相手。名簿から外れたときの読み直しは、この相手だけにする。
+    @ObservationIgnored private var memberProfileOpen: Set<String> = []
 
     /// 全件名簿の行。詳細を開いている間に共有名簿から外れた相手は、古い全件名簿の行を使わない。
     private func directoryRow(_ id: String) -> Person? {
@@ -604,6 +608,7 @@ final class WorkspaceStore {
             }
             return
         }
+        memberProfileOpen.insert(id)
         if retry { memberProfileFailed.remove(id) }
         startMemberProfileLoad(id: id)
         await memberProfileTasks[id]?.value
@@ -640,6 +645,7 @@ final class WorkspaceStore {
         memberProfiles[id] = nil
         memberProfileFailed.remove(id)
         memberProfileInRoster.remove(id)
+        memberProfileOpen.remove(id)
         // 共有名簿から外れた相手は、閉じても古い全件名簿の行を使わない（共有名簿に戻るか、全件名簿を取り直して確かめるまで）。
     }
 
@@ -649,12 +655,16 @@ final class WorkspaceStore {
 
     /// 名簿にいる間に読み始めた相手が名簿から外れたら、読んだ値と取得中の応答を捨て、名簿にいない相手として読み直す。
     private func rereadProfilesOfLeftMembers() {
+        // 共有名簿から外れた相手は、詳細を開いていなくても、古い全件名簿の行を使わない。
+        let leftNow = lastSharedPeopleIDs.subtracting(sharedPeopleIDs).subtracting([user.id])
+        lastSharedPeopleIDs = sharedPeopleIDs
+        if !leftNow.isEmpty { memberLeftRoster.formUnion(leftNow) }
         // 共有名簿に戻った相手は、全件名簿の行も使う。
         let back = memberLeftRoster.filter { sharedPerson($0) != nil }
         if !back.isEmpty {
             memberLeftRoster.subtract(back)
-            // また外れたら、もう一度読み直す。
-            memberProfileInRoster.formUnion(back)
+            // 詳細を開いている相手だけ、また外れたらもう一度読み直す（閉じた相手は読まない）。
+            memberProfileInRoster.formUnion(back.intersection(memberProfileOpen))
         }
         // 古い全件名簿に残っていても、共有名簿から外れたら読み直す。
         let left = memberProfileInRoster.filter { $0 != user.id && sharedPerson($0) == nil }
@@ -684,7 +694,14 @@ final class WorkspaceStore {
             person.profile_rev = listed.profile_rev
             return person
         }
-        return memberProfiles[row.id].map(row.applying) ?? row
+        if let profile = memberProfiles[row.id] { return row.applying(profile) }
+        // 共有名簿から外れた相手は、画面が持っている古い行のステータスも、閲覧を確かめるまで示さない。
+        guard memberLeftRoster.contains(row.id) else { return row }
+        var person = row
+        person.status_text = ""
+        person.status_emoji = ""
+        person.status_expires_at = nil
+        return person
     }
 
     /// 表示中の画面が持つ、名簿の行ではない期限（編集画面の「現在の期限を維持」と、409 で示した今の値の期限）。
@@ -2360,7 +2377,7 @@ final class WorkspaceStore {
         directoryStamp = 0; peopleAppliedStamp = 0
         directoryLastFresh = false; lastSharedPeople = []
         peopleRetryPending = false
-        peopleSynced = false; peopleSyncFailed = false; sharedPeopleIDs = []; memberProfiles = [:]; memberProfileFailed = []; memberProfileInRoster = []; memberLeftRoster = []
+        peopleSynced = false; peopleSyncFailed = false; sharedPeopleIDs = []; memberProfiles = [:]; memberProfileFailed = []; memberProfileInRoster = []; memberLeftRoster = []; lastSharedPeopleIDs = []; memberProfileOpen = []
         for task in memberProfileTasks.values { task.cancel() }
         memberProfileTasks = [:]
         sessionToken = UUID()
