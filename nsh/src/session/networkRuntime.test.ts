@@ -828,3 +828,73 @@ test("does not write cache back when another tab logged out", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("does not wait for an old session's abandoned refresh after login", async () => {
+  const oldAuth: OidcStoredAuth = {
+    ...oidc("old-access", "old-refresh"),
+    sessionId: "session-1",
+    tokens: {
+      access_token: "old-access",
+      refresh_token: "old-refresh",
+      expires_at: Math.floor(Date.now() / 1000) + 300,
+      token_type: "Bearer",
+    },
+  };
+  const newAuth: OidcStoredAuth = {
+    ...oidc("new-access", "new-refresh"),
+    sessionId: "session-2",
+    tokens: {
+      access_token: "new-access",
+      refresh_token: "new-refresh",
+      expires_at: Math.floor(Date.now() / 1000) + 300,
+      token_type: "Bearer",
+    },
+  };
+  const auth = fakeSignal<StoredAuth | null>(oldAuth);
+  const sessionState = createSessionMutableState(initialCallState);
+  sessionState.discovery = discovery;
+  sessionState.discoveryIssuer = discovery.issuer;
+  let tokenCalls = 0;
+  let resolveOld: ((response: Response) => void) | null = null;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    if (String(input) !== discovery.tokenEndpoint) {
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    }
+    tokenCalls += 1;
+    if (tokenCalls === 1) {
+      return new Promise<Response>((resolve) => {
+        resolveOld = resolve;
+      });
+    }
+    return jsonResponse({
+      access_token: "new-access-2",
+      refresh_token: "new-refresh-2",
+      expires_in: 300,
+      token_type: "Bearer",
+    });
+  }) as typeof fetch;
+  try {
+    const runtime = runtimeFor(auth, sessionState);
+    const first = runtime.refreshCurrentAuth();
+    await waitFor(() => tokenCalls === 1);
+    auth.set(newAuth);
+    expect(await runtime.refreshCurrentAuth()).toBe(true);
+    expect(tokenCalls).toBe(2);
+    expect(currentTokens(auth)?.access_token).toBe("new-access-2");
+
+    resolveOld!(
+      jsonResponse({
+        access_token: "old-new-access",
+        refresh_token: "old-new-refresh",
+        expires_in: 300,
+        token_type: "Bearer",
+      }),
+    );
+    expect(await first).toBe(false);
+    expect(currentTokens(auth)?.access_token).toBe("new-access-2");
+    expect(currentTokens(auth)?.refresh_token).toBe("new-refresh-2");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

@@ -1,4 +1,4 @@
-import type { Discovery } from "../auth";
+import type { Discovery, StoredAuth } from "../auth";
 import type { CallState } from "../call";
 import type { DeviceNotificationTarget } from "../deviceNotifications";
 import type { E2eeManager } from "../e2ee";
@@ -28,6 +28,7 @@ export interface SessionMutableState {
   markedReadChannelId: string | null;
   markedReadMessageId: string | null;
   refreshPromise: Promise<"ok" | "expired" | "transient" | "stale"> | null;
+  refreshIdentity: StoredAuth | null;
   refreshAbort: AbortController | null;
   unknownRefreshTokens: Set<string>;
   discovery: Discovery | null;
@@ -115,6 +116,7 @@ export function createSessionMutableState(initialCallState: CallState): SessionM
     markedReadChannelId: null,
     markedReadMessageId: null,
     refreshPromise: null,
+    refreshIdentity: null,
     refreshAbort: null,
     unknownRefreshTokens: new Set<string>(),
     discovery: null,

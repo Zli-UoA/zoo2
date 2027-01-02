@@ -256,7 +256,13 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
       await requireReauthForUnknownRefresh();
       return "transient";
     }
-    if (sessionState.refreshPromise) return sessionState.refreshPromise;
+    if (
+      sessionState.refreshPromise &&
+      sessionState.refreshIdentity &&
+      sameAuthIdentity(initial, sessionState.refreshIdentity)
+    ) {
+      return sessionState.refreshPromise;
+    }
     const task = (async (): Promise<RefreshOutcome> => {
       let current = initial;
       while (true) {
@@ -468,10 +474,14 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
       }
     })();
     sessionState.refreshPromise = task;
+    sessionState.refreshIdentity = initial;
     try {
       return await task;
     } finally {
-      if (sessionState.refreshPromise === task) sessionState.refreshPromise = null;
+      if (sessionState.refreshPromise === task) {
+        sessionState.refreshPromise = null;
+        sessionState.refreshIdentity = null;
+      }
     }
   }
 

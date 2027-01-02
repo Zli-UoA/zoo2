@@ -411,9 +411,9 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
         auth.set(null);
         nativePushController.setOpenThread(null);
         try {
-          await nativePushController.setAccount(null);
+          await withinTimeout(nativePushController.setAccount(null), remaining());
         } catch {
-          // 通知アカウントの解除失敗でローカルログアウトを止めない。
+          // 通知アカウントの解除失敗・タイムアウトでローカルログアウトを止めない。
         }
         sessionState.discovery = null;
         sessionState.discoveryIssuer = null;
