@@ -89,10 +89,13 @@ export function zoneAction(
   zone: OwnZone,
 ): "send" | "keep" | "skip" {
   if (!zone.automatic) return "skip";
-  if (detected === zone.name) return detected === last ? "skip" : "keep";
   // Not the last detection again: an account without a zone keeps one only after a 400, which
   // is not repeated until the device changes.
-  return detected !== last ? "send" : "skip";
+  if (detected === last) return "skip";
+  // A first detection on this device that the account already has is kept. One that changed
+  // from the last is sent even if it is the zone shown: a save of the time zone alone keeps the
+  // revision, so another device may have saved after it (the server writes nothing if equal).
+  return last === null && detected === zone.name ? "keep" : "send";
 }
 
 /**

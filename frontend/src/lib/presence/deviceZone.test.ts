@@ -18,6 +18,9 @@ describe("zoneAction", () => {
     expect(zoneAction("Asia/Tokyo", null, auto("Asia/Tokyo"))).toBe("keep");
     expect(zoneAction("Asia/Tokyo", "Asia/Tokyo", auto("Asia/Tokyo"))).toBe("skip");
   });
+  it("sends a changed detection even if it is the zone shown, which may be out of date", () => {
+    expect(zoneAction("Europe/Paris", "Asia/Tokyo", auto("Europe/Paris"))).toBe("send");
+  });
   it("does not repeat a zone the server refused, even for an account without one", () => {
     expect(zoneAction("Mars/Olympus", "Mars/Olympus", auto(null))).toBe("skip");
   });

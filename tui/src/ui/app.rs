@@ -640,7 +640,8 @@ pub struct App {
     pub failed_drafts: Vec<FailedDraft>,
     pub notice: Option<(String, Instant)>,
     /// 同じイベントの処理で出した、タイムゾーンの公開の案内。1回しか出さないので、同じ処理の後の
-    /// 通知（保存の成功など）で上書きせず、その通知に添える。イベントごとに消す。
+    /// 通知（保存の成功など）で上書きせず、その通知に添える。端末の操作・tick・Shape・AppEvent の
+    /// 処理の始めに消し、別の処理の通知には添えない。
     zone_notice: Option<String>,
     /// 新しい版があれば、その版。ステータス行に出し続ける。
     pub update_available: Option<String>,
@@ -1049,6 +1050,8 @@ impl App {
     }
 
     pub fn on_shape(&mut self, event: ShapeEvent) {
+        // 公開の案内は、それを出した処理の中の通知にだけ添える。
+        self.zone_notice = None;
         let refresh_inbox = match &event {
             ShapeEvent::Batch(
                 id @ (ShapeId::Notifications
@@ -1366,6 +1369,8 @@ impl App {
     }
 
     pub fn on_app_event(&mut self, event: AppEvent) {
+        // 公開の案内は、それを出した処理の中の通知にだけ添える（前の処理や、後の端末の操作に添えない）。
+        self.zone_notice = None;
         self.apply_app_event(event);
         self.zone_notice = None;
         // 暗号化の状態が変わったかもしれないので、開いている補完と選んだ App を確かめ直す。
@@ -2020,6 +2025,8 @@ impl App {
     }
 
     pub fn on_tick(&mut self) {
+        // 公開の案内は、それを出した処理の中の通知にだけ添える。
+        self.zone_notice = None;
         if self.omikuji_initialized {
             self.refresh_omikuji(jiff::Zoned::now().date());
         }
@@ -2652,6 +2659,8 @@ impl App {
     }
 
     pub fn on_terminal_event(&mut self, event: Event) {
+        // 公開の案内は、それを出した処理の中の通知にだけ添える。
+        self.zone_notice = None;
         if matches!(event, Event::FocusLost | Event::FocusGained) {
             self.notice_since.clear();
             self.terminal_active = matches!(event, Event::FocusGained);
@@ -3189,6 +3198,8 @@ impl App {
     }
 
     pub fn on_channels_shape(&mut self, generation: u64, event: ShapeEvent) {
+        // 公開の案内は、それを出した処理の中の通知にだけ添える。
+        self.zone_notice = None;
         if generation != self.channels_sync_gen {
             return;
         }
