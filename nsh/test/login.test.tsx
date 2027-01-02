@@ -781,3 +781,57 @@ test("logs out locally with an expired token and removes the cached state", asyn
   expect(stored[cacheKey]).toBeUndefined();
   expect(stored["zoo.nsh.reauth.cache"]).toBeUndefined();
 });
+
+test("removes the preserved reauth cache when logging out from the identity failure screen", async () => {
+  const oidc = {
+    mode: "oidc",
+    apiBaseUrl: "https://zoo.test",
+    issuer: DEFAULTS.issuer,
+    clientId: DEFAULTS.clientId,
+    resource: DEFAULTS.resource,
+    scope: DEFAULTS.scope,
+    tokens: {
+      access_token: "fresh-access",
+      refresh_token: "fresh-refresh",
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      token_type: "Bearer",
+    },
+  };
+  const cacheKey = cacheStorageKey(oidc as never, "u1");
+  const cache = {
+    version: 1,
+    userId: "u1",
+    me: { id: "u1", user_name: "alice", display_name: "Alice", avatar_url: null, is_bot: false, is_guest: false },
+    channels: [],
+    users: [],
+    memberships: {},
+    messagesByChannel: {},
+    activeChannelId: null,
+    drafts: { c1: "draft on failure screen" },
+    pendingSends: [],
+    recoveredSends: {},
+    savedAt: Date.now(),
+  };
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: {
+      "zoo.nsh.auth": JSON.stringify(oidc),
+      "zoo.nsh.reauth.cache": cacheKey,
+      [cacheKey]: JSON.stringify(cache),
+    },
+    network: baseRoutes({
+      "GET https://zoo.test/api/users/me": {
+        status: 503,
+        body: { error: "unavailable" },
+      },
+    }),
+  });
+  await app.waitFor("text:Sign out");
+  expect(app.storage()[cacheKey]).toBeDefined();
+  await app.press("text:Sign out");
+  await app.waitFor("text:Sign in to Zoo");
+  const stored = app.storage();
+  expect(stored["zoo.nsh.auth"]).toBeUndefined();
+  expect(stored[cacheKey]).toBeUndefined();
+  expect(stored["zoo.nsh.reauth.cache"]).toBeUndefined();
+});

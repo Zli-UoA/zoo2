@@ -679,3 +679,44 @@ test("releases the refresh token marker when a pre-send claim is interrupted", a
     globalThis.fetch = originalFetch;
   }
 });
+
+test("keeps the existing reauth cache key when refresh becomes unknown before user restoration", async () => {
+  const auth = fakeSignal<StoredAuth | null>(oidc("expired-access", "old-refresh"));
+  const sessionState = createSessionMutableState(initialCallState);
+  sessionState.discovery = discovery;
+  sessionState.discoveryIssuer = discovery.issuer;
+  sessionState.reauthCacheKey = "saved-reauth-cache-key";
+  const phase = fakeSignal<Phase>("ready");
+  const reauthKeys: (string | null)[] = [];
+  const preservedKeys: (string | null)[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    if (String(input) !== discovery.tokenEndpoint) {
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    }
+    throw new TypeError("Failed to fetch");
+  }) as typeof fetch;
+  try {
+    const runtime = runtimeFor(
+      auth,
+      sessionState,
+      async () => true,
+      {
+        phase,
+        setReauthCacheKey: async (key) => {
+          reauthKeys.push(key);
+        },
+        preserveReauthInputs: (key) => {
+          preservedKeys.push(key);
+          return false;
+        },
+      },
+    );
+    expect(await runtime.refreshCurrentAuth()).toBe(false);
+    expect(reauthKeys).toEqual(["saved-reauth-cache-key"]);
+    expect(preservedKeys).toEqual(["saved-reauth-cache-key"]);
+    expect(phase()).toBe("login");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

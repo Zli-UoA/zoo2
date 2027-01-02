@@ -333,7 +333,8 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
       const currentMe = me();
       const cacheUserId = currentMe?.id ?? sessionState.cacheUserId;
       const cacheKey =
-        current && cacheUserId ? cacheStorageKey(current, cacheUserId) : null;
+        (current && cacheUserId ? cacheStorageKey(current, cacheUserId) : null) ??
+        sessionState.reauthCacheKey;
       try {
         if (manager && current && currentMe) {
           const base = trimBaseUrl(current.apiBaseUrl);

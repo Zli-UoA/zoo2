@@ -187,7 +187,8 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
       const current = auth();
       const cacheUserId = sessionState.cacheUserId;
       const cacheKey =
-        current && cacheUserId ? cacheStorageKey(current, cacheUserId) : null;
+        (current && cacheUserId ? cacheStorageKey(current, cacheUserId) : null) ??
+        sessionState.reauthCacheKey;
       try {
         await getPersistCache()();
       } catch {
