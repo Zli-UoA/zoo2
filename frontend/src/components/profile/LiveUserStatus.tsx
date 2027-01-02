@@ -335,6 +335,11 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
             // the saved zone (or UTC) by hand instead, so the list to choose another one opens.
             const fallback = name !== null && own.zone?.automatic ? (own.zone.name ?? "UTC") : null;
             setZoneSaving(true);
+            // Recorded as this device's last detection before the save: its answer turns the zone
+            // automatic and starts watching the device, which would send the same zone again
+            // against an older record. A failed switch leaves the zone manual, so nothing is sent;
+            // a refused (400) zone is not sent again until the device changes, as with detections.
+            if (detected) writeDetected(hub.userId, detected);
             hub
               .saveZone(value, name === null)
               .catch((error: unknown) => {
@@ -343,18 +348,13 @@ export function LiveUserStatus({ children }: { children: ReactNode }) {
                 toast.error(t("userStatus.zoneInvalid"));
                 return hub.saveZone(fallback, false);
               })
-              .then(
-                () => {
-                  if (detected) writeDetected(hub.userId, detected);
-                },
-                (error: unknown) => {
-                  // Stopping the hub (sign-out, another account) aborts the save; not a failure.
-                  if (hub.isStopped) return;
-                  toast.error(
-                    invalid(error) ? t("userStatus.zoneInvalid") : t("userStatus.zoneSaveFailed"),
-                  );
-                },
-              )
+              .catch((error: unknown) => {
+                // Stopping the hub (sign-out, another account) aborts the save; not a failure.
+                if (hub.isStopped) return;
+                toast.error(
+                  invalid(error) ? t("userStatus.zoneInvalid") : t("userStatus.zoneSaveFailed"),
+                );
+              })
               .finally(() => setZoneSaving(false));
           },
         }
