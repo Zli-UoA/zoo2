@@ -145,7 +145,6 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     if (!current.tokens.refresh_token) {
       throw new ApiError("Session expired", 401);
     }
-    if (sessionState.loggingOut) throw new TransientAuthError();
     const outcome = await refreshCurrentAuthOutcome();
     const next = auth();
     if (outcome === "ok" && next && next.mode === "oidc") {
@@ -223,7 +222,6 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
   async function refreshCurrentAuthOutcome(): Promise<RefreshOutcome> {
     const initial = auth();
     if (!initial || initial.mode !== "oidc") return "expired";
-    if (sessionState.loggingOut) return "transient";
     if (hasUnknownRefreshToken(initial)) {
       await requireReauthForUnknownRefresh();
       return "transient";
@@ -329,6 +327,12 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
             // 別タブが印を付けている。このタブは交換せずログイン画面へ移るが、
             // 進行中の別タブの認証情報を消さない。
             rememberUnknownRefreshToken(sending);
+            await requireReauthForUnknownRefresh(false);
+            return "transient";
+          }
+          if (claim.status === "empty") {
+            // 別タブのログアウト・再認証で保存先が空になった。古い認証情報を捨てて
+            // キャッシュと入力を保持したままログイン画面へ移る。
             await requireReauthForUnknownRefresh(false);
             return "transient";
           }

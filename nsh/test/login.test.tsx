@@ -735,6 +735,7 @@ test("logs out locally with an expired token and removes the cached state", asyn
     savedAt: now,
   };
   let tokenCalls = 0;
+  const pushDeleteAuth: (string | undefined)[] = [];
   const app = await open("../App.tsx", {
     locale: "en-US",
     platform: "web",
@@ -760,11 +761,18 @@ test("logs out locally with an expired token and removes the cached state", asyn
       },
       "POST https://account.zli.works/api/auth/token": () => {
         tokenCalls += 1;
-        return { status: 503, body: { error: "temporarily_unavailable" } };
+        return {
+          body: {
+            access_token: "new-access",
+            refresh_token: "new-refresh",
+            expires_in: 300,
+            token_type: "Bearer",
+          },
+        };
       },
-      "DELETE https://zoo.test/api/push/subscriptions": {
-        status: 503,
-        body: { error: "unavailable" },
+      "DELETE https://zoo.test/api/push/subscriptions": (request: StubRequest) => {
+        pushDeleteAuth.push(request.headers["authorization"]);
+        return { status: 200, body: { ok: true } };
       },
     }),
   });
@@ -775,7 +783,8 @@ test("logs out locally with an expired token and removes the cached state", asyn
   await app.press("text:Sign out");
   await app.waitFor("text:Sign in to Zoo");
   expect(app.shows("text:Your session expired. Please sign in again.")).toBe(false);
-  expect(tokenCalls).toBe(0);
+  expect(tokenCalls).toBe(1);
+  expect(pushDeleteAuth).toEqual(["Bearer new-access"]);
   const stored = app.storage();
   expect(stored["zoo.nsh.auth"]).toBeUndefined();
   expect(stored[cacheKey]).toBeUndefined();

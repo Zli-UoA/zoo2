@@ -22,6 +22,7 @@ export type RefreshClaimResult =
   | { status: "claimed"; release: () => void }
   | { status: "reloaded"; auth: OidcStoredAuth }
   | { status: "unknown" }
+  | { status: "empty" }
   | { status: "stale" }
   | { status: "failed" };
 
@@ -130,7 +131,8 @@ export function createLoginAndPrefs(deps: LoginAndPrefsDeps): LoginAndPrefs {
         try {
           const raw = await secretStore().read(authStorageKey());
           const saved = parseStoredAuth(raw);
-          if (!saved || saved.mode !== "oidc") return { status: "stale" };
+          if (!saved) return { status: "empty" };
+          if (saved.mode !== "oidc") return { status: "stale" };
           if (sameAuthSession(saved, expected)) {
             if (saved.refreshTokenUnknown === true) return { status: "unknown" };
             await secretStore().write(

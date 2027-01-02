@@ -720,3 +720,43 @@ test("keeps the existing reauth cache key when refresh becomes unknown before us
     globalThis.fetch = originalFetch;
   }
 });
+
+test("moves to sign in with preserved inputs when another tab emptied the stored auth", async () => {
+  const auth = fakeSignal<StoredAuth | null>(oidc("old-access", "old-refresh"));
+  const sessionState = createSessionMutableState(initialCallState);
+  sessionState.discovery = discovery;
+  sessionState.discoveryIssuer = discovery.issuer;
+  sessionState.cacheUserId = "u1";
+  const phase = fakeSignal<Phase>("ready");
+  let tokenCalls = 0;
+  let persistCalls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    if (String(input) !== discovery.tokenEndpoint) {
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    }
+    tokenCalls += 1;
+    return jsonResponse({
+      access_token: "new-access",
+      refresh_token: "new-refresh",
+      expires_in: 300,
+      token_type: "Bearer",
+    });
+  }) as typeof fetch;
+  try {
+    const runtime = runtimeFor(auth, sessionState, async () => true, {
+      phase,
+      claimRefreshToken: async () => ({ status: "empty" }),
+      getPersistCache: () => async () => {
+        persistCalls += 1;
+      },
+    });
+    expect(await runtime.refreshCurrentAuth()).toBe(false);
+    expect(tokenCalls).toBe(0);
+    expect(persistCalls).toBe(1);
+    expect(phase()).toBe("login");
+    expect(auth()).toBeNull();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
