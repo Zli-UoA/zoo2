@@ -195,6 +195,9 @@ final class PresenceStore {
         unlockedAt = now()
     }
 
+    /// 最後に記録した本人の操作の時刻（テストと診断用）。
+    var lastActivity: Date? { heartbeat.lastInput }
+
     /// 本人が明示的に zoo を開いた（通知を押したなど）。ロックを解いた直後に前面へ来た場合も、開いた操作に数える。
     func explicitlyOpened() {
         guard !stopped else { return }

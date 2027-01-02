@@ -1963,10 +1963,15 @@ final class WorkspaceStore {
         }
     }
 
+    /// 本人が通知を押した。ロックを解いた直後に前面へ来た場合も、開いた操作に数える。押したときに 1 回だけ呼ぶ
+    /// （行き先を開くまでの再試行（`open`）は操作に数えない）。
+    func notificationTapped(_ target: PushDestination) {
+        guard active, target.userID.lowercased() == user.id.lowercased() else { return }
+        presence.explicitlyOpened()
+    }
+
     func open(_ target: PushDestination) async -> Bool {
         guard active, target.userID.lowercased() == user.id.lowercased() else { return false }
-        // 通知を押して開いたのは本人の操作（ロックを解いた直後に前面へ来た場合も）。
-        presence.explicitlyOpened()
         return await openMessage(channelID: target.channelID, messageID: target.messageID)
     }
 

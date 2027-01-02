@@ -239,6 +239,30 @@ struct UserStatusTests {
         #expect(workspace.ownStatusRev == 6)
     }
 
+    @Test("通知を押したときだけ開いた操作に数え、行き先を開くまでの再試行は数えない")
+    func notificationTapCountsOnlyOnce() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        workspace.presence.sceneChanged(active: true)
+        let launched = try #require(workspace.presence.lastActivity)
+        let target = try #require(PushDestination(payload: ["user_id": client.currentUser.id,
+                                                            "channel_id": "44444444-4444-4444-8444-444444444444"]))
+        try await Task.sleep(for: .milliseconds(20))
+        // 行き先を開く（接続の再開のたびの再試行を含む）だけでは、操作に数えない。
+        _ = await workspace.open(target)
+        _ = await workspace.open(target)
+        #expect(workspace.presence.lastActivity == launched)
+        // ほかのアカウントの通知を押しても数えない。
+        let other = try #require(PushDestination(payload: ["user_id": "55555555-5555-4555-8555-555555555555",
+                                                           "channel_id": "44444444-4444-4444-8444-444444444444"]))
+        workspace.notificationTapped(other)
+        #expect(workspace.presence.lastActivity == launched)
+        // 本人の通知を押したら数える。
+        workspace.notificationTapped(target)
+        #expect(try #require(workspace.presence.lastActivity) > launched)
+        workspace.shutdown()
+    }
+
     @Test("遅れて届いた 409 の後は、その間に知った新しい版の値を示し、次の保存の版にする")
     func lateConflictUsesNewestKnown() {
         let client = PreviewChatClient()
