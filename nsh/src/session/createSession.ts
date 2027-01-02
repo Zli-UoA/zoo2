@@ -223,6 +223,7 @@ export function createSession(): Session {
       getPersistCache: persistCacheRef,
       getPreserveReauthInputs: preserveReauthInputsRef,
       getRestoreReauthInputs: () => restoreReauthInputsRef,
+      getMergeReauthCache: () => mergeReauthCacheRef,
       removeCacheStorage: removeCacheStorageRef,
       getNativePushController: nativePushControllerRef,
       getStopSubscriptions: stopSubscriptionsRef,
@@ -780,6 +781,7 @@ export function createSession(): Session {
     schedulePersist,
     preserveReauthInputs,
     restoreReauthInputs,
+    mergeReauthCache,
   } = createCacheRuntime({
       activeChannelId,
       apiFetch,
@@ -1058,6 +1060,10 @@ export function createSession(): Session {
 
   function restoreReauthInputsRef(cacheKey: string | null): boolean {
     return restoreReauthInputs(cacheKey);
+  }
+
+  async function mergeReauthCacheRef(cacheKey: string | null): Promise<void> {
+    await mergeReauthCache(cacheKey);
   }
 
   function disconnectSipRef(): void {

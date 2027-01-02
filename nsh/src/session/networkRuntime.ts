@@ -62,6 +62,7 @@ export interface NetworkRuntimeDeps {
   getPersistCache: () => () => Promise<void>;
   getPreserveReauthInputs: () => (cacheKey: string | null) => boolean;
   getRestoreReauthInputs: () => (cacheKey: string | null) => boolean;
+  getMergeReauthCache: () => (cacheKey: string | null) => Promise<void>;
   removeCacheStorage: (cacheKey: string | null) => Promise<void>;
   getNativePushController: () => NativePushController;
   getStopSubscriptions: () => () => void;
@@ -102,6 +103,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     getPersistCache,
     getPreserveReauthInputs,
     getRestoreReauthInputs,
+    getMergeReauthCache,
     removeCacheStorage,
     getNativePushController,
     getStopSubscriptions,
@@ -181,7 +183,10 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
 
   let reauthTask: Promise<void> | null = null;
 
-  function requireReauthForUnknownRefresh(removeStoredAuth = true): Promise<void> {
+  function requireReauthForUnknownRefresh(
+    removeStoredAuth = true,
+    persistCurrent = true,
+  ): Promise<void> {
     if (reauthTask) return reauthTask;
     reauthTask = (async () => {
       if (!isCurrent() || sessionState.loggingOut) return;
@@ -191,7 +196,8 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
         (current && cacheUserId ? cacheStorageKey(current, cacheUserId) : null) ??
         sessionState.reauthCacheKey;
       try {
-        await getPersistCache()();
+        if (persistCurrent) await getPersistCache()();
+        else await getMergeReauthCache()(cacheKey);
       } catch {
         // キャッシュを保存できなくても、ログイン画面へ移る。
       }
@@ -349,16 +355,16 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
           }
           if (claim.status === "unknown") {
             // 別タブが印を付けている。このタブは交換せずログイン画面へ移るが、
-            // 進行中の別タブの認証情報を消さない。
+            // 進行中の別タブの認証情報と保存済みキャッシュを消さない。
             rememberUnknownRefreshToken(sending);
-            await requireReauthForUnknownRefresh(false);
+            await requireReauthForUnknownRefresh(false, false);
             return "transient";
           }
           if (claim.status === "empty") {
             // 別タブで保存先が空になった。再認証用の印が残っているときだけキャッシュと
             // 入力を保持し、明示的なログアウトならキャッシュを書き戻さず消去する。
             if (claim.preserve) {
-              await requireReauthForUnknownRefresh(false);
+              await requireReauthForUnknownRefresh(false, false);
             } else {
               await completeLoggedOutSession(sending);
             }

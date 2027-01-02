@@ -69,6 +69,7 @@ export interface CacheRuntime {
   schedulePersist: () => void;
   preserveReauthInputs: (cacheKey: string | null) => boolean;
   restoreReauthInputs: (cacheKey: string | null) => boolean;
+  mergeReauthCache: (cacheKey: string | null) => Promise<void>;
 }
 
 export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
@@ -804,6 +805,66 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
     return hasAny;
   }
 
+  async function mergeReauthCache(cacheKey: string | null): Promise<void> {
+    if (!cacheKey) return;
+    try {
+      const existing = parseCache(await Storage.getItem(cacheKey));
+      if (!existing) return;
+      const mergedDrafts: Record<string, string> = { ...existing.drafts };
+      for (const [key, value] of Object.entries(drafts())) {
+        if (value !== "" && isPersistableDraftKey(key) && !(key in mergedDrafts)) {
+          mergedDrafts[key] = value;
+        }
+      }
+      const mergedPending: PendingSend[] = [...(existing.pendingSends ?? [])];
+      const pendingIds = new Set(mergedPending.map((pending) => pending.id));
+      for (const pending of Object.values(pendingSends())) {
+        if (
+          !pendingIds.has(pending.id) &&
+          (pending.text !== "" || pending.attachments.length > 0) &&
+          isPersistableDraftKey(pending.key)
+        ) {
+          mergedPending.push({
+            ...pending,
+            status: pending.status === "failed" ? "failed" : "sending",
+            attachments: pending.attachments.map((attachment) => ({ ...attachment })),
+          });
+        }
+      }
+      const mergedRecovered: Record<string, RecoveredSend> = {
+        ...existing.recoveredSends,
+      };
+      for (const [key, recovered] of Object.entries(recoveredSends())) {
+        if (
+          !(key in mergedRecovered) &&
+          !(recovered.text === "" && (recovered.attachments?.length ?? 0) === 0) &&
+          isPersistableDraftKey(key)
+        ) {
+          mergedRecovered[key] = {
+            id: recovered.id,
+            text: recovered.text,
+            attachment_ids: [...recovered.attachment_ids],
+            ...(recovered.attachments && recovered.attachments.length > 0
+              ? { attachments: recovered.attachments.map((attachment) => ({ ...attachment })) }
+              : {}),
+          };
+        }
+      }
+      await Storage.setItem(
+        cacheKey,
+        JSON.stringify({
+          ...existing,
+          drafts: mergedDrafts,
+          pendingSends: mergedPending,
+          recoveredSends: mergedRecovered,
+          savedAt: Date.now(),
+        } satisfies CacheData),
+      );
+    } catch {
+      // 共有キャッシュを読めない・書けない場合も退避済みのメモリー入力で復元する。
+    }
+  }
+
   function restoreReauthInputs(cacheKey: string | null): boolean {
     const preserved = sessionState.reauthInputs;
     sessionState.reauthInputs = null;
@@ -846,5 +907,6 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
     schedulePersist,
     preserveReauthInputs,
     restoreReauthInputs,
+    mergeReauthCache,
   };
 }

@@ -433,7 +433,7 @@ Nix 開発シェル（`nix develop`）には `nsh` CLI v0.12.0 と wasm ビル�
 - messages は親投稿の最新 50 件の subset snapshot + `changes_only` の live 更新にし、スレッドの返信と範囲外の親投稿は同じ接続の subset snapshot で別に取得する。添付 URL は表示中の行だけにする。Electric の delete は受信キーと保存キーの対応で削除する。添付だけの送信待ちの復元、入力中の下書きがあるときの失敗行保持、自動既読の応答反映、Web 再認証コールバックの NSH の state 接頭辞限定と後片付け、保存済み認証との一致確認による旧タブの書き戻し防止、ログアウト中のトークン更新の反映、HTTP 408 の一時失敗扱い、有効期限付きの待機印による遅延認可コードの破棄、親投稿と返信を分けたキャッシュ枠、範囲外の親投稿リンクからの移動、古いトークン更新結果の破棄、認証元の終了時の再認証待機印・結果の回収、セッション識別子によるアカウント切替後の再送・下書き復元・添付アップロードの中止（暗号化メッセージの下書き復元、複数ファイル選択後のアップロードを含む）、チャンネルとスレッドの下書き・添付先の分離（各入力欄の親投稿基準、チャンネル切替後のアップロード中止）、失敗後に削除した復元添付をチャンネル切替後に再追加しないことを追加した
 - `make nsh-tui-test`: 24 テストすべて成功（`--target tui`）。`make tui-check`: 成功
 - `ext/zoo-native` の `cargo test`: 5 テストすべて成功
-- `nsh package --target web`: 成功。16.3 MB、アプリ JS 1,318,159 bytes（1,287.3 KB）、`app.1230d19e17.js`・`host.7d5bad54de.js`
+- `nsh package --target web`: 成功。16.3 MB、アプリ JS 1,319,114 bytes（1,288.2 KB）、`app.68138e2c53.js`・`host.7d5bad54de.js`
 - `nsh package --target android --abi arm64-v8a,armeabi-v7a,x86_64`: 成功。APK 56,304,964 bytes（SHA-256 `7b5a2cfcfb0b489c849a3306d9ef10a412e547562b6aa5b0b5f5eb61176b6beb`）、アプリ JS 1,300,320 bytes
 - 検証の詳細と未検証事項は [docs/nsh-verification.md](../docs/nsh-verification.md)、リリースと自動更新は [docs/nsh-updater.md](../docs/nsh-updater.md)
 

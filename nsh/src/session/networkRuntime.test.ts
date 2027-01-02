@@ -73,6 +73,7 @@ function runtimeFor(
     phase?: Signal<Phase>;
     notice?: Signal<string | null>;
     getPersistCache?: () => () => Promise<void>;
+    mergeReauthCache?: (cacheKey: string | null) => Promise<void>;
     preserveReauthInputs?: (cacheKey: string | null) => boolean;
     removeCacheStorage?: (cacheKey: string | null) => Promise<void>;
     setReauthCacheKey?: (key: string | null) => Promise<void>;
@@ -89,6 +90,7 @@ function runtimeFor(
     getPersistCache: options.getPersistCache ?? (() => async () => {}),
     getPreserveReauthInputs: () => options.preserveReauthInputs ?? (() => false),
     getRestoreReauthInputs: () => () => false,
+    getMergeReauthCache: () => options.mergeReauthCache ?? (async () => {}),
     removeCacheStorage: options.removeCacheStorage ?? (async () => {}),
     getNativePushController: () => ({ setAccount: async () => {} }) as never,
     getStopSubscriptions: () => () => {},
@@ -748,11 +750,15 @@ test("moves to sign in with preserved inputs when another tab emptied the stored
   }) as typeof fetch;
   try {
     const removedKeys: (string | null)[] = [];
+    const mergedKeys: (string | null)[] = [];
     const runtime = runtimeFor(auth, sessionState, async () => true, {
       phase,
       claimRefreshToken: async () => ({ status: "empty", preserve: true }),
       getPersistCache: () => async () => {
         persistCalls += 1;
+      },
+      mergeReauthCache: async (key) => {
+        mergedKeys.push(key);
       },
       removeCacheStorage: async (key) => {
         removedKeys.push(key);
@@ -760,7 +766,8 @@ test("moves to sign in with preserved inputs when another tab emptied the stored
     });
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(0);
-    expect(persistCalls).toBe(1);
+    expect(persistCalls).toBe(0);
+    expect(mergedKeys).toEqual([cacheStorageKey(oidc("old-access", "old-refresh"), "u1")]);
     expect(removedKeys).toEqual([]);
     expect(phase()).toBe("login");
     expect(auth()).toBeNull();
