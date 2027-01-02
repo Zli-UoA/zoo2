@@ -254,31 +254,16 @@ export function ChannelSidebar(props: { session: Session }) {
   const browserOpen = signal(false);
   const filter = signal<ChannelListFilter>("all");
   let filterSelected = false;
+  let uiStateLoaded = false;
+  let persistAfterLoad = false;
   const collapsedSections = signal<Record<string, boolean>>({});
   const collapsedFolders = signal<Record<string, boolean>>({});
 
-  effect(() => {
-    let alive = true;
-    void Storage.getItem(SIDEBAR_UI_KEY).then((raw) => {
-      if (!alive || !raw) return;
-      try {
-        const object = JSON.parse(raw) as Record<string, unknown>;
-        const sections = parseBoolRecord(object.sections);
-        const folders = parseBoolRecord(object.folders);
-        const savedFilter = parseFilter(object.filter);
-        if (!filterSelected && savedFilter) filter.set(savedFilter);
-        if (Object.keys(sections).length > 0) collapsedSections.set(sections);
-        if (Object.keys(folders).length > 0) collapsedFolders.set(folders);
-      } catch {
-        // Unreadable layout preferences fall back to everything expanded.
-      }
-    });
-    return () => {
-      alive = false;
-    };
-  });
-
   const persistUiState = () => {
+    if (!uiStateLoaded) {
+      persistAfterLoad = true;
+      return;
+    }
     void Storage.setItem(
       SIDEBAR_UI_KEY,
       JSON.stringify({
@@ -288,6 +273,44 @@ export function ChannelSidebar(props: { session: Session }) {
       }),
     ).catch(() => {});
   };
+
+  effect(() => {
+    let alive = true;
+    void Storage.getItem(SIDEBAR_UI_KEY)
+      .then((raw) => {
+        if (!alive) return;
+        if (raw) {
+          try {
+            const object = JSON.parse(raw) as Record<string, unknown>;
+            const sections = parseBoolRecord(object.sections);
+            const folders = parseBoolRecord(object.folders);
+            const savedFilter = parseFilter(object.filter);
+            if (!filterSelected && savedFilter) filter.set(savedFilter);
+            if (Object.keys(sections).length > 0) collapsedSections.set(sections);
+            if (Object.keys(folders).length > 0) collapsedFolders.set(folders);
+          } catch {
+            // Unreadable layout preferences fall back to everything expanded.
+          }
+        }
+        uiStateLoaded = true;
+        if (persistAfterLoad) {
+          persistAfterLoad = false;
+          persistUiState();
+        }
+      })
+      .catch(() => {
+        if (!alive) return;
+        uiStateLoaded = true;
+        if (persistAfterLoad) {
+          persistAfterLoad = false;
+          persistUiState();
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  });
+
   const toggleSection = (key: string) => {
     collapsedSections.update((current) => ({
       ...current,
