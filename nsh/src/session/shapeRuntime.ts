@@ -3,6 +3,7 @@ import { normalizeCallInvite } from "../call";
 import type { CallInvite } from "../call";
 import { ShapeStream } from "../electric";
 import type { ShapeBatch } from "../electric";
+import { snapshotContainsChange } from "../electricProtocol";
 import { asString, normalizeChannel, normalizeMessage, normalizeNotification, normalizeNotificationLevel, normalizeUser, parseJsonObject } from "../types";
 import type { Channel, Message, NotificationItem, NotificationLevel, PendingSend, Row, User } from "../types";
 import type { SessionMutableState } from "./state";
@@ -450,9 +451,15 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     id: string;
   }
 
+  interface MessageHistoryChange {
+    op: "update" | "delete";
+    keys: string[];
+    row?: Row;
+    txids?: unknown[];
+  }
+
   interface MessageHistoryChanges {
-    deleted: Set<string>;
-    updates: Map<string, Row>;
+    operations: MessageHistoryChange[];
   }
 
   interface ActiveMessageContext {
@@ -545,7 +552,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       limit: number;
     },
     signal?: AbortSignal,
-  ): Promise<SubsetEntry[]> {
+  ): Promise<{ entries: SubsetEntry[]; metadata: unknown }> {
     if (
       !isCurrent() ||
       context.generation !== sessionState.messageGeneration ||
@@ -602,7 +609,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
           .filter((key): key is string => key !== null),
       );
     }
-    return snapshot.entries;
+    return snapshot;
   }
 
   function applySubsetEntry(
@@ -658,7 +665,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     void (async () => {
       try {
         const rootNeeded = !messageRows.has(messageId);
-        const requests: Promise<SubsetEntry[]>[] = [
+        const requests: Promise<{ entries: SubsetEntry[]; metadata: unknown }>[] = [
           fetchSubset(context, {
             where: "parent_id = $1",
             params: { "1": messageId },
@@ -684,7 +691,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
         ) {
           return;
         }
-        for (const entries of batches) {
+        for (const { entries } of batches) {
           for (const entry of entries) {
             if (entry.message?.channel_id !== channelId) continue;
             applySubsetEntry(context, entry);
@@ -713,15 +720,12 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     context.loadingOlder = true;
     const requestId = ++context.historyRequestId;
     const controller = new AbortController();
-    const changesDuringFetch: MessageHistoryChanges = {
-      deleted: new Set<string>(),
-      updates: new Map<string, Row>(),
-    };
+    const changesDuringFetch: MessageHistoryChanges = { operations: [] };
     context.historyAbort = controller;
     context.historyChanges = changesDuringFetch;
     publishOlderState(context);
     try {
-      const entries = await fetchSubset(
+      const { entries, metadata } = await fetchSubset(
         context,
         {
           where:
@@ -750,29 +754,42 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
         );
       });
       const page = valid.slice(0, MESSAGE_PAGE_SIZE);
-      const applied: SubsetEntry[] = [];
-      for (const entry of page) {
-        const message = entry.message!;
-        if (
-          changesDuringFetch.deleted.has(message.id) ||
-          (entry.key !== null && changesDuringFetch.deleted.has(entry.key))
-        ) {
-          continue;
+      const pageState = page.map((entry) => ({ entry, deleted: false }));
+      const byKey = new Map<string, number>();
+      const byId = new Map<string, number>();
+      pageState.forEach(({ entry }, index) => {
+        if (entry.key !== null) byKey.set(entry.key, index);
+        if (entry.message) byId.set(entry.message.id, index);
+      });
+      for (const change of changesDuringFetch.operations) {
+        if (snapshotContainsChange(metadata, change.txids)) continue;
+        const indices = new Set<number>();
+        for (const key of change.keys) {
+          const keyIndex = byKey.get(key);
+          if (keyIndex !== undefined) indices.add(keyIndex);
+          const idIndex = byId.get(key);
+          if (idIndex !== undefined) indices.add(idIndex);
         }
-        const delta =
-          (entry.key !== null ? changesDuringFetch.updates.get(entry.key) : undefined) ??
-          changesDuringFetch.updates.get(message.id);
-        if (!delta) {
-          applied.push(entry);
-          continue;
+        for (const index of indices) {
+          if (change.op === "delete") {
+            pageState[index]!.deleted = true;
+          } else if (change.row) {
+            const current = pageState[index]!;
+            const mergedRow = { ...current.entry.row, ...change.row };
+            pageState[index] = {
+              deleted: false,
+              entry: {
+                key: current.entry.key,
+                row: mergedRow,
+                message: normalizeMessage(mergedRow) ?? current.entry.message,
+              },
+            };
+          }
         }
-        const mergedRow = { ...entry.row, ...delta };
-        applied.push({
-          key: entry.key,
-          row: mergedRow,
-          message: normalizeMessage(mergedRow) ?? entry.message,
-        });
       }
+      const applied = pageState
+        .filter((state) => !state.deleted)
+        .map((state) => state.entry);
       for (const entry of applied) {
         applySubsetEntry(context, entry, false, false);
       }
@@ -834,7 +851,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     ) {
       throw new Error("No active message stream");
     }
-    const entries = await fetchSubset(
+    const { entries } = await fetchSubset(
       context,
       {
         where: "id = $1",
@@ -941,17 +958,17 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
           const historyChanges = messageContext?.historyChanges ?? null;
           if (historyChanges) {
             for (const ignored of batch.ignoredUpdates ?? []) {
-              const previous = historyChanges.updates.get(ignored.key);
-              const merged = { ...(previous ?? {}), ...ignored.row };
               const keysToUpdate = [ignored.key];
               const mappedId = keys.get(ignored.key);
               if (mappedId) keysToUpdate.push(mappedId);
               const rowId = asString(ignored.row.id);
               if (rowId) keysToUpdate.push(rowId);
-              for (const key of keysToUpdate) {
-                historyChanges.updates.set(key, merged);
-                historyChanges.deleted.delete(key);
-              }
+              historyChanges.operations.push({
+                op: "update",
+                keys: keysToUpdate,
+                row: ignored.row,
+                ...(ignored.txids ? { txids: ignored.txids } : {}),
+              });
             }
           }
           let changed = batch.reset;
@@ -961,22 +978,22 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
             if (historyChanges) {
               const mappedId = keys.get(change.key);
               if (change.op === "delete") {
-                for (const key of [change.key, mappedId]) {
-                  if (!key) continue;
-                  historyChanges.deleted.add(key);
-                  historyChanges.updates.delete(key);
-                }
+                historyChanges.operations.push({
+                  op: "delete",
+                  keys: [change.key, mappedId].filter((key): key is string => !!key),
+                  ...(change.txids ? { txids: change.txids } : {}),
+                });
               } else if (change.row) {
-                const previous = historyChanges.updates.get(change.key);
-                const merged = { ...(previous ?? {}), ...change.row };
                 const keysToUpdate = [change.key];
                 if (mappedId) keysToUpdate.push(mappedId);
                 const rowId = asString(change.row.id);
                 if (rowId) keysToUpdate.push(rowId);
-                for (const key of keysToUpdate) {
-                  historyChanges.updates.set(key, merged);
-                  historyChanges.deleted.delete(key);
-                }
+                historyChanges.operations.push({
+                  op: "update",
+                  keys: keysToUpdate,
+                  row: change.row,
+                  ...(change.txids ? { txids: change.txids } : {}),
+                });
               }
             }
             if (change.op === "delete") {

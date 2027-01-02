@@ -4,6 +4,7 @@ export interface ShapeChange {
   op: "upsert" | "delete";
   key: string;
   row?: Row;
+  txids?: unknown[];
 }
 
 export interface ShapeBatch {
@@ -13,7 +14,7 @@ export interface ShapeBatch {
   /** True for a successful bounded subset snapshot response. */
   snapshot?: boolean;
   /** Update messages dropped because a changes_only snapshot does not hold the row yet. */
-  ignoredUpdates?: { key: string; row: Row }[];
+  ignoredUpdates?: { key: string; row: Row; txids?: unknown[] }[];
 }
 
 export type ShapeFailure = "fatal" | "unauthorized";
@@ -228,6 +229,20 @@ class ShapeSnapshotTracker {
   }
 }
 
+/** Whether `txids` belong to transactions already included in `metadata`'s snapshot. */
+export function snapshotContainsChange(
+  metadata: unknown,
+  txids: readonly unknown[] | undefined,
+): boolean {
+  if (metadata === null || metadata === undefined || !txids || txids.length === 0) {
+    return false;
+  }
+  const tracker = ShapeSnapshotTracker.fromMetadata(metadata, []);
+  if (!tracker) return false;
+  const latest = tracker.latest(txids);
+  return latest !== null && tracker.contains(latest);
+}
+
 /**
  * Electric v1 Shape のプロトコル状態: offset/handle/cursor、可視タグ、行のマージ。
  * HTTP の取得・認証・再試行は呼び出し側 (`ShapeStream`) が担当する。
@@ -358,11 +373,14 @@ export class ShapeState {
           message.value,
           messageHeaders,
         );
-        if (change) batch.changes.push(change);
-        else if (unheldUpdate && message.key) {
+        if (change) {
+          if (messageHeaders.txids) change.txids = messageHeaders.txids;
+          batch.changes.push(change);
+        } else if (unheldUpdate && message.key) {
           (batch.ignoredUpdates ??= []).push({
             key: message.key,
             row: { ...(message.value ?? {}) },
+            ...(messageHeaders.txids ? { txids: messageHeaders.txids } : {}),
           });
         }
       } else {

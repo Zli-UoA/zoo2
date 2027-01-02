@@ -440,3 +440,91 @@ test("builds the initial history cursor from the initial snapshot, not a thread 
     "2": "m011",
   });
 });
+
+test("keeps the snapshot's newer edit when an older edit arrives during the history fetch", async () => {
+  const liveWaiters: ((response: unknown) => void)[] = [];
+  let resolveHistory: ((response: unknown) => void) | null = null;
+  let historyRequests = 0;
+  const routes = baseRoutes({
+    "GET https://zoo.test/api/shapes/*": (request: StubRequest) => {
+      const url = new URL(request.url);
+      if (url.pathname !== "/api/shapes/messages") return channelShape(request);
+      if (url.searchParams.get("live") === "true") {
+        return new Promise((resolve) => liveWaiters.push(resolve));
+      }
+      if ((url.searchParams.get("subset__where") ?? "").includes("created_at < $1")) {
+        historyRequests += 1;
+        return new Promise((resolve) => {
+          resolveHistory = resolve;
+        });
+      }
+      return historyShape(request);
+    },
+  });
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth },
+    network: routes,
+    width: 1080,
+    height: 3000,
+  });
+  await app.waitFor("text:general");
+  await app.press("id:channel-c1");
+  await app.waitFor("text:old message 60");
+  await app.waitUntil(() => liveWaiters.length > 0);
+  await app.waitUntil(() => historyRequests === 1);
+
+  liveWaiters.shift()!(
+    shapeResponse([
+      {
+        headers: { operation: "update", txids: ["110"] },
+        key: "public.messages:m010",
+        value: { content: "first edit" },
+      },
+    ]),
+  );
+  await app.wait(30);
+
+  const older = historyRows
+    .filter((row) => row.created_at < stamp(11) || (row.created_at === stamp(11) && row.id < "m011"))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
+    .map((row) =>
+      insert(
+        `public.messages:${row.id}`,
+        row.id === "m010" ? { ...row, content: "second edit" } : row,
+      ),
+    );
+  resolveHistory!({
+    status: 200,
+    headers: {
+      "content-type": "application/json",
+      "electric-handle": "handle-1",
+      "electric-offset": "0_0",
+      "electric-up-to-date": "",
+    },
+    body: {
+      metadata: { xmin: "100", xmax: "200", xip_list: [], database_lsn: "1000" },
+      data: older,
+    },
+  });
+  await app.wait(100);
+  for (let index = 0; index < 10 && !app.shows("text:old message 01"); index += 1) {
+    await app.scroll("id:message-list", -600);
+  }
+  expect(app.shows("text:second edit")).toBe(true);
+  expect(app.shows("text:first edit")).toBe(false);
+
+  await app.waitUntil(() => liveWaiters.length > 0);
+  liveWaiters.shift()!(
+    shapeResponse([
+      {
+        headers: { operation: "update", txids: ["120"] },
+        key: "public.messages:m010",
+        value: { content: "second edit arrival" },
+      },
+    ]),
+  );
+  await app.wait(60);
+  expect(app.shows("text:second edit")).toBe(true);
+  expect(app.shows("text:second edit arrival")).toBe(false);
+});
