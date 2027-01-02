@@ -23,6 +23,9 @@ export type ZapRoute = { page: string; query: Record<string, string> };
 export type ZapAppearance = { theme: "light" | "dark"; language: string };
 export type ZapImage = { body: string; contentType: "image/png" | "image/jpeg" | "image/webp" };
 export type ZapResponse = { status: number; contentType: string; body: string };
+/** Optional request headers. Only `Authorization` with an RFC 6750 Bearer token is accepted. */
+export type ZapRequestHeaders = { Authorization: string };
+export type ZapCapability = keyof ZapBridge | "request.bearer" | (string & {});
 export interface ZapEvents {
   launch: ZapRoute;
   page: ZapRoute;
@@ -54,12 +57,16 @@ export interface ZapBridge {
   removeStorage(options: { key: string }): Promise<void>;
   clearStorage(): Promise<void>;
   getStorageInfo(): Promise<{ keys: string[]; bytes: number; limit: number }>;
-  /** Request and response bodies use base64. The host never forwards Zoo credentials. */
+  /** Request and response bodies use base64.
+   * `headers.Authorization` may carry a mini-app-managed Bearer token (ASCII, up to 4,096 bytes).
+   * The host never forwards Zoo credentials.
+   */
   request(options: {
     url: string;
     method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     body?: string;
     contentType?: string;
+    headers?: ZapRequestHeaders;
   }): Promise<ZapResponse>;
   uploadFile(options: { url: string; body: string; contentType: string }): Promise<ZapResponse>;
   downloadFile(options: { url: string }): Promise<ZapResponse>;
@@ -98,6 +105,13 @@ export interface ZapBridge {
   scanCode(): Promise<{ result: string }>;
   vibrateShort(): Promise<void>;
   getLocation(): Promise<{ latitude: number; longitude: number; accuracy: number }>;
+  /** Reports host implementation support without granting permission. May be absent on older hosts. */
+  canIUse?(name: ZapCapability): boolean;
+  /** Opens an approved HTTPS origin in an external browser after user confirmation.
+   * Returns `false` when the user cancels; rejects on invalid input or missing permission.
+   * May be absent on older hosts.
+   */
+  openExternal?(options: { url: string }): Promise<boolean>;
 }
 
 declare global {
