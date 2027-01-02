@@ -450,6 +450,11 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     id: string;
   }
 
+  interface MessageHistoryChanges {
+    deleted: Set<string>;
+    updates: Map<string, Row>;
+  }
+
   interface ActiveMessageContext {
     channelId: string;
     generation: number;
@@ -464,7 +469,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     loadingOlder: boolean;
     historyRequestId: number;
     historyAbort: AbortController | null;
-    historyChangedKeys: Set<string> | null;
+    historyChanges: MessageHistoryChanges | null;
   }
 
   function publishOlderState(context: ActiveMessageContext) {
@@ -485,7 +490,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     context.historyRequestId += 1;
     context.historyAbort?.abort();
     context.historyAbort = null;
-    context.historyChangedKeys = null;
+    context.historyChanges = null;
     context.historyCursor = null;
     context.historyInitialized = false;
     context.hasOlder = false;
@@ -690,9 +695,12 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     context.loadingOlder = true;
     const requestId = ++context.historyRequestId;
     const controller = new AbortController();
-    const changedDuringFetch = new Set<string>();
+    const changesDuringFetch: MessageHistoryChanges = {
+      deleted: new Set<string>(),
+      updates: new Map<string, Row>(),
+    };
     context.historyAbort = controller;
-    context.historyChangedKeys = changedDuringFetch;
+    context.historyChanges = changesDuringFetch;
     publishOlderState(context);
     try {
       const entries = await fetchSubset(
@@ -724,11 +732,29 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
         );
       });
       const page = valid.slice(0, MESSAGE_PAGE_SIZE);
-      const applied = page.filter((entry) => {
+      const applied: SubsetEntry[] = [];
+      for (const entry of page) {
         const message = entry.message!;
-        if (changedDuringFetch.has(message.id)) return false;
-        return entry.key === null || !changedDuringFetch.has(entry.key);
-      });
+        if (
+          changesDuringFetch.deleted.has(message.id) ||
+          (entry.key !== null && changesDuringFetch.deleted.has(entry.key))
+        ) {
+          continue;
+        }
+        const delta =
+          (entry.key !== null ? changesDuringFetch.updates.get(entry.key) : undefined) ??
+          changesDuringFetch.updates.get(message.id);
+        if (!delta) {
+          applied.push(entry);
+          continue;
+        }
+        const mergedRow = { ...entry.row, ...delta };
+        applied.push({
+          key: entry.key,
+          row: mergedRow,
+          message: normalizeMessage(mergedRow) ?? entry.message,
+        });
+      }
       for (const entry of applied) {
         applySubsetEntry(context, entry, false, false);
       }
@@ -739,8 +765,8 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       context.hasOlder = valid.length > MESSAGE_PAGE_SIZE;
       context.loadingOlder = false;
       context.historyAbort = null;
-      if (context.historyChangedKeys === changedDuringFetch) {
-        context.historyChangedKeys = null;
+      if (context.historyChanges === changesDuringFetch) {
+        context.historyChanges = null;
       }
       if (applied.length > 0) {
         rebuildMessages();
@@ -758,14 +784,14 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       }
       context.loadingOlder = false;
       context.historyAbort = null;
-      if (context.historyChangedKeys === changedDuringFetch) {
-        context.historyChangedKeys = null;
+      if (context.historyChanges === changesDuringFetch) {
+        context.historyChanges = null;
       }
       publishOlderState(context);
     } finally {
       if (context.historyAbort === controller) context.historyAbort = null;
-      if (context.historyChangedKeys === changedDuringFetch) {
-        context.historyChangedKeys = null;
+      if (context.historyChanges === changesDuringFetch) {
+        context.historyChanges = null;
       }
     }
   }
@@ -860,7 +886,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
               historyContext.historyRequestId += 1;
               historyContext.historyAbort?.abort();
               historyContext.historyAbort = null;
-              historyContext.historyChangedKeys = null;
+              historyContext.historyChanges = null;
               historyContext.loadingOlder = false;
               publishOlderState(historyContext);
               void loadOlderMessages();
@@ -894,22 +920,46 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
             reloadThreadAfterReset = true;
             if (messageContext) resetHistory(messageContext);
           }
-          const historyChangedKeys = messageContext?.historyChangedKeys ?? null;
-          if (historyChangedKeys) {
-            for (const key of batch.ignoredUpdateKeys ?? []) {
-              if (key) historyChangedKeys.add(key);
+          const historyChanges = messageContext?.historyChanges ?? null;
+          if (historyChanges) {
+            for (const ignored of batch.ignoredUpdates ?? []) {
+              const previous = historyChanges.updates.get(ignored.key);
+              const merged = { ...(previous ?? {}), ...ignored.row };
+              const keysToUpdate = [ignored.key];
+              const mappedId = keys.get(ignored.key);
+              if (mappedId) keysToUpdate.push(mappedId);
+              const rowId = asString(ignored.row.id);
+              if (rowId) keysToUpdate.push(rowId);
+              for (const key of keysToUpdate) {
+                historyChanges.updates.set(key, merged);
+                historyChanges.deleted.delete(key);
+              }
             }
           }
           let changed = batch.reset;
           let pendingChanged = false;
           for (const change of batch.changes) {
             changed = true;
-            if (historyChangedKeys) {
-              historyChangedKeys.add(change.key);
+            if (historyChanges) {
               const mappedId = keys.get(change.key);
-              if (mappedId) historyChangedKeys.add(mappedId);
-              const rowId = change.row ? asString(change.row.id) : null;
-              if (rowId) historyChangedKeys.add(rowId);
+              if (change.op === "delete") {
+                for (const key of [change.key, mappedId]) {
+                  if (!key) continue;
+                  historyChanges.deleted.add(key);
+                  historyChanges.updates.delete(key);
+                }
+              } else if (change.row) {
+                const previous = historyChanges.updates.get(change.key);
+                const merged = { ...(previous ?? {}), ...change.row };
+                const keysToUpdate = [change.key];
+                if (mappedId) keysToUpdate.push(mappedId);
+                const rowId = asString(change.row.id);
+                if (rowId) keysToUpdate.push(rowId);
+                for (const key of keysToUpdate) {
+                  historyChanges.updates.set(key, merged);
+                  historyChanges.deleted.delete(key);
+                }
+              }
             }
             if (change.op === "delete") {
               const messageId = keys.get(change.key) ?? change.key;
@@ -1029,7 +1079,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
         loadingOlder: false,
         historyRequestId: 0,
         historyAbort: null,
-        historyChangedKeys: null,
+        historyChanges: null,
       };
       activeMessageContext = context;
       signalForStream.addEventListener(
@@ -1038,7 +1088,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
           context.historyRequestId += 1;
           context.historyAbort?.abort();
           context.historyAbort = null;
-          context.historyChangedKeys = null;
+          context.historyChanges = null;
           if (activeMessageContext === context) activeMessageContext = null;
         },
         { once: true },

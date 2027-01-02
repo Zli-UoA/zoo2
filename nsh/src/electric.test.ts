@@ -174,7 +174,9 @@ test("handles changes_only, subset seeds, retainRows and must-refetch", () => {
     ]),
   );
   expect(unheld.batch.changes).toEqual([]);
-  expect(unheld.batch.ignoredUpdateKeys).toEqual(["m-unheld"]);
+  expect(unheld.batch.ignoredUpdates).toEqual([
+    { key: "m-unheld", row: { content: "partial" } },
+  ]);
   expect(state.currentRows().has("m-unheld")).toBe(false);
 
   const refetched = state.receive(

@@ -304,7 +304,6 @@ export function ChannelSidebar(props: { session: Session }) {
   };
   const selectFilter = (value: ChannelListFilter) => {
     filterSelected = true;
-    if (filter() === value) return;
     filter.set(value);
     persistUiState();
   };

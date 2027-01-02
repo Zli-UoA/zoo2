@@ -10,8 +10,8 @@ export interface ShapeBatch {
   reset: boolean;
   changes: ShapeChange[];
   upToDate: boolean;
-  /** Keys of update messages dropped because a changes_only snapshot does not hold the row yet. */
-  ignoredUpdateKeys?: string[];
+  /** Update messages dropped because a changes_only snapshot does not hold the row yet. */
+  ignoredUpdates?: { key: string; row: Row }[];
 }
 
 export type ShapeFailure = "fatal" | "unauthorized";
@@ -275,7 +275,10 @@ export class ShapeState {
         );
         if (change) batch.changes.push(change);
         else if (unheldUpdate && message.key) {
-          (batch.ignoredUpdateKeys ??= []).push(message.key);
+          (batch.ignoredUpdates ??= []).push({
+            key: message.key,
+            row: { ...(message.value ?? {}) },
+          });
         }
       } else {
         this.applyMove(messageHeaders, batch.changes);

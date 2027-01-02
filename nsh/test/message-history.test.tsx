@@ -183,7 +183,7 @@ test("reconnects an active channel's message stream when the app returns from th
   expect(messageRequests).toBeGreaterThanOrEqual(2);
 });
 
-test("drops older rows that live edits or deletes changed while the page was loading", async () => {
+test("overlays live edits and drops live deletes while an older page was loading", async () => {
   const liveWaiters: ((response: unknown) => void)[] = [];
   let resolveHistory: ((response: unknown) => void) | null = null;
   let historyRequests = 0;
@@ -241,8 +241,8 @@ test("drops older rows that live edits or deletes changed while the page was loa
   expect(app.shows("text:old message 01")).toBe(true);
   expect(app.shows("text:old message 09")).toBe(true);
   expect(app.shows("text:old message 10")).toBe(false);
+  expect(app.shows("text:edited while loading")).toBe(true);
   expect(app.shows("text:old message 08")).toBe(false);
-  expect(app.shows("text:edited while loading")).toBe(false);
   expect(historyRequests).toBe(1);
 });
 
