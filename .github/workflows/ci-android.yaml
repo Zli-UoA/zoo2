@@ -286,8 +286,9 @@ jobs:
           done
           exit 1
       # Save right after the download so later dependency failures do not discard it.
+      # 保存は main のみに限定し、PR ごとの 130 MiB 重複キャッシュで 10 GiB 上限を圧迫しないようにする。
       - name: Save Gradle wrapper distribution
-        if: fromJSON(needs.test-selection.outputs.plan).androidBuild && steps.gradle-wrapper.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && fromJSON(needs.test-selection.outputs.plan).androidBuild && steps.gradle-wrapper.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.gradle/wrapper/dists

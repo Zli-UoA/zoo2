@@ -311,7 +311,10 @@ jobs:
           echo "ELECTRIC_URL=http://${electric_port}" >> "$GITHUB_ENV"
 
       - name: Setup Atlas
-        uses: ariga/setup-atlas@v0
+        uses: ariga/setup-atlas@28f0b75814c08b1a265b75713c120cfad46433ae # v0
+        with:
+          # flake.nix（nixpkgs の atlas 1.3.0）と版をそろえ、日次 canary によるキャッシュ重複を防ぐ。
+          version: v1.3.0
 
       - name: Apply migrations
         working-directory: ./infra

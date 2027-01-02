@@ -33,7 +33,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     fi
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
-    crates/zoo-crypto-wasm/build.sh
+    crates/zoo-crypto-wasm/build.sh \
+    && rm -rf crates/zoo-crypto-wasm/target
 
 # 通話の AI ノイズ除去（高品質、DeepFilterNet3）の配信物（docs/calls.md の「マイクの音声処理」）。
 # アプリの JS には含めず、/denoise/dfn/ に置いて、使う人だけが取得する。上流のファイルは build.sh が
@@ -49,7 +50,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
       echo "zoo-deepfilter-wasm と zoo-crypto-wasm の wasm-bindgen の版をそろえてください" >&2; \
       exit 1; \
     fi; \
-    crates/zoo-deepfilter-wasm/build.sh /out/denoise/dfn
+    crates/zoo-deepfilter-wasm/build.sh /out/denoise/dfn; \
+    rm -rf crates/zoo-deepfilter-wasm/target crates/zoo-deepfilter-wasm/dist crates/zoo-deepfilter-wasm/upstream
 
 # NSH クライアント（nsh/）の Web 版。nsh CLI で静的サイトにパッケージし、同じ nginx の /nsh/ で配信する。
 FROM rust:1.99-trixie AS nsh-web
@@ -74,7 +76,10 @@ COPY crates/zoo-components/ ./crates/zoo-components/
 COPY client-types/ ./client-types/
 ENV CC_wasm32_unknown_unknown=clang \
     AR_wasm32_unknown_unknown=llvm-ar
-RUN cd nsh && /opt/nsh/bin/nsh package --target web -o /out && mv "/out/Zoo NSH" /out/nsh
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    cd nsh && /opt/nsh/bin/nsh package --target web -o /out && mv "/out/Zoo NSH" /out/nsh \
+    && rm -rf /src/nsh/.nsh /src/nsh/target /src/nsh/ext/zoo-native/target /root/.cache
 
 FROM node:24-bookworm-slim AS build
 

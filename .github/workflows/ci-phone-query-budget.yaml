@@ -45,7 +45,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: backend
           shared-key: backend-check
-      - uses: ariga/setup-atlas@28f0b75814c08b1a265b75713c120cfad46433ae
+      - uses: ariga/setup-atlas@28f0b75814c08b1a265b75713c120cfad46433ae # v0
+        with:
+          version: v1.3.0
       - name: Verify budget regression detection
         run: python3 infra/db/test-phone-work.py
       - name: Build benchmark before measuring

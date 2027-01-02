@@ -204,7 +204,6 @@ jobs:
           file: infra/Dockerfile-zoobot-deploy
           load: true
           tags: zoo-zoobot:ci
-          cache-from: type=gha,scope=zoobot
       - name: Start backend and databases
         run: |
           compose=(docker compose -f apps/zoobot/compose.test.yaml)
