@@ -143,7 +143,6 @@ export function createAuthFlowRuntime(deps: AuthFlowRuntimeDeps): AuthFlowRuntim
       if (!user) throw new Error("Server returned an invalid user");
       if (!isCurrent()) return;
       const preservedCacheKey = sessionState.reauthCacheKey;
-      sessionState.reauthCacheKey = null;
       let restoredCache: CacheData | null = null;
       const cacheKey = cacheStorageKey(next, user.id);
       if (preservedCacheKey === cacheKey) {
@@ -163,13 +162,6 @@ export function createAuthFlowRuntime(deps: AuthFlowRuntimeDeps): AuthFlowRuntim
           // 旧セッションのキャッシュを削除できなくてもログインは続ける。
         }
       }
-      if (preservedCacheKey) {
-        try {
-          await Storage.removeItem(REAUTH_CACHE_KEY);
-        } catch {
-          // 印を消せなくても、次回起動の照合でキャッシュキーと一致しなければ使わない。
-        }
-      }
       if (!isCurrent()) return;
       me.set(user);
       sessionState.cacheUserId = user.id;
@@ -178,11 +170,20 @@ export function createAuthFlowRuntime(deps: AuthFlowRuntimeDeps): AuthFlowRuntim
       for (const [id, value] of userRows) record[id] = value;
       users.set(record);
       const currentAuth = auth();
+      let identitySaved = true;
       if (currentAuth?.mode === "oidc" && currentAuth.userId !== user.id) {
         const confirmed: StoredAuth = { ...currentAuth, userId: user.id };
         auth.set(confirmed);
-        await saveAuth(confirmed, currentAuth);
+        identitySaved = await saveAuth(confirmed, currentAuth);
         if (!isCurrent()) return;
+      }
+      if (preservedCacheKey && identitySaved) {
+        sessionState.reauthCacheKey = null;
+        try {
+          await Storage.removeItem(REAUTH_CACHE_KEY);
+        } catch {
+          // 印を消せなくても、次回起動の照合でキャッシュキーと一致しなければ使わない。
+        }
       }
       phase.set("ready");
       syncNativePushAccount();

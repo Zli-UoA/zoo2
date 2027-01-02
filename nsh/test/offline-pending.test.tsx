@@ -1065,6 +1065,102 @@ test("shows sign in after restart with an unknown refresh token and restores cac
   expect(app.value("id:composer")).toBe("draft after restart");
 });
 
+test("keeps the reauth cache across a restart before the new login is confirmed", async () => {
+  const oidc = {
+    mode: "oidc",
+    apiBaseUrl: "https://zoo.test",
+    issuer: "https://account.zli.works/api/auth",
+    clientId: "client-1",
+    resource: "https://zoo.test/api",
+    scope: "openid profile offline_access",
+    tokens: {
+      access_token: "fresh-access",
+      refresh_token: "fresh-refresh",
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      token_type: "Bearer",
+    },
+  };
+  const cacheKey = cacheStorageKey(oidc as never, "u1");
+  const cache = {
+    version: 1,
+    userId: "u1",
+    me: { id: "u1", user_name: "alice", display_name: "Alice", avatar_url: null, is_bot: false, is_guest: false },
+    channels: [
+      {
+        id: "c1",
+        channel_name: "general",
+        description: "General chat",
+        is_private: false,
+        is_dm: false,
+        encrypted: false,
+        membership_epoch: 1,
+        archive_at: null,
+        deleted_at: null,
+        created_at: null,
+      },
+    ],
+    users: [],
+    memberships: { "c1:u1": true },
+    messagesByChannel: {},
+    activeChannelId: "c1",
+    drafts: { c1: "draft during relogin" },
+    pendingSends: [
+      {
+        id: "pending-during-relogin",
+        channel_id: "c1",
+        thread_root_id: null,
+        key: "c1",
+        text: "pending during relogin",
+        created_at: "2026-12-30 01:02:03.000",
+        status: "failed",
+        attachments: [],
+      },
+    ],
+    recoveredSends: {},
+    savedAt: Date.now(),
+  };
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: {
+      "zoo.nsh.auth": JSON.stringify(oidc),
+      "zoo.nsh.login": JSON.stringify({
+        mode: "oidc",
+        oidc: {
+          apiBaseUrl: "https://zoo.test",
+          issuer: "https://account.zli.works/api/auth",
+          clientId: "client-1",
+          resource: "https://zoo.test/api",
+          scope: "openid profile offline_access",
+          reauthRedirectUri: "",
+        },
+        dev: { apiBaseUrl: "http://localhost:8000", devUserId: "u1" },
+      }),
+      "zoo.nsh.reauth.cache": cacheKey,
+      [cacheKey]: JSON.stringify(cache),
+    },
+    network: baseRoutes({
+      "POST https://zoo.test/api/messages/forwards/resolve": {
+        status: 200,
+        body: {
+          data: {
+            items: {
+              "pending-during-relogin": { status: "unavailable" },
+            },
+          },
+        },
+      },
+    }),
+  });
+  await app.waitFor("text:general");
+  await app.waitFor("id:pending-restore-pending-during-relogin");
+  expect(app.shows("text:pending during relogin")).toBe(true);
+  expect(app.value("id:composer")).toBe("draft during relogin");
+  const stored = app.storage();
+  expect(stored["zoo.nsh.reauth.cache"]).toBeUndefined();
+  const nextAuth = JSON.parse(stored["zoo.nsh.auth"] ?? "null") as Record<string, unknown>;
+  expect(nextAuth.userId).toBe("u1");
+});
+
 test("restores attachment-only pending sends from cache", async () => {
   const auth = JSON.stringify({
     mode: "dev",

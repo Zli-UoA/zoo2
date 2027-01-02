@@ -180,14 +180,6 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
           phase.set("login");
           return;
         }
-        if (reauthRaw) {
-          sessionState.reauthCacheKey = null;
-          try {
-            await Storage.removeItem(REAUTH_CACHE_KEY);
-          } catch {
-            // 古い印を削除できなくても続行する。
-          }
-        }
         if (callSoundsEnabled()) void ensureCallSoundsLoaded();
         const expectedUserId = knownAuthUserId(stored);
         let cacheRaw: string | null = null;
@@ -213,6 +205,14 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
           restoreCache(verifiedCache);
           auth.set(stored);
           sessionState.cacheUserId = verifiedCache.userId;
+          if (sessionState.reauthCacheKey) {
+            sessionState.reauthCacheKey = null;
+            try {
+              await Storage.removeItem(REAUTH_CACHE_KEY);
+            } catch {
+              // 印を削除できなくても、復元済みのキャッシュは使う。
+            }
+          }
           deviceFlow.set(null);
           browserLoginUrl.set(null);
           loginBusy.set(false);
