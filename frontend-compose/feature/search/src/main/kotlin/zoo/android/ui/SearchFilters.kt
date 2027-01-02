@@ -141,8 +141,8 @@ private fun ChipFace(text: String, on: Boolean, icon: UiIcon?, colors: AndroidCo
 private fun FilterChip(text: String, on: Boolean, icon: UiIcon, colors: AndroidColors, modifier: Modifier, click: () -> Unit) {
     Surface(
         onClick = click, modifier = modifier.semantics { role = Role.Button; selected = on },
-        shape = CircleShape, color = Color.Transparent,
-        contentColor = colors.foreground, border = if (on) null else PopupDesign.border(colors),
+        shape = ScopeSelectionDesign.shape, color = Color.Transparent,
+        contentColor = colors.foreground, border = if (on) ScopeSelectionDesign.outline(colors) else PopupDesign.border(colors),
     ) { ChipFace(text, on, icon, colors) }
 }
 
@@ -150,8 +150,8 @@ private fun FilterChip(text: String, on: Boolean, icon: UiIcon, colors: AndroidC
 private fun FilterToggle(text: String, on: Boolean, colors: AndroidColors, toggle: () -> Unit) {
     Surface(
         checked = on, onCheckedChange = { toggle() }, modifier = Modifier.semantics { role = Role.Switch },
-        shape = CircleShape, color = Color.Transparent,
-        contentColor = colors.foreground, border = if (on) null else PopupDesign.border(colors),
+        shape = ScopeSelectionDesign.shape, color = Color.Transparent,
+        contentColor = colors.foreground, border = if (on) ScopeSelectionDesign.outline(colors) else PopupDesign.border(colors),
     ) { ChipFace(text, on, if (on) UiIcon.Check else null, colors) }
 }
 

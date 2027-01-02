@@ -52,7 +52,7 @@ private fun AdminContent(model: AdminPanel, colors: AndroidColors, back: () -> U
     val goBack: () -> Unit = if (mapping) ({ model.dispatch(AdminIntent.ShowMapping(null)) }) else back
     if (mapping) androidx.activity.compose.BackHandler(enabled = LocalPageActive.current, onBack = goBack)
     SettingsFrame(page.title { app.t(it) }, colors, onBack = goBack, actions = {
-        UiIconButton(UiIcon.Refresh, app.t("attachments.retry"), colors.foreground, { model.dispatch(AdminIntent.Refresh) }, enabled = model.canRefresh)
+        MaterialIconAction(UiIcon.Refresh, app.t("attachments.retry"), colors.foreground, { model.dispatch(AdminIntent.Refresh) }, enabled = model.canRefresh)
     }) {
         Text(app.t("settings.scopeWorkspace"), Modifier.padding(horizontal = SettingsDesign.inset), color = colors.secondary)
         val error = model.failure ?: when {
@@ -127,9 +127,9 @@ internal fun AdminConfirm(app: Session, colors: AndroidColors, title: String, de
 
 @Composable
 private fun FormActions(model: AdminPanel, colors: AndroidColors, valid: Boolean, cancel: () -> Unit, save: () -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(SettingsDesign.actionGap)) {
-        TextAction(model.app.t("common.save"), colors, valid && !model.busy, icon = UiIcon.Save, click = save)
+    ConfirmationActions {
         TextAction(model.app.t("common.cancel"), colors, !model.busy, TextActionStyle.Neutral, icon = UiIcon.Close, click = cancel)
+        TextAction(model.app.t("common.save"), colors, valid && !model.busy, icon = UiIcon.Save, click = save)
     }
 }
 
@@ -208,7 +208,7 @@ private fun TopicEditor(model: AdminPanel, colors: AndroidColors, original: List
                 FlowRow {
                     for (offset in listOf(-1, 1)) {
                         val next = index + offset
-                        UiIconButton(UiIcon.ExpandMore, app.t(if (offset < 0) "androidTabs.up" else "androidTabs.down",
+                        MaterialIconAction(UiIcon.ExpandMore, app.t(if (offset < 0) "androidTabs.up" else "androidTabs.down",
                             "title" to row.name), colors.foreground,
                             { edit(rows.toMutableList().apply { add(next, removeAt(index)) }) },
                             enabled = !model.busy && next in rows.indices,

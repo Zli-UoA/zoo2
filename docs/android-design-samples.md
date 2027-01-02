@@ -1,6 +1,6 @@
 # Zoo2 Android の UI デザインサンプル
 
-作り直しブランチの描画は [新しい Compose 実キャプチャ](android-rebuild-samples.md) を参照する。
+画面を変更するときは [Android の共通基準](android-design.md#共通基準)と[画面・入口ごとの操作](android-design.md#画面と入口ごとの操作)を参照する。追加の画面と状態は [Compose キャプチャ一覧](android-rebuild-samples.md) にある。
 
 **デザインモック**は画面を作るときの参照画像。**Compose 実キャプチャ**は固定データで実際の部品を描画したもの。特記のない画像は Robolectric（API 35）で撮影した。入力中のキーボードとチャンネルのフォルダーは Android 16 エミュレーターで確認した。現行の操作は[設計規則](android-design.md)と以下の実キャプチャを参照する。
 
@@ -53,6 +53,23 @@
 ## ActivityPub の投稿と返信
 
 投稿作成では連携先を選ぶボタンが幅360dpで操作列の上に移り、720dpでは同じ列に収まる。シートの下端に検索欄を残して候補を絞り込む。連携先を選ぶとシートが閉じ、投稿欄にチャンネル名が出る。
+
+### ボタン・選択行の変更前後
+
+固定データを使い、比較する画面ごとに幅・テーマ・文字サイズ・入力状態をそろえた。各画像の左は変更前、右は変更後。ライト・ダークをまとめた画像は上がライト、下がダーク。
+
+| 場面 | 比較する箇所 |
+| --- | --- |
+| 投稿作成、360dp・文字100% | 入力済みで有効な投稿ボタンと補助ツールの面。[ライト](images/android-design/button-guidelines/post-compose-light.png)・[ダーク](images/android-design/button-guidelines/post-compose-dark.png) |
+| 連携先を上段に表示、360dp・文字100% | [空の投稿](images/android-design/button-guidelines/post-spacing-360.png)は左が main、中央がレビュー時、右が修正後。右では連携先と操作列に 8dp の間隔がある。[連携先を選択した後](images/android-design/button-guidelines/post-destination-selected.png)では、文字の内側余白と読み上げ用の選択状態も確認する。 |
+| 投稿作成、320dp・文字200% | [狭幅と拡大文字](images/android-design/button-guidelines/post-spacing-320-large.png)でも、操作列と連携先を分ける。 |
+| 投稿・プロフィールと編集 | [投稿とプロフィールの見出し](images/android-design/button-guidelines/child-browser-actions.png)は上が投稿・ライト、下がプロフィール・ダーク。[編集の確定](images/android-design/button-guidelines/edit-actions.png)では保存の図柄と読み上げ名を使う。 |
+| 管理、SIP | [取り込み先を選択した設定](images/android-design/button-guidelines/admin-actions.png)と[回線の編集](images/android-design/button-guidelines/sip-actions.png)では、取消を先に置き、確定は次の行にも送れる。 |
+| 端末照合 | [360dp・文字100%](images/android-design/button-guidelines/verification-actions.png)の横並びと、[320dp・文字200%](images/android-design/button-guidelines/verification-320-large.png)で取消と承認が同じ順に折り返す状態。 |
+| 全文検索と共有 | [検索対象](images/android-design/button-guidelines/search-selection.png)では、面と輪郭で選択中の「チャンネル」を示す。[共有先を絞り込み中](images/android-design/button-guidelines/share-search.png)では閉じると検索クリアを別の操作として置く。 |
+| 通話のシート | [通信状況とメンバー招待（ライト）、音声処理（ダーク）](images/android-design/button-guidelines/call-sheet-close.png)の閉じる操作は、シートの同じ位置にある。 |
+| 同格の操作 | [チャンネルメニュー](images/android-design/button-guidelines/channel-action-widths.png)は上 2 段が 400dp・文字 100% の等幅、下が 320dp・文字 180% の全幅。行間は 8dp。[一括取り込みの選択](images/android-design/button-guidelines/admin-peer-actions.png)では 360dp・文字 100% でも長いラベルがあるので両方を全幅にする。 |
+| 設定の角丸と HTML の選択 | [設定グループの角](images/android-design/button-guidelines/settings-segment-corners.png)は外角 24dp・内角 4dp。[HTML プレビュー](images/android-design/button-guidelines/html-view-actions.png)の 360dp・文字 100% では、表示とソースの領域を等幅にし、ヘッダーの共有・保存は共通の単独アイコンを使う。 |
 
 | 画面と操作 | ライト・360dp | ダーク・360dp | 幅や文字サイズを変えた例 |
 | --- | --- | --- | --- |

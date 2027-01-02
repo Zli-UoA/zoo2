@@ -56,9 +56,9 @@ fun SipRoute(app: Session, controller: PhoneController, users: DisplaySources<Li
     // 幅の広い画面では、ほかの設定の子画面と同じくレールを出し、設定を選択中にする。
     AndroidShell(null, app.env.dark, { send(SipIntent.Navigate(it)) }, app.env.locale, section = TopPage.Settings, settingsSurface = true) { colors ->
         SettingsFrame(app.t(if (sharedManagement) "settings.sharedSip" else "sip.title"), colors, onBack = { send(SipIntent.Navigate(null)) }, actions = {
-            UiIconButton(UiIcon.Refresh, app.t("sip.refresh"), colors.foreground,
+            MaterialIconAction(UiIcon.Refresh, app.t("sip.refresh"), colors.foreground,
                 { send(SipIntent.Refresh) }, enabled = frame.online && !frame.loading)
-            if (state.directory.enabled == true) UiIconButton(UiIcon.Add, app.t("sip.addLine"), colors.foreground,
+            if (state.directory.enabled == true) MaterialIconAction(UiIcon.Add, app.t("sip.addLine"), colors.foreground,
                 { send(SipIntent.Edit(null)) }, enabled = canManageLines)
         }) {
             Column(
@@ -107,7 +107,7 @@ fun SipRoute(app: Session, controller: PhoneController, users: DisplaySources<Li
                     if (!sharedManagement) for (contact in line.phones) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Text("${contact.name} · ${contact.extension}", Modifier.weight(1f), color = colors.foreground)
-                            UiIconButton(UiIcon.Phone, app.t("sip.dial"), colors.secondary, {
+                            MaterialIconAction(UiIcon.Phone, app.t("sip.dial"), colors.secondary, {
                                 send(SipIntent.Dial(id, contact.extension, contact = true))
                             }, enabled = frame.registration.lineId == id && canDial)
                         }
@@ -153,14 +153,14 @@ fun SipRoute(app: Session, controller: PhoneController, users: DisplaySources<Li
                     }
                     Text(app.t("sip.pbxHelp"), color = colors.secondary)
                     if (frame.writeError) SipError(app.t("sip.writeError"))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ConfirmationActions {
+                        TextAction(app.t("sip.cancel"), colors, editable, TextActionStyle.Neutral, icon = UiIcon.Close) {
+                            editor.password = ""
+                            send(SipIntent.CancelEdit)
+                        }
                         TextAction(app.t(if (editable) "sip.save" else "sip.saving"), colors,
                             editable && canManageLines && editor.submission().valid(), icon = UiIcon.Save) {
                             send(SipIntent.Save(editor.submission()))
-                        }
-                        TextAction(app.t("sip.cancel"), colors, editable, TextActionStyle.Neutral) {
-                            editor.password = ""
-                            send(SipIntent.CancelEdit)
                         }
                     }
                 }

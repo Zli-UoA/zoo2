@@ -1152,6 +1152,10 @@ class AndroidSamplesTest {
                 AndroidUiAction.LoadOlderResults,
             )) { "Search actions: ${actions.takeLast(5)}" }
         }
+        ui.runOnIdle { screen = cases.first { it.first == "edit-original" }.second }
+        ui.onNodeWithContentDescription("送信").assertDoesNotExist()
+        ui.onNodeWithContentDescription("保存").assertIsEnabled().performClick()
+        ui.runOnIdle { assertEquals(AndroidUiAction.UseInputTool(InputTool.Send), actions.last()) }
         ui.runOnIdle { screen = cases.first { it.first == "group-dm" }.second }
         ui.onNodeWithText("はる").performClick()
         ui.onNodeWithText("開始").performClick()
@@ -2170,8 +2174,9 @@ class AndroidSamplesTest {
             }),
         )
         var selected: String? = null
+        var dark by mutableStateOf(false)
         ui.setContent {
-            ShareDestinationSheet("ja", "週末の展示会場はこちらです。", 0, sections, AndroidColors(false), false, null, {},
+            ShareDestinationSheet("ja", "週末の展示会場はこちらです。", 0, sections, AndroidColors(dark), false, null, {},
                 select = { selected = it })
         }
         capture("share-many-destinations", bottomDialog = true)
@@ -2185,11 +2190,15 @@ class AndroidSamplesTest {
         search.performTextInput("@HARU8")
         ui.onNodeWithText("@haru8").assertIsDisplayed()
         capture("share-destination-results", bottomDialog = true)
+        ui.runOnIdle { dark = true }
+        capture("share-destination-results-dark", bottomDialog = true)
+        ui.runOnIdle { dark = false }
         ui.onNodeWithText("@haru80").performClick()
         ui.runOnIdle { assertEquals("dm80", selected) }
         search.performTextReplacement("見つからない宛先")
         ui.onNodeWithText("共有先が見つかりません").assertIsDisplayed()
-        ui.onNodeWithContentDescription("検索をクリア").performClick()
+        ui.onNodeWithContentDescription("検索をクリア")
+            .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp).performClick()
         ui.onNodeWithText("すべて").performClick()
         ui.onNodeWithText("ホーム").assertIsDisplayed()
     }
@@ -2306,7 +2315,7 @@ class AndroidSamplesTest {
                 connection = CallConnection(true, listOf(CallPeer("はる", "connected", muted = channel, stats = stats)),
                     micTrackState = "live", heartbeatAgeSeconds = 4, heartbeatFailures = 1,
                     iceServerKinds = listOf("stun", "turn", "turns")),
-                invites = CallInvites(listOf(CallInviteOption("aki", "あき")), emptyList(), 4, false, false)
+                invites = CallInvites(listOf(CallInviteOption("aki", "あき")), listOf(CallInviteOption("mizu", "みずき")), 4, false, false)
                     .takeIf { channel },
             )
             CallPage(call, AndroidColors(dark = !channel), motion = false, remoteAudioLevel = { 0f },
@@ -2341,6 +2350,9 @@ class AndroidSamplesTest {
         ui.onNodeWithText("あき").performClick()
         ui.runOnIdle { assertEquals(AndroidUiAction.InviteToCall("aki"), selection) }
         capture("channel-call-invite-light", bottomDialog = true)
+        ui.onNodeWithContentDescription("招待を取り消す")
+            .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp).performClick()
+        ui.runOnIdle { assertEquals(AndroidUiAction.CancelCallInvite("mizu"), selection) }
         ui.onNodeWithContentDescription("閉じる").performClick()
         ui.onNodeWithContentDescription("その他の操作").performClick()
         ui.onNodeWithText("通話画面をしまう").performClick()

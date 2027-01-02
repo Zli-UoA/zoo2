@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -78,10 +79,14 @@ class IosParityLayoutSamplesTest {
         }
         for (theme in listOf("light", "dark")) {
             ui.runOnIdle { dark = theme == "dark" }
-            ui.onNodeWithText("表示").assertIsSelected()
+            val rendered = ui.onNodeWithText("表示").assertIsSelected().getUnclippedBoundsInRoot()
+            val original = ui.onNodeWithText("ソース").assertIsNotSelected().getUnclippedBoundsInRoot()
+            assertEquals(rendered.right - rendered.left, original.right - original.left)
+            assertEquals(rendered.top, original.top)
+            assertEquals(8.dp, original.left - rendered.right)
             ui.onNodeWithText(source).assertDoesNotExist()
             capture("document-html-rendered-$theme", dialog = true)
-            ui.onNodeWithText("ソース").performClick()
+            ui.onNodeWithText("ソース").performClick().assertIsSelected()
             ui.onNodeWithText(source).assertIsDisplayed()
             capture("document-html-source-$theme", dialog = true)
             ui.onNodeWithText("表示").performClick()

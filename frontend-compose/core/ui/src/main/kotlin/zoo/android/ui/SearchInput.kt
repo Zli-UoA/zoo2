@@ -36,15 +36,16 @@ fun SearchInput(
                 .heightIn(min = if (global) SearchDesign.fieldHeight else AndroidControlSize.target)
                 .background(colors.inputSurface, shape)
                 .sheetControlBorder(shape)
-                .padding(start = if (global) SearchDesign.inset else 12.dp, end = if (global) SearchDesign.gap else 12.dp),
+                .padding(start = if (global) SearchDesign.inset else 12.dp,
+                    end = if (global) SearchDesign.gap else if (value.isEmpty()) 12.dp else AndroidControlSize.inputEdgeInset),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 UiGlyph(UiIcon.Search, colors.inputHint, if (global) AndroidControlSize.icon else AndroidControlSize.inlineIcon)
                 Box(Modifier.weight(1f)) {
                     if (value.isEmpty()) Text(hint, color = colors.inputHint, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     field()
                 }
-                if (value.isNotEmpty()) UiIconButton(UiIcon.Close, androidLabel("android.search.clear", "検索をクリア"), colors.secondary, { change("") },
-                    iconSize = AndroidControlSize.inlineIcon, modifier = if (global) Modifier else Modifier.size(32.dp))
+                if (value.isNotEmpty()) MaterialIconAction(UiIcon.Close, androidLabel("android.search.clear", "検索をクリア"),
+                    colors.secondary, { change("") }, iconSize = AndroidControlSize.inlineIcon)
             }
         })
 }

@@ -174,6 +174,7 @@ fun UiIconButton(
 ) {
     val buttonSize = if (count == null) Modifier.size(AndroidControlSize.target)
         else Modifier.height(AndroidControlSize.postToolbarHeight)
+    val ink = color.actionInk(enabled)
     Box(
         modifier.then(buttonSize).clip(CircleShape).background(fill)
             .then(if (checked == null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = action)
@@ -185,7 +186,7 @@ fun UiIconButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(AndroidControlSize.postToolbarCountGap),
         ) {
-            UiGlyph(icon, color, iconSize = iconSize)
+            UiGlyph(icon, ink, iconSize = iconSize)
             if (count != null) {
                 val locales = LocalTextStyle.current.localeList
                 val locale = if (locales == null || locales.isEmpty()) LocalConfiguration.current.locales[0]
@@ -193,7 +194,7 @@ fun UiIconButton(
                 val text = remember(count, locale) {
                     CompactDecimalFormat.getInstance(locale, CompactDecimalFormat.CompactStyle.SHORT).format(count)
                 }
-                Text(text, modifier = Modifier.clearAndSetSemantics { }, color = color,
+                Text(text, modifier = Modifier.clearAndSetSemantics { }, color = ink,
                     fontSize = AndroidControlSize.postToolbarCountText, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -216,9 +217,12 @@ fun MaterialIconAction(
         enabled = enabled,
         modifier = modifier.size(AndroidControlSize.target).semantics { contentDescription = label },
     ) {
-        UiGlyph(icon, color, iconSize)
+        UiGlyph(icon, color.actionInk(enabled), iconSize)
     }
 }
+
+private fun Color.actionInk(enabled: Boolean): Color =
+    if (enabled) this else copy(alpha = alpha * disabledControlAlpha)
 
 @Composable
 fun UiGlyph(icon: UiIcon, color: Color, iconSize: Dp = AndroidControlSize.icon) {

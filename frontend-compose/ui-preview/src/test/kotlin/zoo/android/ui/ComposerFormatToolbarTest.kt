@@ -1,8 +1,13 @@
 package zoo.android.ui
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
@@ -14,6 +19,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.TextRange
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -163,6 +169,33 @@ class ComposerFormatToolbarTest {
         ui.onNodeWithContentDescription("絵文字").assertExists()
     }
 
+    @Test fun disabledToolbarIconDimmingMatchesTheStandardActionAndIgnoresTouch() {
+        var clicks = 0
+        ui.setContent {
+            Row(Modifier.background(Color.White)) {
+                UiIconButton(UiIcon.Format, "書式", Color.Black, { clicks++ }, enabled = false)
+                MaterialIconAction(UiIcon.Format, "標準の書式", Color.Black, { clicks++ }, enabled = false)
+            }
+        }
+        val bounds = listOf("書式", "標準の書式").map { label ->
+            val action = ui.onNodeWithContentDescription(label).assertIsNotEnabled()
+            action.performTouchInput { click() }
+            action.fetchSemanticsNode().boundsInRoot
+        }
+        val shades = withRenderedBitmap { bitmap ->
+            bounds.map { rect ->
+                (rect.top.toInt() until rect.bottom.toInt()).minOf { y ->
+                    (rect.left.toInt() until rect.right.toInt()).minOf { x ->
+                        Color(bitmap.getPixel(x, y)).red
+                    }
+                }
+            }
+        }
+        assertEquals(0, clicks)
+        assertTrue(shades.all { it in 0.55f..0.70f })
+        assertEquals(shades[0], shades[1], 0.01f)
+    }
+
     @Test fun capturesTheActionRowAndTheFormatRowInLightAndDark() {
         open = false
         text = "**太字** <i>斜体</i> ~~取消~~ `code`\n> 引用 [リンク](https://example.com)"
@@ -183,16 +216,22 @@ class ComposerFormatToolbarTest {
             dark = isDark
             open = formatRow
             ui.waitForIdle()
-            ui.runOnIdle {
-                val view = ui.activity.findViewById<android.view.View>(android.R.id.content)
-                val bitmap = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
-                try {
-                    view.draw(android.graphics.Canvas(bitmap))
-                    val out = java.io.File("build/reports/android-ui").apply { mkdirs() }
-                    out.resolve("composer-${if (formatRow) "format-toolbar" else "actions"}-${if (isDark) "dark" else "light"}.png").outputStream()
-                        .use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
-                } finally { bitmap.recycle() }
+            withRenderedBitmap { bitmap ->
+                val out = java.io.File("build/reports/android-ui").apply { mkdirs() }
+                out.resolve("composer-${if (formatRow) "format-toolbar" else "actions"}-${if (isDark) "dark" else "light"}.png").outputStream()
+                    .use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             }
+        }
+    }
+
+    private fun <T> withRenderedBitmap(read: (Bitmap) -> T): T = ui.runOnIdle {
+        val view = ui.activity.findViewById<View>(android.R.id.content)
+        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        try {
+            view.draw(Canvas(bitmap))
+            read(bitmap)
+        } finally {
+            bitmap.recycle()
         }
     }
 }

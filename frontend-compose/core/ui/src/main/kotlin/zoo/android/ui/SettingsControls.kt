@@ -115,7 +115,7 @@ fun SettingsFrame(
                 },
                 navigationIcon = {
                     if (onBack != null) {
-                        UiIconButton(UiIcon.Back, androidLabel("home.back", "戻る"), colors.foreground, onBack)
+                        MaterialIconAction(UiIcon.Back, androidLabel("home.back", "戻る"), colors.foreground, onBack)
                     }
                 },
                 actions = {
@@ -287,7 +287,7 @@ fun SettingsActionRow(
     destructive: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val subdued = if (enabled) colors.secondary else colors.foreground.copy(alpha = SettingsDesign.disabledContentAlpha)
+    val subdued = if (enabled) colors.secondary else colors.foreground.copy(alpha = disabledControlAlpha)
     val ink = when {
         !enabled -> subdued
         destructive -> colors.destructive

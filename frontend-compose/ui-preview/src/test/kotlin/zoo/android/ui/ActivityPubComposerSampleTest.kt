@@ -128,6 +128,10 @@ class ActivityPubComposerSampleTest {
             buttons.zipWithNext().forEach { (left, right) ->
                 check(left.fetchSemanticsNode().touchBoundsInRoot.right <= right.fetchSemanticsNode().touchBoundsInRoot.left)
             }
+            val submit = if (isReply) ui.onNodeWithContentDescription("送信") else ui.onNodeWithText("投稿")
+            submit.assertIsEnabled().assertTouchHeightIsEqualTo(48.dp)
+            val toolsEnd = buttons.last().fetchSemanticsNode().touchBoundsInRoot.right
+            check(toolsEnd <= submit.fetchSemanticsNode().touchBoundsInRoot.left)
             val kind = if (isReply) "reply" else "post"
             for ((night, theme) in listOf(false to "light", true to "dark")) {
                 ui.runOnIdle { dark = night }
@@ -251,6 +255,15 @@ class ActivityPubComposerSampleTest {
         check(unlinked.fetchSemanticsNode().touchBoundsInRoot.height >= with(ui.density) { 48.dp.toPx() })
         val normalPost = post.getUnclippedBoundsInRoot()
         assertMatchingActionSurfaces()
+        val selector = unlinked.getUnclippedBoundsInRoot()
+        val tools = ui.onNodeWithTag("post-tools-surface").getUnclippedBoundsInRoot()
+        if (suffix == "720-light") {
+            assertEquals(tools.top, selector.top)
+            check(tools.right <= selector.left)
+            check(selector.right <= normalPost.left)
+        } else {
+            assertEquals(8.dp, tools.top - selector.bottom)
+        }
         val editorSurface = ui.onNodeWithTag("post-body-surface")
         val attachmentArea = ui.onNodeWithTag("post-attachments")
         fun attachmentGap() = attachmentArea.getUnclippedBoundsInRoot().top - editorSurface.getUnclippedBoundsInRoot().bottom

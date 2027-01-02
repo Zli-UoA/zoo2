@@ -141,10 +141,14 @@ internal fun RevocationSection(
                     Checkbox(authzDone, null)
                     Text(t("e2ee.authz.acknowledge"), color = colors.foreground)
                 }
-                TextAction(t("e2ee.revocation.next"), colors, can && authzDone, icon = UiIcon.Next) {
-                    dispatch(RevocationIntent.Next)
+                ConfirmationActions {
+                    TextAction(t("e2ee.sas.cancel"), colors, can, TextActionStyle.Neutral, icon = UiIcon.Close) {
+                        dispatch(RevocationIntent.Dismiss)
+                    }
+                    TextAction(t("e2ee.revocation.next"), colors, can && authzDone, icon = UiIcon.Next) {
+                        dispatch(RevocationIntent.Next)
+                    }
                 }
-                TextAction(t("e2ee.sas.cancel"), colors, can, TextActionStyle.Neutral, icon = UiIcon.Close) { dispatch(RevocationIntent.Dismiss) }
             }
             is RevocationStep.Unlock -> {
                 var recovery by remember(store, current) { mutableStateOf("") }
@@ -154,10 +158,14 @@ internal fun RevocationSection(
                     TextAction(t("e2ee.unlockWithPasskey"), colors, can, icon = UiIcon.Key) { open(passkey) }
                 }
                 RecoveryKeyField(t("e2ee.recoveryKeyInput"), recovery, can, colors) { recovery = it }
-                TextAction(t("e2ee.unlockWithRecoveryKey"), colors, can && recovery.isNotBlank(), icon = UiIcon.Key) {
-                    open(UnlockMethod.Recovery(recovery))
+                ConfirmationActions {
+                    TextAction(t("e2ee.sas.cancel"), colors, can, TextActionStyle.Neutral, icon = UiIcon.Close) {
+                        dispatch(RevocationIntent.Dismiss)
+                    }
+                    TextAction(t("e2ee.unlockWithRecoveryKey"), colors, can && recovery.isNotBlank(), icon = UiIcon.Key) {
+                        open(UnlockMethod.Recovery(recovery))
+                    }
                 }
-                TextAction(t("e2ee.sas.cancel"), colors, can, TextActionStyle.Neutral, icon = UiIcon.Close) { dispatch(RevocationIntent.Dismiss) }
             }
             is RevocationStep.Review -> {
                 val summary = current.summary

@@ -86,10 +86,14 @@ private fun MappingEditor(model: AdminPanel, colors: AndroidColors, export: Slac
                 Text(export.name, color = colors.foreground)
                 Text(app.t("slackImport.summary", "channels" to sources.size.toString(),
                     "users" to export.userCount), color = colors.secondary)
-                TextAction(app.t("slackImport.bulkCreate"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Add) {
-                    model.dispatch(AdminIntent.CreateAll)
+                EqualWidthActionGroup {
+                    TextAction(app.t("slackImport.bulkCreate"), colors, enabled, TextActionStyle.Outlined, icon = UiIcon.Add) {
+                        model.dispatch(AdminIntent.CreateAll)
+                    }
+                    TextAction(app.t("slackImport.bulkSkip"), colors, enabled, TextActionStyle.Outlined, icon = UiIcon.Close) {
+                        model.dispatch(AdminIntent.SkipAll)
+                    }
                 }
-                TextAction(app.t("slackImport.bulkSkip"), colors, enabled, TextActionStyle.Plain, icon = UiIcon.Close) { model.dispatch(AdminIntent.SkipAll) }
                 AdminToggle(app.t("slackImport.bulkArchive"), allArchive, colors, enabled && creates.isNotEmpty()) { archive ->
                     model.dispatch(AdminIntent.ArchiveAll(archive))
                 }
@@ -141,11 +145,13 @@ private fun MappingEditor(model: AdminPanel, colors: AndroidColors, export: Slac
                 }
             }
         }
-        TextAction(app.tCount("slackImport.start", drafts.size), colors,
-            enabled && drafts.isNotEmpty() && creates.none { it.name.isNullOrBlank() }, icon = UiIcon.Download) {
-            model.dispatch(AdminIntent.StartImport)
+        ConfirmationActions {
+            TextAction(app.t("common.cancel"), colors, enabled, TextActionStyle.Neutral, icon = UiIcon.Close, click = close)
+            TextAction(app.tCount("slackImport.start", drafts.size), colors,
+                enabled && drafts.isNotEmpty() && creates.none { it.name.isNullOrBlank() }, icon = UiIcon.Download) {
+                model.dispatch(AdminIntent.StartImport)
+            }
         }
-        TextAction(app.t("common.cancel"), colors, enabled, TextActionStyle.Plain, icon = UiIcon.Close, click = close)
     }
 }
 

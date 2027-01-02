@@ -14,7 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.FilledTonalButton
@@ -193,7 +192,7 @@ fun NewPostPage(
                             Text(androidLabel("home.quotedPost", "引用元の投稿"), color = colors.secondary, fontSize = 12.sp)
                             QuoteHeader(entry.author, entry.avatar, entry.postHeader?.authorEmojis.orEmpty(),
                                 entry.postHeader?.dateTime.orEmpty(), colors) {
-                                UiIconButton(UiIcon.Close, androidLabel("android.post.removeQuote", "引用元を外す"), colors.secondary, { dispatch(AndroidUiAction.RemoveQuote) },
+                                MaterialIconAction(UiIcon.Close, androidLabel("android.post.removeQuote", "引用元を外す"), colors.secondary, { dispatch(AndroidUiAction.RemoveQuote) },
                                     iconSize = AndroidControlSize.inlineIcon)
                             }
                             if (entry.body.isNotBlank()) {
@@ -238,9 +237,9 @@ fun NewPostPage(
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(item.label, Modifier.weight(1f), color = colors.secondary,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                UiIconButton(UiIcon.Create, androidLabel("android.attachments.editDescription", "${item.label}の説明を編集", "name" to item.label), colors.secondary,
+                                MaterialIconAction(UiIcon.Create, androidLabel("android.attachments.editDescription", "${item.label}の説明を編集", "name" to item.label), colors.secondary,
                                     { describing = item.id }, iconSize = AndroidControlSize.inlineIcon)
-                                UiIconButton(if (item.sensitive) UiIcon.EyeOff else UiIcon.Eye,
+                                MaterialIconAction(if (item.sensitive) UiIcon.EyeOff else UiIcon.Eye,
                                     if (item.sensitive) androidLabel("android.attachments.unmarkSensitive", "${item.label}のセンシティブ指定を解除", "name" to item.label)
                                     else androidLabel("android.attachments.markSensitive", "${item.label}をセンシティブに指定", "name" to item.label),
                                     colors.secondary, { dispatch(AndroidUiAction.SetPhotoSensitive(item.id, !item.sensitive)) },
@@ -257,15 +256,17 @@ fun NewPostPage(
         }
         BoxWithConstraints(Modifier.widthIn(max = design.maxWidth).fillMaxWidth()) {
             val textMeasurer = rememberTextMeasurer()
-            val labelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = CompactTextActionDesign.labelSize)
+            val channelStyle = MaterialTheme.typography.labelLarge.copy(fontSize = CompactTextActionDesign.labelSize)
+            val postStyle = LocalTextStyle.current.copy(fontSize = TextActionDesign.labelSize, fontWeight = AndroidWeights.emphasis)
             val textWidth = with(LocalDensity.current) {
-                (textMeasurer.measure(channelValue, labelStyle, maxLines = 1).size.width +
-                    textMeasurer.measure(postLabel, labelStyle, maxLines = 1).size.width).toDp()
+                (textMeasurer.measure(channelValue, channelStyle, maxLines = 1).size.width +
+                    textMeasurer.measure(postLabel, postStyle, maxLines = 1).size.width).toDp()
             }
             val toolCount = if (input.postAttachmentsAvailable) 4 else 3
             val controlWidth = AndroidControlSize.target * toolCount + design.actionGap * 3 +
-                CompactTextActionDesign.horizontalInset * 4 + AndroidControlSize.inlineIcon * 2 +
-                AndroidControlSize.icon + AndroidControlSize.postToolbarCountGap * 2
+                (CompactTextActionDesign.horizontalInset + TextActionDesign.iconInset) * 2 +
+                AndroidControlSize.inlineIcon * 2 + AndroidControlSize.icon +
+                AndroidControlSize.postToolbarCountGap + TextActionDesign.iconGap
             val inline = showChannel && !formatting && textWidth + controlWidth <= maxWidth - design.inset * 2
             Column {
                 if (showChannel && !inline) {
@@ -276,7 +277,7 @@ fun NewPostPage(
                 Row(
                     Modifier.widthIn(max = design.maxWidth).fillMaxWidth()
                         .padding(start = design.inset, end = design.inset, bottom = AndroidControlSize.postActionInset,
-                            top = if (showChannel && !inline) 0.dp else AndroidControlSize.postActionInset)
+                            top = design.actionGap)
                         .height(IntrinsicSize.Min).testTag("post-actions"),
                     horizontalArrangement = Arrangement.spacedBy(design.actionGap),
                     verticalAlignment = Alignment.CenterVertically,
@@ -300,17 +301,8 @@ fun NewPostPage(
                     if (inline) channelSelector()
                     val enabled = input.canSend && input.text.codePointCount(0, input.text.length) <= 1000 &&
                         (input.text.isNotBlank() || screen.attached.isNotEmpty())
-                    Button(
-                        onClick = { dispatch(AndroidUiAction.UseInputTool(InputTool.Send)) },
-                        enabled = enabled,
-                        contentPadding = PaddingValues(
-                            horizontal = CompactTextActionDesign.horizontalInset,
-                            vertical = 0.dp,
-                        ),
-                    ) {
-                        UiGlyph(UiIcon.Send, androidx.compose.material3.LocalContentColor.current, AndroidControlSize.inlineIcon)
-                        Spacer(Modifier.width(AndroidControlSize.postToolbarCountGap))
-                        Text(postLabel, fontSize = CompactTextActionDesign.labelSize)
+                    TextAction(postLabel, colors, enabled = enabled, icon = UiIcon.Send) {
+                        dispatch(AndroidUiAction.UseInputTool(InputTool.Send))
                     }
                 }
             }
@@ -404,7 +396,9 @@ private fun PostChannelSelector(
         else androidLabel("androidTabs.railCollapsed", "折りたたみ済み")
     FilledTonalButton(
         onClick = open,
+        shape = TextActionDesign.shape,
         modifier = Modifier.widthIn(max = PostComposerDesign.destinationTriggerWidth)
+            .heightIn(min = AndroidControlSize.target)
             .semantics {
                 contentDescription = "$label：$value"
                 this.selected = selected != null

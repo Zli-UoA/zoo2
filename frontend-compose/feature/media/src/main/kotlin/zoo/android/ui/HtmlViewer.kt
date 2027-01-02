@@ -27,9 +27,9 @@ fun HtmlViewer(
                 else CircularProgressIndicator(color = colors.accent)
             }
         } else {
-            Row(Modifier.fillMaxWidth().selectableGroup()) {
-                ScopeTab(androidLabel("attachments.htmlRendered", "表示"), !showSource, colors, Modifier.weight(1f)) { showSource = false }
-                ScopeTab(androidLabel("attachments.htmlSource", "ソース"), showSource, colors, Modifier.weight(1f)) { showSource = true }
+            EqualWidthActionGroup(Modifier.selectableGroup().padding(horizontal = PopupDesign.inset)) {
+                ScopeTab(androidLabel("attachments.htmlRendered", "表示"), !showSource, colors) { showSource = false }
+                ScopeTab(androidLabel("attachments.htmlSource", "ソース"), showSource, colors) { showSource = true }
             }
             if (showSource) {
                 val chunks = remember(source) { htmlSourceChunks(source) }
