@@ -761,19 +761,29 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
       sessionState.reauthInputs = null;
       return false;
     }
-    const savedDrafts: Record<string, string> = {};
+    const existing =
+      sessionState.reauthInputs?.cacheKey === cacheKey
+        ? sessionState.reauthInputs
+        : null;
+    const savedDrafts: Record<string, string> = { ...(existing?.drafts ?? {}) };
     for (const [key, value] of Object.entries(drafts())) {
       if (value !== "" && !isPersistableDraftKey(key)) savedDrafts[key] = value;
     }
-    const savedPending: Record<string, PendingSend> = {};
+    const savedPending: Record<string, PendingSend> = {
+      ...(existing?.pendingSends ?? {}),
+    };
     for (const [id, pending] of Object.entries(pendingSends())) {
       if (!isPersistableDraftKey(pending.key)) savedPending[id] = pending;
     }
-    const savedRecovered: Record<string, RecoveredSend> = {};
+    const savedRecovered: Record<string, RecoveredSend> = {
+      ...(existing?.recoveredSends ?? {}),
+    };
     for (const [key, recovered] of Object.entries(recoveredSends())) {
       if (!isPersistableDraftKey(key)) savedRecovered[key] = recovered;
     }
-    const attachmentCounts: Record<string, number> = {};
+    const attachmentCounts: Record<string, number> = {
+      ...(existing?.attachmentCounts ?? {}),
+    };
     for (const [key, count] of composerAttachmentCounts) {
       if (count > 0 && !isPersistableDraftKey(key)) attachmentCounts[key] = count;
     }
