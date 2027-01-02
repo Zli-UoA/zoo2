@@ -24,8 +24,10 @@ enum TimeZoneDetection: Equatable, Sendable {
     /// その値が 400 で拒否されたときだけなので、端末の値が変わるまで送らない（アプリを起動し直しても）。
     static func action(detected: String, last: String?, zone: OwnTimeZone) -> TimeZoneDetection {
         guard zone.automatic else { return .skip }
-        if detected == zone.name { return detected == last ? .skip : .keep }
-        return detected != last ? .send : .skip
+        if detected == last { return .skip }
+        // この端末で初めての検出がアカウントの値と同じなら覚えるだけにする。前回から変わった検出は、表示中の値と同じでも送る
+        // （タイムゾーンだけの保存は版を進めないので、表示中の値の後に別の端末が保存したかもしれない。同じ値ならサーバーは書かない）。
+        return last == nil && detected == zone.name ? .keep : .send
     }
 }
 

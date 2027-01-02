@@ -843,6 +843,27 @@ struct UserTimeZoneTests {
         #expect(harness.client.sent.last == ["time_zone": .string("Europe/Paris")])
     }
 
+    @Test("前回の検出値から変わった端末のゾーンは、表示中のアカウントの値と同じでも送る。この端末で初めての検出が同じなら覚えるだけ")
+    func changedDetectionIsSentEvenIfShown() async throws {
+        #expect(TimeZoneDetection.action(detected: "Europe/Paris", last: "Asia/Tokyo", zone: OwnTimeZone(name: "Europe/Paris", automatic: true)) == .send)
+        #expect(TimeZoneDetection.action(detected: "Asia/Tokyo", last: nil, zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true)) == .keep)
+        #expect(TimeZoneDetection.action(detected: "Asia/Tokyo", last: "Asia/Tokyo", zone: OwnTimeZone(name: "Europe/Paris", automatic: true)) == .skip)
+        // 東京で覚えた端末がパリへ移った。表示中の値はパリ（ほかの端末の保存）だが、その後に別の端末が保存したかもしれないので送る。
+        let harness = ZoneHarness(zone: OwnTimeZone(name: "Asia/Tokyo", automatic: true))
+        let store = harness.store()
+        store.sceneChanged(active: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        try await settle()
+        #expect(harness.client.sent.isEmpty)
+        harness.client.zone = OwnTimeZone(name: "Europe/Paris", automatic: true)
+        store.receiveRead(harness.profile, from: store.beginRead())
+        harness.device = TimeZone(identifier: "Europe/Paris")!
+        store.sceneChanged(active: false)
+        store.sceneChanged(active: true)
+        try await waitUntil { harness.client.sent.count == 1 }
+        #expect(harness.client.sent == [["time_zone": .string("Europe/Paris")]])
+    }
+
     @Test("応答を失った検出値を、後の読み直しが自動で示したら反映済みとし、送り直さず、ほかの端末が後で保存したゾーンも上書きしない")
     func readConfirmsUnsureDetection() async throws {
         let harness = ZoneHarness(zone: OwnTimeZone(name: "Europe/London", automatic: true))
