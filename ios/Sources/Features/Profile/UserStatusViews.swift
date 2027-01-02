@@ -246,7 +246,8 @@ struct UserStatusEditor: View {
                     if let conflict = error as? ProfileConflict {
                         // 保存されている版が、編集で読み込んだ版より新しかった。サーバーの今の値を使い、確認してもらう。
                         workspace.adoptOwnProfile(conflict.profile)
-                        self.error = adopt(conflict.profile, after: request)
+                        // 遅れて届いた 409 なら、その間に知った新しい版の値を示し、次の保存の版にする。
+                        self.error = adopt(workspace.newestOwnProfile(after: conflict.profile), after: request)
                     } else {
                         if case ZooError.expiredSession = error { workspace.report(error) }
                         self.error = UserStatusSaveMessage.text(for: error)
@@ -264,6 +265,8 @@ struct UserStatusEditor: View {
 struct MemberStatusView: View {
     let person: Person
     let workspace: WorkspaceStore
+    /// 開いたチャンネル（ゲストの在席の照会に使う）。
+    var channelID: String? = nil
     @Environment(\.dismiss) private var dismiss
 
     /// 開いている間に名簿が更新されたら、その値を使う。
@@ -276,7 +279,7 @@ struct MemberStatusView: View {
             AppForm {
                 Section {
                     HStack(spacing: 12) {
-                        AvatarView(name: member.name, url: member.avatarURL, dimension: 56)
+                        PresenceAvatar(person: member, workspace: workspace, channelID: channelID, dimension: 56)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(member.name).font(.title2.bold())
                             Text("@\(member.user_name)").font(.subheadline).foregroundStyle(.secondary)

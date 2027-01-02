@@ -17,6 +17,9 @@ enum AppDesign {
     static let selectionForeground = adaptiveColor(light: 0x000000, dark: 0xE5E5E5)
     static let unreadConversationForeground = adaptiveColor(light: .label, dark: 0xFFFFFF)
     static let readConversationForeground = adaptiveColor(light: .secondaryLabel, dark: 0x909095)
+    /// 在席のランプ（アクティブは緑の丸、離席は灰色の輪）。
+    static let presenceActive = Color(uiColor: .systemGreen)
+    static let presenceAway = Color(uiColor: .systemGray)
     static let accentBackground = adaptiveColor(light: 0xFFFBE8, dark: 0x303034)
     static let horizontalInset: CGFloat = 12
     static let spacing: CGFloat = 8

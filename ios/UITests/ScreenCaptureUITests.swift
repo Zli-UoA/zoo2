@@ -22,12 +22,17 @@ final class ScreenCaptureUITests: XCTestCase {
             ("23-warm-mention", { self.composer($0) }),
             ("04-channel-details", { $0.navigationBars["チャンネル詳細"] }),
             ("24-member-status", { $0.staticTexts["member-status-text"] }),
+            // メンバー一覧の在席のランプ（さくらはアクティブ、あおいは離席中）。照会の結果が届くまで待つ。
+            ("26-presence-lamps", { self.memberRow($0, "44444444-4444-4444-8444-444444444444", containing: "アクティブ") }),
             // iPhone では DM のタブがなく、チャンネルの一覧の「DM」の欄に出る。iPad は DM の一覧（撮影の既定は iPhone）。
             ("05-direct-messages", { compact ? $0.buttons["channel-section-direct-messages"] : $0.buttons["new-dm"] }),
             ("15-pdf-navigation", { $0.buttons["PDFを全画面で表示：確認資料.pdf"] }),
             ("06-notifications", { $0.buttons["inbox-open-22222222-2222-4222-8222-222222222222"] }),
             ("07-profile", { $0.buttons["profile-edit"] }),
             ("25-status-editor", { $0.textFields["status-text"] }),
+            // 本人メニュー（ログイン状態と、通知を一時停止した状態）。
+            ("27-presence-menu", { $0.descendants(matching: .any).matching(NSPredicate(
+                format: "identifier == %@ AND value BEGINSWITH %@", "presence-notifications", "オフ")).firstMatch }),
             ("08-settings", { $0.buttons["マイクをテスト"] }),
             ("22-keyword-notifications", { $0.buttons["keyword-add"] }),
             ("14-call-video-zoom", { $0.buttons.matching(NSPredicate(format: "label == %@", "拡大")).firstMatch }),
@@ -56,6 +61,10 @@ final class ScreenCaptureUITests: XCTestCase {
                 app.launchArguments.append("--uitesting-e2ee")
             }
             app.launch()
+            if name == "26-presence-lamps" {
+                // 撮影する 2 人（さくら・あおい）の行を表示してから、ランプの状態を待つ。
+                scrollToMembers(app, ["44444444-4444-4444-8444-444444444444", "99999999-9999-4999-8999-999999999999"])
+            }
             XCTAssertTrue(ready(app).waitForExistence(timeout: 15), name)
             if name == "14-call-video-zoom" {
                 XCUIDevice.shared.orientation = .landscapeLeft
@@ -66,8 +75,8 @@ final class ScreenCaptureUITests: XCTestCase {
                 XCTAssertTrue(app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"].waitForExistence(timeout: 5))
             }
             if name == "23-warm-mention" {
-                ready(app).tap()
-                ready(app).typeText("@aoi @@sak")
+                focusComposer(app)
+                composer(app).typeText("@aoi @@sak")
                 XCTAssertTrue(app.buttons["mention-sakura"].waitForExistence(timeout: 5))
             }
             if name == "15-pdf-navigation" {
@@ -126,6 +135,14 @@ final class ScreenCaptureUITests: XCTestCase {
             if name == "24-member-status" {
                 XCTAssertEqual(app.staticTexts["member-status-text"].label, "昼休み")
             }
+            if name == "26-presence-lamps" {
+                XCTAssertTrue(memberRow(app, "99999999-9999-4999-8999-999999999999", containing: "離席中").waitForExistence(timeout: 5))
+            }
+            if name == "27-presence-menu" {
+                let toggle = app.buttons["presence-toggle"]
+                XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+                XCTAssertTrue(toggle.label.contains("離席中に変更"), toggle.label)
+            }
             if name == "21-remote-profile" {
                 ready(app).tap()
                 let handle = app.staticTexts["remote-profile-handle"]
@@ -163,7 +180,50 @@ final class ScreenCaptureUITests: XCTestCase {
         }
     }
 
+    /// チャンネル詳細のメンバーの欄は画面の下にあり、一覧は表示した行だけを作るので、
+    /// 撮影する行（`ids`）がすべて一覧の表示範囲に入るまで送る。
     @MainActor
+    private func scrollToMembers(_ app: XCUIApplication, _ ids: [String]) {
+        XCTAssertTrue(app.navigationBars["チャンネル詳細"].waitForExistence(timeout: 15))
+        let list = app.collectionViews.firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        func visible(_ id: String) -> Bool {
+            let row = app.buttons["channel-member-\(id)"]
+            return row.exists && list.frame.contains(row.frame)
+        }
+        for _ in 0..<8 where !ids.allSatisfy(visible) {
+            list.swipeUp()
+        }
+        for id in ids {
+            XCTAssertTrue(app.buttons["channel-member-\(id)"].waitForExistence(timeout: 5), id)
+            XCTAssertTrue(visible(id), "\(id) が表示範囲にない")
+        }
+    }
+
+    /// チャンネル詳細のメンバーの行の、在席の状態名。
+    @MainActor
+    private func memberRow(_ app: XCUIApplication, _ id: String, containing label: String) -> XCUIElement {
+        // 行のボタンが中身の読み上げをまとめる場合はボタンの名前に、まとめない場合はランプの要素に状態名が出る。
+        app.descendants(matching: .any).matching(NSPredicate(
+            format: "(identifier == %@ AND label CONTAINS %@) OR (identifier == %@ AND label == %@)",
+            "channel-member-\(id)", label, "presence-\(id)", label)).firstMatch
+    }
+
+    @MainActor
+    /// 入力欄を叩き、キーボードの入力先になるまで待つ。
+    /// 起動直後は描画や同期で 1 回目のタップが入力先にならないことがあるため、なるまで叩き直す。
+    private func focusComposer(_ app: XCUIApplication) {
+        let focused = NSPredicate(format: "hasKeyboardFocus == true")
+        for _ in 0..<3 {
+            let input = composer(app)
+            XCTAssertTrue(input.waitForExistence(timeout: 5))
+            input.tap()
+            let wait = XCTNSPredicateExpectation(predicate: focused, object: composer(app))
+            if XCTWaiter().wait(for: [wait], timeout: 5) == .completed { return }
+        }
+        XCTFail("message-input がキーボードの入力先になりません")
+    }
+
     private func composer(_ app: XCUIApplication) -> XCUIElement {
         // iOSでは入力状態によってTextFieldとTextViewが切り替わるため、識別子で追跡する。
         app.descendants(matching: .any).matching(NSPredicate(

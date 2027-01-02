@@ -84,8 +84,11 @@ final class PreviewChatClient: ChatClient {
         didSet { previewRev += 1 }
     }
     /// 本人のプロフィールの版（`profile_rev`）。
-    private(set) var previewRev: Int64 = 1
-    var previewOwnProfile: OwnProfile { OwnProfile(status: previewStatus, rev: previewRev) }
+    var previewRev: Int64 = 1
+    var previewOwnProfile: OwnProfile {
+        OwnProfile(status: previewStatus, rev: presenceWithoutRev ? nil : previewRev, presence: previewManualAway ? .away : .active,
+                   manualAway: previewManualAway, dndUntil: previewDndUntil)
+    }
     /// テスト用：名簿（共有ユーザー・全件名簿）が返す本人の行。Shape の反映の遅れを試すときに、保存前の値と版を入れる。
     /// `nil` なら今の値を返す。
     var shapeOwnRow: OwnProfile?
@@ -93,6 +96,21 @@ final class PreviewChatClient: ChatClient {
                                    status_text: "昼休み", status_emoji: "🍱", status_expires_at: "2099-01-01 03:00:00+00")
     private let otherColleague = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "aoi", display_name: "あおい",
                                         status_text: "在宅勤務", status_emoji: ":sakura:")
+    /// 相手の在席（撮影では、さくらがアクティブ、あおいが離席中）。
+    var previewPresences: [String: Presence] = ["44444444-4444-4444-8444-444444444444": .active,
+                                                "99999999-9999-4999-8999-999999999999": .away]
+    /// 本人の手動の離席と、通知の一時停止の期限。
+    var previewManualAway = false
+    /// テスト用：本人のプロフィールの API を、#1295 より前の契約（版を扱わない旧 API）として扱う。
+    /// 応答に `profile_rev` を含めず、PATCH の `base_rev` は未知の項目として 400 で拒否する。
+    var presenceWithoutRev = false
+    /// テスト用：在席・通知の一時停止だけの保存でも版を進める（#1295 の契約。既定）。
+    /// `false` は、それらの保存で `base_rev` を確かめるが版を進めない API（#1295 の初期の版）として扱う。
+    var presenceBumpsRev = true
+    var previewDndUntil: Date?
+    /// テスト用：送った heartbeat の残り秒数と、照会した相手（送った順）。
+    var previewHeartbeats: [Int] = []
+    var previewPresenceQueries: [[PresenceTarget]] = []
     /// 共有ユーザーに本人を含めるか（所属 0 件の本人を試すときは `false`）。
     var listsCurrentUser = true
     /// アカウントの絵文字の一覧（空の一覧を試すときに変える）。

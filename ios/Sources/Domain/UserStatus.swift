@@ -68,17 +68,27 @@ extension UserStatus: Decodable {
     }
 }
 
-/// 本人のプロフィール（`GET`・`PATCH /api/users/me/profile` の応答）のうち、ステータスと版。
+/// 本人のプロフィール（`GET`・`PATCH /api/users/me/profile` の応答）のうち、ステータス・版・在席・手動の離席・通知の一時停止。
+/// セッションで 1 回読み、本人のステータスと在席の共有処理（`PresenceStore`）で共有する。
 struct OwnProfile: Decodable, Equatable, Sendable {
     var status: UserStatus
     /// `profile_rev`。保存のたびにサーバーが進める。返さない旧サーバーでは `nil`。
     var rev: Int64?
+    /// サーバーが判定した今の在席。返さない旧サーバーでは `nil`。
+    var presence: Presence?
+    /// 手動の離席（`presence_override == "away"`）か。
+    var manualAway: Bool
+    /// 通知の一時停止の期限。止めていなければ `nil`。
+    var dndUntil: Date?
 
-    private enum CodingKeys: String, CodingKey { case profile_rev }
+    private enum CodingKeys: String, CodingKey { case profile_rev, presence, presence_override, dnd_until }
 
-    init(status: UserStatus, rev: Int64?) {
+    init(status: UserStatus, rev: Int64? = nil, presence: Presence? = nil, manualAway: Bool = false, dndUntil: Date? = nil) {
         self.status = status
         self.rev = rev
+        self.presence = presence
+        self.manualAway = manualAway
+        self.dndUntil = dndUntil
     }
 
     /// `now` の時点で表示するステータス。未設定・期限切れは `nil`（名簿の行の `Person.status(at:)` と同じ）。
@@ -90,7 +100,12 @@ struct OwnProfile: Decodable, Equatable, Sendable {
 
     init(from decoder: any Decoder) throws {
         status = try UserStatus(from: decoder)
-        rev = Self.revision(try decoder.container(keyedBy: CodingKeys.self), .profile_rev)
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        rev = Self.revision(values, .profile_rev)
+        // 在席の項目を読めなくても、ステータスは使えるようにする（旧サーバーは返さない）。
+        presence = (try? values.decodeIfPresent(String.self, forKey: .presence)).flatMap { Presence(rawValue: $0) }
+        manualAway = (try? values.decodeIfPresent(String.self, forKey: .presence_override)) == "away"
+        dndUntil = (try? values.decodeIfPresent(String.self, forKey: .dnd_until)).flatMap { UserStatus.parseExpiry($0) }
     }
 
     /// `profile_rev` を読む。REST は数値、Electric（bigint）は文字列で返す。読めない値・ない列は `nil`。
@@ -229,7 +244,18 @@ struct OwnStatusTracker: Equatable, Sendable {
     var shown: UserStatusRow? { pending.last?.row ?? server }
 
     /// 分かっている最新の版。次の保存の `base_rev` に使う。
-    var rev: Int64? { pending.last?.rev ?? server?.rev }
+    var rev: Int64? {
+        [pending.last?.rev, server?.rev].compactMap { $0 }.max()
+    }
+
+    /// 本人のプロフィール（取得・在席と通知の保存の応答・409）から届いた行を受け取る。受け入れた行より版が新しいときだけ使い、
+    /// 同じ版なら名簿（Shape）の行を優先する。版のない応答（旧 API）は使わない（ステータスを古い値に戻さないため）。
+    @discardableResult
+    mutating func receiveProfile(_ row: UserStatusRow) -> Bool {
+        guard let rev = row.rev else { return false }
+        if let current = server?.rev, rev <= current { return false }
+        return receive(row)
+    }
 
     /// サーバーから届いた本人の行を受け取る。古い行（受け入れた版より小さい版、版のある行の後の版のない行）は使わず `false` を返す。
     @discardableResult

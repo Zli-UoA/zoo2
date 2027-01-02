@@ -84,7 +84,8 @@ struct UserStatusTests {
             return (200, [:], Data(body.utf8))
         }
         let saved = try await harness.client.updateStatus(UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry), baseRev: 6)
-        #expect(saved == OwnProfile(status: UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry), rev: 7))
+        // 応答の在席（`presence`）も本人のプロフィールとして読む。
+        #expect(saved == OwnProfile(status: UserStatus(emoji: ":sakura:", text: "昼休み", expiresAt: Self.expiry), rev: 7, presence: .active))
     }
 
     @Test("名簿にいない人のステータスは、is_bot や profile_rev のない GET /api/users/{id}/profile の応答から読み、詳細の行に重ねる")
@@ -137,7 +138,7 @@ struct UserStatusTests {
             _ = try await harness.client.updateStatus(UserStatus(emoji: "", text: "外出", expiresAt: nil), baseRev: 4)
             Issue.record("古い版からの保存が成功しました")
         } catch let conflict as ProfileConflict {
-            #expect(conflict.profile == OwnProfile(status: UserStatus(emoji: "📅", text: "会議中", expiresAt: nil), rev: 5))
+            #expect(conflict.profile == OwnProfile(status: UserStatus(emoji: "📅", text: "会議中", expiresAt: nil), rev: 5, presence: .away))
         }
         // profile_conflict でない 409 は、ほかの拒否と同じに扱う。
         harness.stub { _ in (409, [:], Data(#"{"error":"something else"}"#.utf8)) }
@@ -236,6 +237,49 @@ struct UserStatusTests {
         workspace.applyOwnStatus(OwnProfile(status: .empty, rev: 6))
         #expect(workspace.selfPerson.status(at: .now) == nil)
         #expect(workspace.ownStatusRev == 6)
+    }
+
+    @Test("通知を押したときだけ開いた操作に数え、行き先を開くまでの再試行は数えない")
+    func notificationTapCountsOnlyOnce() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        workspace.presence.sceneChanged(active: true)
+        let launched = try #require(workspace.presence.lastActivity)
+        let target = try #require(PushDestination(payload: ["user_id": client.currentUser.id,
+                                                            "channel_id": "44444444-4444-4444-8444-444444444444"]))
+        try await Task.sleep(for: .milliseconds(20))
+        // 行き先を開く（接続の再開のたびの再試行を含む）だけでは、操作に数えない。
+        _ = await workspace.open(target)
+        _ = await workspace.open(target)
+        #expect(workspace.presence.lastActivity == launched)
+        // ほかのアカウントの通知を押しても数えない。
+        let other = try #require(PushDestination(payload: ["user_id": "55555555-5555-4555-8555-555555555555",
+                                                           "channel_id": "44444444-4444-4444-8444-444444444444"]))
+        workspace.notificationTapped(other)
+        #expect(workspace.presence.lastActivity == launched)
+        // 本人の通知を押したら数える。
+        workspace.notificationTapped(target)
+        #expect(try #require(workspace.presence.lastActivity) > launched)
+        workspace.shutdown()
+    }
+
+    @Test("遅れて届いた 409 の後は、その間に知った新しい版の値を示し、次の保存の版にする")
+    func lateConflictUsesNewestKnown() {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        let newer = UserStatus(emoji: "🍱", text: "昼休み", expiresAt: nil)
+        workspace.applyOwnStatus(OwnProfile(status: newer, rev: 6))
+        // 版 5 の 409 が、版 6 を知った後に届いた。
+        let late = OwnProfile(status: UserStatus(emoji: "🎧", text: "集中", expiresAt: nil), rev: 5, manualAway: true)
+        workspace.adoptOwnProfile(late)
+        let shown = workspace.newestOwnProfile(after: late)
+        #expect(shown.rev == 6)
+        #expect(shown.status == newer)
+        #expect(shown.manualAway == true)
+        #expect(workspace.ownStatusRev == 6)
+        // 409 の方が新しければ、その値と版を使う。
+        let fresh = OwnProfile(status: .empty, rev: 7)
+        #expect(workspace.newestOwnProfile(after: fresh) == fresh)
     }
 
     @Test("届いた行は版だけで判定し、保存の版以上の行がその保存と前の保存を確認する。受け入れた版より古い行は使わない")
@@ -396,6 +440,385 @@ struct UserStatusTests {
         #expect(workspace.selfPerson.status(at: .now) == text("D"))
     }
 
+    @Test("版を返さない旧 API（#1295 より前の契約）では base_rev を送らず、通知の一時停止の応答が遅れて届いても、ステータスを古い値に戻さない")
+    func presenceSaveKeepsStatus() async throws {
+        let client = PreviewChatClient()
+        // #1295 より前の旧 API: profile_rev を返さず、base_rev を未知の項目として拒否する。
+        client.presenceWithoutRev = true
+        client.previewStatus = text("A")
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.ownStatusLoad == .known }
+        await workspace.loadOwnProfile()
+        #expect(workspace.ownStatusLoad == .known)
+        #expect(workspace.ownStatusRev == nil)
+        // 通知の一時停止を先に送るが、応答（ステータス A を含み、版はない）が遅れる。
+        client.heldKinds = ["updateOwnPresence"]
+        let pause = Task { await workspace.presence.pauseNotifications(.hour1) }
+        try await waitUntil { !client.requests("updateOwnPresence").isEmpty }
+        client.heldKinds = []
+        try await save(text("B"), client, workspace)
+        let rev = workspace.ownStatusRev
+        #expect(workspace.selfPerson.status(at: .now) == text("B"))
+        client.heldRequests.removeAll()
+        // 版が分からないので base_rev を送らず、拒否されずに保存できる。
+        #expect(await pause.value == .saved)
+        // 在席の設定だけを反映し、ステータスと版は変えない。
+        #expect(workspace.presence.own.dndUntil != nil)
+        #expect(workspace.selfPerson.status(at: .now) == text("B"))
+        #expect(workspace.ownStatusRev == rev)
+        #expect(rev == nil)
+        #expect(await workspace.presence.setManualAway(true) == .saved)
+        #expect(client.previewManualAway)
+    }
+
+    @Test("名簿（Shape）で本人の版が進んだら、本人のプロフィールを 1 回読み、手動の離席・通知の設定と版をそろえる")
+    func shapeRevReadsOwnProfile() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        let reads = client.requests("ownStatus").count
+        #expect(workspace.presence.own.dndUntil == nil)
+        // 別の端末が通知を止めた。名簿には新しい版だけが届き、通知の設定は届かない。
+        let farFuture = Date(timeIntervalSince1970: 4_070_928_600)
+        client.previewDndUntil = farFuture
+        client.previewRev += 1
+        try await sync(workspace)
+        try await waitUntil { workspace.presence.own.dndUntil == farFuture }
+        #expect(workspace.presence.own.dndUntil == farFuture)
+        #expect(workspace.presence.settingsRev == client.previewRev)
+        #expect(client.requests("ownStatus").count == reads + 1)
+        // 同じ版の行が届き直しても読み直さない。
+        try await sync(workspace)
+        #expect(client.requests("ownStatus").count == reads + 1)
+        // 読んだ設定の版から保存できる。
+        let result = await workspace.presence.pauseNotifications(nil)
+        #expect(result == .saved)
+    }
+
+    @Test("セッションの最初の本人のプロフィールの取得中に名簿で新しい版が届いたら、その応答の後にもう 1 回読む")
+    func shapeRevDuringFirstRead() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        let reads = client.requests("ownStatus").count
+        client.heldKinds = ["ownStatus"]
+        let first = Task { await workspace.loadOwnProfile() }
+        try await waitUntil { client.requests("ownStatus").count == reads + 1 }
+        // 最初の取得の応答（読み始めた時点の版）が届く前に、別の端末が手動の離席にした。
+        client.previewManualAway = true
+        client.previewRev += 1
+        try await sync(workspace)
+        client.heldKinds = []
+        client.heldRequests.removeAll()
+        await first.value
+        try await waitUntil { workspace.presence.settingsRev == client.previewRev }
+        #expect(client.requests("ownStatus").count == reads + 2)
+        #expect(workspace.presence.settingsRev == client.previewRev)
+        #expect(workspace.presence.own.manualAway == true)
+    }
+
+    @Test("本人のプロフィールの取得は期限で失敗とし、応答を待たずに、待っている読み直しへ進む")
+    func ownProfileReadTimesOut() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        // 実際の期限は 15 秒。テストでは短くするが、下の名簿の同期（新しい版の通知）が期限より先に済む長さにする
+        // （先に期限が来ると、読んでいる間の新しい版を受け取らず、読み直しを確かめられない）。
+        workspace.ownProfileTimeout = .seconds(3)
+        let reads = client.requests("ownStatus").count
+        client.heldKinds = ["ownStatus"]
+        let first = Task { await workspace.loadOwnProfile() }
+        try await waitUntil { client.requests("ownStatus").count == reads + 1 }
+        // 最初の取得の応答が返らないうちに、別の端末が手動の離席にした。
+        client.previewManualAway = true
+        client.previewRev += 1
+        try await sync(workspace)
+        // 最初の取得は返らないまま。次の取得からは応答する。
+        client.heldKinds = []
+        // 最初の取得はまだ期限前（読み直しはまだ送っていない）。
+        #expect(client.requests("ownStatus").count == reads + 1)
+        await first.value
+        try await waitUntil { workspace.presence.settingsRev == client.previewRev }
+        #expect(client.requests("ownStatus").count == reads + 2)
+        #expect(workspace.presence.own.manualAway == true)
+        #expect(!workspace.ownProfileFailed)
+        client.heldRequests.removeAll()
+    }
+
+    @Test("名簿の新しい版による本人のプロフィールの読み直しに失敗しても、本人メニューから読み直せる")
+    func failedRereadCanRetry() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        #expect(!workspace.ownProfileFailed)
+        // 別の端末が通知を止め、名簿に新しい版が届くが、読み直しに失敗する。
+        let farFuture = Date(timeIntervalSince1970: 4_070_928_600)
+        client.previewDndUntil = farFuture
+        client.previewRev += 1
+        client.failingKinds.insert("ownStatus")
+        try await sync(workspace)
+        try await waitUntil { workspace.ownProfileFailed }
+        #expect(workspace.ownProfileFailed)
+        #expect(workspace.presence.own.dndUntil == nil)
+        // 本人メニュー（開いたとき・再読み込み）から読み直せる。
+        client.failingKinds.remove("ownStatus")
+        await workspace.loadOwnProfile()
+        #expect(!workspace.ownProfileFailed)
+        #expect(workspace.presence.own.dndUntil == farFuture)
+        #expect(workspace.presence.settingsRev == client.previewRev)
+    }
+
+    @Test("設定を読めた後でも、名簿の新しい版による読み直しに失敗したら、回線が戻ったときに読み直す")
+    func failedRereadRetriesOnReconnect() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        #expect(workspace.presence.own.profileKnown)
+        client.previewManualAway = true
+        client.previewRev += 1
+        client.failingKinds.insert("ownStatus")
+        try await sync(workspace)
+        try await waitUntil { workspace.ownProfileFailed }
+        #expect(workspace.presence.own.manualAway == false)
+        client.failingKinds.remove("ownStatus")
+        let reads = client.requests("ownStatus").count
+        workspace.connectionChanged(online: false)
+        workspace.connectionChanged(online: true)
+        try await waitUntil { workspace.presence.settingsRev == client.previewRev }
+        #expect(client.requests("ownStatus").count == reads + 1)
+        #expect(workspace.presence.own.manualAway == true)
+        #expect(!workspace.ownProfileFailed)
+    }
+
+    @Test("本人の設定を読んでいる間に回線が戻り、その取得が失敗したら、取得の後にもう 1 回だけ読む")
+    func reconnectDuringReadRetriesAfterFailure() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        client.failingKinds.insert("ownStatus")
+        await workspace.loadOwnProfile()
+        #expect(workspace.ownProfileFailed)
+        let reads = client.requests("ownStatus").count
+        client.heldKinds = ["ownStatus"]
+        let reading = Task { await workspace.reloadOwnProfileIfStale() }
+        try await waitUntil { client.requests("ownStatus").count == reads + 1 }
+        // 読んでいる間に回線が切れて戻った。その取得を待ち、ここでは重ねて読まない。
+        workspace.connectionChanged(online: false)
+        workspace.connectionChanged(online: true)
+        #expect(client.requests("ownStatus").count == reads + 1)
+        // 読んでいた取得が失敗した。回線は戻っているので、もう 1 回だけ読む。
+        client.heldKinds = []
+        client.heldRequests.removeAll()
+        await reading.value
+        try await waitUntil { client.requests("ownStatus").count == reads + 2 }
+        try await waitUntil { workspace.ownProfileFailed }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.requests("ownStatus").count == reads + 2)
+        client.failingKinds.remove("ownStatus")
+    }
+
+    @Test("本人の設定を読んでいる間に本人メニューを開き、その取得が失敗したら、取得の後にもう 1 回だけ読む")
+    func menuDuringReadRetriesAfterFailure() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        client.failingKinds.insert("ownStatus")
+        await workspace.loadOwnProfile()
+        #expect(workspace.ownProfileFailed)
+        let reads = client.requests("ownStatus").count
+        client.heldKinds = ["ownStatus"]
+        let reading = Task { await workspace.reloadOwnProfileIfStale() }
+        try await waitUntil { client.requests("ownStatus").count == reads + 1 }
+        // 読んでいる間に本人メニューをもう一度開いた。その取得を待ち、ここでは重ねて読まない。
+        let menu = Task { await workspace.reloadOwnProfileIfStale() }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(client.requests("ownStatus").count == reads + 1)
+        // 読んでいた取得が失敗した。メニューを開いた後も読めていないので、もう 1 回だけ読む。
+        client.heldKinds = []
+        client.heldRequests.removeAll()
+        await reading.value
+        await menu.value
+        try await waitUntil { client.requests("ownStatus").count == reads + 2 }
+        try await waitUntil { workspace.ownProfileFailed }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.requests("ownStatus").count == reads + 2)
+        client.failingKinds.remove("ownStatus")
+    }
+
+    @Test("設定を読めた後の、名簿の新しい版による読み直しの間に本人メニューを開き、その読み直しが失敗したら、もう 1 回だけ読む")
+    func menuDuringRereadRetriesAfterFailure() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        #expect(workspace.presence.own.profileKnown)
+        let reads = client.requests("ownStatus").count
+        client.failingKinds.insert("ownStatus")
+        client.heldKinds = ["ownStatus"]
+        client.previewManualAway = true
+        client.previewRev += 1
+        try await sync(workspace)
+        try await waitUntil { client.requests("ownStatus").count == reads + 1 }
+        // 読み直しの間に本人メニューを開いた。その取得を待ち、ここでは重ねて読まない。
+        let menu = Task { await workspace.reloadOwnProfileIfStale() }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(client.requests("ownStatus").count == reads + 1)
+        // 読み直しが失敗した。メニューを開いた後なので、もう 1 回だけ読む。
+        client.heldKinds = []
+        client.heldRequests.removeAll()
+        await menu.value
+        try await waitUntil { client.requests("ownStatus").count == reads + 2 }
+        try await waitUntil { workspace.ownProfileFailed }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.requests("ownStatus").count == reads + 2)
+        client.failingKinds.remove("ownStatus")
+    }
+
+    @Test("設定を読めた後の、名簿の新しい版による読み直しの間に回線が戻り、その読み直しが失敗したら、もう 1 回だけ読む")
+    func reconnectDuringRereadRetriesAfterFailure() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        #expect(workspace.presence.own.profileKnown)
+        let reads = client.requests("ownStatus").count
+        client.failingKinds.insert("ownStatus")
+        client.heldKinds = ["ownStatus"]
+        client.previewManualAway = true
+        client.previewRev += 1
+        try await sync(workspace)
+        try await waitUntil { client.requests("ownStatus").count == reads + 1 }
+        // 読み直しの間に回線が切れて戻った。その取得を待ち、ここでは重ねて読まない。
+        workspace.connectionChanged(online: false)
+        workspace.connectionChanged(online: true)
+        #expect(client.requests("ownStatus").count == reads + 1)
+        // 読み直しが失敗した。回線は戻っているので、もう 1 回だけ読む。
+        client.heldKinds = []
+        client.heldRequests.removeAll()
+        try await waitUntil { client.requests("ownStatus").count == reads + 2 }
+        try await waitUntil { workspace.ownProfileFailed }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.requests("ownStatus").count == reads + 2)
+        client.failingKinds.remove("ownStatus")
+    }
+
+    @Test("最初の本人のプロフィールの取得に失敗した後も、名簿の新しい版と回線の復帰で読み直し、それまで通知は「確認中…」と示す")
+    func firstReadFailureRereads() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        client.failingKinds.insert("ownStatus")
+        await workspace.loadOwnProfile()
+        #expect(workspace.ownProfileFailed)
+        #expect(workspace.presence.own.notifications == .unknown)
+        #expect(workspace.presence.own.notifications.label(now: .now) == "確認中…")
+        // 名簿で新しい版が届いたら、最初の取得が失敗していても読み直す。
+        client.failingKinds.remove("ownStatus")
+        let reads = client.requests("ownStatus").count
+        client.previewManualAway = true
+        client.previewRev += 1
+        try await sync(workspace)
+        try await waitUntil { workspace.presence.own.profileKnown }
+        #expect(client.requests("ownStatus").count == reads + 1)
+        #expect(workspace.presence.own.manualAway == true)
+        #expect(workspace.presence.own.notifications == .on)
+    }
+
+    @Test("最初の本人のプロフィールの取得に失敗した後、回線が戻ったら読み直す")
+    func reconnectRereadsOwnProfile() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        client.failingKinds.insert("ownStatus")
+        await workspace.loadOwnProfile()
+        #expect(workspace.ownProfileFailed)
+        client.failingKinds.remove("ownStatus")
+        let reads = client.requests("ownStatus").count
+        workspace.connectionChanged(online: false)
+        #expect(client.requests("ownStatus").count == reads)
+        workspace.connectionChanged(online: true)
+        try await waitUntil { workspace.presence.own.profileKnown }
+        #expect(client.requests("ownStatus").count == reads + 1)
+        #expect(!workspace.ownProfileFailed)
+    }
+
+    @Test("本人のプロフィールを読めなければ、在席・通知の一時停止を保存しない")
+    func presenceSaveNeedsOwnProfile() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        client.failingKinds.insert("ownStatus")
+        await workspace.loadOwnProfile()
+        #expect(workspace.ownProfileFailed)
+        #expect(!workspace.presence.own.profileKnown)
+        let result = await workspace.presence.pauseNotifications(.hour1)
+        #expect(result == .failed)
+        #expect(client.requests("updateOwnPresence").isEmpty)
+        // 読み直せたら、その版を添えて保存できる。
+        client.failingKinds.remove("ownStatus")
+        await workspace.loadOwnProfile()
+        #expect(workspace.presence.own.profileKnown)
+        let saved = await workspace.presence.pauseNotifications(.hour1)
+        #expect(saved == .saved)
+    }
+
+    @Test("本人のプロフィールを読んでいる間に名簿の版が何度進んでも、読み終えた後の 1 回にまとめる")
+    func shapeRevReadsAreCoalesced() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        let reads = client.requests("ownStatus").count
+        client.heldKinds = ["ownStatus"]
+        client.previewRev += 1
+        try await sync(workspace)
+        try await waitUntil { client.requests("ownStatus").count == reads + 1 }
+        // 読んでいる間に、さらに 2 回進む。
+        client.previewManualAway = true
+        client.previewRev += 1
+        try await sync(workspace)
+        client.previewRev += 1
+        try await sync(workspace)
+        #expect(client.requests("ownStatus").count == reads + 1)
+        client.heldKinds = []
+        client.heldRequests.removeAll()
+        try await waitUntil { client.requests("ownStatus").count == reads + 2 && workspace.presence.settingsRev == client.previewRev }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(client.requests("ownStatus").count == reads + 2)
+        #expect(workspace.presence.settingsRev == client.previewRev)
+        #expect(workspace.presence.own.manualAway == true)
+    }
+
+    @Test("この端末でステータスを保存した後も、通知の一時停止は保存の応答の版から保存でき、409 にならない")
+    func presenceSaveAfterOwnStatusSave() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        try await save(text("B"), client, workspace)
+        #expect(workspace.presence.settingsRev == client.previewRev)
+        let result = await workspace.presence.pauseNotifications(.hour1)
+        #expect(result == .saved)
+        #expect(client.previewDndUntil != nil)
+    }
+
+    @Test("本人のプロフィールの行は、受け入れた行より版が新しいときだけ使い、同じ版なら名簿の行を優先する")
+    func receivesNewerProfileRows() {
+        var tracker = OwnStatusTracker()
+        let shape = UserStatusRow(OwnProfile(status: text("A"), rev: 3))
+        tracker.receive(shape)
+        // 同じ版の本人のプロフィールでは、名簿の行を保つ。
+        let tie = tracker.receiveProfile(UserStatusRow(OwnProfile(status: text("A2"), rev: 3)))
+        #expect(!tie)
+        #expect(tracker.shown == shape)
+        // 古い版・版のない応答（旧 API）は使わない。
+        let older = tracker.receiveProfile(UserStatusRow(OwnProfile(status: text("Z"), rev: 2)))
+        let legacy = tracker.receiveProfile(UserStatusRow(OwnProfile(status: text("Z"), rev: nil)))
+        #expect(!older && !legacy)
+        #expect(tracker.shown == shape && tracker.rev == 3)
+        // 新しい版（ほかの端末のステータスを含む在席の保存の応答など）は、その値と版を使う。
+        let newer = UserStatusRow(OwnProfile(status: text("B"), rev: 5))
+        let accepted = tracker.receiveProfile(newer)
+        #expect(accepted)
+        #expect(tracker.shown == newer && tracker.rev == 5)
+        // まだ名簿に届いていない、より新しい保存は表示を保つ。
+        let saved = OwnProfile(status: text("C"), rev: 7)
+        tracker.saved(saved)
+        let between = tracker.receiveProfile(UserStatusRow(OwnProfile(status: text("B"), rev: 6)))
+        #expect(between)
+        #expect(tracker.shown == UserStatusRow(saved) && tracker.rev == 7)
+    }
+
     @Test("開いた後に別の端末で変わっていたら、保存は 409 になり、サーバーの今の値を使い、その版から保存し直せる")
     func adoptsConflictingProfile() async throws {
         let client = PreviewChatClient()
@@ -518,6 +941,61 @@ struct UserStatusTests {
         #expect(workspace.selfPerson.status(at: .now) == saved)
         await workspace.loadOwnStatusIfMissing()
         #expect(client.requests("ownStatus").count == 1)
+    }
+
+    @Test("名簿に本人の行がない間は、設定を読めた後でも、本人メニューを開いたときと回線が戻ったときに読み直す")
+    func ownRowMissingRereadsOnMenuAndReconnect() async throws {
+        let client = PreviewChatClient()
+        client.listsCurrentUser = false
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        await workspace.refresh()
+        try await waitUntil { workspace.ownRowMissing }
+        await workspace.loadOwnProfile()
+        #expect(workspace.presence.own.profileKnown)
+        let reads = client.requests("ownStatus").count
+        // 別の端末が手動の離席にした。名簿に本人の行がないので、版では知れない。
+        client.previewManualAway = true
+        client.previewRev += 1
+        await workspace.reloadOwnProfileIfStale()
+        #expect(client.requests("ownStatus").count == reads + 1)
+        #expect(workspace.presence.own.manualAway == true)
+        client.previewManualAway = false
+        client.previewRev += 1
+        workspace.connectionChanged(online: false)
+        workspace.connectionChanged(online: true)
+        try await waitUntil { workspace.presence.own.manualAway == false }
+        #expect(client.requests("ownStatus").count == reads + 2)
+        // 名簿に本人の行があれば、設定が分かっている間は読み直さない（名簿の版で知る）。
+        let listed = PreviewChatClient()
+        let listedWorkspace = try await loadedWorkspace(listed, text("A"))
+        await listedWorkspace.loadOwnProfile()
+        let listedReads = listed.requests("ownStatus").count
+        await listedWorkspace.reloadOwnProfileIfStale()
+        listedWorkspace.connectionChanged(online: false)
+        listedWorkspace.connectionChanged(online: true)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(listed.requests("ownStatus").count == listedReads)
+    }
+
+    @Test("名簿に本人の行があって設定を読めた後に、本人の行がなくなったら（最後のチャンネルを抜けた）、本人メニューを開いたときに読み直す")
+    func ownRowDisappearedRereads() async throws {
+        let client = PreviewChatClient()
+        let workspace = try await loadedWorkspace(client, text("A"))
+        await workspace.loadOwnProfile()
+        #expect(!workspace.ownRowMissing)
+        let reads = client.requests("ownStatus").count
+        // 名簿にある間は、設定が分かっていれば読み直さない（名簿の版で知る）。
+        await workspace.reloadOwnProfileIfStale()
+        #expect(client.requests("ownStatus").count == reads)
+        // 最後のチャンネルを抜けて、名簿から本人の行がなくなった。その後に別の端末が手動の離席にした。
+        client.listsCurrentUser = false
+        try await sync(workspace)
+        try await waitUntil { workspace.ownRowMissing }
+        client.previewManualAway = true
+        client.previewRev += 1
+        await workspace.reloadOwnProfileIfStale()
+        #expect(client.requests("ownStatus").count == reads + 1)
+        #expect(workspace.presence.own.manualAway == true)
     }
 
     @Test("本人のプロフィールを読めなければ、未設定ではなく失敗として編集を開かず、再読み込みで読み直す")
