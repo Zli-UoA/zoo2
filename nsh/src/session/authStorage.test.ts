@@ -121,3 +121,73 @@ test("does not write an old tab's token refresh or logout over another account",
     setDefaultSecretStore(null);
   }
 });
+
+test("claims a refresh token once across tabs and removes rotated auth after logout", async () => {
+  const storage = SecureStorage.memory({});
+  const store = new SecretStore(storage);
+  setDefaultSecretStore(store);
+  try {
+    const makeTab = () =>
+      createLoginAndPrefs({
+        browserLoginUrl: fakeSignal<string | null>(null),
+        deviceFlow: fakeSignal<null>(null),
+        loginBusy: fakeSignal(false),
+        loginPrefs: fakeSignal({
+          mode: "oidc",
+          oidc: {
+            apiBaseUrl: "https://zoo.test",
+            issuer: "https://account.zli.works/api/auth",
+            clientId: "client-1",
+            resource: "https://zoo.test/api",
+            scope: "openid profile offline_access",
+          },
+          dev: { apiBaseUrl: "http://localhost:8000", devUserId: "u1" },
+        }),
+        notice: fakeSignal<string | null>(null),
+        sessionState: createSessionMutableState(initialCallState),
+      });
+    const tab1 = makeTab();
+    const tab2 = makeTab();
+    const alice: OidcStoredAuth = {
+      ...oidc("u-alice", "alice-access-1", "alice-refresh-1"),
+      sessionId: "session-a",
+    };
+    const refreshed: OidcStoredAuth = {
+      ...alice,
+      tokens: {
+        ...alice.tokens,
+        access_token: "alice-access-2",
+        refresh_token: "alice-refresh-2",
+      },
+    };
+    await tab1.saveAuth(alice);
+    const claims = await Promise.all([
+      tab1.claimRefreshToken(alice),
+      tab2.claimRefreshToken(alice),
+    ]);
+    expect(claims).toEqual(["claimed", "unknown"]);
+    const marked = parseStoredAuth(await store.read(authStorageKey()));
+    expect(marked?.mode === "oidc" && marked.refreshTokenUnknown).toBe(true);
+    expect(marked?.mode === "oidc" && marked.tokens.refresh_token).toBe("alice-refresh-1");
+
+    // 交換結果の保存中にログアウトしても、ローテーション後の同じセッションを削除する。
+    const saving = tab1.saveAuth(refreshed, alice);
+    const removing = tab1.saveAuth(null, alice);
+    expect(await saving).toBe(true);
+    expect(await removing).toBe(true);
+    expect(await store.read(authStorageKey())).toBeNull();
+
+    // 別セッションのログインは更新結果・ログアウトのどちらでも上書き・削除しない。
+    const bob: OidcStoredAuth = {
+      ...oidc("u-bob", "bob-access", "bob-refresh"),
+      sessionId: "session-b",
+    };
+    await tab1.saveAuth(bob);
+    expect(await tab1.saveAuth(null, alice)).toBe(false);
+    expect(await tab1.saveAuth(refreshed, alice)).toBe(false);
+    const storedBob = parseStoredAuth(await store.read(authStorageKey()));
+    expect(storedBob?.mode === "oidc" && storedBob.tokens.refresh_token).toBe("bob-refresh");
+  } finally {
+    setDefaultSecretStore(null);
+  }
+});

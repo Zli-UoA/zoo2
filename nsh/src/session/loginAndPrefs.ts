@@ -1,6 +1,6 @@
 import { Storage } from "nsh";
-import { OidcTokenError, authStorageKey, parseStoredAuth, sameAuthSession, trimBaseUrl } from "../auth";
-import type { OidcSettings, StoredAuth } from "../auth";
+import { OidcTokenError, authStorageKey, parseStoredAuth, sameAuthForRemoval, sameAuthSession, trimBaseUrl } from "../auth";
+import type { OidcSettings, OidcStoredAuth, StoredAuth } from "../auth";
 import { BrowserAuthError } from "../browserAuth";
 import { secretStore } from "../secureStore";
 import { PREFS_KEY } from "./contract";
@@ -18,11 +18,14 @@ export interface LoginAndPrefsDeps {
   sessionState: SessionMutableState;
 }
 
+export type RefreshClaimResult = "claimed" | "unknown" | "stale" | "failed";
+
 export interface LoginAndPrefs {
   cancelPendingLogin: () => void;
   loginErrorMessage: (error: unknown) => string | null;
   savePrefs: () => Promise<void>;
   saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean>;
+  claimRefreshToken: (expected: OidcStoredAuth) => Promise<RefreshClaimResult>;
   cleanOidcSettings: (settings: OidcSettings) => OidcSettings;
 }
 
@@ -84,17 +87,20 @@ export function createLoginAndPrefs(deps: LoginAndPrefsDeps): LoginAndPrefs {
     }
   }
 
-  let authSaveQueue: Promise<void> = Promise.resolve();
-
   function saveAuth(next: StoredAuth | null, expected?: StoredAuth): Promise<boolean> {
-    const persist = async (): Promise<boolean> => {
+    return withAuthStorageLock(async () => {
       try {
         if (expected) {
           const raw = await secretStore().read(authStorageKey());
           const saved = parseStoredAuth(raw);
           // 別のタブでアカウントや接続が切り替わっていたら、旧セッションの
           // トークン更新結果やログアウトを共通の認証情報へ書き戻さない。
-          if (!saved || !sameAuthSession(saved, expected)) return false;
+          const matches =
+            saved &&
+            (next === null
+              ? sameAuthForRemoval(saved, expected)
+              : sameAuthSession(saved, expected));
+          if (!saved || !matches) return false;
         }
         if (next) {
           await secretStore().write(authStorageKey(), JSON.stringify(next));
@@ -106,14 +112,27 @@ export function createLoginAndPrefs(deps: LoginAndPrefsDeps): LoginAndPrefs {
         notice.set("Could not save the session");
         return false;
       }
-    };
-    // 更新結果の保存とログアウトの削除が並行しても、呼び出し順に保存先へ反映する。
-    const task = authSaveQueue.then(persist, persist);
-    authSaveQueue = task.then(
-      () => undefined,
-      () => undefined,
-    );
-    return task;
+    });
+  }
+
+  function claimRefreshToken(expected: OidcStoredAuth): Promise<RefreshClaimResult> {
+    return withAuthStorageLock(async () => {
+      try {
+        const raw = await secretStore().read(authStorageKey());
+        const saved = parseStoredAuth(raw);
+        if (!saved || !sameAuthSession(saved, expected)) return "stale";
+        if (saved.mode !== "oidc") return "stale";
+        if (saved.refreshTokenUnknown === true) return "unknown";
+        await secretStore().write(
+          authStorageKey(),
+          JSON.stringify({ ...saved, refreshTokenUnknown: true } satisfies OidcStoredAuth),
+        );
+        return "claimed";
+      } catch {
+        notice.set("Could not save the session");
+        return "failed";
+      }
+    });
   }
 
   function cleanOidcSettings(settings: OidcSettings): OidcSettings {
@@ -133,6 +152,34 @@ export function createLoginAndPrefs(deps: LoginAndPrefsDeps): LoginAndPrefs {
     loginErrorMessage,
     savePrefs,
     saveAuth,
+    claimRefreshToken,
     cleanOidcSettings,
   };
+}
+
+let authStorageQueue: Promise<void> = Promise.resolve();
+
+function withAuthStorageLock<T>(work: () => Promise<T>): Promise<T> {
+  const run = async (): Promise<T> => {
+    const locks = (
+      globalThis as {
+        navigator?: {
+          locks?: {
+            request?: (name: string, callback: () => Promise<T>) => Promise<T>;
+          };
+        };
+      }
+    ).navigator?.locks;
+    if (locks && typeof locks.request === "function") {
+      return await locks.request("works.zli.zoo.nsh.auth", work);
+    }
+    return await work();
+  };
+  // 同じタブ・プロセス内の呼び出し順を保ち、Web では Web Locks でタブ間も直列化する。
+  const task = authStorageQueue.then(run, run);
+  authStorageQueue = task.then(
+    () => undefined,
+    () => undefined,
+  );
+  return task;
 }

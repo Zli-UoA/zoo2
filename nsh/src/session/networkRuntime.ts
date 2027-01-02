@@ -8,6 +8,7 @@ import { ApiError, cacheStorageKey } from "./contract";
 import type { Phase, SendResult, Session } from "./contract";
 import { t } from "nsh/i18n";
 import type { Signal } from "nsh";
+import type { RefreshClaimResult } from "./loginAndPrefs";
 import type { SessionMutableState } from "./state";
 
 export class TransientAuthError extends Error {
@@ -52,6 +53,7 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
 
 export interface NetworkRuntimeDeps {
   auth: Signal<StoredAuth | null>;
+  claimRefreshToken: (expected: OidcStoredAuth) => Promise<RefreshClaimResult>;
   getCallController: () => CallController;
   cancelPendingLogin: () => void;
   getClearCachedState: () => (removeStorage: boolean) => void;
@@ -86,6 +88,7 @@ export interface NetworkRuntime {
 export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
   const {
     auth,
+    claimRefreshToken,
     getCallController,
     cancelPendingLogin,
     getClearCachedState,
@@ -168,7 +171,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
 
   let reauthTask: Promise<void> | null = null;
 
-  function requireReauthForUnknownRefresh(): Promise<void> {
+  function requireReauthForUnknownRefresh(removeStoredAuth = true): Promise<void> {
     if (reauthTask) return reauthTask;
     reauthTask = (async () => {
       if (!isCurrent()) return;
@@ -191,7 +194,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
       me.set(null);
       auth.set(null);
       void getNativePushController().setAccount(null);
-      if (logoutAuth) await saveAuth(null, logoutAuth);
+      if (logoutAuth && removeStoredAuth) await saveAuth(null, logoutAuth);
       cancelPendingLogin();
       phase.set("login");
       notice.set("Your session expired. Please sign in again.");
@@ -266,18 +269,13 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
             return "transient";
           }
           // 送信前に旧 token へ結果不明の印を保存し、送信中のクラッシュや再起動でも
-          // 同じ refresh token を自動再送しない。この保存は送信前なので中断・タイムアウト対象。
-          const marked: OidcStoredAuth = { ...sending, refreshTokenUnknown: true };
-          let markedSaved = false;
+          // 同じ refresh token を自動再送しない。印の取得はタブ間でも排他し、
+          // すでに印がある・保存できない場合は交換を開始しない。
+          let claim: RefreshClaimResult;
           try {
-            markedSaved = await saveAuth(marked, sending);
+            claim = await claimRefreshToken(sending);
           } catch {
-            markedSaved = false;
-          }
-          if (controller.signal.aborted) {
-            if (timedOut) return "transient";
-            if (!isCurrent()) return "expired";
-            continue;
+            claim = "failed";
           }
           if (!isCurrent()) return "expired";
           const latestAfterMark = auth();
@@ -288,7 +286,15 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
           ) {
             return "stale";
           }
-          if (!markedSaved) return "transient";
+          if (claim === "unknown") {
+            // 別タブが印を付けている。このタブは交換せずログイン画面へ移るが、
+            // 進行中の別タブの認証情報を消さない。
+            rememberUnknownRefreshToken(sending);
+            await requireReauthForUnknownRefresh(false);
+            return "transient";
+          }
+          if (claim === "stale") return "stale";
+          if (claim !== "claimed") return "transient";
           // ここから refresh token を送る。送信後は中断もタイムアウトもせず、
           // 応答を受け取って保存する（ローテーション済み token を失わない）。
           clearTimeout(timer);

@@ -66,6 +66,9 @@ function runtimeFor(
   saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean> = async () =>
     true,
   options: {
+    claimRefreshToken?: (
+      expected: OidcStoredAuth,
+    ) => Promise<"claimed" | "unknown" | "stale" | "failed">;
     phase?: Signal<Phase>;
     getPersistCache?: () => () => Promise<void>;
     setReauthCacheKey?: (key: string | null) => Promise<void>;
@@ -73,6 +76,7 @@ function runtimeFor(
 ) {
   return createNetworkRuntime({
     auth,
+    claimRefreshToken: options.claimRefreshToken ?? (async () => "claimed"),
     getCallController: () => ({ leave: () => {} }) as never,
     cancelPendingLogin: () => {},
     getClearCachedState: () => () => {},
@@ -111,6 +115,7 @@ test("hands interrupted pre-send discovery waiters to a new refresh attempt", as
   let firstSignal: AbortSignal | undefined;
   let resolveDiscovery: ((response: Response) => void) | null = null;
   let markerBeforeToken = false;
+  let claimCalls = 0;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = String(input);
@@ -130,9 +135,7 @@ test("hands interrupted pre-send discovery waiters to a new refresh attempt", as
     }
     if (url === discovery.tokenEndpoint) {
       tokenCalls += 1;
-      markerBeforeToken = saved.some(
-        (entry) => entry.mode === "oidc" && entry.refreshTokenUnknown === true,
-      );
+      markerBeforeToken = claimCalls > 0;
       return jsonResponse({
         access_token: "new-access",
         refresh_token: "new-refresh",
@@ -143,10 +146,20 @@ test("hands interrupted pre-send discovery waiters to a new refresh attempt", as
     throw new Error(`unexpected fetch: ${url}`);
   }) as typeof fetch;
   try {
-    const runtime = runtimeFor(auth, sessionState, async (next) => {
-      if (next) saved.push(next);
-      return true;
-    });
+    const runtime = runtimeFor(
+      auth,
+      sessionState,
+      async (next) => {
+        if (next) saved.push(next);
+        return true;
+      },
+      {
+        claimRefreshToken: async () => {
+          claimCalls += 1;
+          return "claimed";
+        },
+      },
+    );
 
     const first = runtime.refreshCurrentAuth();
     const second = runtime.refreshCurrentAuth();
@@ -165,11 +178,11 @@ test("hands interrupted pre-send discovery waiters to a new refresh attempt", as
     expect(await Promise.all([first, second])).toEqual([true, true]);
     expect(tokenCalls).toBe(1);
     expect(markerBeforeToken).toBe(true);
+    expect(claimCalls).toBe(1);
     expect(currentTokens(auth)?.access_token).toBe("new-access");
     expect(currentTokens(auth)?.refresh_token).toBe("new-refresh");
-    expect(saved).toHaveLength(2);
-    expect(saved[0]?.mode === "oidc" && saved[0].refreshTokenUnknown).toBe(true);
-    const savedTokens = saved[1]?.mode === "oidc" ? saved[1].tokens : null;
+    expect(saved).toHaveLength(1);
+    const savedTokens = saved[0]?.mode === "oidc" ? saved[0].tokens : null;
     expect(savedTokens?.refresh_token).toBe("new-refresh");
   } finally {
     globalThis.fetch = originalFetch;
@@ -234,9 +247,8 @@ test("finishes and saves a sent refresh token exchange despite interrupt", async
     expect(await first).toBe(true);
     expect(currentTokens(auth)?.access_token).toBe("new-access");
     expect(currentTokens(auth)?.refresh_token).toBe("new-refresh");
-    expect(saved).toHaveLength(2);
-    expect(saved[0]?.mode === "oidc" && saved[0].refreshTokenUnknown).toBe(true);
-    const savedTokens = saved[1]?.mode === "oidc" ? saved[1].tokens : null;
+    expect(saved).toHaveLength(1);
+    const savedTokens = saved[0]?.mode === "oidc" ? saved[0].tokens : null;
     expect(savedTokens?.refresh_token).toBe("new-refresh");
 
     expect(await runtime.refreshCurrentAuth()).toBe(true);
@@ -288,8 +300,7 @@ test("does not resend a refresh token after the exchange result becomes unknown"
     );
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(1);
-    expect(saved).toHaveLength(1);
-    expect(saved[0]?.mode === "oidc" && saved[0].refreshTokenUnknown).toBe(true);
+    expect(saved).toHaveLength(0);
     expect(auth()).toBeNull();
     expect(phase()).toBe("login");
     expect(persistCalls).toBe(1);
@@ -362,16 +373,16 @@ test("does not adopt or resend a rotated token when saving it fails", async () =
     let saveAttempts = 0;
     const runtime = runtimeFor(auth, sessionState, async () => {
       saveAttempts += 1;
-      return saveAttempts === 1;
+      return false;
     });
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(1);
-    expect(saveAttempts).toBe(3);
+    expect(saveAttempts).toBe(2);
     expect(auth()).toBeNull();
 
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(1);
-    expect(saveAttempts).toBe(3);
+    expect(saveAttempts).toBe(2);
     expect(auth()).toBeNull();
   } finally {
     globalThis.fetch = originalFetch;
@@ -441,12 +452,12 @@ test("does not restore a refresh result after logout or account switch while sav
       let saveCalls = 0;
       const runtime = runtimeFor(auth, sessionState, async () => {
         saveCalls += 1;
-        if (saveCalls === 2) auth.set(replacement);
+        if (saveCalls === 1) auth.set(replacement);
         return true;
       });
       expect(await runtime.refreshCurrentAuth()).toBe(false);
       expect(tokenCalls).toBe(1);
-      expect(saveCalls).toBe(2);
+      expect(saveCalls).toBe(1);
       expect(auth()).toBe(replacement);
     } finally {
       globalThis.fetch = originalFetch;
@@ -460,7 +471,7 @@ test("does not send a refresh request when the in-flight marker cannot be saved"
   sessionState.discovery = discovery;
   sessionState.discoveryIssuer = discovery.issuer;
   let tokenCalls = 0;
-  let saveAttempts = 0;
+  let claimCalls = 0;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: unknown) => {
     if (String(input) !== discovery.tokenEndpoint) {
@@ -475,15 +486,71 @@ test("does not send a refresh request when the in-flight marker cannot be saved"
     });
   }) as typeof fetch;
   try {
-    const runtime = runtimeFor(auth, sessionState, async () => {
-      saveAttempts += 1;
-      return false;
-    });
+    const runtime = runtimeFor(
+      auth,
+      sessionState,
+      async () => true,
+      {
+        claimRefreshToken: async () => {
+          claimCalls += 1;
+          return "failed";
+        },
+      },
+    );
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(0);
-    expect(saveAttempts).toBe(1);
+    expect(claimCalls).toBe(1);
     expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
     expect(auth()).not.toBeNull();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("does not send a refresh request when another tab already marked the token unknown", async () => {
+  const auth = fakeSignal<StoredAuth | null>(oidc("old-access", "old-refresh"));
+  const sessionState = createSessionMutableState(initialCallState);
+  sessionState.discovery = discovery;
+  sessionState.discoveryIssuer = discovery.issuer;
+  const phase = fakeSignal<Phase>("ready");
+  let tokenCalls = 0;
+  let claimCalls = 0;
+  let saveCalls = 0;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: unknown) => {
+    if (String(input) !== discovery.tokenEndpoint) {
+      throw new Error(`unexpected fetch: ${String(input)}`);
+    }
+    tokenCalls += 1;
+    return jsonResponse({
+      access_token: "new-access",
+      refresh_token: "new-refresh",
+      expires_in: 300,
+      token_type: "Bearer",
+    });
+  }) as typeof fetch;
+  try {
+    const runtime = runtimeFor(
+      auth,
+      sessionState,
+      async () => {
+        saveCalls += 1;
+        return true;
+      },
+      {
+        phase,
+        claimRefreshToken: async () => {
+          claimCalls += 1;
+          return "unknown";
+        },
+      },
+    );
+    expect(await runtime.refreshCurrentAuth()).toBe(false);
+    expect(tokenCalls).toBe(0);
+    expect(claimCalls).toBe(1);
+    expect(saveCalls).toBe(0);
+    expect(phase()).toBe("login");
+    expect(auth()).toBeNull();
   } finally {
     globalThis.fetch = originalFetch;
   }

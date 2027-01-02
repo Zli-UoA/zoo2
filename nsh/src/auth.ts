@@ -702,7 +702,7 @@ export function parseStoredAuth(raw: string | null): StoredAuth | null {
  * トークン更新中のアクセストークンや期限だけの違いは許すが、別アカウント・別接続・
  * ローテーション後の別セッションへの書き戻しは許さない。
  */
-export function sameAuthSession(saved: StoredAuth, expected: StoredAuth): boolean {
+function sameAuthBase(saved: StoredAuth, expected: StoredAuth): boolean {
   if (saved.mode !== expected.mode) return false;
   if (trimBaseUrl(saved.apiBaseUrl) !== trimBaseUrl(expected.apiBaseUrl)) return false;
   if (saved.mode === "dev" && expected.mode === "dev") {
@@ -717,11 +717,27 @@ export function sameAuthSession(saved: StoredAuth, expected: StoredAuth): boolea
   ) {
     return false;
   }
-  if (saved.userId !== expected.userId) return false;
+  return saved.userId === expected.userId;
+}
+
+export function sameAuthSession(saved: StoredAuth, expected: StoredAuth): boolean {
+  if (!sameAuthBase(saved, expected)) return false;
+  if (saved.mode !== "oidc" || expected.mode !== "oidc") return true;
   if (saved.tokens.refresh_token || expected.tokens.refresh_token) {
     return saved.tokens.refresh_token === expected.tokens.refresh_token;
   }
   return saved.tokens.access_token === expected.tokens.access_token;
+}
+
+/**
+ * ログアウトの削除対象を判定する。同じログインセッションなら、直前にローテーションされた
+ * トークンでも削除する。別アカウント・別セッションは削除しない。
+ */
+export function sameAuthForRemoval(saved: StoredAuth, expected: StoredAuth): boolean {
+  if (!sameAuthBase(saved, expected)) return false;
+  if (saved.mode !== "oidc" || expected.mode !== "oidc") return true;
+  if (saved.sessionId || expected.sessionId) return saved.sessionId === expected.sessionId;
+  return sameAuthSession(saved, expected);
 }
 
 /**
