@@ -253,6 +253,7 @@ export function ChannelSidebar(props: { session: Session }) {
   const createOpen = signal(false);
   const browserOpen = signal(false);
   const filter = signal<ChannelListFilter>("all");
+  let filterSelected = false;
   const collapsedSections = signal<Record<string, boolean>>({});
   const collapsedFolders = signal<Record<string, boolean>>({});
 
@@ -265,7 +266,7 @@ export function ChannelSidebar(props: { session: Session }) {
         const sections = parseBoolRecord(object.sections);
         const folders = parseBoolRecord(object.folders);
         const savedFilter = parseFilter(object.filter);
-        if (savedFilter) filter.set(savedFilter);
+        if (!filterSelected && savedFilter) filter.set(savedFilter);
         if (Object.keys(sections).length > 0) collapsedSections.set(sections);
         if (Object.keys(folders).length > 0) collapsedFolders.set(folders);
       } catch {
@@ -302,6 +303,7 @@ export function ChannelSidebar(props: { session: Session }) {
     persistUiState();
   };
   const selectFilter = (value: ChannelListFilter) => {
+    filterSelected = true;
     if (filter() === value) return;
     filter.set(value);
     persistUiState();

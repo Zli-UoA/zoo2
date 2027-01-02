@@ -464,6 +464,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     loadingOlder: boolean;
     historyRequestId: number;
     historyAbort: AbortController | null;
+    historyChangedKeys: Set<string> | null;
   }
 
   function publishOlderState(context: ActiveMessageContext) {
@@ -484,6 +485,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     context.historyRequestId += 1;
     context.historyAbort?.abort();
     context.historyAbort = null;
+    context.historyChangedKeys = null;
     context.historyCursor = null;
     context.historyInitialized = false;
     context.hasOlder = false;
@@ -584,6 +586,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     context: ActiveMessageContext,
     entry: SubsetEntry,
     supplemental = true,
+    rebuild = true,
   ): Message | null {
     if (
       !isCurrent() ||
@@ -612,8 +615,10 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       context.stream.seedRow(entry.key, entry.row);
     }
     if (pendingSends()[message.id]) removePendingRecord(message.id, false);
-    rebuildMessages();
-    schedulePersist();
+    if (rebuild) {
+      rebuildMessages();
+      schedulePersist();
+    }
     return message;
   }
 
@@ -685,14 +690,16 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
     context.loadingOlder = true;
     const requestId = ++context.historyRequestId;
     const controller = new AbortController();
+    const changedDuringFetch = new Set<string>();
     context.historyAbort = controller;
+    context.historyChangedKeys = changedDuringFetch;
     publishOlderState(context);
     try {
       const entries = await fetchSubset(
         context,
         {
           where:
-            "deleted_at IS NULL AND parent_id IS NULL AND (created_at < $1 OR (created_at = $1 AND id < $2))",
+            "deleted_at IS NULL AND parent_id IS NULL AND created_at <= $1 AND (created_at < $1 OR (created_at = $1 AND id < $2))",
           params: { "1": cursor.createdAt, "2": cursor.id },
           orderBy: "created_at DESC, id DESC",
           limit: MESSAGE_PAGE_SIZE + 1,
@@ -717,8 +724,13 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
         );
       });
       const page = valid.slice(0, MESSAGE_PAGE_SIZE);
-      for (const entry of page) {
-        applySubsetEntry(context, entry, false);
+      const applied = page.filter((entry) => {
+        const message = entry.message!;
+        if (changedDuringFetch.has(message.id)) return false;
+        return entry.key === null || !changedDuringFetch.has(entry.key);
+      });
+      for (const entry of applied) {
+        applySubsetEntry(context, entry, false, false);
       }
       const last = page[page.length - 1]?.message;
       if (last && last.created_at) {
@@ -727,6 +739,13 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       context.hasOlder = valid.length > MESSAGE_PAGE_SIZE;
       context.loadingOlder = false;
       context.historyAbort = null;
+      if (context.historyChangedKeys === changedDuringFetch) {
+        context.historyChangedKeys = null;
+      }
+      if (applied.length > 0) {
+        rebuildMessages();
+        schedulePersist();
+      }
       publishOlderState(context);
     } catch {
       if (
@@ -739,9 +758,15 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
       }
       context.loadingOlder = false;
       context.historyAbort = null;
+      if (context.historyChangedKeys === changedDuringFetch) {
+        context.historyChangedKeys = null;
+      }
       publishOlderState(context);
     } finally {
       if (context.historyAbort === controller) context.historyAbort = null;
+      if (context.historyChangedKeys === changedDuringFetch) {
+        context.historyChangedKeys = null;
+      }
     }
   }
 
@@ -821,12 +846,37 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
               orderBy: "created_at DESC, id DESC",
               limit: MESSAGE_PAGE_SIZE,
             },
+            onReconnect: () => {
+              if (!isCurrent()) return;
+              const historyContext = activeMessageContext;
+              if (
+                !historyContext ||
+                historyContext.channelId !== channelId ||
+                historyContext.generation !== sessionState.messageGeneration ||
+                !historyContext.loadingOlder
+              ) {
+                return;
+              }
+              historyContext.historyRequestId += 1;
+              historyContext.historyAbort?.abort();
+              historyContext.historyAbort = null;
+              historyContext.historyChangedKeys = null;
+              historyContext.loadingOlder = false;
+              publishOlderState(historyContext);
+              void loadOlderMessages();
+            },
           }
         : {}),
       onBatch: (batch) => {
         if (!isCurrent()) return;
         if (kind === "messages") {
           if (generation !== sessionState.messageGeneration) return;
+          const messageContext =
+            activeMessageContext &&
+            activeMessageContext.channelId === channelId &&
+            activeMessageContext.generation === generation
+              ? activeMessageContext
+              : null;
           if (batch.reset) {
             const preservedRows = [...messageRows.values()].filter(
               (message) => message.pending !== undefined || optimisticIds.has(message.id),
@@ -842,13 +892,25 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
             keys.clear();
             pruned = false;
             reloadThreadAfterReset = true;
-            const context = activeMessageContext;
-            if (context && context.channelId === channelId) resetHistory(context);
+            if (messageContext) resetHistory(messageContext);
+          }
+          const historyChangedKeys = messageContext?.historyChangedKeys ?? null;
+          if (historyChangedKeys) {
+            for (const key of batch.ignoredUpdateKeys ?? []) {
+              if (key) historyChangedKeys.add(key);
+            }
           }
           let changed = batch.reset;
           let pendingChanged = false;
           for (const change of batch.changes) {
             changed = true;
+            if (historyChangedKeys) {
+              historyChangedKeys.add(change.key);
+              const mappedId = keys.get(change.key);
+              if (mappedId) historyChangedKeys.add(mappedId);
+              const rowId = change.row ? asString(change.row.id) : null;
+              if (rowId) historyChangedKeys.add(rowId);
+            }
             if (change.op === "delete") {
               const messageId = keys.get(change.key) ?? change.key;
               keys.delete(change.key);
@@ -885,14 +947,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
             }
             pruned = true;
           }
-          const context = activeMessageContext;
-          if (
-            context &&
-            context.channelId === channelId &&
-            context.generation === generation &&
-            !context.historyInitialized &&
-            batch.upToDate
-          ) {
+          if (messageContext && !messageContext.historyInitialized && batch.upToDate) {
             let count = 0;
             let oldest: Message | null = null;
             for (const id of seen) {
@@ -908,14 +963,14 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
               count += 1;
               if (!oldest || isOlderMessage(message, oldest)) oldest = message;
             }
-            context.historyInitialized = true;
-            context.historyCursor =
+            messageContext.historyInitialized = true;
+            messageContext.historyCursor =
               oldest && oldest.created_at
                 ? { createdAt: oldest.created_at, id: oldest.id }
                 : null;
-            context.hasOlder =
-              count >= MESSAGE_PAGE_SIZE && context.historyCursor !== null;
-            publishOlderState(context);
+            messageContext.hasOlder =
+              count >= MESSAGE_PAGE_SIZE && messageContext.historyCursor !== null;
+            publishOlderState(messageContext);
           }
           if (changed) rebuildMessages();
           if (batch.upToDate) {
@@ -974,6 +1029,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
         loadingOlder: false,
         historyRequestId: 0,
         historyAbort: null,
+        historyChangedKeys: null,
       };
       activeMessageContext = context;
       signalForStream.addEventListener(
@@ -982,6 +1038,7 @@ export function createShapeRuntime(deps: ShapeRuntimeDeps): ShapeRuntime {
           context.historyRequestId += 1;
           context.historyAbort?.abort();
           context.historyAbort = null;
+          context.historyChangedKeys = null;
           if (activeMessageContext === context) activeMessageContext = null;
         },
         { once: true },

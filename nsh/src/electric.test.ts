@@ -162,6 +162,21 @@ test("handles changes_only, subset seeds, retainRows and must-refetch", () => {
     content: "updated",
   });
 
+  const unheld = state.receive(
+    200,
+    responseHeaders({ "electric-offset": "0_2" }),
+    parseElectricMessages([
+      {
+        headers: { operation: "update" },
+        key: "m-unheld",
+        value: { content: "partial" },
+      },
+    ]),
+  );
+  expect(unheld.batch.changes).toEqual([]);
+  expect(unheld.batch.ignoredUpdateKeys).toEqual(["m-unheld"]);
+  expect(state.currentRows().has("m-unheld")).toBe(false);
+
   const refetched = state.receive(
     200,
     responseHeaders({}),
@@ -564,4 +579,61 @@ test("ShapeStream reconnect retries immediately when a suspended fetch ignores a
   await Promise.resolve();
   expect(stream.currentHandle()).toBe("handle-1");
   expect(stream.currentOffset()).toBe("1_0");
+});
+
+test("ShapeStream applies a batch that resolved just before reconnect", async () => {
+  const controller = new AbortController();
+  const batches: ShapeBatch[] = [];
+  let stream: ShapeStream | null = null;
+  let calls = 0;
+  const fetchImpl: ElectricFetch = () => {
+    calls += 1;
+    if (calls === 1) {
+      return Promise.resolve(
+        fakeResponse(200, {
+          headers: {
+            "electric-handle": "h1",
+            "electric-offset": "0_1",
+            "electric-up-to-date": "",
+          },
+          body: [insertMessage("c1", { id: "c1", content: "from first batch" })],
+        }),
+      );
+    }
+    return Promise.resolve(
+      fakeResponse(200, {
+        headers: {
+          "electric-handle": "h1",
+          "electric-offset": "0_2",
+          "electric-up-to-date": "",
+        },
+        body: [],
+      }),
+    );
+  };
+  stream = new ShapeStream({
+    url: "https://zoo.test/api/shapes/channels",
+    headers: async () => ({}),
+    fetch: fetchImpl,
+    onBatch: (batch) => {
+      batches.push(batch);
+      if (batches.length === 2) controller.abort();
+    },
+    onUnauthorized: async () => false,
+    signal: controller.signal,
+  });
+  const state = (stream as unknown as { state: ShapeState }).state;
+  const receive = state.receive.bind(state);
+  state.receive = (...args) => {
+    const result = receive(...args);
+    // The response is applied, then reconnect runs before the stream loop resumes.
+    queueMicrotask(() => queueMicrotask(() => stream?.reconnect()));
+    return result;
+  };
+  await stream.run();
+  expect(batches).toHaveLength(2);
+  expect(batches[0]?.changes[0]?.row).toEqual({
+    id: "c1",
+    content: "from first batch",
+  });
 });

@@ -114,7 +114,7 @@ test("loads older messages with the active shape connection's subset snapshot", 
   expect(historyRequests).toHaveLength(1);
   const history = historyRequests[0]!;
   expect(history.searchParams.get("subset__where")).toBe(
-    "deleted_at IS NULL AND parent_id IS NULL AND (created_at < $1 OR (created_at = $1 AND id < $2))",
+    "deleted_at IS NULL AND parent_id IS NULL AND created_at <= $1 AND (created_at < $1 OR (created_at = $1 AND id < $2))",
   );
   expect(history.searchParams.get("subset__order_by")).toBe("created_at DESC, id DESC");
   expect(history.searchParams.get("subset__limit")).toBe("51");
@@ -181,4 +181,104 @@ test("reconnects an active channel's message stream when the app returns from th
   await app.setLifecycle("active");
   await app.waitFor("text:hello from shape");
   expect(messageRequests).toBeGreaterThanOrEqual(2);
+});
+
+test("drops older rows that live edits or deletes changed while the page was loading", async () => {
+  const liveWaiters: ((response: unknown) => void)[] = [];
+  let resolveHistory: ((response: unknown) => void) | null = null;
+  let historyRequests = 0;
+  const routes = baseRoutes({
+    "GET https://zoo.test/api/shapes/*": (request: StubRequest) => {
+      const url = new URL(request.url);
+      if (url.pathname !== "/api/shapes/messages") return channelShape(request);
+      if (url.searchParams.get("live") === "true") {
+        return new Promise((resolve) => liveWaiters.push(resolve));
+      }
+      if ((url.searchParams.get("subset__where") ?? "").includes("created_at < $1")) {
+        historyRequests += 1;
+        return new Promise((resolve) => {
+          resolveHistory = resolve;
+        });
+      }
+      return historyShape(request);
+    },
+  });
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth },
+    network: routes,
+    width: 1080,
+    height: 3000,
+  });
+  await app.waitFor("text:general");
+  await app.press("id:channel-c1");
+  await app.waitFor("text:old message 60");
+  await app.waitUntil(() => liveWaiters.length > 0);
+  await app.waitUntil(() => historyRequests === 1);
+
+  // 取得中に、まだ読み込んでいない古い行を編集・削除する。
+  liveWaiters.shift()!(
+    shapeResponse([
+      {
+        headers: { operation: "update" },
+        key: "public.messages:m010",
+        value: { content: "edited while loading" },
+      },
+      { headers: { operation: "delete" }, key: "public.messages:m008" },
+    ]),
+  );
+  await app.wait(30);
+
+  const older = historyRows
+    .filter((row) => row.created_at < stamp(11) || (row.created_at === stamp(11) && row.id < "m011"))
+    .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
+    .map((row) => insert(`public.messages:${row.id}`, row));
+  resolveHistory!(shapeResponse(older));
+  await app.wait(100);
+  for (let index = 0; index < 10 && !app.shows("text:old message 01"); index += 1) {
+    await app.scroll("id:message-list", -600);
+  }
+  expect(app.shows("text:old message 01")).toBe(true);
+  expect(app.shows("text:old message 09")).toBe(true);
+  expect(app.shows("text:old message 10")).toBe(false);
+  expect(app.shows("text:old message 08")).toBe(false);
+  expect(app.shows("text:edited while loading")).toBe(false);
+  expect(historyRequests).toBe(1);
+});
+
+test("retries an in-flight older page fetch when the app returns from the background", async () => {
+  let historyRequests = 0;
+  const routes = baseRoutes({
+    "GET https://zoo.test/api/shapes/*": (request: StubRequest) => {
+      const url = new URL(request.url);
+      if (url.pathname !== "/api/shapes/messages") return channelShape(request);
+      if ((url.searchParams.get("subset__where") ?? "").includes("created_at < $1")) {
+        historyRequests += 1;
+        if (historyRequests === 1) {
+          return { ...shapeResponse([]), delay: 60000 };
+        }
+      }
+      return historyShape(request);
+    },
+  });
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: { "zoo.nsh.auth": auth },
+    network: routes,
+    width: 1080,
+    height: 3000,
+  });
+  await app.waitFor("text:general");
+  await app.press("id:channel-c1");
+  await app.waitFor("text:old message 60");
+  await app.waitUntil(() => historyRequests === 1);
+
+  await app.setLifecycle("background");
+  await app.setLifecycle("active");
+  await app.waitUntil(() => historyRequests >= 2);
+  await app.wait(100);
+  for (let index = 0; index < 10 && !app.shows("text:old message 01"); index += 1) {
+    await app.scroll("id:message-list", -600);
+  }
+  expect(app.shows("text:old message 01")).toBe(true);
 });

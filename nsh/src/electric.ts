@@ -49,6 +49,8 @@ export interface ShapeStreamOptions {
   changesOnly?: boolean;
   /** Fetches the latest bounded window with a subset snapshot before following live changes. */
   snapshot?: ShapeSnapshotOptions;
+  /** Called when reconnect() interrupts the stream, so pending subset requests can be retried too. */
+  onReconnect?: () => void;
   /** Transport override for tests. */
   fetch?: ElectricFetch;
 }
@@ -137,6 +139,7 @@ export class ShapeStream {
     if (this.options.signal.aborted) return;
     this.reconnecting = true;
     this.wakeController.abort();
+    this.options.onReconnect?.();
   }
 
   private async runWithWake<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -231,7 +234,6 @@ export class ShapeStream {
             const batch = await this.runWithWake((wakeSignal) =>
               this.nextSnapshot(this.options.snapshot!, wakeSignal),
             );
-            if (this.reconnecting) continue;
             if (batch.reset) {
               this.options.onBatch(batch);
               continue;
@@ -243,7 +245,6 @@ export class ShapeStream {
             continue;
           }
           const batch = await this.runWithWake((wakeSignal) => this.nextBatch(wakeSignal));
-          if (this.reconnecting) continue;
           backoff = 500;
           if (batch.reset && this.options.snapshot) snapshotPending = true;
           this.options.onBatch(batch);
