@@ -2213,6 +2213,9 @@ mod tests {
     #[tokio::test]
     async fn a_status_save_answer_outdates_heartbeats_already_in_flight() {
         let (mut app, _events) = super::super::tests::api_test_app("http://127.0.0.1:9");
+        // A heartbeat is in flight (sent now, asking for the full lease).
+        let now = SystemTime::now();
+        assert!(app.own.heartbeat.start(now).is_some());
         let generation = app.own.generation;
         // Another device set manual away; the status save answers it.
         app.learn_own_profile(
@@ -2222,8 +2225,9 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(app.own.manual_away, Some(true));
-        // A heartbeat sent before that answers from before the change.
-        app.finish_heartbeat(generation, None, Ok(beat("active", None)));
+        // A heartbeat sent before that answers from before the change, within its lease.
+        app.finish_heartbeat(generation, Some((now, 90)), Ok(beat("active", None)));
+        assert!(app.own.heartbeat.answered_in_time());
         assert_eq!(app.own.manual_away, Some(true));
         assert_eq!(app.own.presence, Some(Presence::Away));
     }
