@@ -203,10 +203,10 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/Zli-UoA/zoo2
             org.opencontainers.image.revision=${{ needs.plan.outputs.sha }}
-          # backend は buildkit-cache-dance で Cargo の cache mount を再利用しており、毎回 COPY が変わるため
-          # type=gha のレイヤーキャッシュ保存は再利用されない blob を増やして 10 GiB 上限を圧迫する（infra/compose.ci-cache.yaml と同じ方針）。
-          cache-from: ${{ matrix.component != 'backend' && format('type=gha,scope={0}', matrix.component) || '' }}
-          cache-to: ${{ !inputs.preview_pr && matrix.component != 'backend' && format('type=gha,mode=max,ignore-error=true,scope={0}', matrix.component) || '' }}
+          # backend・zoobot は Rust の cache mount でビルドしており、毎回 COPY が変わるため
+          # type=gha のレイヤーキャッシュ保存は巨大な中間層を増やして 10 GiB 上限を圧迫する（infra/compose.ci-cache.yaml と同じ方針）。
+          cache-from: ${{ matrix.component != 'backend' && matrix.component != 'zoobot' && format('type=gha,scope={0}', matrix.component) || '' }}
+          cache-to: ${{ !inputs.preview_pr && matrix.component != 'backend' && matrix.component != 'zoobot' && format('type=gha,mode=max,ignore-error=true,scope={0}', matrix.component) || '' }}
           build-args: |
             VITE_API_BASE_URL=
             ZOO_BUILD_SHA=${{ needs.plan.outputs.sha }}

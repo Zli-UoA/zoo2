@@ -203,11 +203,12 @@ iOS の `capture`・`unit` でも同様に `.github/actions/ios-crypto-xcframewo
 
 GitHub Actions のリポジトリキャッシュ上限（10 GiB）を超えると LRU で Rust・Docker・Playwright のキャッシュが退避され、コールドビルドが連鎖します。これを防ぐため、次のルールを守ります。
 
-- `ci-android.yaml` の `android` では `setup-gradle` の `gradle-home-cache-excludes` で `caches/*/transforms`・`caches/transforms-*`・`wrapper/dists` を除外し、`publish-main` は `cache-read-only: true` として `android` のキャッシュを読むだけにします。Gradle は `org.gradle.parallel=true`（`org.gradle.workers.max=2` でメモリ上限を維持）と `--no-watch-fs` で実行します。
-- `cd-images.yaml`・`ci-backend.yaml`・`ci-zoobot.yaml` の `backend` Docker ビルドは共通の `rust-image-*` キーで `buildkit-cache-dance` のみを使い、`type=gha` レイヤーキャッシュを書き出しません。`ci-frontend.yaml` と `cd-images.yaml`（本番・Preview）の frontend レイヤーキャッシュは共通の `scope=frontend` を使います。
-- `tauri-cli`・`wasm-bindgen-cli`・`cargo-ndk`・Linux 用 `mold` リンカー（`flake.nix` の `nixpkgs` と版をそろえた `2.42.1`）は公式リリースのビルド済みバイナリーを SHA-256 検証付きで取得します（`wasm-bindgen-cli`・`cargo-ndk` は固定版と対応アーキテクチャ以外の組み合わせで `cargo install --locked` へフォールバックし、固定版のハッシュ不一致では失敗します）。
-- Linux の Rust CI ジョブは `.github/actions/setup-mold` で、対象ターゲットに `mold` を設定し、`CARGO_PROFILE_DEV_DEBUG=line-tables-only` を使います。`infra/Dockerfile-backend-deploy` は Dockerfile 内で `mold` をインストールし、`--release` でビルドします。`ci-tui.yaml` は 4 クレートで `CARGO_TARGET_DIR` を共有します。
-- `ci-sfu-bridge.yaml`（Go）・`terraform-r2.yaml`（OpenTofu プラグイン）・`ci-rpc.yaml`（RPC 生成器）の依存キャッシュは、`main` のみ保存し、PR は読み取り専用で再利用します。
+- `ci-android.yaml` の `android` では `setup-gradle` の `gradle-home-cache-excludes` で `caches/*/transforms`・`caches/transforms-*`・`wrapper/dists` を除外し、`Save Gradle wrapper distribution` の保存も `main` に限定します。`publish-main` は `cache-read-only: true` として `android` のキャッシュを読むだけにします。Gradle は `org.gradle.parallel=true`（`org.gradle.workers.max=2` でメモリ上限を維持）と `--no-watch-fs` で実行します。
+- `cd-images.yaml`・`ci-backend.yaml`・`ci-zoobot.yaml` の `backend` Docker ビルドは共通の `rust-image-*` キーで `buildkit-cache-dance` のみを使い、`backend` と `zoobot` は `type=gha` レイヤーキャッシュを書き出しません。`ci-frontend.yaml` と `cd-images.yaml`（本番・Preview）の frontend レイヤーキャッシュは共通の `scope=frontend` を使い、`infra/Dockerfile-frontend-deploy` の `crypto-wasm`・`deepfilter-wasm`・`nsh-web` 段では `--mount=type=cache` の併用と中間 `target/`・`.nsh/`・`upstream/` の削除によって巨大なビルド成果物をレイヤーへ残さないようにします。
+- `tauri-cli`・`wasm-bindgen-cli`・`cargo-ndk`・Linux 用 `mold` リンカー（`flake.nix` の `nixpkgs` と版をそろえた `2.42.1`）・`ci-nsh.yaml` の `nsh` CLI（`flake.nix`・`infra/Dockerfile-frontend-deploy` と版をそろえた `0.12.0`）は公式リリースのビルド済みバイナリーを SHA-256 検証付きで取得します（`wasm-bindgen-cli`・`cargo-ndk` は固定版と対応アーキテクチャ以外の組み合わせで `cargo install --locked` へフォールバックし、固定版のハッシュ不一致では失敗します）。
+- Linux の Rust CI ジョブ（`ci-nsh.yaml` を含む）は `.github/actions/setup-mold` で、対象ターゲットに `mold` を設定し、`CARGO_PROFILE_DEV_DEBUG=line-tables-only` を使います。`infra/Dockerfile-backend-deploy` は Dockerfile 内で `mold` をインストールし、`--release` でビルドします。`ci-tui.yaml` は 4 クレートで `CARGO_TARGET_DIR` を共有します。
+- `ariga/setup-atlas` を使う全ワークフローは `flake.nix` の `nixpkgs` と同じ `version: v1.3.0` に固定し、日次 canary によるキャッシュ重複を防ぎます。
+- `ci-sfu-bridge.yaml`（Go）・`terraform-r2.yaml`（OpenTofu プラグイン）・`ci-rpc.yaml`（RPC 生成器）・`ci-nsh.yaml`（`nsh/ext/zoo-native` の Rust 依存）の依存キャッシュは、`main` のみ保存し、PR は読み取り専用で再利用します。
 
 ## ケースとパッケージ依存による選別
 

@@ -12,6 +12,7 @@ on:
       - "flake.lock"
       - "rust-toolchain.toml"
       - ".cargo/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/ci-nsh.yaml"
       - ".github/scripts/ci-changes.mjs"
       - ".github/scripts/nsh-release-version.py"
@@ -27,6 +28,7 @@ on:
       - "flake.lock"
       - "rust-toolchain.toml"
       - ".cargo/**"
+      - ".github/actions/setup-mold/**"
       - ".github/workflows/ci-nsh.yaml"
       - ".github/scripts/ci-changes.mjs"
       - ".github/scripts/nsh-release-version.py"
@@ -41,21 +43,79 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CC_wasm32_unknown_unknown: clang
+      AR_wasm32_unknown_unknown: llvm-ar
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install Nix
-        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Read Rust toolchain
+        id: rust-toolchain
+        run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          extra_nix_config: |
-            experimental-features = nix-command flakes
+          toolchain: ${{ steps.rust-toolchain.outputs.channel }}
+          targets: wasm32-unknown-unknown
+      - name: Setup mold linker
+        uses: ./.github/actions/setup-mold
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          workspaces: nsh/ext/zoo-native
+          shared-key: nsh-ci
+      # flake.nix の default シェル展開（約 24 分）を避け、Dockerfile-frontend-deploy・flake.nix と
+      # 同じ固定版の NSH CLI（SHA-256 検証付き）と Linux GTK4/LLVM 依存だけを直接入れる。
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang llvm lld pkg-config \
+            libgtk-4-dev libgraphene-1.0-dev libharfbuzz-dev libepoxy-dev libcairo2-dev \
+            libpango1.0-dev libgdk-pixbuf-2.0-dev libglib2.0-dev libvulkan-dev
+      - name: Install NSH CLI
+        run: |
+          set -euo pipefail
+          # flake.nix（nshVersion）および infra/Dockerfile-frontend-deploy（NSH_VERSION）と版をそろえる。
+          version="0.12.0"
+          case "${{ runner.arch }}" in
+            X64)
+              asset="nsh-linux-x86_64.tar.gz"
+              sha256="51bfac1ad4a0cda659142aa786fb90de2f141ef26c8c93571348c13a9a693cb0"
+              ;;
+            ARM64)
+              asset="nsh-linux-arm64.tar.gz"
+              sha256="f944b07238214d1e625d49dde7a15652d838f759e44524fbe62a3a9ba0d3cbf3"
+              ;;
+            *)
+              echo "Unsupported architecture for NSH CLI: ${{ runner.arch }}" >&2
+              exit 1
+              ;;
+          esac
+          archive="$RUNNER_TEMP/$asset"
+          curl -fsSL --retry 3 "https://github.com/longbridge/nsh/releases/download/v${version}/${asset}" -o "$archive"
+          printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          install_dir="$HOME/.local/nsh"
+          rm -rf "$install_dir"
+          mkdir -p "$install_dir"
+          tar -xzf "$archive" -C "$install_dir" --strip-components=1
+          rm -f "$archive"
+          echo "$install_dir/bin" >> "$GITHUB_PATH"
+          "$install_dir/bin/nsh" --version
       - name: Check and test NSH
-        run: nix develop -c bash -euo pipefail -c 'cd nsh && nsh check && nsh test'
+        run: |
+          cd nsh
+          nsh check
+          nsh test
       - name: Test release version guard
         run: python3 .github/scripts/nsh-release-version.test.py
       - name: Package NSH Web
-        run: nix develop -c bash -euo pipefail -c 'cd nsh && nsh package --target web'
+        run: |
+          cd nsh
+          nsh package --target web
       - name: Test NSH TUI
-        run: nix develop -c make nsh-tui-test
+        run: make nsh-tui-test
