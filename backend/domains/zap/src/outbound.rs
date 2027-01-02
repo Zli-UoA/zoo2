@@ -1,9 +1,13 @@
 use super::{Error, HumanAccounts, OutboundAuthorization, https_url, invalid};
 use futures_util::{SinkExt, Stream, StreamExt};
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{self, MapAccess, SeqAccess, Visitor},
+};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    fmt,
     future::Future,
     net::SocketAddr,
     sync::{LazyLock, Mutex},
@@ -85,6 +89,227 @@ impl Drop for OutboundSlot<'_> {
     }
 }
 
+const MAX_AUTHORIZATION_BYTES: usize = 4096;
+const INVALID_HEADERS_MESSAGE: &str = "Invalid ZAP request headers";
+const INVALID_AUTHORIZATION_MESSAGE: &str = "Invalid ZAP Authorization header";
+
+/// Optional HTTP headers forwarded on ZAP `request` calls.
+/// Only a single `Authorization` header carrying an RFC 6750 Bearer token is permitted.
+///
+/// Callers extracting JSON through wrappers that record field paths on error (such as
+/// `axum::Json` / `serde_path_to_error`) must map rejection errors to a static message
+/// so an unknown key name containing sensitive data cannot be echoed in responses or traces.
+#[derive(Serialize)]
+pub struct RequestHeaders {
+    #[serde(rename = "Authorization")]
+    authorization: String,
+}
+
+impl fmt::Debug for RequestHeaders {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RequestHeaders")
+            .field("Authorization", &"[REDACTED]")
+            .finish()
+    }
+}
+
+fn is_valid_bearer_header(value: &str) -> bool {
+    if !value.is_ascii() || value.len() > MAX_AUTHORIZATION_BYTES {
+        return false;
+    }
+    let Some((scheme, token)) = value.split_once(' ') else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("Bearer") {
+        return false;
+    }
+    let body = token.trim_end_matches('=');
+    !body.is_empty()
+        && body.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/')
+        })
+}
+
+impl RequestHeaders {
+    fn to_header_value(&self) -> Result<reqwest::header::HeaderValue, Error> {
+        if !is_valid_bearer_header(&self.authorization) {
+            return Err(invalid(INVALID_AUTHORIZATION_MESSAGE));
+        }
+        let mut value = reqwest::header::HeaderValue::from_str(&self.authorization)
+            .map_err(|_| invalid(INVALID_AUTHORIZATION_MESSAGE))?;
+        value.set_sensitive(true);
+        Ok(value)
+    }
+}
+
+struct AuthorizationValue(String);
+
+impl<'de> Deserialize<'de> for AuthorizationValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ValueVisitor;
+
+        impl<'de> Visitor<'de> for ValueVisitor {
+            type Value = AuthorizationValue;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(INVALID_AUTHORIZATION_MESSAGE)
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                if !is_valid_bearer_header(value) {
+                    return Err(E::custom(INVALID_AUTHORIZATION_MESSAGE));
+                }
+                Ok(AuthorizationValue(value.to_owned()))
+            }
+
+            fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+                if !is_valid_bearer_header(&value) {
+                    return Err(E::custom(INVALID_AUTHORIZATION_MESSAGE));
+                }
+                Ok(AuthorizationValue(value))
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_AUTHORIZATION_MESSAGE))
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_AUTHORIZATION_MESSAGE))
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_AUTHORIZATION_MESSAGE))
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_AUTHORIZATION_MESSAGE))
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_AUTHORIZATION_MESSAGE))
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_AUTHORIZATION_MESSAGE))
+            }
+
+            fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_AUTHORIZATION_MESSAGE))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+                Err(de::Error::custom(INVALID_AUTHORIZATION_MESSAGE))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+                Err(de::Error::custom(INVALID_AUTHORIZATION_MESSAGE))
+            }
+        }
+
+        deserializer.deserialize_any(ValueVisitor)
+    }
+}
+
+struct AuthorizationHeaderKey;
+
+impl<'de> Deserialize<'de> for AuthorizationHeaderKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct KeyVisitor;
+
+        impl<'de> Visitor<'de> for KeyVisitor {
+            type Value = AuthorizationHeaderKey;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(INVALID_HEADERS_MESSAGE)
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                if value == "Authorization" {
+                    Ok(AuthorizationHeaderKey)
+                } else {
+                    Err(E::custom(INVALID_HEADERS_MESSAGE))
+                }
+            }
+        }
+
+        deserializer.deserialize_str(KeyVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for RequestHeaders {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct HeadersVisitor;
+
+        impl<'de> Visitor<'de> for HeadersVisitor {
+            type Value = RequestHeaders;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(INVALID_HEADERS_MESSAGE)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut authorization: Option<String> = None;
+                while map.next_key::<AuthorizationHeaderKey>()?.is_some() {
+                    if authorization.is_some() {
+                        return Err(de::Error::custom(INVALID_HEADERS_MESSAGE));
+                    }
+                    let AuthorizationValue(value) = map.next_value()?;
+                    authorization = Some(value);
+                }
+                let Some(authorization) = authorization else {
+                    return Err(de::Error::custom(INVALID_HEADERS_MESSAGE));
+                };
+                Ok(RequestHeaders { authorization })
+            }
+
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_HEADERS_MESSAGE))
+            }
+
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_HEADERS_MESSAGE))
+            }
+
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_HEADERS_MESSAGE))
+            }
+
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_HEADERS_MESSAGE))
+            }
+
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_HEADERS_MESSAGE))
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_HEADERS_MESSAGE))
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_HEADERS_MESSAGE))
+            }
+
+            fn visit_bytes<E: de::Error>(self, _: &[u8]) -> Result<Self::Value, E> {
+                Err(E::custom(INVALID_HEADERS_MESSAGE))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, _: A) -> Result<Self::Value, A::Error> {
+                Err(de::Error::custom(INVALID_HEADERS_MESSAGE))
+            }
+        }
+
+        deserializer.deserialize_any(HeadersVisitor)
+    }
+}
+
+fn deserialize_present_headers<'de, D>(deserializer: D) -> Result<Option<RequestHeaders>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    RequestHeaders::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Network {
@@ -95,10 +320,72 @@ pub struct Network {
     content_type: Option<String>,
 }
 
+/// Extended ZAP HTTP request input supporting optional `headers` (`Authorization: Bearer`).
+/// Kept distinct from legacy [`Network`] so existing endpoints and worker RPCs cannot
+/// accept or forward Bearer headers until dedicated RPC routing and rejection redaction
+/// are enabled.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkWithHeaders {
+    pub version: String,
+    url: String,
+    method: String,
+    body: Option<String>,
+    content_type: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present_headers"
+    )]
+    pub headers: Option<RequestHeaders>,
+}
+
+impl NetworkWithHeaders {
+    pub fn has_headers(&self) -> bool {
+        self.headers.is_some()
+    }
+
+    /// Converts a request without `headers` into the legacy [`Network`] payload so callers
+    /// can continue using the legacy worker RPC during rolling deployments.
+    pub fn into_legacy(self) -> Result<Network, Box<Self>> {
+        if self.headers.is_some() {
+            return Err(Box::new(self));
+        }
+        Ok(Network {
+            version: self.version,
+            url: self.url,
+            method: self.method,
+            body: self.body,
+            content_type: self.content_type,
+        })
+    }
+}
+
+impl From<Network> for NetworkWithHeaders {
+    fn from(input: Network) -> Self {
+        Self {
+            version: input.version,
+            url: input.url,
+            method: input.method,
+            body: input.body,
+            content_type: input.content_type,
+            headers: None,
+        }
+    }
+}
+
 pub async fn network<E: From<Error>>(
     transport: &(impl Transport<E> + HumanAccounts<E>),
     authorization: OutboundAuthorization,
     input: Network,
+) -> Result<Value, E> {
+    network_with_headers(transport, authorization, input.into()).await
+}
+
+pub async fn network_with_headers<E: From<Error>>(
+    transport: &(impl Transport<E> + HumanAccounts<E>),
+    authorization: OutboundAuthorization,
+    input: NetworkWithHeaders,
 ) -> Result<Value, E> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::time::Duration;
@@ -147,10 +434,18 @@ pub async fn network<E: From<Error>>(
     if method == reqwest::Method::GET && body.is_some() {
         return Err(invalid("GET does not accept a body").into());
     }
+    let authorization_header = input
+        .headers
+        .as_ref()
+        .map(RequestHeaders::to_header_value)
+        .transpose()?;
     let _slot = outbound_slot(&authorization.user, &authorization.app)?;
     let response = tokio::time::timeout(Duration::from_secs(10), async {
         let client = transport.safe_client(&url).await?;
         let mut request = client.request(method, url);
+        if let Some(authorization_header) = authorization_header {
+            request = request.header(reqwest::header::AUTHORIZATION, authorization_header);
+        }
         if let Some(body) = body {
             request = request.header("content-type", content_type).body(body);
         }
@@ -330,5 +625,106 @@ mod tests {
         drop(slots);
         drop(app_slots);
         assert!(outbound_slot("single-user", "single-app").is_ok());
+    }
+
+    #[test]
+    fn network_headers_accept_valid_bearer_and_preserve_legacy_serialization() {
+        let legacy_json = r#"{"version":"v1","url":"https://example.org/","method":"GET"}"#;
+        let parsed_legacy: NetworkWithHeaders = serde_json::from_str(legacy_json).unwrap();
+        assert!(!parsed_legacy.has_headers());
+        let converted = parsed_legacy.into_legacy().ok().unwrap();
+        let serialized_legacy = serde_json::to_value(&converted).unwrap();
+        assert!(serialized_legacy.get("headers").is_none());
+
+        // Legacy `Network` must continue rejecting `headers` so existing endpoints/RPCs
+        // cannot accept Bearer tokens before dedicated RPC routing is enabled.
+        let with_headers_json = r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"Authorization":"Bearer abc123"}}"#;
+        assert!(serde_json::from_str::<Network>(with_headers_json).is_err());
+
+        let max_token = format!("Bearer {}", "a".repeat(MAX_AUTHORIZATION_BYTES - 7));
+        assert_eq!(max_token.len(), MAX_AUTHORIZATION_BYTES);
+        for auth in [
+            "Bearer abc123",
+            "bearer A-Z.a_z~0+9/==",
+            "BEARER eyJhbGciOi.eyJzdWIiOi.sig",
+            max_token.as_str(),
+        ] {
+            let payload = json!({
+                "version": "v1",
+                "url": "https://example.org/api",
+                "method": "GET",
+                "headers": { "Authorization": auth }
+            });
+            let parsed: NetworkWithHeaders = serde_json::from_value(payload).unwrap();
+            assert!(parsed.has_headers());
+            let parsed = parsed.into_legacy().err().unwrap();
+            let headers = parsed.headers.as_ref().unwrap();
+            let header_value = headers.to_header_value().unwrap();
+            assert!(header_value.is_sensitive());
+            assert_eq!(header_value.to_str().unwrap(), auth);
+        }
+    }
+
+    #[test]
+    fn network_headers_reject_invalid_keys_types_duplicates_and_bearer_syntax() {
+        let over_limit = format!("Bearer {}", "a".repeat(MAX_AUTHORIZATION_BYTES - 6));
+        let invalid_json_payloads = [
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":null}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{}}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":"Bearer abc"}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":["Bearer abc"]}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"authorization":"Bearer abc"}}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"Authorization":"Bearer abc","Cookie":"x=1"}}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"Authorization":"Bearer a","Authorization":"Bearer b"}}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"Authorization":null}}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"Authorization":12345}}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"Authorization":""}}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"Authorization":"Bearer "}}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"Authorization":"Bearer ="}}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"Authorization":"Bearer a=b"}}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"Authorization":"Bearer  abc"}}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"Authorization":"Bearer\tabc"}}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"Authorization":"Basic dXNlcjpwYXNz"}}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"Authorization":"Bearer abc\r\nX-Injected: 1"}}"#,
+            r#"{"version":"v1","url":"https://example.org/","method":"GET","headers":{"Authorization":"Bearer 日本語"}}"#,
+        ];
+        for raw in invalid_json_payloads {
+            assert!(
+                serde_json::from_str::<NetworkWithHeaders>(raw).is_err(),
+                "expected rejection for {raw}"
+            );
+        }
+        let over_payload = json!({
+            "version": "v1",
+            "url": "https://example.org/",
+            "method": "GET",
+            "headers": { "Authorization": over_limit }
+        });
+        assert!(serde_json::from_value::<NetworkWithHeaders>(over_payload).is_err());
+    }
+
+    #[test]
+    fn request_headers_never_leak_secret_in_debug_or_parse_errors() {
+        let secret = "ZAP_DUMMY_SECRET_TOKEN_9f8e7d6c";
+        let headers: RequestHeaders =
+            serde_json::from_value(json!({ "Authorization": format!("Bearer {secret}") })).unwrap();
+        let debug = format!("{headers:?}");
+        assert!(debug.contains("[REDACTED]"));
+        assert!(!debug.contains(secret));
+
+        let error_cases = [
+            format!(r#"{{"Authorization":"Basic {secret}"}}"#),
+            format!(r#"{{"Authorization":"Bearer {secret}\r\nX-Evil: 1"}}"#),
+            format!(r#""Bearer {secret}""#),
+            format!(r#"{{"X-{secret}":"Bearer ok"}}"#),
+        ];
+        for raw in error_cases {
+            let err = serde_json::from_str::<RequestHeaders>(&raw).unwrap_err();
+            let message = err.to_string();
+            assert!(
+                !message.contains(secret),
+                "parse error leaked secret: {message}"
+            );
+        }
     }
 }

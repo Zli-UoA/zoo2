@@ -5,7 +5,10 @@ mod rows;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use error::Error;
-pub use outbound::{Network, Socket, Transport, network, socket};
+pub use outbound::{
+    Network, NetworkWithHeaders, RequestHeaders, Socket, Transport, network, network_with_headers,
+    socket,
+};
 use rows::{one, query};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
