@@ -15,7 +15,7 @@ import { type ThemeTopic } from "../admin";
 import { secretStore } from "../secureStore";
 import { NativePushController, apnsEnvironment, apnsRegistrationId, randomSecretHex, type NativePushState } from "../nativePush";
 import { asString, parseJsonObject, type ApubNotification, type AttachmentDisplay, type Channel, type DecryptedMessage, type EncryptedAttachmentInfo, type LinkPreviewData, type Message, type NotificationItem, type NotificationKeyword, type NotificationLevel, type PendingSend, type ReadState, type RecoveredSend, type User, type WorkspaceEmoji } from "../types";
-import { defaultPrefs, newId } from "./contract";
+import { REAUTH_CACHE_KEY, defaultPrefs, newId } from "./contract";
 import { createAdminApi } from "./adminApi";
 import { createAppsApi } from "./appsApi";
 import { createSipApiMethods } from "./sipApiMethods";
@@ -214,6 +214,7 @@ export function createSession(): Session {
       getCallController: callControllerRef,
       cancelPendingLogin,
       getClearCachedState: clearCachedStateRef,
+      getPersistCache: persistCacheRef,
       getNativePushController: nativePushControllerRef,
       getStopSubscriptions: stopSubscriptionsRef,
       isCurrent,
@@ -222,6 +223,7 @@ export function createSession(): Session {
       notificationKeywords,
       phase,
       saveAuth,
+      setReauthCacheKey: setReauthCacheKeyRef,
       sessionState,
   });
 
@@ -977,6 +979,7 @@ export function createSession(): Session {
       callController,
       cancelPendingLogin,
       clearCachedState,
+      confirmPendingSends,
       deviceFlow,
       flushPendingNotificationPress,
       isCurrent,
@@ -984,13 +987,17 @@ export function createSession(): Session {
       loginErrorMessage,
       me,
       notice,
+      parseCache,
+      pendingSends,
       phase,
       recovering,
       refreshReadStates,
       refreshThemeTopics,
+      restoreCache,
       saveAuth,
       savePrefs,
       schedulePersist,
+      selectChannelInternal,
       sessionState,
       sipController,
       startE2ee,
@@ -1027,6 +1034,23 @@ export function createSession(): Session {
 
   function clearCachedStateRef(): (removeStorage: boolean) => void {
     return clearCachedState;
+  }
+
+  function persistCacheRef(): () => Promise<void> {
+    return () => persistCache();
+  }
+
+  async function setReauthCacheKeyRef(key: string | null): Promise<void> {
+    sessionState.reauthCacheKey = key;
+    try {
+      if (key) {
+        await Storage.setItem(REAUTH_CACHE_KEY, key);
+      } else {
+        await Storage.removeItem(REAUTH_CACHE_KEY);
+      }
+    } catch {
+      // 印を保存できなくても、この起動中は sessionState で照合する。
+    }
   }
 
   function nativePushControllerRef(): NativePushController {

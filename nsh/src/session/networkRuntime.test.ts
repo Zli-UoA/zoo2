@@ -2,6 +2,8 @@ import { expect, test } from "nsh/test";
 import type { Signal } from "nsh";
 import { parseStoredAuth, type Discovery, type OidcStoredAuth, type StoredAuth } from "../auth";
 import { initialCallState } from "../call";
+import { cacheStorageKey } from "./contract";
+import type { Phase } from "./contract";
 import { createNetworkRuntime } from "./networkRuntime";
 import { createSessionMutableState } from "./state";
 
@@ -63,20 +65,27 @@ function runtimeFor(
   sessionState: ReturnType<typeof createSessionMutableState>,
   saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean> = async () =>
     true,
+  options: {
+    phase?: Signal<Phase>;
+    getPersistCache?: () => () => Promise<void>;
+    setReauthCacheKey?: (key: string | null) => Promise<void>;
+  } = {},
 ) {
   return createNetworkRuntime({
     auth,
     getCallController: () => ({ leave: () => {} }) as never,
     cancelPendingLogin: () => {},
     getClearCachedState: () => () => {},
+    getPersistCache: options.getPersistCache ?? (() => async () => {}),
     getNativePushController: () => ({ setAccount: async () => {} }) as never,
     getStopSubscriptions: () => () => {},
     isCurrent: () => true,
     me: fakeSignal(null),
     notice: fakeSignal(null),
     notificationKeywords: fakeSignal([]),
-    phase: fakeSignal("ready"),
+    phase: options.phase ?? fakeSignal("ready"),
     saveAuth,
+    setReauthCacheKey: options.setReauthCacheKey ?? (async () => {}),
     sessionState,
   });
 }
@@ -240,11 +249,16 @@ test("finishes and saves a sent refresh token exchange despite interrupt", async
 });
 
 test("does not resend a refresh token after the exchange result becomes unknown", async () => {
-  const auth = fakeSignal<StoredAuth | null>(oidc("expired-access", "old-refresh"));
+  const initial = oidc("expired-access", "old-refresh");
+  const auth = fakeSignal<StoredAuth | null>(initial);
   const sessionState = createSessionMutableState(initialCallState);
   sessionState.discovery = discovery;
   sessionState.discoveryIssuer = discovery.issuer;
+  sessionState.cacheUserId = "u1";
+  const phase = fakeSignal<Phase>("ready");
   let tokenCalls = 0;
+  let persistCalls = 0;
+  const reauthKeys: (string | null)[] = [];
   const saved: StoredAuth[] = [];
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: unknown) => {
@@ -255,28 +269,44 @@ test("does not resend a refresh token after the exchange result becomes unknown"
     throw new TypeError("Failed to fetch");
   }) as typeof fetch;
   try {
-    const runtime = runtimeFor(auth, sessionState, async (next) => {
-      if (next) saved.push(next);
-      return true;
-    });
+    const runtime = runtimeFor(
+      auth,
+      sessionState,
+      async (next) => {
+        if (next) saved.push(next);
+        return true;
+      },
+      {
+        phase,
+        getPersistCache: () => async () => {
+          persistCalls += 1;
+        },
+        setReauthCacheKey: async (key) => {
+          reauthKeys.push(key);
+        },
+      },
+    );
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(1);
-    expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
-    expect(auth()).not.toBeNull();
     expect(saved).toHaveLength(1);
     expect(saved[0]?.mode === "oidc" && saved[0].refreshTokenUnknown).toBe(true);
+    expect(auth()).toBeNull();
+    expect(phase()).toBe("login");
+    expect(persistCalls).toBe(1);
+    expect(reauthKeys).toEqual([cacheStorageKey(initial, "u1")]);
 
     expect(await runtime.refreshCurrentAuth()).toBe(false);
-    let errorName = "";
+    expect(tokenCalls).toBe(1);
+    expect(reauthKeys).toHaveLength(1);
+    let message = "";
     try {
       await runtime.ensureAccessToken();
     } catch (error) {
-      errorName = error instanceof Error ? error.name : "";
+      message = error instanceof Error ? error.message : String(error);
     }
-    expect(errorName).toBe("TransientAuthError");
+    expect(message).toBe("Not signed in");
     expect(tokenCalls).toBe(1);
-    expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
-    expect(auth()).not.toBeNull();
+    expect(auth()).toBeNull();
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -300,10 +330,10 @@ test("does not resend a refresh token rejected with a transient HTTP error", asy
     const runtime = runtimeFor(auth, sessionState);
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(1);
+    expect(auth()).toBeNull();
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(1);
-    expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
-    expect(auth()).not.toBeNull();
+    expect(auth()).toBeNull();
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -336,15 +366,13 @@ test("does not adopt or resend a rotated token when saving it fails", async () =
     });
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(1);
-    expect(saveAttempts).toBe(2);
-    expect(currentTokens(auth)?.access_token).toBe("old-access");
-    expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
+    expect(saveAttempts).toBe(3);
+    expect(auth()).toBeNull();
 
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(1);
-    expect(saveAttempts).toBe(2);
-    expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
-    expect(auth()).not.toBeNull();
+    expect(saveAttempts).toBe(3);
+    expect(auth()).toBeNull();
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -379,8 +407,7 @@ test("does not resend a persisted unknown refresh token after restart", async ()
     const runtime = runtimeFor(auth, sessionState);
     expect(await runtime.refreshCurrentAuth()).toBe(false);
     expect(tokenCalls).toBe(0);
-    expect(currentTokens(auth)?.refresh_token).toBe("old-refresh");
-    expect(auth()).not.toBeNull();
+    expect(auth()).toBeNull();
   } finally {
     globalThis.fetch = originalFetch;
   }

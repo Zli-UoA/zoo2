@@ -841,10 +841,23 @@ async function keepsCachedStateAfterTransientRefresh(
     recoveredSends: {},
     savedAt: Date.now(),
   };
+  let refreshCalls = 0;
   const app = await open("../App.tsx", {
     locale: "en-US",
     storage: {
       "zoo.nsh.auth": auth,
+      "zoo.nsh.login": JSON.stringify({
+        mode: "oidc",
+        oidc: {
+          apiBaseUrl: "https://zoo.test",
+          issuer: "https://account.zli.works/api/auth",
+          clientId: "client-1",
+          resource: "https://zoo.test/api",
+          scope: "openid profile offline_access",
+          reauthRedirectUri: "",
+        },
+        dev: { apiBaseUrl: "http://localhost:8000", devUserId: "u1" },
+      }),
       [cacheStorageKey(oidc as never, "u1")]: JSON.stringify(cache),
     },
     network: baseRoutes({
@@ -852,35 +865,204 @@ async function keepsCachedStateAfterTransientRefresh(
         body: {
           issuer: "https://account.zli.works/api/auth",
           token_endpoint: "https://account.zli.works/api/auth/token",
+          device_authorization_endpoint: "https://account.zli.works/api/auth/device",
         },
       },
-      "POST https://account.zli.works/api/auth/token": {
-        status,
-        body,
+      "POST https://account.zli.works/api/auth/device": {
+        body: {
+          device_code: "relogin-device",
+          user_code: "WXYZ-1234",
+          verification_uri: "https://account.zli.works/device",
+          expires_in: 600,
+          interval: 0,
+        },
+      },
+      "POST https://account.zli.works/api/auth/token": (request: StubRequest) => {
+        const form = new URLSearchParams(request.body ?? "");
+        if (form.get("grant_type") === "refresh_token") {
+          refreshCalls += 1;
+          return { status, body };
+        }
+        return {
+          body: {
+            access_token: "relogin-access",
+            refresh_token: "relogin-refresh",
+            expires_in: 300,
+            token_type: "Bearer",
+          },
+        };
+      },
+      "POST https://zoo.test/api/messages/forwards/resolve": {
+        status: 200,
+        body: {
+          data: {
+            items: {
+              "offline-pending": { status: "unavailable" },
+            },
+          },
+        },
       },
     }),
   });
-  await app.waitFor("text:general");
-  await app.waitFor("text:offline cached message");
-  expect(app.value("id:composer")).toBe("unsent offline draft");
-  expect(app.shows("text:offline pending send")).toBe(true);
-  await app.wait(300);
-  expect(app.shows("text:Sign in with browser")).toBe(false);
+  await app.waitFor("text:Sign in to Zoo");
+  await app.waitFor("text:Your session expired. Please sign in again.");
   const stored = app.storage();
-  expect(stored["zoo.nsh.auth"]).toBeDefined();
+  expect(stored["zoo.nsh.auth"]).toBeUndefined();
   const saved = savedCache(stored);
   expect((saved.drafts as Record<string, string>).c1).toBe("unsent offline draft");
-  expect((saved.pendingSends as Record<string, unknown>[]).some((item) => item.id === "offline-pending")).toBe(true);
+  expect(
+    (saved.pendingSends as Record<string, unknown>[]).some(
+      (item) => item.id === "offline-pending",
+    ),
+  ).toBe(true);
+  expect(refreshCalls).toBeGreaterThanOrEqual(1);
+
+  await app.press("id:oidc-device-sign-in");
+  await app.waitFor("text:general");
+  await app.waitFor("id:pending-restore-offline-pending");
+  expect(app.shows("text:offline pending send")).toBe(true);
+  expect(app.value("id:composer")).toBe("unsent offline draft");
+  const relogged = app.storage();
+  expect(relogged["zoo.nsh.reauth.cache"]).toBeUndefined();
+  const nextAuth = JSON.parse(relogged["zoo.nsh.auth"] ?? "null") as Record<string, unknown>;
+  expect(nextAuth.mode).toBe("oidc");
+  expect((nextAuth.tokens as Record<string, unknown>).refresh_token).toBe("relogin-refresh");
 }
 
-test("keeps cached drafts and pending sends when token refresh is temporarily unavailable", async () => {
+test("redirects to sign in and restores cached drafts and pending sends when token refresh is temporarily unavailable", async () => {
   await keepsCachedStateAfterTransientRefresh(503, {
     error: "temporarily_unavailable",
   });
 });
 
-test("keeps cached drafts and pending sends when token refresh times out with HTTP 408", async () => {
+test("redirects to sign in and restores cached drafts and pending sends when token refresh times out with HTTP 408", async () => {
   await keepsCachedStateAfterTransientRefresh(408, { error: "request_timeout" });
+});
+
+test("shows sign in after restart with an unknown refresh token and restores cached state on sign in", async () => {
+  const oidc = {
+    mode: "oidc",
+    apiBaseUrl: "https://zoo.test",
+    issuer: "https://account.zli.works/api/auth",
+    clientId: "client-1",
+    resource: "https://zoo.test/api",
+    scope: "openid profile offline_access",
+    userId: "u1",
+    refreshTokenUnknown: true,
+    tokens: {
+      access_token: "old-access",
+      refresh_token: "marked-refresh",
+      expires_at: 1,
+      token_type: "Bearer",
+    },
+  };
+  const cache = {
+    version: 1,
+    userId: "u1",
+    me: { id: "u1", user_name: "alice", display_name: "Alice", avatar_url: null, is_bot: false, is_guest: false },
+    channels: [
+      {
+        id: "c1",
+        channel_name: "general",
+        description: "General chat",
+        is_private: false,
+        is_dm: false,
+        encrypted: false,
+        membership_epoch: 1,
+        archive_at: null,
+        deleted_at: null,
+        created_at: null,
+      },
+    ],
+    users: [],
+    memberships: { "c1:u1": true },
+    messagesByChannel: {},
+    activeChannelId: "c1",
+    drafts: { c1: "draft after restart" },
+    pendingSends: [
+      {
+        id: "pending-after-restart",
+        channel_id: "c1",
+        thread_root_id: null,
+        key: "c1",
+        text: "pending after restart",
+        created_at: "2026-12-30 01:02:03.000",
+        status: "failed",
+        attachments: [],
+      },
+    ],
+    recoveredSends: {},
+    savedAt: Date.now(),
+  };
+  let refreshCalls = 0;
+  const app = await open("../App.tsx", {
+    locale: "en-US",
+    storage: {
+      "zoo.nsh.auth": JSON.stringify(oidc),
+      "zoo.nsh.login": JSON.stringify({
+        mode: "oidc",
+        oidc: {
+          apiBaseUrl: "https://zoo.test",
+          issuer: "https://account.zli.works/api/auth",
+          clientId: "client-1",
+          resource: "https://zoo.test/api",
+          scope: "openid profile offline_access",
+          reauthRedirectUri: "",
+        },
+        dev: { apiBaseUrl: "http://localhost:8000", devUserId: "u1" },
+      }),
+      [cacheStorageKey(oidc as never, "u1")]: JSON.stringify(cache),
+    },
+    network: baseRoutes({
+      "GET https://account.zli.works/api/auth/.well-known/openid-configuration": {
+        body: {
+          issuer: "https://account.zli.works/api/auth",
+          token_endpoint: "https://account.zli.works/api/auth/token",
+          device_authorization_endpoint: "https://account.zli.works/api/auth/device",
+        },
+      },
+      "POST https://account.zli.works/api/auth/device": {
+        body: {
+          device_code: "restart-device",
+          user_code: "WXYZ-1234",
+          verification_uri: "https://account.zli.works/device",
+          expires_in: 600,
+          interval: 0,
+        },
+      },
+      "POST https://account.zli.works/api/auth/token": (request: StubRequest) => {
+        const form = new URLSearchParams(request.body ?? "");
+        if (form.get("grant_type") === "refresh_token") {
+          refreshCalls += 1;
+          return { status: 400, body: { error: "invalid_grant" } };
+        }
+        return {
+          body: {
+            access_token: "restart-access",
+            refresh_token: "restart-refresh",
+            expires_in: 300,
+            token_type: "Bearer",
+          },
+        };
+      },
+      "POST https://zoo.test/api/messages/forwards/resolve": {
+        status: 200,
+        body: { data: { items: { "pending-after-restart": { status: "unavailable" } } } },
+      },
+    }),
+  });
+  await app.waitFor("text:Sign in to Zoo");
+  await app.waitFor("text:Your session expired. Please sign in again.");
+  expect(refreshCalls).toBe(0);
+  expect(app.storage()["zoo.nsh.auth"]).toBeUndefined();
+  const saved = savedCache(app.storage());
+  expect((saved.drafts as Record<string, string>).c1).toBe("draft after restart");
+
+  await app.press("id:oidc-device-sign-in");
+  await app.waitFor("text:general");
+  await app.waitFor("id:pending-restore-pending-after-restart");
+  expect(app.shows("text:pending after restart")).toBe(true);
+  expect(app.value("id:composer")).toBe("draft after restart");
 });
 
 test("restores attachment-only pending sends from cache", async () => {

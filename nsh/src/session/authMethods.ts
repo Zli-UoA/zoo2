@@ -9,7 +9,7 @@ import { secretStore } from "../secureStore";
 import { SipController } from "../sip";
 import { asString, parseJsonObject } from "../types";
 import type { Channel, PendingSend, User } from "../types";
-import { DEVICE_NOTIFICATIONS_KEY, LEGACY_CACHE_KEY, PREFS_KEY, TRANSLATION_KEY, cacheStorageKey, knownAuthUserId, loadPendingE2eeDeletions, newId, parsePrefs, savePendingE2eeDeletions } from "./contract";
+import { DEVICE_NOTIFICATIONS_KEY, LEGACY_CACHE_KEY, PREFS_KEY, REAUTH_CACHE_KEY, TRANSLATION_KEY, cacheStorageKey, knownAuthUserId, loadPendingE2eeDeletions, newId, parsePrefs, savePendingE2eeDeletions } from "./contract";
 import type { CacheData, DeviceFlowState, LoginPrefs, Phase, Session } from "./contract";
 import { t } from "nsh/i18n";
 import type { Signal } from "nsh";
@@ -109,6 +109,7 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
       void (async () => {
         let prefsRaw: string | null = null;
         let authRaw: string | null = null;
+        let reauthRaw: string | null = null;
         let translationRaw: string | null = null;
         let notificationsRaw: string | null = null;
         let callSoundsRaw: string | null = null;
@@ -117,6 +118,7 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
         try {
           prefsRaw = await Storage.getItem(PREFS_KEY);
           authRaw = await secretStore().read(authStorageKey());
+          reauthRaw = await Storage.getItem(REAUTH_CACHE_KEY);
           translationRaw = await Storage.getItem(TRANSLATION_KEY);
           notificationsRaw = await Storage.getItem(DEVICE_NOTIFICATIONS_KEY);
           callSoundsRaw = await Storage.getItem(CALL_SOUNDS_KEY);
@@ -150,10 +152,41 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
         await refreshNotificationPermissionInternal();
         if (!isCurrent()) return;
         loginPrefs.set(parsePrefs(prefsRaw));
+        sessionState.reauthCacheKey = reauthRaw;
         const stored = parseStoredAuth(authRaw);
         if (!stored) {
+          if (reauthRaw) notice.set("Your session expired. Please sign in again.");
           phase.set("login");
           return;
+        }
+        if (
+          stored.mode === "oidc" &&
+          stored.tokens.refresh_token &&
+          stored.refreshTokenUnknown === true
+        ) {
+          const knownUserId = knownAuthUserId(stored);
+          const cacheKey = knownUserId ? cacheStorageKey(stored, knownUserId) : null;
+          if (cacheKey) {
+            sessionState.reauthCacheKey = cacheKey;
+            try {
+              await Storage.setItem(REAUTH_CACHE_KEY, cacheKey);
+            } catch {
+              // 印を保存できなくても、この起動中は sessionState で照合する。
+            }
+          }
+          await saveAuth(null, stored);
+          if (!isCurrent()) return;
+          notice.set("Your session expired. Please sign in again.");
+          phase.set("login");
+          return;
+        }
+        if (reauthRaw) {
+          sessionState.reauthCacheKey = null;
+          try {
+            await Storage.removeItem(REAUTH_CACHE_KEY);
+          } catch {
+            // 古い印を削除できなくても続行する。
+          }
         }
         if (callSoundsEnabled()) void ensureCallSoundsLoaded();
         const expectedUserId = knownAuthUserId(stored);
@@ -306,6 +339,12 @@ export function createAuthMethods(deps: AuthMethodsDeps): Pick<Session, "boot" |
       void callController.leave();
       stopSubscriptions();
       clearCachedState(true);
+      sessionState.reauthCacheKey = null;
+      try {
+        await Storage.removeItem(REAUTH_CACHE_KEY);
+      } catch {
+        // 印を削除できなくてもログアウトは続ける。
+      }
       // 端末削除などの途中でトークンが更新されていれば、最新の認証情報を削除条件に使う。
       // 別タブで切り替わったアカウントの認証情報は、saveAuth 側の照合で保護される。
       const logoutAuth = auth() ?? current;

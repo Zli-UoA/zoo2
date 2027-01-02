@@ -1,12 +1,12 @@
-import { signal } from "nsh";
+import { signal, Storage } from "nsh";
 import { createAuthorizationRequest, exchangeAuthorizationCode, fetchDiscovery, sleep, startDeviceAuthorization, tokenRequest, tokensFromResponse, trimBaseUrl } from "../auth";
 import type { DeviceAuthorization, OidcSettings, OidcStoredAuth, StoredAuth } from "../auth";
 import { defaultAuthRedirectUri, waitForAuthorizationCode } from "../browserAuth";
 import { CallController } from "../call";
 import { SipController } from "../sip";
 import { normalizeUser } from "../types";
-import type { Row, User } from "../types";
-import { newId, type DeviceFlowState, type Phase } from "./contract";
+import type { PendingSend, Row, User } from "../types";
+import { REAUTH_CACHE_KEY, cacheStorageKey, newId, type CacheData, type DeviceFlowState, type Phase } from "./contract";
 import type { SessionMutableState } from "./state";
 import type { Signal } from "nsh";
 
@@ -17,6 +17,7 @@ export interface AuthFlowRuntimeDeps {
   callController: CallController;
   cancelPendingLogin: () => void;
   clearCachedState: (removeStorage: boolean) => void;
+  confirmPendingSends: () => Promise<void>;
   deviceFlow: Signal<DeviceFlowState | null>;
   flushPendingNotificationPress: () => void;
   isCurrent: () => boolean;
@@ -24,6 +25,8 @@ export interface AuthFlowRuntimeDeps {
   loginErrorMessage: (error: unknown) => string | null;
   me: Signal<User | null>;
   notice: Signal<string | null>;
+  parseCache: (raw: string | null) => CacheData | null;
+  pendingSends: Signal<Record<string, PendingSend>>;
   phase: Signal<Phase>;
   recovering: Signal<boolean>;
   refreshReadStates: () => Promise<void>;
@@ -31,12 +34,14 @@ export interface AuthFlowRuntimeDeps {
   saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean>;
   savePrefs: () => Promise<void>;
   schedulePersist: () => void;
+  selectChannelInternal: (channelId: string | null) => void;
   sessionState: SessionMutableState;
   sipController: SipController;
   startE2ee: () => Promise<void>;
   startGlobalShapes: (baseUrl: string) => void;
   stopSubscriptions: () => void;
   syncNativePushAccount: () => void;
+  restoreCache: (cache: CacheData) => void;
   userRows: Map<string, User>;
   users: Signal<Record<string, User>>;
 }
@@ -63,6 +68,11 @@ export function createAuthFlowRuntime(deps: AuthFlowRuntimeDeps): AuthFlowRuntim
     userRows,
     isCurrent,
     apiFetch,
+    parseCache,
+    pendingSends,
+    restoreCache,
+    selectChannelInternal,
+    confirmPendingSends,
     startE2ee,
     startGlobalShapes,
     refreshReadStates,
@@ -132,6 +142,35 @@ export function createAuthFlowRuntime(deps: AuthFlowRuntimeDeps): AuthFlowRuntim
       const user = normalizeUser(row);
       if (!user) throw new Error("Server returned an invalid user");
       if (!isCurrent()) return;
+      const preservedCacheKey = sessionState.reauthCacheKey;
+      sessionState.reauthCacheKey = null;
+      let restoredCache: CacheData | null = null;
+      const cacheKey = cacheStorageKey(next, user.id);
+      if (preservedCacheKey === cacheKey) {
+        try {
+          const cached = parseCache(await Storage.getItem(cacheKey));
+          if (cached && cached.me && cached.userId === user.id) {
+            restoreCache(cached);
+            restoredCache = cached;
+          }
+        } catch {
+          // キャッシュを読めなくてもログインは続ける。
+        }
+      } else if (preservedCacheKey) {
+        try {
+          await Storage.removeItem(preservedCacheKey);
+        } catch {
+          // 旧セッションのキャッシュを削除できなくてもログインは続ける。
+        }
+      }
+      if (preservedCacheKey) {
+        try {
+          await Storage.removeItem(REAUTH_CACHE_KEY);
+        } catch {
+          // 印を消せなくても、次回起動の照合でキャッシュキーと一致しなければ使わない。
+        }
+      }
+      if (!isCurrent()) return;
       me.set(user);
       sessionState.cacheUserId = user.id;
       userRows.set(user.id, user);
@@ -151,8 +190,20 @@ export function createAuthFlowRuntime(deps: AuthFlowRuntimeDeps): AuthFlowRuntim
       void startE2ee();
       void refreshReadStates();
       void refreshThemeTopics();
+      if (restoredCache) {
+        selectChannelInternal(null);
+        if (restoredCache.activeChannelId) {
+          selectChannelInternal(restoredCache.activeChannelId);
+        }
+      }
       schedulePersist();
       flushPendingNotificationPress();
+      if (
+        Object.keys(pendingSends()).length > 0 &&
+        !sessionState.confirmingPendingSends
+      ) {
+        void confirmPendingSends();
+      }
     } catch (error) {
       if (!isCurrent()) return;
       if (auth()) {

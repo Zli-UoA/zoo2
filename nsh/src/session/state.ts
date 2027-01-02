@@ -23,6 +23,7 @@ export interface SessionMutableState {
   discovery: Discovery | null;
   discoveryIssuer: string | null;
   cacheUserId: string | null;
+  reauthCacheKey: string | null;
   persistTimer: number | null;
   channelUsersVersion: number;
   confirmingPendingSends: boolean;
@@ -107,6 +108,7 @@ export function createSessionMutableState(initialCallState: CallState): SessionM
     discovery: null,
     discoveryIssuer: null,
     cacheUserId: null,
+    reauthCacheKey: null,
     persistTimer: null,
     channelUsersVersion: 0,
     confirmingPendingSends: false,

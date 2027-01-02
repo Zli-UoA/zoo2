@@ -4,7 +4,7 @@ import { CallController } from "../call";
 import { NativePushController } from "../nativePush";
 import { decodeNotificationKeywordsResponse } from "../rpc";
 import type { NotificationKeyword, User } from "../types";
-import { ApiError } from "./contract";
+import { ApiError, cacheStorageKey } from "./contract";
 import type { Phase, SendResult, Session } from "./contract";
 import { t } from "nsh/i18n";
 import type { Signal } from "nsh";
@@ -55,6 +55,7 @@ export interface NetworkRuntimeDeps {
   getCallController: () => CallController;
   cancelPendingLogin: () => void;
   getClearCachedState: () => (removeStorage: boolean) => void;
+  getPersistCache: () => () => Promise<void>;
   getNativePushController: () => NativePushController;
   getStopSubscriptions: () => () => void;
   isCurrent: () => boolean;
@@ -63,6 +64,7 @@ export interface NetworkRuntimeDeps {
   notificationKeywords: Signal<NotificationKeyword[]>;
   phase: Signal<Phase>;
   saveAuth: (next: StoredAuth | null, expected?: StoredAuth) => Promise<boolean>;
+  setReauthCacheKey: (key: string | null) => Promise<void>;
   sessionState: SessionMutableState;
 }
 
@@ -87,6 +89,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     getCallController,
     cancelPendingLogin,
     getClearCachedState,
+    getPersistCache,
     getNativePushController,
     getStopSubscriptions,
     isCurrent,
@@ -95,6 +98,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     notificationKeywords,
     phase,
     saveAuth,
+    setReauthCacheKey,
     sessionState,
   } = deps;
 
@@ -162,10 +166,48 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     sessionState.unknownRefreshTokens.add(refreshTokenKey(current, token));
   }
 
+  let reauthTask: Promise<void> | null = null;
+
+  function requireReauthForUnknownRefresh(): Promise<void> {
+    if (reauthTask) return reauthTask;
+    reauthTask = (async () => {
+      if (!isCurrent()) return;
+      const current = auth();
+      const cacheUserId = sessionState.cacheUserId;
+      const cacheKey =
+        current && cacheUserId ? cacheStorageKey(current, cacheUserId) : null;
+      try {
+        await getPersistCache()();
+      } catch {
+        // キャッシュを保存できなくても、ログイン画面へ移る。
+      }
+      if (!isCurrent()) return;
+      await setReauthCacheKey(cacheKey);
+      void getCallController().leave();
+      getStopSubscriptions()();
+      getClearCachedState()(false);
+      sessionState.unknownRefreshTokens.clear();
+      const logoutAuth = auth() ?? current;
+      me.set(null);
+      auth.set(null);
+      void getNativePushController().setAccount(null);
+      if (logoutAuth) await saveAuth(null, logoutAuth);
+      cancelPendingLogin();
+      phase.set("login");
+      notice.set("Your session expired. Please sign in again.");
+    })().finally(() => {
+      reauthTask = null;
+    });
+    return reauthTask;
+  }
+
   async function refreshCurrentAuthOutcome(): Promise<RefreshOutcome> {
     const initial = auth();
     if (!initial || initial.mode !== "oidc") return "expired";
-    if (hasUnknownRefreshToken(initial)) return "transient";
+    if (hasUnknownRefreshToken(initial)) {
+      await requireReauthForUnknownRefresh();
+      return "transient";
+    }
     if (sessionState.refreshPromise) return sessionState.refreshPromise;
     const task = (async (): Promise<RefreshOutcome> => {
       let current = initial;
@@ -179,7 +221,10 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
         ) {
           return "stale";
         }
-        if (hasUnknownRefreshToken(latestAuth)) return "transient";
+        if (hasUnknownRefreshToken(latestAuth)) {
+          await requireReauthForUnknownRefresh();
+          return "transient";
+        }
         current = latestAuth;
         const controller = new AbortController();
         sessionState.refreshAbort = controller;
@@ -216,7 +261,10 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
           ) {
             return "stale";
           }
-          if (hasUnknownRefreshToken(sending)) return "transient";
+          if (hasUnknownRefreshToken(sending)) {
+            await requireReauthForUnknownRefresh();
+            return "transient";
+          }
           // 送信前に旧 token へ結果不明の印を保存し、送信中のクラッシュや再起動でも
           // 同じ refresh token を自動再送しない。この保存は送信前なので中断・タイムアウト対象。
           const marked: OidcStoredAuth = { ...sending, refreshTokenUnknown: true };
@@ -267,6 +315,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
               // ローテーション後の refresh token を保存できなかった。送信前に保存した印と
               // このセッションの記録により、旧 token を自動で再送しない。
               rememberUnknownRefreshToken(sending);
+              await requireReauthForUnknownRefresh();
               return "transient";
             }
             auth.set(result.auth);
@@ -281,12 +330,16 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
               return "stale";
             }
             if (error instanceof AccessTokenRefreshError) {
-              if (error.uncertain) rememberUnknownRefreshToken(sending);
+              if (error.uncertain) {
+                rememberUnknownRefreshToken(sending);
+                await requireReauthForUnknownRefresh();
+              }
               if (!error.transient) return "expired";
               return "transient";
             }
             // 送信後に何が起きたか確認できない token は自動で再送しない。
             rememberUnknownRefreshToken(sending);
+            await requireReauthForUnknownRefresh();
             return "transient";
           }
         } catch (error) {
@@ -348,6 +401,7 @@ export function createNetworkRuntime(deps: NetworkRuntimeDeps): NetworkRuntime {
     void getCallController().leave();
     getStopSubscriptions()();
     getClearCachedState()(true);
+    await setReauthCacheKey(null);
     sessionState.unknownRefreshTokens.clear();
     const logoutAuth = auth() ?? current;
     me.set(null);
