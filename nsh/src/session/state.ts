@@ -10,6 +10,7 @@ export interface ReauthPreservedInputs {
   pendingSends: Record<string, PendingSend>;
   recoveredSends: Record<string, RecoveredSend>;
   attachmentCounts: Record<string, number>;
+  hasNonPersistableInputs: boolean;
 }
 
 export interface SessionMutableState {

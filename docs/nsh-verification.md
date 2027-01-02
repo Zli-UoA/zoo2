@@ -10,7 +10,7 @@
 | `cd nsh && nsh test` | 324 テストすべて成功（ヘッドレステスト。Electric 16・ロケール一致 1 を含む） |
 | `nix develop -c make nsh-tui-test` | 24 テストすべて成功（NSH 0.12.0 の `--target tui`、インメモリーターミナル） |
 | `make tui-check` | client-core と TUI の fmt・clippy・テストが成功 |
-| `nix develop -c bash -c 'cd nsh && nsh package --target web'` | 成功。16.3 MB、アプリ JS 1,319,432 bytes（1,288.5 KB、`app.0b36469910.js`・`host.7d5bad54de.js`、NSH 0.12.0） |
+| `nix develop -c bash -c 'cd nsh && nsh package --target web'` | 成功。16.3 MB、アプリ JS 1,319,547 bytes（1,288.6 KB、`app.68c69713e2.js`・`host.7d5bad54de.js`、NSH 0.12.0） |
 | `nix develop .#android -c make nsh-android-build` | 成功。APK 56,304,964 bytes（SHA-256 `7b5a2cfcfb0b489c849a3306d9ef10a412e547562b6aa5b0b5f5eb61176b6beb`、arm64-v8a / armeabi-v7a / x86_64、NSH 0.12.0、アプリ JS 1,300,320 bytes） |
 
 APK の権限（`aapt2 dump permissions`）:

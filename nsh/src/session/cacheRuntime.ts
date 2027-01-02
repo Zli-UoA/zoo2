@@ -767,14 +767,21 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
         ? sessionState.reauthInputs
         : null;
     const savedDrafts: Record<string, string> = { ...(existing?.drafts ?? {}) };
+    let hasNonPersistableInputs = existing?.hasNonPersistableInputs ?? false;
     for (const [key, value] of Object.entries(drafts())) {
-      if (value !== "") savedDrafts[key] = value;
+      if (value !== "") {
+        savedDrafts[key] = value;
+        if (!isPersistableDraftKey(key)) hasNonPersistableInputs = true;
+      }
     }
     const savedPending: Record<string, PendingSend> = {
       ...(existing?.pendingSends ?? {}),
     };
     for (const [id, pending] of Object.entries(pendingSends())) {
-      if (pending.text !== "" || pending.attachments.length > 0) savedPending[id] = pending;
+      if (pending.text !== "" || pending.attachments.length > 0) {
+        savedPending[id] = pending;
+        if (!isPersistableDraftKey(pending.key)) hasNonPersistableInputs = true;
+      }
     }
     const savedRecovered: Record<string, RecoveredSend> = {
       ...(existing?.recoveredSends ?? {}),
@@ -782,13 +789,17 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
     for (const [key, recovered] of Object.entries(recoveredSends())) {
       if (recovered.text !== "" || (recovered.attachments?.length ?? 0) > 0) {
         savedRecovered[key] = recovered;
+        if (!isPersistableDraftKey(key)) hasNonPersistableInputs = true;
       }
     }
     const attachmentCounts: Record<string, number> = {
       ...(existing?.attachmentCounts ?? {}),
     };
     for (const [key, count] of composerAttachmentCounts) {
-      if (count > 0) attachmentCounts[key] = count;
+      if (count > 0) {
+        attachmentCounts[key] = count;
+        if (!isPersistableDraftKey(key)) hasNonPersistableInputs = true;
+      }
     }
     const hasAny =
       Object.keys(savedDrafts).length > 0 ||
@@ -802,9 +813,10 @@ export function createCacheRuntime(deps: CacheRuntimeDeps): CacheRuntime {
           pendingSends: savedPending,
           recoveredSends: savedRecovered,
           attachmentCounts,
+          hasNonPersistableInputs,
         }
       : null;
-    return hasAny;
+    return hasNonPersistableInputs;
   }
 
   async function mergeReauthCache(cacheKey: string | null): Promise<void> {
